@@ -495,8 +495,13 @@ pub fn history(reader: &Reader, line: &Line, generation: &Generation, name: &str
     Ok(out)
 }
 
-pub fn series_form(reader: &Reader, registration: Registration, instance: &Instance) -> Result<FormId, Refusal> {
-    span_form(reader, registration, instance)
+pub fn series_form(reader: &Reader, registration: Registration, instance: &Instance) -> Result<(FormId, String), Refusal> {
+    let name = match registration.chain() {
+        true => format!("{}{}", form_name(instance), crate::SERIES),
+        false => form_name(instance),
+    };
+    let form = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
+    Ok((form, name))
 }
 
 const SERIES_COLUMNS: [Field; 3] = [Field::Alive, Field::Value(crate::streams::NUMBER), Field::Value(crate::streams::MARK)];

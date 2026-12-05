@@ -64,12 +64,14 @@ pub(crate) fn refusal(refusal: recording::Refusal) -> Refusal {
 pub(crate) enum Way {
     Rows,
     Form(&'static recorder_forms::decl::Decl),
+    Series,
     Walked(&'static dataset::Dataset),
 }
 
 pub(crate) fn way(registration: Registration) -> Result<Way, Refusal> {
     match back::route(registration) {
         Route::Unwritten(why) => Err(refusal(back::unwritten(registration, why))),
+        Route::Form(_) if matches!(registration, Registration::Stream(stream) if stream.kind == Kind::Series) => Ok(Way::Series),
         Route::Form(decl) => Ok(Way::Form(decl)),
         Route::Walked => match registration {
             Registration::Chain(dataset) => Ok(Way::Walked(dataset)),
@@ -278,6 +280,7 @@ impl OnReader {
         let mut positions: Vec<Option<usize>> = Vec::new();
         let mut forms: Vec<(usize, &'static recorder_forms::decl::Decl, Registration)> = Vec::new();
         let mut walked: Vec<(usize, &'static dataset::Dataset)> = Vec::new();
+        let mut series: Vec<(usize, Registration)> = Vec::new();
         for (position, &index) in at.iter().enumerate() {
             match &ways[index] {
                 Some((registration, Way::Rows)) => {
@@ -285,6 +288,7 @@ impl OnReader {
                     rows.push((*registration, &asks[index].instance));
                 }
                 Some((registration, Way::Form(decl))) => forms.push((position, *decl, *registration)),
+                Some((registration, Way::Series)) => series.push((position, *registration)),
                 Some((_, Way::Walked(dataset))) => walked.push((position, *dataset)),
                 None => {}
             }
@@ -391,7 +395,19 @@ impl OnReader {
             let instance = &asks[at[position]].instance;
             out[position] = guarded(|| self.walked(dataset, instance, hour)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
         }
+        for (position, registration) in series {
+            let instance = &asks[at[position]].instance;
+            out[position] = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+        }
         out
+    }
+
+    fn series(&self, registration: Registration, instance: &Instance, hour: i32, asked: &Generation) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+        let (form, name) = recorder_forms::windows::series_form(&self.reader, registration, instance).map_err(refusal)?;
+        let timeline = recorder_forms::windows::series_timeline(&self.reader, &self.line, asked, &name, form, hour, hour).map_err(refusal)?;
+        self.counted(2, 1, 0);
+        let (_, _, state) = dataset::chart_read::walked_of(&timeline, hour, hour);
+        Ok((views::series::state(instance.descriptor, &state), crate::live::Standing::Complete))
     }
 
     fn alone(&self, row: (Registration, &Instance), hour: i32, run: RunId, before: Option<&At>, reading: &At, asked: &Generation, deadline: Option<Instant>) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
