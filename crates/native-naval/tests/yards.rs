@@ -321,7 +321,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(cell(h0, "MNN#1/p7006", "dockyards"), &Cell::Value(Value::Zero));
     assert_eq!(cell(h0, "KRR#0/p7001/q0", "strength"), &points(2_500));
     assert_eq!(shown(cell(h0, "KRR#0/p7001", "policy")), Some("Zq yard first"), "a port's repair policy is named from its priority through the recording's localisation");
-    assert_eq!(not_recorded(cell(h0, "MNN#1/p7003", "policy")), Some(ships::NO_POLICY));
+    assert_eq!(shown(cell(h0, "MNN#1/p7003", "policy")), Some("NAVY_DOCKYARD_REPAIR_POLICY_1"));
     assert_eq!(not_recorded(cell(h0, "KRR#0/p7002", "policy")), Some(repairs::NO_ORDER));
     assert_eq!(shown(cell(h0, "KRR#0/p7001/q0", "task_force")), Some("Harrow Squadron"));
     assert_eq!(cell(h0, "KRR#0/p7001/q1", "hull"), &Cell::Value(Value::known(Fixed::new(30_000, 5).unwrap())));

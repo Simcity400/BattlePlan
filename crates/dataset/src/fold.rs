@@ -627,6 +627,7 @@ impl Holders {
                 }
             }
             if any {
+                self.renamed = true;
                 self.holding.version += 1;
             }
             return;

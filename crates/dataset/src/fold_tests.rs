@@ -151,9 +151,10 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     let facts = Facts { names: Arc::new(names), definitions: Arc::new(crate::definitions::Definitions::with_source(Arc::new(RenamedBuildings))), ..Facts::default() };
     let renamed = drive(&held, &crate::factories::DATASET, &facts, &[], 1);
     for mode in ["built", "available", "top-bar", "damaged"] {
-        assert_eq!(label(&renamed[0], &format!("military.{mode}")), "Foundry \u{b7} Works", "every building the recorded content counts in the group names it");
+        let prefix = if mode == "damaged" { "Damaged " } else { "" };
+        assert_eq!(label(&renamed[0], &format!("military.{mode}")), format!("{prefix}Foundry \u{b7} Works"), "every building the recorded content counts in the group names it");
         assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_core::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
-        assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), "Works \u{b7} zz_unnamed_mill", "a building the recording's localisation has no entry for shows its key, as the game does");
+        assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), format!("{prefix}Works \u{b7} zz_unnamed_mill"), "a building the recording's localisation has no entry for shows its key, as the game does");
     }
     let unnamed = drive(&held, &crate::factories::DATASET, &Facts { names: Arc::new(crate::Names::default()), ..facts }, &[], 1);
     assert_eq!(label(&unnamed[0], "civilian.built"), format!("{} \u{b7} {}", widget_core::missing::DASH, widget_core::missing::DASH), "with no localisation recorded a building's name is not recorded, never its key");

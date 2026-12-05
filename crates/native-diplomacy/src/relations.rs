@@ -60,11 +60,11 @@ pub fn table_columns() -> Vec<Column> {
 }
 
 fn owner_key(slot: u32) -> u64 {
-    u64::from(slot)
+    (u64::from(slot) << 32) | u64::from(u32::MAX)
 }
 
 fn pair_key(from: u32, to: u32) -> u64 {
-    (1u64 << 63) | (u64::from(from) << 31) | u64::from(to)
+    (u64::from(from) << 32) | u64::from(to)
 }
 
 pub struct Relations {

@@ -694,7 +694,7 @@ impl HourTables {
             }
             complete.then_some(built)
         };
-        let all_fresh = from_any.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none());
+        let all_fresh = froms.iter().zip(&taken).all(|(from, &taken)| !taken || from.is_none());
         let whole = gap || (all_fresh && (shown.is_none() || only.is_none()));
         if whole {
             derived_moved = None;
@@ -837,8 +837,7 @@ impl HourTables {
                     continue;
                 }
             }
-            if !whole
-                && refused.is_none()
+            if refused.is_none()
                 && table.steps
                 && let Ok(alive) = &alive
                 && let Some(prev) = any_from

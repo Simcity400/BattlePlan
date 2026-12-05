@@ -398,24 +398,28 @@ impl<'s, 'f> Sweep<'s, 'f> {
         if !pairs.is_empty() {
             let parts = out.workers.threads().min(pairs.len().div_ceil(32)).max(1);
             if parts > 1 {
+                let discovery = replay_frame::frame::Discovery::current();
                 let chunks: Vec<&[(usize, Option<u32>)]> = pairs.chunks(pairs.len().div_ceil(parts)).collect();
-                let evals: Vec<OnceLock<Vec<((usize, Option<u32>), Eval)>>> = chunks.iter().map(|_| OnceLock::new()).collect();
+                let evals: Vec<OnceLock<(Vec<((usize, Option<u32>), Eval)>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
                 out.workers.run(chunks.len(), &|part| {
-                    let res: Vec<_> = chunks[part]
-                        .iter()
-                        .map(|&(index, from_country)| {
-                            let kind = &assets.catalog.types[index];
-                            let scopes = Scopes {
-                                from: from_country.map(Scope::Country),
-                                ..Scopes::of(Scope::Country(ours))
-                            };
-                            ((index, from_country), world.evaluate(&kind.show_target, scopes))
-                        })
-                        .collect();
-                    let _ = evals[part].set(res);
+                    let (res, found) = discovery.run(|| {
+                        chunks[part]
+                            .iter()
+                            .map(|&(index, from_country)| {
+                                let kind = &assets.catalog.types[index];
+                                let scopes = Scopes {
+                                    from: from_country.map(Scope::Country),
+                                    ..Scopes::of(Scope::Country(ours))
+                                };
+                                ((index, from_country), world.evaluate(&kind.show_target, scopes))
+                            })
+                            .collect()
+                    });
+                    let _ = evals[part].set((res, found));
                 });
                 for part in evals {
-                    if let Some(items) = part.into_inner() {
+                    if let Some((items, found)) = part.into_inner() {
+                        replay_frame::frame::Discovery::credit(found);
                         country_show.extend(items);
                     }
                 }
@@ -552,21 +556,27 @@ impl<'s, 'f> Sweep<'s, 'f> {
         rows: &[usize],
         parts: usize,
     ) -> Vec<Evaluated> {
+        let discovery = replay_frame::frame::Discovery::current();
         let mut asked = hour.asked();
         let chunks: Vec<&[usize]> = rows.chunks(rows.len().div_ceil(parts)).collect();
-        let shown: Vec<OnceLock<Vec<Shown>>> = chunks.iter().map(|_| OnceLock::new()).collect();
+        let shown: Vec<OnceLock<(Vec<Shown>, _)>> = chunks.iter().map(|_| OnceLock::new()).collect();
         self.workers.run(chunks.len(), &|part| {
-            let mut memo = HashMap::new();
-            let _ = shown[part].set(
+            let (items, found) = discovery.run(|| {
+                let mut memo = HashMap::new();
                 chunks[part]
                     .iter()
                     .map(|&at| self.shown(status, at, &mut memo))
-                    .collect(),
-            );
+                    .collect()
+            });
+            let _ = shown[part].set((items, found));
         });
         let shown: Vec<Vec<Shown>> = shown
             .into_iter()
-            .map(|part| part.into_inner().expect("every part ran"))
+            .map(|part| {
+                let (items, found) = part.into_inner().expect("every part ran");
+                replay_frame::frame::Discovery::credit(found);
+                items
+            })
             .collect();
         let kinds: BTreeSet<usize> = shown
             .iter()
@@ -586,20 +596,24 @@ impl<'s, 'f> Sweep<'s, 'f> {
         #[cfg(test)]
         self.prefetched
             .fetch_add(_tasks, std::sync::atomic::Ordering::Relaxed);
-        let done: Vec<OnceLock<(Vec<Evaluated>, AskedPairs)>> =
+        let done: Vec<OnceLock<(Vec<Evaluated>, AskedPairs, _)>> =
             chunks.iter().map(|_| OnceLock::new()).collect();
         {
             let base = asked.pairs();
             self.workers.run(chunks.len(), &|part| {
-                let paths = PartPaths::new(hour, base);
-                let evaluated = self.part(status, &Local::new(&paths), chunks[part], &shown[part]);
-                let _ = done[part].set((evaluated, paths.into_asked()));
+                let ((evaluated, pairs), found) = discovery.run(|| {
+                    let paths = PartPaths::new(hour, base);
+                    let evaluated = self.part(status, &Local::new(&paths), chunks[part], &shown[part]);
+                    (evaluated, paths.into_asked())
+                });
+                let _ = done[part].set((evaluated, pairs, found));
             });
         }
         let mut out = Vec::with_capacity(rows.len());
         let mut changed = AskedPairs::default();
         for ((chunk, shown), done) in chunks.iter().zip(&shown).zip(done) {
-            let (mut evaluated, mut pairs) = done.into_inner().expect("every part ran");
+            let (mut evaluated, mut pairs, found) = done.into_inner().expect("every part ran");
+            replay_frame::frame::Discovery::credit(found);
             if pairs.share_a_pair(&changed) {
                 #[cfg(test)]
                 self.again

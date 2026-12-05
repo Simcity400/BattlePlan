@@ -974,8 +974,12 @@ fn row_band(kit: &Kit, response: &egui::Response, current: bool) -> Option<scene
 }
 
 pub(crate) fn nav_row(ui: &mut egui::Ui, kit: &Kit, icon: crate::icons::Icon, label: &str, current: bool) -> egui::Response {
+    nav_row_sense(ui, kit, icon, label, current, egui::Sense::click())
+}
+
+fn nav_row_sense(ui: &mut egui::Ui, kit: &Kit, icon: crate::icons::Icon, label: &str, current: bool, sense: egui::Sense) -> egui::Response {
     let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.nav_row_height), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.nav_row_height), sense);
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
         info.selected = Some(current);
@@ -1374,10 +1378,9 @@ fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, rest: Option<f32>, acts: &mut 
         let mut lifted = None;
         for (at, page) in document.pages.iter().enumerate() {
             let on = app.location() == Location::Analytics && document.shown == page.id;
-            let row = nav_row(ui, kit, crate::catalogue::page_icon(&page.id), &page.label, on);
-            let drag = ui.interact(row.rect, row.id.with("drag"), egui::Sense::drag());
-            if drag.dragged() || drag.drag_stopped() {
-                lifted = Some((at, drag.drag_stopped()));
+            let row = nav_row_sense(ui, kit, crate::catalogue::page_icon(&page.id), &page.label, on, egui::Sense::click_and_drag());
+            if row.dragged() || row.drag_stopped() {
+                lifted = Some((at, row.drag_stopped()));
             }
             rows.push(row.rect);
             if on && ctx.data_mut(|data| data.get_temp::<PageId>(menu.with("shown")).as_ref() != Some(&page.id)) {

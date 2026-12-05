@@ -1772,7 +1772,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             steps.extend(self.taken.drain(..));
         }
         let mut fed = feed::Fed::Nothing;
-        let play_scope = if matches!(self.feed, Feed::Reader(_)) && !swapped && !self.composing && self.allow_lag && !self.at_playing_end && self.applied.is_some() {
+        let play_scope = if matches!(self.feed, Feed::Reader(_)) && !swapped && !self.composing && allow_lag && !self.at_playing_end && self.applied.is_some() {
             let mut essential_layer = vec![false; self.layers.len()];
             for at in (0..self.layers.len()).rev() {
                 if self.reads[at].is_ok() && !(self.layers[at].lags_while_playing() && self.can_lag(self.layers[at].as_ref())) {

@@ -268,8 +268,8 @@ impl Layer for SoundsFed {
         Ok(!self.products.arrived())
     }
 
-    fn join(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
-        self.exchange(true);
+    fn join(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+        self.exchange(settling.waits());
         Ok(())
     }
 

@@ -1152,8 +1152,10 @@ fn navy_size_mix_projects_shares_from_baked_classes_and_matches_its_widget() {
     assert!(not_recorded(model.rows.cell(k05, skiff)).is_some_and(|why| why.contains("reconcile")));
     let link = model.rows.column(widget_bars::col::ACTION).unwrap();
     assert!(model.rows.rows().iter().all(|row| row.cells[link].text().and_then(TextValue::text).map(|t| t.as_str()) == Some(crate::navy::DETAIL)), "every country's bar opens its navy management window, its key the subject");
-    let Program::Bars(race) = crate::navy::RACE.program else { panic!("navy-size/race is a bars view") };
-    assert_eq!(race(&crate::navy::RACE.options([]).unwrap()).detail.as_deref(), Some(crate::navy::DETAIL), "the race's bars open the same window");
+    let Program::BarsAt(race) = crate::navy::RACE.program else { panic!("navy-size/race is a bars view") };
+    let race_model = race(&crate::navy::RACE.options([]).unwrap(), at10, &views::Population::default(), &views::Beside::NONE, 10).unwrap();
+    let race_link = race_model.rows.column(widget_bars::col::ACTION).unwrap();
+    assert!(race_model.rows.rows().iter().all(|row| row.cells[race_link].text().and_then(TextValue::text).map(|t| t.as_str()) == Some(crate::navy::DETAIL)), "the race's bars open the same window");
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K06")]))]).unwrap();
     let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
     assert_eq!(model.rows.len(), 1);
