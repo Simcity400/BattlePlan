@@ -109,7 +109,6 @@ struct RecordedDefinitions {
     politics: Loaded<Arc<crate::products::politics_content::PoliticsContent>>,
     goals: Loaded<Arc<content_reader_politics::faction_goals::Catalog>>,
     catalogue: Loaded<Arc<crate::catalogue::Catalogue>>,
-    division_names: Loaded<dashboard_text::unit_names::DivisionNameGroups>,
     research_folders: Loaded<Vec<dataset::definitions::ResearchFolder>>,
     icons: Loaded<Arc<crate::products::equipment_icon::IconContent>>,
     variant_icons: std::sync::Mutex<std::collections::HashMap<dataset::definitions::VariantIconQuery, Result<Option<dataset::definitions::Picture>, String>>>,
@@ -130,7 +129,6 @@ impl RecordedDefinitions {
             politics: Default::default(),
             goals: Default::default(),
             catalogue: Default::default(),
-            division_names: Default::default(),
             research_folders: Default::default(),
             icons: Default::default(),
             variant_icons: Default::default(),
@@ -204,12 +202,6 @@ impl RecordedDefinitions {
         self.decoded.bound(self, bound, token_of)
     }
 
-    fn division_names(&self) -> Result<&dashboard_text::unit_names::DivisionNameGroups, String> {
-        loaded(&self.division_names, || {
-            let layers = self.layers()?;
-            self.source.in_scope(|| dashboard_text::unit_names::DivisionNameGroups::load(layers))
-        })
-    }
 
     fn research_folders_decided(&self) -> Result<&Vec<dataset::definitions::ResearchFolder>, String> {
         loaded(&self.research_folders, || {
@@ -444,8 +436,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn division_name_group(&self, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
-        let name = self.division_names()?.resolve(group, order, ordered)?;
-        crate::catalogue::plain_text(&name)
+        self.decoded.division_name_group(self, group, order, ordered)
     }
 
     fn medal(&self, ordinal: i32, token: &str) -> Result<Option<dataset::definitions::Medal>, String> {
@@ -1250,6 +1241,9 @@ mod tests {
         let new = &*pack.definitions;
         same!(defs, new, define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS"));
         same!(defs, new, define_fixed5_array("NMilitary", "ZZ_ABSENT_ARRAY"));
+        for (group, order, ordered) in [(&b"ZZ_INF_GROUP"[..], 1, true), (b"ZZ_INF_GROUP", 3, true), (b"ZZ_INF_GROUP", 5, true), (b"ZZ_INF_GROUP", 0, false), (b"ZZ_ABSENT_GROUP", 1, true)] {
+            same!(defs, new, division_name_group(group, order, ordered));
+        }
         for (ordinal, token) in [(1, "zz_iron_quill"), (2, "zz_plain_pin"), (1, "zz_plain_pin"), (9, "zz_iron_quill")] {
             same!(defs, new, medal(ordinal, token));
         }

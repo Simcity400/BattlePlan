@@ -686,6 +686,7 @@ dependencies = [
  "blake3",
  "catalogue",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -1134,6 +1135,7 @@ dependencies = [
  "collector-visibility",
  "collector-workers",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -3420,6 +3422,7 @@ dependencies = [
  "collector-weather",
  "collector-workers",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -3661,6 +3664,7 @@ dependencies = [
  "collector-visibility",
  "collector-workers",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -5033,6 +5037,7 @@ name = "dashboard-core"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -5286,6 +5291,7 @@ name = "dashboard-follow"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -5714,6 +5720,7 @@ version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
  "content-reader-defines",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8393,6 +8400,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8447,6 +8455,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8496,6 +8505,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8545,6 +8555,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8594,6 +8605,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8645,6 +8657,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8746,6 +8759,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8797,6 +8811,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8848,6 +8863,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8916,6 +8932,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -8967,6 +8984,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -9753,6 +9771,7 @@ name = "playhead"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10417,6 +10436,7 @@ version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
  "content-reader-defines",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10460,6 +10480,7 @@ dependencies = [
  "bake",
  "blake3",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10514,6 +10535,7 @@ name = "recorder-metrics"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10673,6 +10695,7 @@ name = "recorder-oracle-air"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10711,6 +10734,7 @@ name = "recorder-oracle-air-ledger"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10750,6 +10774,7 @@ name = "recorder-oracle-air-missions"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10787,6 +10812,7 @@ name = "recorder-oracle-characters"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10829,6 +10855,7 @@ name = "recorder-oracle-combat-details"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10867,6 +10894,7 @@ name = "recorder-oracle-combat-log"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10907,6 +10935,7 @@ name = "recorder-oracle-construction"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10950,6 +10979,7 @@ version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
  "content-reader-defines",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -10991,6 +11021,7 @@ name = "recorder-oracle-counters"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11028,6 +11059,7 @@ name = "recorder-oracle-country-rosters"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11065,6 +11097,7 @@ name = "recorder-oracle-economy"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11105,6 +11138,7 @@ name = "recorder-oracle-equipment-destruction"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11142,6 +11176,7 @@ name = "recorder-oracle-event-feed"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11178,6 +11213,7 @@ name = "recorder-oracle-faction-theatres"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11214,6 +11250,7 @@ name = "recorder-oracle-factories"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11263,6 +11300,7 @@ dependencies = [
  "collector-ship-models",
  "collector-workers",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11302,6 +11340,7 @@ name = "recorder-oracle-fuel-demand"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11339,6 +11378,7 @@ name = "recorder-oracle-game-score"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11375,6 +11415,7 @@ name = "recorder-oracle-governance"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11418,6 +11459,7 @@ name = "recorder-oracle-intel"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11459,6 +11501,7 @@ name = "recorder-oracle-land"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11498,6 +11541,7 @@ name = "recorder-oracle-map-inputs"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11536,6 +11580,7 @@ name = "recorder-oracle-military"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11579,6 +11624,7 @@ name = "recorder-oracle-modifier-breakdowns"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11616,6 +11662,7 @@ name = "recorder-oracle-modifiers"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11653,6 +11700,7 @@ name = "recorder-oracle-naval-history"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11694,6 +11742,7 @@ name = "recorder-oracle-naval-missions"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11732,6 +11781,7 @@ name = "recorder-oracle-naval-result-sources"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11767,6 +11817,7 @@ name = "recorder-oracle-pass-inputs"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11808,6 +11859,7 @@ name = "recorder-oracle-peace"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11846,6 +11898,7 @@ name = "recorder-oracle-plans"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11884,6 +11937,7 @@ name = "recorder-oracle-politics"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11925,6 +11979,7 @@ name = "recorder-oracle-power-ledger"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -11961,6 +12016,7 @@ name = "recorder-oracle-production"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12005,6 +12061,7 @@ name = "recorder-oracle-projects"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12046,6 +12103,7 @@ name = "recorder-oracle-railway-guns"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12083,6 +12141,7 @@ name = "recorder-oracle-relations"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12120,6 +12179,7 @@ name = "recorder-oracle-rocket-output"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12156,6 +12216,7 @@ name = "recorder-oracle-saved-event-targets"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12193,6 +12254,7 @@ name = "recorder-oracle-selected-routes"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12229,6 +12291,7 @@ name = "recorder-oracle-session"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12265,6 +12328,7 @@ name = "recorder-oracle-stability"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12301,6 +12365,7 @@ name = "recorder-oracle-supply-trains"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12338,6 +12403,7 @@ name = "recorder-oracle-support"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12378,6 +12444,7 @@ name = "recorder-oracle-unit-combat-references"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12413,6 +12480,7 @@ name = "recorder-oracle-visibility"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12450,6 +12518,7 @@ name = "recorder-oracle-wars"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12486,6 +12555,7 @@ name = "recorder-oracle-weather"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12541,6 +12611,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12601,6 +12672,7 @@ name = "recorder-test-support"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12665,6 +12737,7 @@ dependencies = [
  "blake3",
  "content-reader-country-names",
  "content-reader-defines",
+ "content-reader-division-names",
  "content-reader-events",
  "content-reader-focus",
  "content-reader-gfx",
@@ -12766,6 +12839,7 @@ name = "recording-upgrade"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -12876,6 +12950,7 @@ dependencies = [
  "blake3",
  "branch-links",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -13035,6 +13110,7 @@ name = "replay-files"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
@@ -13529,6 +13605,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "content-reader-country-names",
+ "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
  "content-reader-focus",
