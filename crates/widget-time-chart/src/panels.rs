@@ -175,8 +175,13 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         sampled.push((key.clone(), offsets, values));
     }
     let axis = value_axis(Some((0.0, f64::from(most.max(0.0)))), &AxisRule::default(), &spec.format, true, st);
-    let top = (axis.hi as f32).max(f32::MIN_POSITIVE);
-    let top_label = cx.shape(&axis.ticks.last().map_or_else(String::new, |d| widget_core::paint::tick_label(*d, &spec.format)), st.tick_font, None);
+    let stride = match axis.ticks.as_slice() {
+        [a, b, ..] => (b.to_f64() - a.to_f64()) as f32,
+        _ => 0.0,
+    };
+    let top = if stride > 0.0 { (most / stride).ceil().max(1.0) * stride } else { axis.hi as f32 }.max(f32::MIN_POSITIVE);
+    let top_text = widget_core::Fixed::from_f64(f64::from(top)).ok().and_then(|f| widget_core::format::format_compact(f, &spec.format).ok()).map_or_else(String::new, |c| c.text);
+    let top_label = cx.shape(&top_text, st.tick_font, None);
     let end_hour = model.hour_of(head);
     let mut panels = Vec::with_capacity(sampled.len());
     for (i, (key, offsets, stacks)) in sampled.into_iter().enumerate() {
@@ -331,17 +336,19 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
             for (n, v) in [p.top, f32::midpoint(p.top, 0.0)].into_iter().enumerate() {
                 out.b.line(k.child(("grid", n)), (Point::new(q.plot.x0, v), Point::new(q.plot.x1, v)), cx.hairline(), grid);
             }
+            out.b.join(k.child("stack"));
             for w in 0..q.xs.len().saturating_sub(1) {
                 let (Some(a), Some(b)) = (&q.stacks[w], &q.stacks[w + 1]) else { continue };
                 let (mut lo_a, mut lo_b) = (0.0f32, 0.0f32);
                 for (j, layer) in p.layers.iter().enumerate() {
                     let (hi_a, hi_b) = (a[j], b[j]);
                     if hi_a > lo_a || hi_b > lo_b {
-                        out.b.band(k.child(("band", w, j)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::solid(layer.colour.with_alpha(st.stack_fill_opacity)));
+                        out.b.band(k.child(("band", w, j)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::solid(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
                     }
                     (lo_a, lo_b) = (hi_a, hi_b);
                 }
             }
+            out.b.end_join();
             out.still();
             let y = q.plot.y1.round() + f32::midpoint(cx.hairline(), 0.0);
             out.b.line(k.child("base"), (Point::new(q.plot.x0, y), Point::new(q.plot.x1, y)), cx.hairline(), base);

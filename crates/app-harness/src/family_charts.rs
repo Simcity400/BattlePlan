@@ -95,7 +95,7 @@ impl Chart {
         }
     }
 
-    fn lines(self) -> usize {
+    pub fn lines(self) -> usize {
         match self {
             Chart::Lines => 8,
             Chart::Stacked => BRANCHES.len(),
@@ -103,8 +103,9 @@ impl Chart {
             Chart::Gaps => 4,
             Chart::Labels => 12,
             Chart::Zoom => 3,
-            Chart::Campaign | Chart::Split => 8,
+            Chart::Campaign => 8,
             Chart::Parts => 6,
+            Chart::Split => 4,
         }
     }
 
