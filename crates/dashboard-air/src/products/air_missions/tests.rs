@@ -19,7 +19,6 @@ fn names() -> Names {
     let mut missions: Vec<Result<String, String>> = (0..MISSIONS).map(|bit| Ok(format!("Mission {bit}"))).collect();
     missions[2] = Err("Localisation AIRWING_MISSION_TYPE_INTERCEPTION is absent from the recorded content stack".to_owned());
     Names {
-        catalogue: Err("no content in this test".to_owned()),
         regions: Ok([(10, Ok("North Sea".to_owned())), (11, Err("Region 11 name unsupported".to_owned()))].into()),
         missions,
         strip: Ok(("GFX_strip".to_owned(), None)),

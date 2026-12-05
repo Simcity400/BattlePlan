@@ -252,7 +252,7 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
 
     let mut multipliers = dataset::Fold::shown(&crate::score_multipliers::Multipliers::new()).clone();
     let raw = [100_000, 150_000, 50_000, 125_000, 0, 200_000];
-    multipliers.table.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(r, 5).unwrap()))).collect()).unwrap();
+    multipliers.table.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(r, 5).unwrap()))).collect::<Vec<_>>()).unwrap();
     let mut members = Table::new(vec![Column::new(dataset::factions::FACTION.key, ""), Column::new(dataset::factions::FACTION_NAME.key, "")]);
     let known = |text: &str| Cell::Text(TextValue::from_option(Some(text), Reason::new("not recorded").unwrap()));
     for (country, faction, name) in [("KAA#3", "faction#7", "Northern Pact"), ("KCC#9", "faction#7", "Northern Pact")] {
@@ -1567,7 +1567,7 @@ fn a_recording_whose_game_ran_every_score_multiplier_at_zero_says_so_in_the_scor
     let state = scores_state();
     let multipliers = |navy: i64| {
         let mut t = Table::new(crate::score_multipliers::MULTIPLIERS.iter().map(|c| Column::new(c.key, c.label)).collect());
-        t.push(RowKey::from("multipliers"), (0..6).map(|i| Cell::Value(widget_core::Value::known(Fixed::from(if i == 2 { navy } else { 0 })))).collect()).unwrap();
+        t.push(RowKey::from("multipliers"), (0..6).map(|i| Cell::Value(widget_core::Value::known(Fixed::from(if i == 2 { navy } else { 0 })))).collect::<Vec<_>>()).unwrap();
         Arc::new(State::new(t))
     };
     assert_eq!(crate::game_score::LINES.hosted(), Ok(()));
