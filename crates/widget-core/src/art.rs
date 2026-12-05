@@ -39,28 +39,11 @@ pub struct ArtLook {
 impl ArtLook {
     pub fn of(size: ArtSize, rgba: &[u8]) -> Option<Self> {
         let luminance = luminance_of(rgba)?;
-        Some(Self { size, luminance, opaque: rgba.chunks_exact(4).all(|px| px[3] == u8::MAX) })
+        Some(Self { size, luminance, opaque: scene_style::art_opaque(rgba) })
     }
 }
 
-pub fn luminance_of(rgba: &[u8]) -> Option<f32> {
-    let decode = |c: u8| {
-        let v = f32::from(c) / 255.0;
-        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let (sum, n) = rgba.chunks_exact(4).filter(|px| px[3] > 128).fold((0.0f32, 0u32), |(sum, n), px| (sum + 0.2126 * decode(px[0]) + 0.7152 * decode(px[1]) + 0.0722 * decode(px[2]), n + 1));
-    (n > 0).then(|| sum / n as f32)
-}
-
-pub fn lift(art: f32, panel: f32, floor: f32) -> Option<f32> {
-    let ratio = (art.max(panel) + 0.05) / (art.min(panel) + 0.05);
-    if ratio >= floor {
-        return None;
-    }
-    let target = if panel < 0.2 { floor * (panel + 0.05) - 0.05 } else { (panel + 0.05) / floor - 0.05 };
-    let encode = |v: f32| if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-    Some((encode(target.clamp(0.0, 1.0)) / encode(art.max(0.001))).clamp(0.2, 4.0))
-}
+pub use scene_style::{art_lift as lift, art_luminance as luminance_of};
 
 pub fn contained(rect: Rect, [width, height]: ArtSize) -> Rect {
     if width == 0 || height == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
