@@ -9,36 +9,37 @@ use widget_table::TableModel;
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, countries};
 use crate::table::{Shown, TableLook, table};
-use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
+use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, When};
 
 pub const DETAIL: &str = "army:size";
 
 pub(crate) const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
-    label: "Expeditionary forces count for",
+    label: "Expeditionary Forces Count For",
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
 };
 pub(crate) const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
-    label: "Measure",
+    label: crate::MEASURE,
     kind: OptionKind::Choice {
-        choices: &[("battalions", "Battalions"), ("manpower", "Fielded manpower"), ("divisions", "Divisions"), ("strength", "Strength")],
+        choices: &[("manpower", "Fielded Manpower"), ("divisions", "Divisions"), (BATTALIONS, "Battalions"), ("strength", "Strength")],
         default: "manpower",
     },
 };
-const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Battalions by unit group", kind: OptionKind::Toggle { default: false } };
+const BATTALIONS: &str = "battalions";
+const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Battalions By Unit Group", kind: OptionKind::Toggle { default: false }.shown_when(When::equal(MEASURE.name, BATTALIONS)) };
 const OPTIONS: &[OptionSpec] = &[COUNT_FOR, TOP, FOLLOW, COUNTRIES];
 const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &dataset::catalogue::ARMY, params: &[("count", Param::Option("countFor"))] }];
 
 fn race(o: &Options) -> Bind {
     let (column, label, unit, format) = match o.choice(MEASURE.name) {
-        "manpower" => ("manpower", "Fielded manpower", "people", Format::Integer),
-        "divisions" => ("divisions", "Divisions", "divisions", Format::Integer),
-        "strength" => ("strength", "Strength", "strength", Format::Number(NumberFormat::new(2))),
-        _ => ("battalions", "Battalions", "battalions", Format::Integer),
+        "manpower" => ("manpower", "Fielded Manpower", "Manpower", Format::Integer),
+        "divisions" => ("divisions", "Divisions", "Divisions", Format::Integer),
+        "strength" => ("strength", "Strength", "Strength", Format::Number(NumberFormat::new(2))),
+        _ => (BATTALIONS, "Battalions", "Battalions", Format::Integer),
     };
-    let base = if column == "battalions" && o.toggle(BY_TYPE.name) {
+    let base = if o.toggle(BY_TYPE.name) {
         Bind::race_with_parts(column, Parts::Prefix(Arc::from(PART)))
     } else {
         Bind::race(column)
