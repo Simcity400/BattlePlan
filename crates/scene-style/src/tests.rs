@@ -1370,7 +1370,7 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
         .map(|p| p.name)
         .collect();
     assert!(!required_text.is_empty());
-    for canvas in ["#050505", "#08090b", "#0a0a0a"] {
+    for canvas in ["#000000", "#040404", "#050505", "#08090b", "#0a0a0a"] {
         for contrast in [100.0, least_contrast()] {
             let inputs = ThemeInputs { canvas: hex(canvas), contrast, ..ThemeInputs::DARK };
             let theme = Theme::custom(inputs).unwrap_or_else(|e| panic!("{canvas} at contrast {contrast} must be accepted: {e}"));
@@ -1381,13 +1381,13 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
             }
         }
     }
-    let refused = ["#000000", "#040404", "#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
+    let refused = ["#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
     for canvas in refused {
         let inputs = ThemeInputs { canvas: hex(canvas), ..ThemeInputs::DARK };
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#000000" | "#040404" | "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
+            "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
             "#1e1e2e" | "#202020" | "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),
