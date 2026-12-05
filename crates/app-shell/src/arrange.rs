@@ -64,7 +64,7 @@ const TRASH: &str = "edit focus trash";
 
 pub struct CountryChooser<'a> {
     pub list: &'a [crate::header::Country],
-    pub flags: &'a BTreeMap<std::sync::Arc<str>, egui::TextureId>,
+    pub flags: &'a crate::components::ArtTextures,
     pub rows: Option<&'a RowChoices>,
     pub shown: Option<&'a str>,
 }

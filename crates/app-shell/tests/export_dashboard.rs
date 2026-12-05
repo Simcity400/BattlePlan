@@ -134,8 +134,8 @@ fn none(what: &str) -> Result<Image, Unavailable> {
 }
 
 impl Loader for Stub {
-    fn flag(&self, handle: &str, _: u32) -> Result<Image, Unavailable> {
-        Ok(Image { name: handle.to_owned(), width: 2, height: 2, rgba: [200, 30, 40, 255].repeat(4) })
+    fn flag(&self, handle: &str, _: [u32; 2]) -> Result<Image, Unavailable> {
+        Ok(Image { name: handle.to_owned(), width: 2, height: 2, rgba: [200, 30, 40, 255].repeat(4), fallback: None })
     }
     fn equipment(&self, _: EquipmentIcon<'_>, _: u32) -> Result<Image, Unavailable> {
         none("equipment")
@@ -213,16 +213,16 @@ impl Rig {
         }
     }
 
-    fn ask_art(&mut self) -> Vec<Arc<str>> {
+    fn ask_art(&mut self) -> Vec<(Arc<str>, [u32; 2])> {
         let wanted = self.export.wanted_art();
         self.art.wanted(wanted)
     }
 
-    fn release_art(&mut self, handles: Vec<Arc<str>>) {
-        for handle in handles {
-            let result = app_shell::art::dispatch(&Stub, &handle);
+    fn release_art(&mut self, handles: Vec<(Arc<str>, [u32; 2])>) {
+        for (handle, size) in handles {
+            let result = app_shell::art::dispatch(&Stub, &handle, size);
             let token = self.art.token();
-            self.art.reply(Done::Loaded { token, handle, result, cpu_ns: 0 }, &mut self.renderer, self.gpu.queue());
+            self.art.reply(Done::Loaded { token, handle, size, result, cpu_ns: 0 }, &mut self.renderer, self.gpu.queue());
         }
     }
 
@@ -275,7 +275,7 @@ fn a_held_side_next_pose_or_art_accepts_zero_frames_and_exact_results_accept_hou
     rig.export.answer(side, reply(side)).expect("the side's exact answer is taken");
     assert_eq!(waits(&rig.ready(&ten.key)), [Wait::Art(Arc::from(FLAG))], "the picture is drawn, but its art is not settled");
     let asked = rig.ask_art();
-    assert_eq!(asked, [Arc::<str>::from(FLAG)]);
+    assert_eq!(asked.iter().map(|(handle, _)| Arc::clone(handle)).collect::<Vec<_>>(), [Arc::<str>::from(FLAG)]);
     assert_eq!(waits(&rig.ready(&ten.key)), [Wait::Art(Arc::from(FLAG))], "art asked but held keeps the frame waiting");
     assert!(rig.accepted.is_empty(), "zero frames are accepted while anything is outstanding");
     rig.release_art(asked);

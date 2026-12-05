@@ -19,7 +19,7 @@ fn gpu() -> std::sync::MutexGuard<'static, Gpu> {
 struct FlagAtlas;
 
 impl ArtAtlas for FlagAtlas {
-    fn sprite(&self, handle: &str) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, _: [u32; 2]) -> Option<ArtId> {
         (handle == "flag:tri").then_some(ArtId(0))
     }
 }

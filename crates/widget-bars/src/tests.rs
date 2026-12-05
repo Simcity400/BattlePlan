@@ -105,7 +105,7 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
     assert_eq!(hit, Some(Target::Body(BarTarget::Row(RowKey::from("GER")))));
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("TIB"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded("Country unread".into())));
-    assert_eq!(d.picture.wants.art, vec![Arc::<str>::from("flag:GER")], "missing art asks for itself and draws the named placeholder");
+    assert_eq!(d.picture.wants.art, vec![(Arc::<str>::from("flag:GER"), [20, 13])], "missing art asks for itself at its whole-pixel size and draws the named placeholder");
 }
 
 #[test]
@@ -1009,7 +1009,7 @@ struct Sprites {
 }
 
 impl widget_core::ArtAtlas for Sprites {
-    fn sprite(&self, handle: &str) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, handle: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
         (self.published.get() && handle == "flag:GER").then_some(scene_marks::ArtId(1))
     }
 
@@ -1026,7 +1026,7 @@ fn a_clean_panel_rebuilds_when_its_art_or_theme_changes() {
     let mut p = panel(&kit, (400.0, 200.0));
     p.set_model(race_model(), None);
     assert!(p.rebuild(&cx, Fades::NONE));
-    assert_eq!(p.picture().wants.art, vec![Arc::<str>::from("flag:GER")]);
+    assert_eq!(p.picture().wants.art, vec![(Arc::<str>::from("flag:GER"), [20, 13])]);
     sprites.published.set(true);
     assert!(p.needs_rebuild(&cx), "a published sprite makes the panel dirty");
     assert!(p.rebuild(&cx, Fades::NONE), "the same model under new art rebuilds");
@@ -1913,7 +1913,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     assert_eq!(shown_as(&m, &l, "USA", "art"), None, "a row without art says nothing about it");
     struct Placeholder;
     impl widget_core::ArtAtlas for Placeholder {
-        fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+        fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
             Some(scene_marks::ArtId(1))
         }
         fn placeholder(&self, sprite: scene_marks::ArtId) -> bool {
@@ -1922,7 +1922,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     }
     struct Placed;
     impl widget_core::ArtAtlas for Placed {
-        fn sprite(&self, _: &str) -> Option<scene_marks::ArtId> {
+        fn sprite(&self, _: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
             Some(scene_marks::ArtId(2))
         }
     }

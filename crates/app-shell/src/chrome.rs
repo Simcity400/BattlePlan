@@ -169,8 +169,8 @@ pub struct Shown<'a> {
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
-    pub tooltip_art: &'a BTreeMap<Arc<str>, egui::TextureId>,
-    pub country_flags: &'a BTreeMap<Arc<str>, egui::TextureId>,
+    pub tooltip_art: &'a crate::components::ArtTextures,
+    pub country_flags: &'a crate::components::ArtTextures,
     pub row_choices: Option<&'a crate::arrange::RowChoices>,
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
@@ -547,7 +547,7 @@ impl Chrome {
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
-                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art| shown.tooltip_art.get(&art.handle).copied());
+                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art, size| shown.tooltip_art.get(&kit_ui::art_key(&art.handle, size, ctx.pixels_per_point())).copied());
                     }
                 }
             } else {
@@ -755,7 +755,7 @@ impl Chrome {
     }
 }
 
-pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags: &BTreeMap<Arc<str>, egui::TextureId>, container_width: f32, acts: &mut Vec<Act>) {
+pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags: &crate::components::ArtTextures, container_width: f32, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
     use crate::components::picker::{self, FlagLook, HeaderTrigger, PickerAction, PickerConfig};
     use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER, SEARCH_COUNTRIES};
@@ -2755,7 +2755,7 @@ mod tests {
         assert_eq!(widths, [reset as u16], "a double-click puts the sidebar back to its default width: {twice:?}");
     }
 
-    fn empty_shown<'a>(app: &'a App, empty: &'a BTreeMap<Arc<str>, egui::TextureId>, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused, map_inputs: crate::map_gear::Inputs<'a>) -> Shown<'a> {
+    fn empty_shown<'a>(app: &'a App, empty: &'a crate::components::ArtTextures, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused, map_inputs: crate::map_gear::Inputs<'a>) -> Shown<'a> {
         Shown {
             app,
             map: None,

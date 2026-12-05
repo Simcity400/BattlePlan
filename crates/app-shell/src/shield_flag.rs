@@ -30,7 +30,16 @@ pub fn compose(style: &ShieldStyle, layers: &content_reader_layers::ResolvedLaye
     let drawn = style.draw(layers, &[&plain], false).map_err(|error| refused(error.to_string()))?;
     let name = format!("{} {}", style.shield().name(), flag.name);
     let drawn = drawn.into_iter().next().ok_or_else(|| refused(format!("{name}: the shield drew nothing")))?;
-    Ok(Image { name, width: drawn.width, height: drawn.height, rgba: drawn.pixels })
+    Ok(Image { name, width: drawn.width, height: drawn.height, rgba: drawn.pixels, fallback: None })
+}
+
+pub fn fit(image: Image, [width, height]: [u32; 2]) -> Image {
+    if image.width == 0 || image.height == 0 {
+        return image;
+    }
+    let scale = (f64::from(width) / f64::from(image.width)).min(f64::from(height) / f64::from(image.height));
+    let size = [(f64::from(image.width) * scale).round().max(1.0) as u32, (f64::from(image.height) * scale).round().max(1.0) as u32];
+    image.sized(size)
 }
 
 pub fn fitted(rect: egui::Rect, size: egui::Vec2) -> egui::Rect {
@@ -55,17 +64,17 @@ struct Drawn {
 
 #[derive(Default)]
 pub struct HeaderShield {
-    key: Option<(u64, Arc<str>)>,
+    key: Option<(u64, Arc<str>, [u32; 2])>,
     shown: Option<Result<Drawn, String>>,
     pub composed: u64,
 }
 
 impl HeaderShield {
-    pub fn want(&mut self, source: u64, art: &Arc<str>) -> bool {
-        if self.key.as_ref().is_some_and(|(from, held)| *from == source && held == art) {
+    pub fn want(&mut self, source: u64, art: &Arc<str>, size: [u32; 2]) -> bool {
+        if self.key.as_ref().is_some_and(|(from, held, at)| *from == source && held == art && *at == size) {
             return false;
         }
-        self.key = Some((source, Arc::clone(art)));
+        self.key = Some((source, Arc::clone(art), size));
         self.shown = None;
         true
     }
@@ -75,8 +84,8 @@ impl HeaderShield {
         self.shown = None;
     }
 
-    pub fn finish(&mut self, ctx: &egui::Context, source: u64, art: &Arc<str>, result: Result<Image, String>) -> Option<String> {
-        if !self.key.as_ref().is_some_and(|(from, held)| *from == source && held == art) {
+    pub fn finish(&mut self, ctx: &egui::Context, source: u64, art: &Arc<str>, size: [u32; 2], result: Result<Image, String>) -> Option<String> {
+        if !self.key.as_ref().is_some_and(|(from, held, at)| *from == source && held == art && *at == size) {
             return None;
         }
         match result {
@@ -103,7 +112,7 @@ impl HeaderShield {
     }
 
     pub fn snapshot(&self) -> Value {
-        let art = self.key.as_ref().map(|(_, art)| art.as_ref());
+        let art = self.key.as_ref().map(|(_, art, _)| art.as_ref());
         match &self.shown {
             Some(Ok(drawn)) => json!({ "art": art, "state": "drawn", "width": drawn.width, "height": drawn.height, "bytes": drawn.bytes, "composed": self.composed }),
             Some(Err(why)) => json!({ "art": art, "state": "refused", "reason": why, "composed": self.composed }),
@@ -123,7 +132,7 @@ mod tests {
     use crate::components::Kit;
 
     fn image(width: u32, height: u32) -> Image {
-        Image { name: "made-up shield".into(), width, height, rgba: vec![255; (width * height * 4) as usize] }
+        Image { name: "made-up shield".into(), width, height, rgba: vec![255; (width * height * 4) as usize], fallback: None }
     }
 
     #[test]
@@ -134,25 +143,28 @@ mod tests {
         let mut slot = HeaderShield::default();
         let first: Arc<str> = Arc::from("flag-chain/1/ZZA_red;ZZA");
         let second: Arc<str> = Arc::from("flag-chain/1/ZZA_blue;ZZA");
-        assert!(slot.want(1, &first), "a new flag asks for its shield");
-        assert!(!slot.want(1, &first), "the same flag asks once");
+        let size = [4, 2];
+        assert!(slot.want(1, &first, size), "a new flag asks for its shield");
+        assert!(!slot.want(1, &first, size), "the same flag asks once");
         assert_eq!(slot.snapshot()["state"], "pending");
-        assert_eq!(slot.finish(&ctx, 1, &second, Ok(image(4, 2))), None, "a shield for another flag is dropped");
-        assert_eq!(slot.finish(&ctx, 0, &first, Ok(image(4, 2))), None, "a shield from an older installation is dropped");
+        assert_eq!(slot.finish(&ctx, 1, &second, size, Ok(image(4, 2))), None, "a shield for another flag is dropped");
+        assert_eq!(slot.finish(&ctx, 0, &first, size, Ok(image(4, 2))), None, "a shield from an older installation is dropped");
+        assert_eq!(slot.finish(&ctx, 1, &first, [8, 4], Ok(image(8, 4))), None, "a shield for another box size is dropped");
         assert_eq!(slot.shown(), None);
-        assert_eq!(slot.finish(&ctx, 1, &first, Ok(image(4, 2))), None);
+        assert_eq!(slot.finish(&ctx, 1, &first, size, Ok(image(4, 2))), None);
         let shown = slot.shown().expect("the shield is drawn");
         assert_eq!(shown.size, egui::vec2(4.0, 2.0));
         assert_eq!(allocated(), before + 1);
         assert_eq!(slot.snapshot()["bytes"], 32);
-        assert!(slot.want(1, &second), "the flag changed");
+        assert!(slot.want(1, &second, size), "the flag changed");
         assert_eq!(slot.shown(), None, "the old country's shield is not shown for the new flag");
         assert_eq!(allocated(), before, "the old shield's texture is freed");
-        let why = slot.finish(&ctx, 1, &second, Err("GFX_zz_shield has no readable overlay (textureFile1)".into())).expect("a refusal is named");
+        let why = slot.finish(&ctx, 1, &second, size, Err("GFX_zz_shield has no readable overlay (textureFile1)".into())).expect("a refusal is named");
         assert!(why.starts_with(SHIELD) && why.contains("GFX_zz_shield"), "{why}");
         assert_eq!(slot.shown(), None, "a refused shield leaves the plain flag");
         assert_eq!(slot.snapshot()["state"], "refused");
-        assert!(slot.want(2, &second), "a new installation asks again");
+        assert!(slot.want(1, &second, [8, 4]), "a new box size asks again");
+        assert!(slot.want(2, &second, [8, 4]), "a new installation asks again");
         slot.clear();
         assert_eq!(slot.snapshot()["state"], "none");
         assert_eq!(allocated(), before);
@@ -160,6 +172,9 @@ mod tests {
 
     #[test]
     fn a_shield_fits_inside_the_flag_box_without_changing_its_aspect() {
+        let resampled = fit(image(164, 52), [82, 52]);
+        assert_eq!((resampled.width, resampled.height, resampled.rgba.len()), (82, 26, 82 * 26 * 4), "the composite is resampled to its fitted box");
+        assert_eq!((fit(image(26, 104), [82, 52]).width, fit(image(26, 104), [82, 52]).height), (13, 52));
         let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(82.0, 52.0));
         assert_eq!(fitted(rect, egui::vec2(82.0, 52.0)), rect);
         let wide = fitted(rect, egui::vec2(164.0, 52.0));
@@ -205,7 +220,7 @@ mod tests {
             flag_reasons: BTreeMap::new(),
             list: Arc::from([country.clone()]),
         };
-        let flags = BTreeMap::from([(Arc::clone(&art), plain)]);
+        let flags = BTreeMap::from([(crate::components::art_key(&art, egui::vec2(kit.c.picker_row_flag_width, kit.c.picker_row_flag_height), 1.0), plain)]);
         let mut time = 0.0;
         let mut drawn = |header: &HeaderShown| {
             let mut found = Vec::new();
@@ -282,12 +297,12 @@ mod tests {
                 std::fs::write(file, bytes).unwrap();
             }
             let loader = crate::art::read(&path, &BTreeMap::new(), &options.options.game_dir, &options.options.user_dir, &folder.join("art-cache")).unwrap();
-            let small = crate::art::dispatch(&*loader, &handle).expect("the plain flag never goes through the shield");
+            let small = crate::art::dispatch(&*loader, &handle, [2, 1]).expect("the plain flag never goes through the shield");
             assert_eq!((small.width, small.height, small.rgba.as_slice()), (2, 1, &[200, 0, 0, 90, 0, 0, 200, 90][..]), "{case}");
             let composed = loader.shield(&handle);
             let recorded = replay::campaign::recorded::Recorded::open_path(&native).unwrap();
             let on_reader = crate::art::read_native(&recorded, &options.options.game_dir, &options.options.user_dir, &folder.join("art-cache"));
-            let native_small = crate::art::dispatch(&*on_reader, &handle).expect("the plain flag never goes through the shield on a new-format recording");
+            let native_small = crate::art::dispatch(&*on_reader, &handle, [2, 1]).expect("the plain flag never goes through the shield on a new-format recording");
             assert_eq!((native_small.name, native_small.width, native_small.height, native_small.rgba), (small.name.clone(), small.width, small.height, small.rgba.clone()), "{case}: the small flag is the same on both formats");
             match (&composed, on_reader.shield(&handle)) {
                 (Ok(old), Ok(new)) => assert_eq!((&new.name, new.width, new.height, &new.rgba), (&old.name, old.width, old.height, &old.rgba), "{case}: the new format composes the old format's shield"),
