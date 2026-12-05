@@ -790,7 +790,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "heatLanes.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
-        Pairing { name: "meter.thresholdTick", ink: Ink::Role(ColourRole::Axis), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "meter.thresholdTick", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.fill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "meter.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "meter.subInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -878,7 +878,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "lens.veil.text-secondary", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensVeil, 1.0)])], opacity: 1.0 },
         Pairing { name: "lens.veil.text-tertiary", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensVeil, 1.0)])], opacity: 1.0 },
     ],
-    pending: &[("bars.needMark", 1.17), ("meter.thresholdTick", 1.25), ("table.tertiaryInk", 3.55), ("timeChart.secondaryOpacity", 2.07), ("timeChart.stackFillOpacity", 2.99)],
+    pending: &[("bars.needMark", 1.17), ("table.tertiaryInk", 3.55), ("timeChart.secondaryOpacity", 2.07), ("timeChart.stackFillOpacity", 2.99)],
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3530,7 +3530,7 @@ impl MeterStyle {
             hover_band: ColourRole::RowHover,
             row_divider: ColourRole::Hairline,
             track: ColourRole::BarTrack,
-            threshold_tick: ColourRole::Axis,
+            threshold_tick: ColourRole::TextTertiary,
             end_rule: ColourRole::Axis,
             fill: ColourRole::Accent,
             name_ink: ColourRole::TextPrimary,

@@ -1132,7 +1132,7 @@
   "hoverBand": "row-hover",
   "rowDivider": "hairline",
   "track": "bar-track",
-  "thresholdTick": "axis",
+  "thresholdTick": "text-tertiary",
   "endRule": "axis",
   "fill": {
    "role": "accent",
