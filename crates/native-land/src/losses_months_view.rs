@@ -38,13 +38,14 @@ pub const TIME_AXIS: OptionSpec = OptionSpec {
 pub struct MonthTable<'a> {
     pub table: &'a Descriptor,
     pub measure: &'a str,
+    pub nothing: &'a str,
     pub fixed: Option<&'a [&'a str]>,
     pub format: Format,
     pub decimals: u8,
     pub wrap: bool,
 }
 
-const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, measure: "Manpower Lost", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
+const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, measure: "Manpower Lost", nothing: "No manpower lost at this date.", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
 
 fn read_of(slice: &Slice) -> Result<&ChartRead, String> {
     match &slice.window.base {
@@ -179,8 +180,7 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
     };
     let (parts, months, unread) = parts_of(spec, state, slot, month_index(hour));
     let months: Vec<i32> = months.into_iter().filter(|&m| month_last_hour(m) >= first).collect();
-    let nothing = series::nothing_of(spec.measure);
-    b.empty(if parts.is_empty() && unread { MISSING } else { &nothing });
+    b.empty(if parts.is_empty() && unread { MISSING } else { spec.nothing });
     if months.is_empty() {
         return b.build().map_err(|e| e.to_string());
     }
@@ -236,15 +236,15 @@ pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("type", "By Equipment Type"), ("army-group", "By Army Group (Current)")], default: "type" },
 };
 
-const fn equipment(measure: &'static str) -> MonthTable<'static> {
-    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, measure, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
+const fn equipment(measure: &'static str, nothing: &'static str) -> MonthTable<'static> {
+    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, measure, nothing, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
 }
 
 static LEDGERS: [(&str, MonthTable<'static>); 4] = [
-    ("combat", equipment("Lost in combat")),
-    ("attrition", equipment("Lost to attrition")),
-    ("recovered", equipment("Recovered")),
-    ("enemy", equipment("Enemy losses dealt")),
+    ("combat", equipment("Lost in combat", "Nothing lost in combat at this date.")),
+    ("attrition", equipment("Lost to attrition", "Nothing lost to attrition at this date.")),
+    ("recovered", equipment("Recovered", "Nothing recovered at this date.")),
+    ("enemy", equipment("Enemy losses dealt", "No enemy losses dealt at this date.")),
 ];
 
 fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
