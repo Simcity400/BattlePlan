@@ -17,7 +17,7 @@ path = "src/main.rs"
 widget-time-chart.workspace = true
 notify.workspace = true
 same-file.workspace = true
-app-harness.workspace = true
+app-capture.workspace = true
 app-state.workspace = true
 app-update-linux.workspace = true
 bake.workspace = true
@@ -97,6 +97,7 @@ libc.workspace = true
 x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
 
 [dev-dependencies]
+app-harness.workspace = true
 widget-card.workspace = true
 widget-meter.workspace = true
 widget-heat.workspace = true
@@ -124,12 +125,8 @@ content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard = { workspace = true, features = ["export-types"] }
-dashboard-air = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
 dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
@@ -154,12 +151,8 @@ content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard = { workspace = true, features = ["export-types"] }
-dashboard-air = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
 dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }

@@ -1,3 +1,5 @@
+mod oracles;
+
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -125,11 +127,11 @@ fn exact(sourced: &bake_app::Sourced, cache: &timeline::Cache, args: &[String]) 
     let seed = number(args, "--seed", 0x5eed_u64)?;
     let context = Context { source: Arc::clone(&sourced.source), load: sourced.load(), branch: opened.branch, identities: Arc::clone(&opened.facts.identities) };
     let registered = bake_app::registered();
-    let instances = bake_app::oracles::instances()?;
+    let instances = oracles::instances()?;
     let hours = bake::sample_hours(opened.span.first(), opened.span.last(), samples, seed);
     let mut out = Vec::new();
     for instance in &instances {
-        let evaluator = sourced.source.in_scope(|| bake_app::oracles::evaluate(&context, instance))?;
+        let evaluator = sourced.source.in_scope(|| oracles::evaluate(&context, instance))?;
         let fresh = bake::fresh(opened, &registered, instance, &hours)?;
         let (mut equal, mut store_equal, mut store_compared) = (0u32, 0u32, 0u32);
         let mut exceptions = Vec::new();

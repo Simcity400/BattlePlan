@@ -1,4 +1,4 @@
-use app_harness::capture::{
+use app_capture::capture::{
     CaptureError, CaptureToken, FrameKey, GpuAllocationLedger, GpuResourceKind, Nv12Layout, PreparedReadback, ReadbackLayout, ReadbackSlot,
     is_supported_capture_format,
 };

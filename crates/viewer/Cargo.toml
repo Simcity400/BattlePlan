@@ -99,7 +99,7 @@ png.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-dashboard.workspace = true
+dashboard-battles.workspace = true
 dashboard-query.workspace = true
 video-export.workspace = true
 engine-heap.workspace = true
@@ -169,12 +169,8 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard = { workspace = true, features = ["export-types"] }
-dashboard-air = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
 dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
@@ -203,12 +199,8 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard = { workspace = true, features = ["export-types"] }
-dashboard-air = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
 dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }

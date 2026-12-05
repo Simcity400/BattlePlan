@@ -55,7 +55,6 @@ replay-derive = { workspace = true, features = ["test-support"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
@@ -83,5 +82,4 @@ replay-derive = { workspace = true, features = ["test-support"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-smallvec = { workspace = true }

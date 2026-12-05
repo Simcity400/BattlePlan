@@ -25,11 +25,11 @@ name = "dashboard-demo"
 name = "glass-shot"
 
 [dependencies]
+app-capture.workspace = true
 dashboard-engine.workspace = true
 dataset.workspace = true
 platform.workspace = true
 timeline.workspace = true
-video-export.workspace = true
 catalogue.workspace = true
 views.workspace = true
 scene-marks.workspace = true
@@ -50,7 +50,6 @@ widget-card.workspace = true
 wgpu = "30.0.1"
 winit = "=0.30.13"
 pollster.workspace = true
-png.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
@@ -86,7 +85,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-skrifa = { workspace = true }
@@ -115,7 +113,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-skrifa = { workspace = true }
 unify-tracing = { package = "tracing", version = "0.1.44", default-features = false, features = ["attributes", "default", "log", "std", "tracing-attributes"] }

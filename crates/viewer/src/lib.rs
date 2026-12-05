@@ -67,7 +67,7 @@ fn battle_title_source(document: &viewer_playback::document::Document) -> Option
     let source = Arc::downgrade(source);
     Some(Arc::new(move |branch, hour, selection| {
         let source = source.upgrade().ok_or("Recording was closed")?;
-        let Some(names) = dashboard::products::battle_names::ahead(&source, branch, &load).map_err(|error| error.to_string())? else { return Ok(None) };
+        let Some(names) = dashboard_battles::ahead(&source, branch, &load).map_err(|error| error.to_string())? else { return Ok(None) };
         match selection {
             Selection::Naval(id) => names.naval(id, hour),
             Selection::NavalResult(id) => names.get(&format!("result:{id}")),
