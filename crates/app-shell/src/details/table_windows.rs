@@ -400,7 +400,7 @@ mod tests {
                 windows.delivered(job.run());
             }
             let counts = windows.handle(id).unwrap().counts();
-            assert_eq!(counts.batches, 1, "{endpoint}: the first picture is one batch through the reader");
+            assert_eq!(counts.batches, 2, "{endpoint}: the first picture is the hour before and the hour, a batch each, through the reader");
             assert!(opened.native.reader().interest_held().len() > before.len(), "{endpoint}: an open window declares its own tables");
             let rows = windows.handle(id).unwrap().row_batches();
             assert_eq!(rows, u64::from(endpoint == research::SLOT), "{endpoint}: the slot window's technology effects are one batch of the hour's recorded rows; no other window reads rows");
