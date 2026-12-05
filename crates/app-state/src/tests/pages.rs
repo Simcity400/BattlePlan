@@ -63,6 +63,40 @@ fn pages() -> Pages {
     Pages::new(catalogue(), None)
 }
 
+#[test]
+fn a_saved_line_chart_s_playback_window_becomes_the_nearest_live_window_rounding_up_once_on_load() {
+    let choice = |name: &str, choices: &[&str], default: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: default.into() }, single_country: false, when: None };
+    let bound = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Number { min: -10, max: 10 }, single_country: false, when: None };
+    let mut built = catalogue();
+    built.views[2].options = vec![choice("window", &["start", "year", "quarter", "month"], "start"), choice("axis", &["auto", "custom"], "auto"), bound("from"), bound("to")];
+    let mut saved = built.document();
+    let base = saved.pages[0].layouts[0].placements.iter().find(|p| p.view == view("chart")).cloned().unwrap();
+    let old = |id: u32, playback: &str, days: Option<u32>, from: Option<i64>| {
+        let mut p = base.clone();
+        p.id = PlacementId(id);
+        p.options = BTreeMap::from([
+            ("playback".to_owned(), OptionValue::Choice(playback.into())),
+            ("days".to_owned(), OptionValue::Count(days)),
+            ("from".to_owned(), OptionValue::Number(from)),
+            ("to".to_owned(), OptionValue::Number(None)),
+        ]);
+        p
+    };
+    let cases = [("Grow to now", Some(14), "start"), ("Recent window", Some(7), "month"), ("Recent window", Some(31), "month"), ("Recent window", Some(32), "quarter"), ("Recent window", Some(92), "quarter"), ("Recent window", Some(93), "year"), ("Recent window", Some(3650), "year"), ("Recent window", None, "start")];
+    saved.pages[0].layouts[0].placements = cases.iter().enumerate().map(|(i, (playback, days, _))| old(100 + i as u32, playback, *days, (i == 0).then_some(-5))).collect();
+    let loaded = Pages::new(built.clone(), Some(saved));
+    let placements = &loaded.document().pages[0].layouts[0].placements;
+    for ((playback, days, want), p) in cases.iter().zip(placements) {
+        assert_eq!(p.options.get("window"), Some(&OptionValue::Choice((*want).into())), "{playback} of {days:?} days");
+        assert!(!p.options.contains_key("playback") && !p.options.contains_key("days"), "the old keys leave the widget");
+        assert!(built.unavailable(p).is_none(), "the migrated widget shows: {p:?}");
+    }
+    assert_eq!(placements[0].options.get("axis"), Some(&OptionValue::Choice("custom".into())), "a saved bound keeps the value axis custom");
+    assert_eq!(placements[1].options.get("axis"), None, "no bound, no axis choice: the default Auto applies");
+    let again = Pages::new(built.clone(), Some(loaded.document().clone()));
+    assert_eq!(again.document(), loaded.document(), "the migration runs once: a migrated document loads unchanged");
+}
+
 fn two_layouts() -> Pages {
     let mut doc = catalogue().document();
     let mut second = doc.pages[0].layouts[0].clone();

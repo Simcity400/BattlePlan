@@ -34,19 +34,21 @@ macro_rules! lines {
 const GROWING: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::follow(false), chart::days(365), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
 
 pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
-const AIR_WINGS: Look = Look { measure: "Air wings", ..AIR_FORCE };
-const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
+const AIR_FORCE_OPTIONS: &[OptionSpec] = &[crate::air_force::MEASURE, crate::air_force::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
 
-fn air_force_look(options: &Options) -> &'static Look {
-    if options.choice(crate::air_force::MEASURE.name) == "wings" { &AIR_WINGS } else { &AIR_FORCE }
+fn air_force_look(options: &Options) -> (Look, &'static str) {
+    let counted = crate::air_force::counted_by(options);
+    (Look { measure: counted.label, ..AIR_FORCE }, counted.unit)
 }
 
 fn air_force(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(air_force_look(options), &Lines::of(options, beside), slice, hour)
+    let (look, unit) = air_force_look(options);
+    series::chart(&look, &Lines::of(options, beside).unit(unit), slice, hour)
 }
 
 fn air_force_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(air_force_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+    let (look, unit) = air_force_look(options);
+    series::step(&look, &Lines::of(options, beside).unit(unit), slice, model, gains, hour)
 }
 
 pub static AIR_FORCE_LINES: View = View {
@@ -97,19 +99,21 @@ lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines"
 
 pub const TERRITORY: Look = Look { measure: "States controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
 
-const TERRITORY_OPTIONS: &[OptionSpec] = &[crate::territory::MEASURE, crate::territory::RULE, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
+const TERRITORY_OPTIONS: &[OptionSpec] = &[crate::territory::MEASURE, crate::territory::RULE, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::LOG, chart::AXIS, chart::AXIS_FROM, chart::AXIS_TO];
 
-fn territory_look(options: &Options) -> Look {
+fn territory_look(options: &Options) -> (Look, &'static str) {
     let meta = crate::territory::info(options.choice(crate::territory::MEASURE.name), options.choice(crate::territory::RULE.name));
-    Look { measure: meta.label, format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT }
+    (Look { measure: meta.label, format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT }, meta.unit)
 }
 
 fn territory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&territory_look(options), &Lines::of(options, beside), slice, hour)
+    let (look, unit) = territory_look(options);
+    series::chart(&look, &Lines::of(options, beside).unit(unit), slice, hour)
 }
 
 fn territory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&territory_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+    let (look, unit) = territory_look(options);
+    series::step(&look, &Lines::of(options, beside).unit(unit), slice, model, gains, hour)
 }
 
 pub static TERRITORY_LINES: View = View {

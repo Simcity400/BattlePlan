@@ -344,6 +344,7 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
         editing: false,
         measure: None,
         busy: false,
+        window: None,
     }
 }
 

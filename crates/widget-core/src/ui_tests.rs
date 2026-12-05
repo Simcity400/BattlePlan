@@ -33,12 +33,13 @@ fn content() -> FrameContent {
         title: "Army size".into(),
         icon: Some(Art::new("icon:army", "A")),
         summary: Some("Ranked by divisions".into()),
-        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")) }),
+        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None }),
         views: Some(ViewSwitch { label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
         measure: None,
         busy: false,
+        window: None,
     }
 }
 
@@ -971,7 +972,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
             out.project(Projection { key: Key::of("series"), x: None, y: Some((AxisKey(Key::of("y")), (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
         }),
         ("stack", |out| {
-            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
+            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: false, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0, leader: None }] });
         }),
         ("want_art", |out| out.want_art(&Arc::from("flag:1"), [20, 13])),
         ("wake_after", |out| out.wake_after(250)),

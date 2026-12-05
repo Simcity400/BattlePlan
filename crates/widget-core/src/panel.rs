@@ -287,6 +287,12 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn set_playback(&mut self, hour: Option<i32>) {
+        if F::played(&mut self.state, hour) {
+            self.dirty = true;
+        }
+    }
+
     fn held(&self, cx: &Ctx<'_>) -> HeldLook {
         match self.body {
             Body::Held { .. } => states::held_look(self.held_for, self.playing, &cx.styles.frame),
@@ -441,7 +447,7 @@ impl<F: Family> Panel<F> {
                 }
             }
         }
-        self.scene.reconcile_from(&mut self.out.b, fades);
+        self.scene.reconcile_from(&mut self.out.b, if self.playing && !F::FADES_IN_PLAY { Fades::NONE } else { fades });
         let faults = self.scene.faults();
         if !faults.is_empty() {
             let detail = faults.to_string();

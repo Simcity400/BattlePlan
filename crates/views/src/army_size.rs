@@ -32,12 +32,23 @@ const OPTIONS: &[OptionSpec] = &[COUNT_FOR, TOP, FOLLOW, COUNTRIES];
 const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &dataset::catalogue::ARMY, params: &[("count", Param::Option("countFor"))] }];
 
+pub(crate) fn unit_of(measure: &str) -> &'static str {
+    match measure {
+        "manpower" => "Manpower",
+        "divisions" => "Divisions",
+        "strength" => "Strength",
+        _ => "Battalions",
+    }
+}
+
 fn race(o: &Options) -> Bind {
-    let (column, label, unit, format) = match o.choice(MEASURE.name) {
-        "manpower" => ("manpower", "Fielded Manpower", "Manpower", Format::Integer),
-        "divisions" => ("divisions", "Divisions", "Divisions", Format::Integer),
-        "strength" => ("strength", "Strength", "Strength", Format::Number(NumberFormat::new(2))),
-        _ => (BATTALIONS, "Battalions", "Battalions", Format::Integer),
+    let measure = o.choice(MEASURE.name);
+    let unit = unit_of(measure);
+    let (column, label, format) = match measure {
+        "manpower" => ("manpower", "Fielded Manpower", Format::Integer),
+        "divisions" => ("divisions", "Divisions", Format::Integer),
+        "strength" => ("strength", "Strength", Format::Number(NumberFormat::new(2))),
+        _ => (BATTALIONS, "Battalions", Format::Integer),
     };
     let base = if o.toggle(BY_TYPE.name) {
         Bind::race_with_parts(column, Parts::Prefix(Arc::from(PART)))

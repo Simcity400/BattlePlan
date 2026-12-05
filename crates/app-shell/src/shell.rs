@@ -5421,15 +5421,13 @@ pub(crate) fn multi_country_chip(
     if let Some(OptionValue::Countries(tags)) = placement.options.get(&option.name)
         && !tags.is_empty()
     {
+        if tags.len() > 1 {
+            let count = u32::try_from(tags.len()).unwrap_or(u32::MAX);
+            return Some(widget_core::CountryChip { label: format!("{count} Countries"), art: Some(widget_core::Icon::Globe.art()), count: Some(count) });
+        }
         let (name, art, present) = lookup(&tags[0]);
-        let label = if tags.len() > 1 {
-            format!("{name} +{}", tags.len() - 1)
-        } else if present {
-            name
-        } else {
-            format!("{name} · Not at this date")
-        };
-        return Some(widget_core::CountryChip { label, art: if present { art } else { None } });
+        let label = if present { name } else { format!("{name} · Not at this date") };
+        return Some(widget_core::CountryChip { label, art: if present { art } else { None }, count: None });
     }
     let top_limit = entry
         .options
@@ -5444,9 +5442,9 @@ pub(crate) fn multi_country_chip(
         });
     let label = match top_limit {
         Some(n) => format!("Top {n}"),
-        None => "Every country".to_owned(),
+        None => "Every Country".to_owned(),
     };
-    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()) })
+    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit })
 }
 
 fn in_map_points(event: egui::Event, per_chrome_point: f32) -> egui::Event {

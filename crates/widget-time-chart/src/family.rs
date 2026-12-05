@@ -9,7 +9,8 @@ use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Prev
 use crate::facts::{Said, formatted, said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom};
 use crate::marks;
-use crate::model::{Answer, Composition, Form, TimeChartModel, col};
+use crate::model::{Answer, Composition, Form, Role, TimeChartModel, col};
+use widget_core::model::Paint;
 use crate::months::{self, MonthsPlace};
 
 pub struct TimeChart;
@@ -20,6 +21,14 @@ impl Family for TimeChart {
     type Layout = ChartLayout;
     type Target = ChartTarget;
     type Hover = (Option<ChartTarget>, Option<i32>, Option<f32>, Option<f32>);
+
+    const FADES_IN_PLAY: bool = false;
+
+    fn played(state: &mut ChartState, hour: Option<i32>) -> bool {
+        let changed = state.playback != hour;
+        state.playback = hour;
+        changed
+    }
 
     fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
         layout::layout(model, next, state, body, cx)
@@ -65,7 +74,7 @@ impl Family for TimeChart {
     }
 
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
-        if layout.months.is_some() {
+        if layout.months.is_some() || layout.panels.is_some() {
             return tooltip(model, layout, target);
         }
         if let (ChartTarget::Hour(h), Some(column)) = (target, posed) {
@@ -158,6 +167,11 @@ fn gap_hours(model: &TimeChartModel, key: &RowKey) -> Option<(i32, i32)> {
 }
 
 pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&Hit<ChartTarget>>) -> Option<Pin> {
+    if let Some(p) = &l.panels {
+        let (_, offset) = p.at(at)?;
+        let hour = l.origin.saturating_add(offset.round() as i32).clamp(model.first(), model.hour());
+        return Some(Pin { hour, gap: None });
+    }
     if !l.plot.contains(at) {
         return None;
     }
@@ -467,6 +481,50 @@ fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> imp
 }
 
 pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
+pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour.";
+
+fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
+    let parts: Vec<&RowKey> = model.parts_of(key).collect();
+    let mut named: Vec<(String, Paint, Vec<&RowKey>)> = Vec::new();
+    for part in &parts {
+        let name = crate::facts::name_of(model.name(part)).drawn;
+        match named.iter_mut().find(|(n, ..)| *n == name) {
+            Some((.., keys)) => keys.push(part),
+            None => named.push((name, model.paint(part), vec![part])),
+        }
+    }
+    let many = named.len() > count + 1;
+    let mut layers: Vec<(String, Paint, Vec<&RowKey>)> = Vec::new();
+    for (i, (name, paint, keys)) in named.into_iter().enumerate() {
+        if many && i >= count {
+            if layers.len() == count {
+                layers.push((crate::panels::OTHER.to_owned(), Paint::Role(other), Vec::new()));
+            }
+            layers[count].2.extend(keys);
+        } else {
+            layers.push((name, paint, keys));
+        }
+    }
+    layers
+        .into_iter()
+        .filter_map(|(name, paint, keys)| {
+            let mut sum = Some(Fixed::ZERO);
+            let mut at = None;
+            for k in &keys {
+                let said = said_at(model, k, hour)?;
+                at = at.or(Some(said.at));
+                sum = sum.zip(said.measured).and_then(|(a, b)| a.checked_add(b).ok());
+            }
+            let value = match sum {
+                Some(v) if v == Fixed::ZERO => return None,
+                Some(v) => Value::known(v),
+                None => Value::NotRecorded(widget_core::value::Reason::new(PART_UNREAD).expect("fixed reason")),
+            };
+            let row = TipRow::of(name, &formatted(&value, model)).swatch(paint);
+            Some(TipRow { indent: true, hour: at, ..row })
+        })
+        .collect()
+}
 
 fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour: i32) -> Option<Tooltip> {
     let s = m.slot_of(hour)?;
@@ -497,7 +555,12 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
     match target {
         ChartTarget::Hour(h) if l.months.is_some() => month_tooltip(model, l, l.months.as_ref()?, *h),
         ChartTarget::Hour(h) => {
-            let said: Vec<(&RowKey, Said<'_>)> = model.keys().filter_map(|key| Some((key, said_at(model, key, *h)?))).collect();
+            let nearest = l.hover.as_ref().and_then(|x| x.nearest.as_ref());
+            let parted = model.spec().form == Form::Lines && model.has_parts();
+            let mut said: Vec<(&RowKey, Said<'_>)> = model.keys().filter(|key| model.role(key) != Role::Part).filter(|key| l.panels.is_none() || Some(*key) == nearest).filter_map(|key| Some((key, said_at(model, key, *h)?))).collect();
+            if model.spec().form == Form::Lines {
+                said.sort_by(|a, b| b.1.measured.cmp(&a.1.measured));
+            }
             let shares = (model.spec().form == Form::Share).then(|| shares(&said)).flatten();
             let lines: Vec<TipRow> = said
                 .iter()
@@ -517,7 +580,11 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let read = lines.first().and_then(|r| r.hour).filter(|&at| lines.iter().all(|r| r.hour == Some(at)));
             let mut rows = Vec::with_capacity(lines.len());
             for ((key, _), row) in said.iter().zip(lines) {
-                rows.push(row);
+                let focused = parted && Some(*key) == nearest;
+                rows.push(if focused { row.strong() } else { row });
+                if focused {
+                    rows.extend(part_rows(model, key, *h, l.parts));
+                }
                 rows.extend(fact_rows(model, key.as_str(), *h, true));
             }
             if let Some((_, total)) = shares {

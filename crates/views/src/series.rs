@@ -540,7 +540,7 @@ fn each_of(id: &str) -> Option<(&str, u32)> {
 }
 
 fn joined(name: TextValue, part: Option<&str>) -> TextValue {
-    let Some(part) = part else { return name };
+    let Some(part) = part.filter(|part| !part.is_empty()) else { return name };
     let text = |t: &widget_core::Text| widget_core::Text::new(format!("{} · {part}", t.as_str()));
     match name {
         TextValue::Known(t) => text(&t).map_or(TextValue::Known(t), TextValue::Known),
@@ -578,6 +578,18 @@ impl Lines {
 
     pub fn with_facts(self, facts: &'static [Fact]) -> Lines {
         Lines { facts, ..self }
+    }
+
+    pub fn unit(mut self, unit: &str) -> Lines {
+        self.chart.unit = Some(Arc::from(unit));
+        self
+    }
+
+    fn part_look(&self, part: u32) -> Option<(TextValue, Paint)> {
+        let Keys::Ranked { drawn, .. } = &self.keys else { return None };
+        let parts = drawn.iter().filter(|d| d.1 == Role::Part);
+        let (at, d) = parts.enumerate().find(|(_, d)| d.0 == part)?;
+        Some((TextValue::from_option(Some(d.2), reason(NO_NAME)), Paint::Series(u8::try_from(at).unwrap_or(u8::MAX))))
     }
 
     pub fn with_named_facts(self, named: &'static Named) -> Lines {
@@ -743,7 +755,7 @@ impl Lines {
         match &self.keys {
             Keys::Ranked { drawn, .. } => {
                 let country = each_of(id).map_or(&**id, |(country, _)| country);
-                drawn.iter().map(|d| Arc::from(format!("{country}~part{}", d.0))).collect()
+                drawn.iter().map(|d| self.ranked_id(country, d.0)).collect()
             }
             Keys::Paired { first, second, .. } => {
                 let country = each_of(id).map_or(&**id, |(country, _)| country);
@@ -755,9 +767,15 @@ impl Lines {
 
     fn followed_line(&self, id: &Arc<str>) -> Arc<str> {
         match &self.keys {
-            Keys::Ranked { rank: part, .. } | Keys::Paired { first: part, .. } => Arc::from(format!("{id}~part{part}")),
+            Keys::Ranked { rank: part, .. } => self.ranked_id(id, *part),
+            Keys::Paired { first: part, .. } => Arc::from(format!("{id}~part{part}")),
             _ => Arc::clone(id),
         }
+    }
+
+    fn ranked_id(&self, country: &str, part: u32) -> Arc<str> {
+        let plain = matches!(&self.keys, Keys::Ranked { drawn, .. } if drawn.iter().any(|d| d.0 == part && d.1 == Role::Primary && d.2.is_empty()));
+        if plain { Arc::from(country) } else { Arc::from(format!("{country}~part{part}")) }
     }
 
     fn key_of(&self, slot: u64) -> u64 {
@@ -855,7 +873,7 @@ impl Lines {
                 let part = split(key).1;
                 for (a, z, held) in tenancy.timeline(owner, from, to) {
                     let id = match held {
-                        Holding::One(country) => Arc::from(format!("{}~part{part}", tenancy.id(country))),
+                        Holding::One(country) => self.ranked_id(tenancy.id(country), part),
                         Holding::Many => Arc::from(line_key(key)),
                         Holding::Nobody => continue,
                     };
@@ -908,7 +926,8 @@ impl Lines {
         }
         if let (Some((country, part)), Keys::Each { .. } | Keys::Ranked { .. } | Keys::Paired { .. }) = (each_of(id), &self.keys) {
             let seed = self.labels.tenancy().and_then(|t| t.country(country).map(|c| t.seed(c))).unwrap_or(u64::MAX);
-            return (seed, 1, u64::from(part), Arc::clone(id));
+            let later = u64::from(self.part_look(part).is_some()) << 32;
+            return (seed, 1, later | u64::from(part), Arc::clone(id));
         }
         if let Some((part, country)) = part_of(id) {
             return (u64::from(part), u8::from(country.is_some()), 0, Arc::clone(id));
@@ -986,6 +1005,9 @@ impl Lines {
                 (Some(_), _, _) => TextValue::NotRecorded(reason(NOBODY)),
                 (None, true, None) => TextValue::NotRecorded(reason(NO_HISTORY)),
                 (None, _, _) => {
+                    if let Some((name, paint)) = self.part_look(split(key).1) {
+                        return (name, Some(paint), None, Role::Part);
+                    }
                     let (name, paint, art) = self.labels.who(self.owner(key));
                     return match self.drawn_part(split(key).1).filter(|_| matches!(self.keys, Keys::Ranked { .. } | Keys::Paired { .. })) {
                         Some((role, label)) => (joined(name, label.as_deref()), paint, art, role),
@@ -994,6 +1016,11 @@ impl Lines {
                 }
             };
             return (name, None, None, Role::Primary);
+        }
+        if let Some((_, part)) = each_of(id)
+            && let Some((name, paint)) = self.part_look(part)
+        {
+            return (name, Some(paint), None, Role::Part);
         }
         if let Some((country, part)) = each_of(id)
             && let Some((role, label)) = self.drawn_part(part)

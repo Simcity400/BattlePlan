@@ -258,6 +258,7 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
         editing: false,
         measure: None,
         busy: false,
+        window: None,
     }
 }
 

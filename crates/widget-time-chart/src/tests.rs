@@ -201,9 +201,103 @@ fn crowded_markers_fall_back_to_ticks_gaps_band_and_close_end_labels_part() {
     assert!(l.markers[0].icon.is_some() && l.markers[1].icon.is_none(), "the second marker is too close for an icon");
     assert_eq!(l.gaps.len(), 1);
     assert_eq!(l.labels.len(), 2);
-    let ys = d.picture.stacks[0].place(0.0, d.pose.domain(crate::axis_key()).unwrap());
+    let stack = &d.picture.stacks[0];
+    let ys = stack.place(0.0, d.pose.domain(stack.axis).unwrap());
     assert!((ys[0] - ys[1]).abs() >= kit.styles.time_chart.end_label_height + kit.styles.time_chart.end_label_gap - 1e-3, "{ys:?}");
+    let wanted = stack.wanted(0.0, d.pose.domain(stack.axis).unwrap());
+    let leaders: Vec<f32> = stack.items.iter().zip(&wanted).zip(&ys).map(|((item, w), y)| item.leader.expect("a line's label has a leader").transform(*w, *y, 1.0).opacity).collect();
+    assert!(leaders.iter().any(|o| *o > 0.0), "a label moved off its line draws a leader back to it: {leaders:?}");
+    assert!(stack.glide, "end labels slide to their places when lines cross");
+    let still = stack.items[0].leader.unwrap();
+    assert_eq!(still.transform(40.0, 40.0 + still.min * 0.5, 1.0).opacity, 0.0, "a label on its line draws no leader");
+    assert!(l.labels.iter().all(|e| e.name.is_none() == e.art.is_some()), "a flag stands for the name; a label without a flag keeps it");
     assert_eq!(d.picture.wants.art.len(), 2, "missing flag and icon art ask for themselves");
+}
+
+#[test]
+fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
+    let kit = Kit::new();
+    let end = H1936 + 40 * 24;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Divisions", Format::Integer);
+    b.log(true);
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(10)), (H1936 + 10 * 24, known(1000)), (H1936 + 20 * 24, known(0)), (H1936 + 30 * 24, known(-5)), (H1936 + 35 * 24, known(100))]);
+    b.line("B", who("Belmar", 1)).readings([(H1936, known(5)), (end, known(50))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    let l = &d.layout;
+    assert_eq!(l.scale, crate::Scale::Log, "a zero or a negative value no longer refuses the log scale");
+    assert!(l.log_refused.is_none());
+    assert!(l.domain.target.0 > 0.0 && l.domain.target.0 <= 5f32.log10() + 1e-4, "the axis starts at the smallest value above zero, not at a vanishing floor: {:?}", l.domain.target);
+    let trace = m.trace(&RowKey::from("A")).unwrap().scaled(crate::Scale::Log);
+    let at = |h: i32| trace.bucket(0, m.offset(h).unwrap());
+    assert!(!at(H1936 + 20 * 24).has_value() && at(H1936 + 20 * 24).breaks_before(), "a zero leaves a gap");
+    assert!(!at(H1936 + 30 * 24).has_value(), "and so does a negative value");
+    assert!(at(H1936 + 35 * 24).has_value() && at(H1936 + 10 * 24).has_value());
+    assert_eq!((crate::Scale::Log.point(0.0), crate::Scale::Log.point(100.0)), (None, Some(2.0)));
+    assert_eq!(l.unit.as_ref().map(|u| u.0.as_str()), None, "no unit, no unit row");
+}
+
+fn parted(split: bool) -> TimeChartModel {
+    let end = H1936 + 30 * 24;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Available", Format::Integer);
+    b.step().unit("Factories").split(split);
+    for (tag, name, parts) in [("ITA", "Italy", [20, 5, 15]), ("GER", "German Reich", [60, 10, 30])] {
+        let total: i64 = parts.iter().sum();
+        b.line(tag, who(name, 0).art(Art::new(format!("flag:{tag}"), tag))).readings([(H1936, known(total)), (end, known(total))]);
+        for (k, (part, v)) in ["Military", "Naval", "Civilian"].into_iter().zip(parts).enumerate() {
+            b.line(&format!("{tag}~{k}"), who(part, k as u8).role(crate::Role::Part)).readings([(H1936, known(v)), (end, known(v))]);
+        }
+    }
+    b.build().unwrap().into_model()
+}
+
+#[test]
+fn split_draws_one_stacked_panel_per_country_on_one_scale_and_lines_draw_no_parts() {
+    let kit = Kit::new();
+    let d = draw(&kit, &parted(true), None, &ChartState::default(), 800.0, 320.0);
+    let p = d.layout.panels.as_ref().expect("split panels");
+    assert_eq!(p.panels.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["GER", "ITA"], "the largest country first");
+    assert_eq!(p.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Military", "Naval", "Civilian"], "one part legend for every panel");
+    assert!(p.top >= 100.0 && p.top < 200.0, "one value scale, set by the largest total: {}", p.top);
+    let ends: Vec<Vec<f32>> = p.panels.iter().map(|q| q.stacks.iter().rev().flatten().next().cloned().unwrap()).collect();
+    assert_eq!(ends, [vec![60.0, 70.0, 100.0], vec![20.0, 25.0, 40.0]], "each stack ends at its country's total");
+    assert!(p.panels[0].plot.height() == p.panels[1].plot.height() && p.panels[0].plot.y0 == p.panels[1].plot.y0, "panels of one row share their height");
+    assert!(d.layout.lines.is_empty() && d.layout.labels.is_empty(), "no lines and no end labels while split");
+    let lines = draw(&kit, &parted(false), None, &ChartState::default(), 800.0, 320.0);
+    assert!(lines.layout.panels.is_none());
+    assert_eq!(lines.layout.lines.iter().map(|l| l.key.as_str()).collect::<Vec<_>>(), ["ITA", "GER"], "parts are not drawn as lines");
+}
+
+#[test]
+fn hover_lists_every_country_by_value_and_the_nearest_one_s_parts_under_it() {
+    let kit = Kit::new();
+    let m = parted(false);
+    let at = H1936 + 10 * 24;
+    let state = ChartState { hover: Some(at), line: Some(RowKey::from("ITA")), ..ChartState::default() };
+    let d = draw(&kit, &m, None, &state, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    let rows: Vec<(&str, bool, bool)> = tip.rows.iter().map(|r| (r.label.as_str(), r.indent, r.strong)).collect();
+    assert_eq!(rows, [("German Reich", false, false), ("Italy", false, true), ("Military", true, false), ("Naval", true, false), ("Civilian", true, false)]);
+    assert!(tip.rows[0].art.is_some(), "each country's row carries its flag");
+    assert_eq!(d.layout.hover.as_ref().map(|h| h.dots.iter().map(|d| d.key.as_str()).collect::<Vec<_>>()), Some(vec!["ITA"]), "a dot marks the nearest line");
+}
+
+#[test]
+fn whole_campaign_shades_the_future_past_the_playback_date() {
+    let kit = Kit::new();
+    let m = parted(false);
+    let mut state = ChartState::default();
+    assert!(<TimeChart as widget_core::Family>::played(&mut state, Some(H1936 + 10 * 24)));
+    assert!(!<TimeChart as widget_core::Family>::played(&mut state, Some(H1936 + 10 * 24)), "the same playback hour changes nothing");
+    let d = draw(&kit, &m, None, &state, 800.0, 320.0);
+    let (hour, at) = d.layout.playback.expect("a playhead before the end");
+    assert_eq!((hour, at), (H1936 + 10 * 24, (10 * 24) as f32));
+    let x = d.layout.to_px(at);
+    assert!(x > d.layout.plot.x0 && x < d.layout.plot.x1);
+    assert_eq!(d.layout.playhead.as_ref().map(|c| c.label.clone()), Some(widget_core::date::format_day(H1936 + 10 * 24)), "the date chip follows playback");
+    assert!(d.layout.labels.iter().all(|e| e.key.as_str() == "ITA" || e.key.as_str() == "GER"), "the lines still end at the recording's end");
+    let end = draw(&kit, &m, None, &ChartState { playback: Some(m.hour()), ..ChartState::default() }, 800.0, 320.0);
+    assert!(end.layout.playback.is_none(), "at the end nothing lies in the future");
 }
 
 #[test]
@@ -255,15 +349,16 @@ fn hover_reads_exact_recorded_values_and_names_a_missing_reading_by_its_reason()
     let state = ChartState { hover: Some(H1936 + 30), ..ChartState::default() };
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 30)).unwrap();
-    assert_eq!(tip.rows[0].value, TipValue::Partial { figure: "30".into(), reason: "2 days not recorded".into() });
-    assert_eq!(tip.rows[1].value, TipValue::Figure("80".into()), "a held reading is the recorded one, never an interpolation towards 90");
+    assert_eq!(tip.rows[0].value, TipValue::Figure("80".into()), "rows sort by value, largest first; a held reading is the recorded one, never an interpolation towards 90");
+    assert_eq!(tip.rows[1].value, TipValue::Partial { figure: "30".into(), reason: "2 days not recorded".into() });
     assert_eq!((tip.title.as_str(), tip.hour), ("Manpower", Some(H1936 + 30)), "the heading names the measure and the pointed hour");
-    assert_eq!(tip.rows.iter().map(|r| tip.row_hour(r)).collect::<Vec<_>>(), [Some(H1936 + 20), Some(H1936)], "each row read at its own hour says it");
+    assert_eq!(tip.rows.iter().map(|r| tip.row_hour(r)).collect::<Vec<_>>(), [Some(H1936), Some(H1936 + 20)], "each row read at its own hour says it");
+    assert!(d.layout.hover.as_ref().is_some_and(|h| h.dots.is_empty()), "without parts the crosshair marks no line");
     let shared = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap();
     assert_eq!(shared.hour, Some(H1936), "readings that share an hour date the heading with it");
     assert!(shared.rows.iter().all(|r| shared.row_hour(r).is_none()), "and no row repeats it: {:?}", shared.rows);
     let gap = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 45)).unwrap();
-    assert_eq!(gap.rows[0].value, TipValue::NotRecorded("Country unread".into()));
+    assert_eq!(gap.rows[1].value, TipValue::NotRecorded("Country unread".into()), "a reading not recorded sorts after every value");
     let points = d.scene.semantics().into_iter().filter(|n| n.role == Role::Point).count();
     assert_eq!(points, 1);
 }
@@ -1019,7 +1114,7 @@ fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable
     let st = &kit.styles.time_chart;
     let lane = l.label_lane;
     assert!(!l.labels.is_empty() && l.labels.len() < 12, "{} labels", l.labels.len());
-    let ys = d.picture.stacks[0].place(0.0, d.pose.domain(crate::axis_key()).unwrap());
+    let ys = d.picture.stacks[0].place(0.0, d.pose.domain(d.picture.stacks[0].axis).unwrap());
     let half = f32::midpoint(st.end_label_height, 0.0);
     assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
     let (_, entries, hits) = l.legend.as_ref().expect("a legend once labels give way");
@@ -1421,7 +1516,7 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, note: one, playhead: one, overlays: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, note: one, playhead: one, overlays: one, unit: one };
     for line in &mut l.lines {
         line.stamp = one;
     }
