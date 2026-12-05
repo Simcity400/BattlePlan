@@ -454,6 +454,7 @@ pub struct Presentation {
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
     pub measure: Option<String>,
+    pub window: Option<String>,
     pub zoom: u16,
     pub editing: bool,
     pub time_static: bool,
@@ -462,7 +463,7 @@ pub struct Presentation {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, zoom: 100, editing: false, time_static: false, table: None }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None }
     }
 }
 
@@ -691,6 +692,7 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
         editing: presentation.editing,
         measure: presentation.measure.clone(),
         busy: false,
+        window: presentation.window.clone(),
     }
 }
 
@@ -900,6 +902,7 @@ where
             && held.waiting == next.waiting
             && held.generation == next.generation
             && held.behind == next.behind
+            && held.playback == next.playback
             && (held.at == next.at || !reading)
     }
 
@@ -1386,6 +1389,7 @@ where
         }
         self.panel.set_body(body);
         self.panel.set_frame(frame);
+        self.panel.set_playback(decision.playback);
         self.decision = Some(decision);
         built
     }

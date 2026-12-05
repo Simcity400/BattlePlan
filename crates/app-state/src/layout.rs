@@ -294,6 +294,23 @@ pub enum Change {
     Settings(Placement),
 }
 
+pub const LIVE_WINDOW: &str = "window";
+pub const LIVE_WINDOWS: [(&str, u32); 3] = [("month", 31), ("quarter", 92), ("year", 365)];
+pub const FROM_START: &str = "start";
+pub const VALUE_AXIS: &str = "axis";
+pub const CUSTOM_AXIS: &str = "custom";
+const OLD_PLAYBACK: &str = "playback";
+const OLD_DAYS: &str = "days";
+const OLD_RECENT: &str = "Recent window";
+const AXIS_BOUNDS: [&str; 2] = ["from", "to"];
+
+pub fn live_window(playback: Option<&str>, days: Option<u32>) -> &'static str {
+    match (playback, days) {
+        (Some(OLD_RECENT), Some(days)) => LIVE_WINDOWS.iter().find(|(_, most)| days <= *most).map_or(LIVE_WINDOWS[LIVE_WINDOWS.len() - 1].0, |(key, _)| key),
+        _ => FROM_START,
+    }
+}
+
 pub const NEW_PAGE: &str = "New page";
 pub const DEFAULT_LAYOUT: &str = "Default";
 pub const UNSUPPORTED_TIME: &str = "This widget doesn’t offer that time mode. Choose one from its time menu.";
@@ -412,6 +429,29 @@ impl Catalogue {
             .iter()
             .filter(|option| fixed_keys.contains(option.name.as_str()))
             .all(|option| placement.options.get(&option.name) == Some(&option.kind.default_value()))
+    }
+
+    pub fn migrated(&self, mut document: PagesDocument) -> PagesDocument {
+        for placement in document.pages.iter_mut().flat_map(|page| page.layouts.iter_mut()).flat_map(|layout| layout.placements.iter_mut()) {
+            let Some(entry) = self.view(&placement.view) else { continue };
+            let offers = |name: &str| entry.options.iter().any(|option| option.name == name);
+            if offers(LIVE_WINDOW) && !offers(OLD_PLAYBACK) && placement.options.contains_key(OLD_PLAYBACK) {
+                let playback = match placement.options.remove(OLD_PLAYBACK) {
+                    Some(OptionValue::Choice(chosen)) => Some(chosen),
+                    _ => None,
+                };
+                let days = match placement.options.remove(OLD_DAYS) {
+                    Some(OptionValue::Count(days)) => days,
+                    _ => None,
+                };
+                placement.options.insert(LIVE_WINDOW.to_owned(), OptionValue::Choice(live_window(playback.as_deref(), days).to_owned()));
+            }
+            let bounded = AXIS_BOUNDS.iter().any(|bound| matches!(placement.options.get(*bound), Some(OptionValue::Number(Some(_)))));
+            if offers(VALUE_AXIS) && bounded && !placement.options.contains_key(VALUE_AXIS) {
+                placement.options.insert(VALUE_AXIS.to_owned(), OptionValue::Choice(CUSTOM_AXIS.to_owned()));
+            }
+        }
+        document
     }
 
     pub fn placement(&self, view: &ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {

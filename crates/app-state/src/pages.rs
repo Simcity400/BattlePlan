@@ -155,7 +155,7 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
-        let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
+        let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).map_or_else(|| catalogue.document(), |doc| catalogue.migrated(doc));
         let static_presets = catalogue.presets.len();
         Pages { doc: document, edits: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue, static_presets }
     }

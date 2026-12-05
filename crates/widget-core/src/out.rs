@@ -476,14 +476,19 @@ impl<T: Hash + Clone> Out<T> {
     pub fn stack(&mut self, stack: Stack) -> Vec<SlotId> {
         self.record(Declaration::Stack(stack.clone()));
         let stack = Stack { opacity: stack.opacity * self.dim, ..stack };
-        let ys = self.rest(stack.axis).map_or_else(|| stack.items.iter().map(|i| i.anchor.from).collect(), |d| stack.place(0.0, d));
-        let slots = stack
+        let wanted: Vec<f32> = self.rest(stack.axis).map_or_else(|| stack.items.iter().map(|i| i.anchor.from).collect(), |d| stack.wanted(0.0, d));
+        let ys = stack.placed(&wanted);
+        for ((i, y), w) in stack.items.iter().zip(&ys).zip(&wanted) {
+            if let Some(leader) = i.leader {
+                self.b.slot(leader.key, leader.transform(*w, *y, stack.opacity));
+            }
+        }
+        stack
             .items
             .iter()
             .zip(ys)
             .map(|(i, y)| self.b.slot(i.key, Transform { translate: Point::new(i.x, y), scale: Point::new(1.0, 1.0), opacity: stack.opacity }))
-            .collect();
-        slots
+            .collect()
     }
 
     pub fn pulse(&mut self, pulse: Pulse) -> SlotId {

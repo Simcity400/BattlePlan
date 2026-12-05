@@ -27,6 +27,7 @@ pub enum FrameControl {
 pub struct CountryChip {
     pub label: String,
     pub art: Option<Art>,
+    pub count: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -174,6 +175,15 @@ pub struct FrameContent {
     pub editing: bool,
     pub measure: Option<String>,
     pub busy: bool,
+    pub window: Option<String>,
+}
+
+fn time_text(t: &TimeChip, window: Option<&str>, compact: bool) -> String {
+    match (compact, t.unwrapped(), window) {
+        (true, ..) => t.compact_label(),
+        (false, TimeChip::Live { .. }, Some(window)) => format!("{LIVE} \u{b7} {window}"),
+        (false, ..) => t.label(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,7 +252,8 @@ impl Measure<'_, '_> {
         let f = &self.cx.styles.frame;
         let art = country_art_size(c, f);
         if compact && let Some((aw, _)) = art {
-            return (f.country_pad_left + aw + f.country_compact_gap + f.chevron_size + f.country_compact_pad_right).ceil();
+            let counted = c.count.map_or(f.country_compact_gap, |n| f.country_gap + self.w(&n.to_string(), TypeRole::Ui) + f.country_chevron_gap);
+            return (f.country_pad_left + aw + counted + f.chevron_size + f.country_compact_pad_right).ceil();
         }
         let pad_l = if art.is_some() { f.country_pad_left } else { f.view_menu_pad_left };
         let art_w = art.map_or(0.0, |(w, _)| w + f.country_gap);
@@ -274,9 +285,9 @@ impl Measure<'_, '_> {
         pad + segs.iter().sum::<f32>() + segs.len().saturating_sub(1) as f32 * pad + pad
     }
 
-    fn time(&self, t: &TimeChip, compact: bool, busy: bool) -> f32 {
+    fn time(&self, t: &TimeChip, window: Option<&str>, compact: bool, busy: bool) -> f32 {
         let f = &self.cx.styles.frame;
-        let label = if compact { t.compact_label() } else { t.label() };
+        let label = time_text(t, window, compact);
         if t.is_static() {
             if compact && label.is_empty() {
                 return f.control_height;
@@ -359,8 +370,8 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
         }
         None => (0.0, 0.0),
     };
-    let time_full = content.time.as_ref().map_or(0.0, |t| m.time(t, false, content.busy));
-    let time_compact = content.time.as_ref().map_or(0.0, |t| m.time(t, true, content.busy));
+    let time_full = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), false, content.busy));
+    let time_compact = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), true, content.busy));
 
     let right_count = usize::from(content.country.is_some()) + usize::from(has_views) + usize::from(content.time.is_some()) + 1;
     let leading_gaps = (usize::from(content.editing) + usize::from(content.icon.is_some())) as f32 * f.title_gap;
@@ -417,7 +428,7 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
         }
     }
     if let Some(t) = &content.time {
-        placed_widths.push((FrameControl::Time, m.time(t, st.time == Form::Compact, content.busy)));
+        placed_widths.push((FrameControl::Time, m.time(t, content.window.as_deref(), st.time == Form::Compact, content.busy)));
     }
     placed_widths.push((FrameControl::Menu, f.menu_width));
 
@@ -438,11 +449,7 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     let controls_left = controls.first().map_or(width - pad_right, |p| p.rect.x0 - header_gap);
 
     let room = (controls_left - left).max(0.0);
-    let measure_room = content.measure.as_deref().map(|label| {
-        let full = m.measure(label);
-        let kept = title_w.min(room * f.title_keep_ratio);
-        (full.min(room - kept - header_gap)).max(m.measure_chrome().ceil())
-    });
+    let measure_room = content.measure.as_deref().map(|label| (m.measure(label).min(room - title_w - header_gap)).max(m.measure_chrome().ceil()));
     let title_room = measure_room.map_or(room, |w| (room - w - header_gap).max(0.0));
     let title = cx.shape(&content.title, f.title_font, Some(title_room));
     let mut cursor = left + title.width;
@@ -519,15 +526,16 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             let c = content.country.as_ref().expect("country chip");
             let compact = st.country == Form::Compact;
             let flag = country_art_size(c, f).map(|(w, h)| centred_box(rect.x0 + f.country_pad_left, w, h));
-            let text = (!compact || flag.is_none()).then(|| cx.shape(&c.label, TypeRole::Ui, None));
+            let text = match (compact && flag.is_some(), c.count) {
+                (false, _) => Some(cx.shape(&c.label, TypeRole::Ui, None)),
+                (true, Some(n)) => Some(cx.shape(&n.to_string(), TypeRole::Ui, None)),
+                (true, None) => None,
+            };
             Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None } }
         }
         FrameControl::Time => {
             let t = content.time.expect("time chip");
-            let label = match st.time {
-                Form::Full => t.label(),
-                Form::Compact => t.compact_label(),
-            };
+            let label = time_text(&t, content.window.as_deref(), st.time == Form::Compact);
             let size = mark_size(t.shown_mark(content.busy), f);
             let is_static = t.is_static();
             let mark = (size > 0.0).then(|| {

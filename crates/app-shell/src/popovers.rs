@@ -1398,12 +1398,17 @@ fn view_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut PopoverS
 }
 
 pub const DATA: &str = "Data";
+pub const CHART: &str = "Chart";
 pub const WIDGET: &str = "Widget";
 pub const PERCENT: &str = "%";
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name);
-    !measured && option.name != views::common::TOP.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+}
+
+fn in_chart(option: &OptionEntry) -> bool {
+    views::chart::CHART.contains(&option.name.as_str())
 }
 
 fn setting_row<R>(ui: &mut Ui, kit: &Kit, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1440,7 +1445,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     if head.close {
         scope.close();
     }
-    let data: Vec<&OptionEntry> = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).collect();
+    let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(option));
     if !data.is_empty() || table.is_some() {
         kit_ui::group(ui, kit, DATA);
     }
@@ -1471,6 +1476,15 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     }
     if let Some(menu) = table {
         crate::table_menu::options(ui, kit, menu, acts, set);
+    }
+    if !chart.is_empty() {
+        ui.add_space(c.popover_gap);
+        kit_ui::group(ui, kit, CHART);
+    }
+    for option in chart {
+        if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
+            acts.push(set(Change::Option(option.name.clone(), value)));
+        }
     }
     ui.add_space(c.popover_gap);
     kit_ui::group(ui, kit, WIDGET);
@@ -1727,6 +1741,7 @@ enum MultiMode {
 
 pub const TOP_COUNTRIES: &str = "Top";
 pub const CHOOSE_COUNTRIES: &str = "Choose";
+pub const ADD_COUNTRY: &str = "Add Country…";
 pub const GROUPS: &str = "Groups";
 pub const ALL_COUNTRIES: &str = "All";
 pub const EVERY_COUNTRY: &str = "Showing every country in this recording.";
@@ -1915,6 +1930,11 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
         MultiMode::Choose => {}
     }
 
+    let adding_key = Id::new(("adding a country", placement.id.0, option.name.as_str()));
+    if scope.just_opened {
+        ui.ctx().data_mut(|data| data.insert_temp(adding_key, false));
+    }
+    let adding = chosen.is_empty() || ui.ctx().data(|data| data.get_temp::<bool>(adding_key)).unwrap_or(false);
     if !chosen.is_empty() {
         let chosen_rows: Vec<ChosenCountry<'_>> = chosen
             .iter()
@@ -1938,6 +1958,12 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
         if let Some(removed) = picker::chosen_list(ui, kit, Id::new(("chosen countries", placement.id.0, option.name.as_str())), &chosen_rows, chooser.flags) {
             let next: Vec<String> = chosen.iter().filter(|&&tag| tag != removed).map(|&tag| tag.to_owned()).collect();
             acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(next))));
+        }
+        if !adding {
+            if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, ADD_COUNTRY).clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(adding_key, true));
+            }
+            return;
         }
         kit_ui::menu_separator(ui, kit);
     }
@@ -2263,8 +2289,10 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
 }
 
 pub const LIVE: &str = "Live";
+pub const FIXED: &str = "Fixed";
 pub const WHOLE_CAMPAIGN: &str = "Whole Campaign";
 pub const PIN_TO_A_DATE: &str = "Pin To A Date…";
+pub const UP_TO_A_DATE: &str = "Up To A Date…";
 pub const DATE_RANGE: &str = "Date Range…";
 pub const PIN_TO_NOW: &str = "Pin To Now";
 
@@ -2316,10 +2344,27 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
     ui.spacing_mut().item_spacing.y = c.menu_item_gap;
 
     let mut chosen_kind = None;
+    let mut chosen_window = None;
     let current_kind = placement.time.kind();
     let has_campaign = bounds.is_some();
-    kit_ui::group(ui, kit, popover_name(Popover::Time));
-    time_menu(ui, kit, current_kind, &entry.times, has_campaign, scope, &mut chosen_kind);
+    let window = crate::catalogue::live_window(&placement.view, &placement.options);
+    if window.is_none() {
+        kit_ui::group(ui, kit, popover_name(Popover::Time));
+    }
+    time_menu(ui, kit, current_kind, &entry.times, has_campaign, window, scope, &mut chosen_kind, &mut chosen_window);
+
+    if let Some(chosen) = chosen_window {
+        refused = None;
+        if window != Some(chosen) {
+            acts.push(set(Change::Option(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(chosen.to_owned()))));
+        }
+        if placement.time != TimeMode::Follow {
+            acts.push(set(Change::Time(TimeMode::Follow)));
+        }
+        if window == Some(chosen) && placement.time == TimeMode::Follow {
+            scope.close();
+        }
+    }
 
     if let Some(kind) = chosen_kind {
         refused = None;
@@ -2505,10 +2550,27 @@ fn carried_range(time: TimeMode, first: i32, last: i32) -> TimeMode {
     }
 }
 
-fn time_menu(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], has_campaign: bool, scope: &mut PopoverScope, chosen: &mut Option<TimeKind>) {
+#[expect(clippy::too_many_arguments, reason = "the time menu lists a line view's Live windows, then the fixed modes its view offers, and reports the one chosen")]
+fn time_menu(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], has_campaign: bool, windowed: Option<&str>, scope: &mut PopoverScope, chosen: &mut Option<TimeKind>, window: &mut Option<&'static str>) {
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
-    for (kind, label, tooltip) in time_modes(supported) {
+    if let Some(current_window) = windowed {
+        kit_ui::group(ui, kit, LIVE);
+        for (key, label) in views::chart::WINDOWS {
+            let selected = current == TimeKind::Follow && current_window == *key;
+            let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(selected));
+            enabled_ids.push(response.id);
+            if focus_target.is_none() || selected {
+                focus_target = Some(response.clone());
+            }
+            if response.clicked() {
+                *window = Some(*key);
+            }
+        }
+        kit_ui::group(ui, kit, FIXED);
+    }
+    for (kind, label, tooltip) in time_modes(supported).filter(|(kind, ..)| windowed.is_none() || *kind != TimeKind::Follow) {
+        let label = if windowed.is_some() && kind == TimeKind::Pin { UP_TO_A_DATE } else { label };
         let reason = time_mode_disabled_reason(kind, true, has_campaign);
         let selected = kind == current;
         let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(selected).disabled(reason.is_some()));

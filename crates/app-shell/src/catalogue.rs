@@ -69,6 +69,21 @@ pub fn measure_label(view: &ViewRef, options: &std::collections::BTreeMap<String
     choice_label(view, spec.name, &chosen)
 }
 
+pub fn live_window(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>) -> Option<&'static str> {
+    let spec = find(view)?.options.iter().find(|spec| spec.name == views::chart::WINDOW.name)?;
+    match (options.get(spec.name), spec.kind.plain()) {
+        (Some(OptionValue::Choice(chosen)), _) => views::chart::WINDOWS.iter().find(|(key, _)| *key == chosen.as_str()).map(|(key, _)| *key),
+        (_, views::OptionKind::Choice { default, .. }) => Some(default),
+        _ => None,
+    }
+}
+
+pub fn window_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> Option<String> {
+    let window = live_window(view, options).filter(|_| time == app_state::layout::TimeMode::Follow)?;
+    views::chart::window_days(window)?;
+    views::chart::window_label(window).map(|label| label.trim_start_matches("Last ").to_owned())
+}
+
 pub fn view_ref(view: &views::View) -> ViewRef {
     ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }
 }
@@ -538,11 +553,17 @@ pub fn find(view: &ViewRef) -> Option<&'static views::View> {
 
 pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
     let recent = matches!(given.get(views::chart::PLAYBACK), Some(OptionValue::Choice(mode)) if mode == views::chart::RECENT);
-    if !recent || time == app_state::layout::TimeMode::Follow {
+    let windowed = matches!(given.get(views::chart::WINDOW.name), Some(OptionValue::Choice(window)) if window != views::chart::START);
+    if !(recent || windowed) || time == app_state::layout::TimeMode::Follow {
         return std::borrow::Cow::Borrowed(given);
     }
     let mut grown = given.clone();
-    grown.insert(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::GROW.to_owned()));
+    if recent {
+        grown.insert(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::GROW.to_owned()));
+    }
+    if windowed {
+        grown.insert(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::START.to_owned()));
+    }
     std::borrow::Cow::Owned(grown)
 }
 
@@ -596,6 +617,32 @@ mod tests {
             }
         }
         assert!(offered >= 10, "the time charts offer the follow mode: {offered}");
+    }
+
+    #[test]
+    fn a_line_view_offers_its_live_windows_in_the_time_menu_and_reads_them_only_while_live() {
+        use app_state::layout::{OptionKind, OptionValue, TimeKind, TimeMode};
+        let built = super::build();
+        let lines: Vec<_> = built.views.iter().filter(|entry| entry.options.iter().any(|option| option.name == views::chart::WINDOW.name)).collect();
+        let kinds: std::collections::BTreeSet<&str> = lines.iter().map(|entry| entry.view.kind.as_str()).collect();
+        assert_eq!(kinds, ["air-force-size", "army-size", "factories", "territory"].into(), "the line views offer the Live windows");
+        for entry in &lines {
+            assert_eq!(entry.view.view, "lines");
+            assert_eq!(entry.times, [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range], "{:?}: Live windows, then Whole Campaign, Up To A Date and Date Range", entry.view);
+            let window = entry.options.iter().find(|option| option.name == views::chart::WINDOW.name).unwrap();
+            assert_eq!(window.kind, OptionKind::Choice { choices: ["start", "year", "quarter", "month"].map(str::to_owned).to_vec(), default: "start".into() }, "{:?}: a new line chart grows from the campaign start", entry.view);
+            assert!(!entry.options.iter().any(|option| option.name == views::chart::PLAYBACK || option.name == "days"), "{:?}: the old window options left the gear", entry.view);
+        }
+        let old: Vec<(&str, u32)> = app_state::layout::LIVE_WINDOWS.to_vec();
+        assert_eq!(old, views::chart::WINDOW_DAYS.to_vec(), "the saved-widget migration rounds up to the windows the views offer");
+        assert_eq!(app_state::layout::LIVE_WINDOW, views::chart::WINDOW.name);
+        assert_eq!((app_state::layout::VALUE_AXIS, app_state::layout::CUSTOM_AXIS), (views::chart::AXIS.name, views::chart::CUSTOM));
+        let year = std::collections::BTreeMap::from([(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::YEAR.to_owned()))]);
+        let view = app_state::layout::ViewRef { kind: "army-size".into(), view: "lines".into() };
+        assert_eq!(super::window_label(&view, &year, TimeMode::Follow).as_deref(), Some("Year"), "the time chip reads Live · Year");
+        assert_eq!(super::window_label(&view, &year, TimeMode::Campaign), None);
+        assert_eq!(super::while_following(&year, TimeMode::Campaign)[views::chart::WINDOW.name], OptionValue::Choice(views::chart::START.to_owned()), "a fixed time mode draws every hour");
+        assert_eq!(*super::while_following(&year, TimeMode::Follow), year);
     }
 
     #[test]

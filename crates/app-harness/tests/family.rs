@@ -116,6 +116,9 @@ fn chart_name(c: Chart) -> &'static str {
         Chart::Gaps => "gaps",
         Chart::Labels => "labels",
         Chart::Zoom => "zoom",
+        Chart::Campaign => "campaign",
+        Chart::Parts => "parts",
+        Chart::Split => "split",
     }
 }
 
