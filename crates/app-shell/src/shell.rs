@@ -4152,18 +4152,6 @@ impl Shell {
                     self.announcement = Some(text);
                     self.redraw = true;
                 }
-                IntentAction::SetView(at) => {
-                    if let Some(placement) = placement {
-                        let chosen = self
-                            .app
-                            .pages()
-                            .placement(placement)
-                            .and_then(|shown| crate::catalogue::kin(&shown.view.kind).get(usize::from(at)).map(|view| crate::catalogue::view_ref(view)).filter(|view| *view != shown.view));
-                        if let Some(view) = chosen {
-                            self.act(AppEvent::Frames(FramesEvent::Set(placement, app_state::layout::Change::View(view))));
-                        }
-                    }
-                }
                 IntentAction::OpenPopover(popover) => {
                     if let Some(placement) = placement {
                         self.icon_menu = None;
@@ -5471,7 +5459,6 @@ enum IntentAction {
     OpenDetail(widget_core::family::Open),
     Menu { at: Option<(i32, i32)>, hour: Option<i32> },
     Announce(String),
-    SetView(u16),
     OpenPopover(app_state::frame::Popover),
     OpenIconMenu { at: Option<(i32, i32)> },
     Retry,
@@ -5489,7 +5476,6 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::ShowCountry { tag } => IntentAction::ShowCountry(tag),
         Intent::OpenDetail(open) => IntentAction::OpenDetail(open),
         Intent::Announce(text) => IntentAction::Announce(text),
-        Intent::SetView(at) => IntentAction::SetView(at),
         Intent::Menu { at, subject, .. } if subject.as_deref() == Some("icon") => IntentAction::OpenIconMenu { at },
         Intent::Menu { at, hour, .. } => IntentAction::Menu { at, hour },
         Intent::Control(control) => match control {
@@ -5498,7 +5484,6 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
             FrameControl::Time => IntentAction::OpenPopover(Popover::Time),
             FrameControl::ViewMenu => IntentAction::OpenPopover(Popover::View),
             FrameControl::Measure => IntentAction::OpenPopover(Popover::Measure),
-            FrameControl::View(at) => IntentAction::SetView(at),
             FrameControl::Grip | FrameControl::Icon | FrameControl::Title => IntentAction::ChromeOnly,
         },
         Intent::State(action) => match action {
@@ -5888,7 +5873,6 @@ mod tests {
             (Intent::ShowCountry { tag: Arc::from("ZZA") }, IntentAction::ShowCountry(Arc::from("ZZA"))),
             (Intent::OpenDetail(widget_core::family::Open::new("war", "w1")), IntentAction::OpenDetail(widget_core::family::Open::new("war", "w1"))),
             (Intent::Announce("spoken".into()), IntentAction::Announce("spoken".into())),
-            (Intent::SetView(2), IntentAction::SetView(2)),
             (Intent::Menu { at: None, subject: None, hour: None }, IntentAction::Menu { at: None, hour: None }),
             (Intent::Menu { at: Some((12, 18)), subject: Some(Arc::from("icon")), hour: None }, IntentAction::OpenIconMenu { at: Some((12, 18)) }),
             (Intent::Menu { at: Some((3, 4)), subject: None, hour: Some(48) }, IntentAction::Menu { at: Some((3, 4)), hour: Some(48) }),
@@ -5897,7 +5881,6 @@ mod tests {
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),
             (Intent::Control(FrameControl::ViewMenu), IntentAction::OpenPopover(Popover::View)),
             (Intent::Control(FrameControl::Measure), IntentAction::OpenPopover(Popover::Measure)),
-            (Intent::Control(FrameControl::View(1)), IntentAction::SetView(1)),
             (Intent::Control(FrameControl::Grip), IntentAction::ChromeOnly),
             (Intent::Control(FrameControl::Icon), IntentAction::ChromeOnly),
             (Intent::Control(FrameControl::Title), IntentAction::ChromeOnly),

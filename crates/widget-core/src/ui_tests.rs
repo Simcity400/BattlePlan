@@ -48,7 +48,7 @@ fn subject() -> Subject {
 }
 
 #[test]
-fn the_header_collapses_in_its_five_stages_as_it_narrows() {
+fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let c = content();
@@ -71,43 +71,29 @@ fn the_header_collapses_in_its_five_stages_as_it_narrows() {
     sorted.sort_unstable();
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
-    assert_eq!(stages.last(), Some(&4));
+    assert_eq!(stages.last(), Some(&3));
     let tight = frame::layout(&c, 120.0, 300.0, true, &cx);
     let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
-    assert_eq!(controls, vec![FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "stage 4 compacts every control and tightens gaps without hiding them");
-    assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "stage 4 tightens left padding to 8");
-    assert_eq!(tight.controls.last().unwrap().rect.x1, 120.0 - k.styles.frame.tight_pad_right, "stage 4 tightens right padding to 4");
+    assert_eq!(controls, vec![FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "the last stage compacts every control and tightens gaps without hiding them");
+    assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 120.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
 }
 
 #[test]
-fn the_view_switch_is_segments_for_two_or_three_views_a_menu_for_four_or_a_narrow_header_and_absent_for_one() {
+fn the_view_switch_is_one_chip_naming_the_current_view_for_any_number_of_views_and_absent_for_one() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
-    let switch = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| matches!(p.control, FrameControl::View(_) | FrameControl::ViewMenu));
-    for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"]] {
-        let placed = switch(&with(choices), 900.0).expect("a switch for more than one view");
-        assert!(matches!(&placed.look, frame::Look::Segments(segs) if segs.len() == choices.len()), "{} views are segments: {placed:?}", choices.len());
+    let views = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().filter(|p| matches!(p.control, FrameControl::ViewMenu)).collect::<Vec<_>>();
+    for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"], &["Race", "Lines", "Mix", "Table"]] {
+        for width in [900.0, 420.0] {
+            let placed = views(&with(choices), width);
+            assert_eq!(placed.len(), 1, "{} views at {width} px are one chip", choices.len());
+            assert!(matches!(&placed[0].look, frame::Look::Chip { chevron: true, .. }), "the chip opens the view menu: {:?}", placed[0]);
+            assert_eq!(placed[0].name, "Army size view: Lines", "the chip is named for the switch and the current view");
+        }
     }
-    let four = switch(&with(&["Race", "Lines", "Mix", "Table"]), 900.0).expect("a switch for four views");
-    assert_eq!(four.control, FrameControl::ViewMenu, "four views are one trigger opening a menu, however wide the header");
-    assert_eq!(four.name, "Army size view: Lines", "the trigger is named for the switch and the current view");
-    let three = with(&["Race", "Lines", "Mix"]);
-    let segments = switch(&three, 900.0).unwrap().rect.width();
-    let narrow = (360..900).rev().map(|w| w as f32).find(|w| switch(&three, *w).is_some_and(|p| p.control == FrameControl::ViewMenu)).expect("a narrow header folds the segments into the trigger");
-    let room = frame::layout(&three, narrow + 1.0, 300.0, true, &cx);
-    assert!(room.controls.iter().any(|p| matches!(p.control, FrameControl::View(_))), "the fold happens at the measured width where the segments stop fitting, {segments} px of segments");
-    assert!(switch(&with(&["Race"]), 900.0).is_none(), "a single view draws no switch");
-    let l = frame::layout(&three, 900.0, 300.0, true, &cx);
-    let mut out: Out<()> = Out::new();
-    frame::marks(&three, &l, None, true, &cx, &mut out);
-    let (build, _) = out.finish();
-    let mut scene = Scene::new();
-    scene.reconcile(build, Fades::NONE);
-    let nodes = scene.semantics();
-    let group = nodes.iter().position(|n| n.role == Role::Group && n.name == "Army size view").expect("the segments are one group named for the switch");
-    let members: Vec<(&str, bool)> = nodes.iter().filter(|n| n.parent.is_some_and(|p| p.0 as usize == group)).map(|n| (n.name.as_str(), n.value.as_ref().is_some_and(|v| v.spoken == "selected"))).collect();
-    assert_eq!(members, [("Race", false), ("Lines", true), ("Mix", false)], "each view is a button in the group, the current one selected");
+    assert!(views(&with(&["Race"]), 900.0).is_empty(), "a single view draws no switch");
 }
 
 #[test]
@@ -134,17 +120,13 @@ fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
     scene.reconcile(build, Fades::NONE);
     let nodes = scene.semantics();
     let names: Vec<&str> = nodes.iter().filter(|n| n.role == Role::Button).map(|n| n.name.as_str()).collect();
-    for want in ["Configure Army size", "Army size: choose countries", "Army size: time, Live", "Race", "Mix"] {
+    for want in ["Configure Army size", "Army size: choose countries", "Army size: time, Live", "Army size view: Race"] {
         assert!(names.contains(&want), "{want} missing from {names:?}");
     }
     for p in &l.controls {
         let at = p.rect.centre();
         let got = scene.hit(at).and_then(|key| picture.target(key));
-        let want = match p.control {
-            FrameControl::View(_) => matches!(got, Some(Target::Frame(FrameControl::View(_)))),
-            c => got == Some(Target::Frame(c)),
-        };
-        assert!(want, "{:?} at {at:?} hit {got:?}", p.control);
+        assert_eq!(got, Some(Target::Frame(p.control)), "{:?} at {at:?}", p.control);
     }
 }
 
@@ -2239,8 +2221,8 @@ fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_a
     assert_eq!(panel.activate(&cx, choose.key), vec![Intent::State(Action::ChooseCountry)]);
     let country = semantics.iter().find(|n| n.role == Role::Button && n.name == "Army size: choose countries").expect("header country control");
     assert_eq!(panel.activate(&cx, country.key), vec![Intent::Control(FrameControl::Country)]);
-    let view = semantics.iter().find(|n| n.role == Role::Button && n.name == "Mix").expect("second view button");
-    assert_eq!(panel.activate(&cx, view.key), vec![Intent::SetView(1)]);
+    let view = semantics.iter().find(|n| n.role == Role::Button && n.name == "Army size view: Race").expect("header view chip");
+    assert_eq!(panel.activate(&cx, view.key), vec![Intent::Control(FrameControl::ViewMenu)]);
 
     let failure = Failure { reason: Some("table missing".into()), detail: "missing unit".into() };
     panel.set_body(Body::Failed { failure, retry: Retry::Stream });
