@@ -689,6 +689,10 @@ impl Fold for CasualtyTotals {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out) && self.book.export(BOOK_PART, out)

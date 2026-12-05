@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
@@ -226,6 +227,7 @@ impl Acc {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Line {
     variant: u64,
     purpose: OutputPurpose,
@@ -233,13 +235,6 @@ struct Line {
     code: u8,
     unproven: bool,
     archetype: u32,
-}
-
-#[derive(Default)]
-struct Country {
-    lines: Vec<Line>,
-    equipment: Option<Result<i64, &'static str>>,
-    context: Option<Context>,
 }
 
 struct Fields {
@@ -277,41 +272,125 @@ pub(crate) struct Kinds {
     flags: usize,
     archetype: usize,
     literal: usize,
+    used_variants: RefCell<HashSet<u64>>,
+    used_tokens: RefCell<HashSet<u32>>,
+    domains: RefCell<HashMap<u64, Option<EquipmentDomain>>>,
+    archetypes: RefCell<HashMap<u64, u32>>,
+    parts: RefCell<HashMap<u32, Part>>,
 }
 
 impl Kinds {
     pub(crate) fn new() -> Self {
-        Kinds { flags: fold::column(TableId::VariantDefinitions, "classifier_flags"), archetype: fold::column(TableId::VariantDefinitions, "archetype_token"), literal: fold::column(TableId::LexicalTokens, "literal") }
+        Kinds {
+            flags: fold::column(TableId::VariantDefinitions, "classifier_flags"),
+            archetype: fold::column(TableId::VariantDefinitions, "archetype_token"),
+            literal: fold::column(TableId::LexicalTokens, "literal"),
+            used_variants: RefCell::new(HashSet::new()),
+            used_tokens: RefCell::new(HashSet::new()),
+            domains: RefCell::new(HashMap::new()),
+            archetypes: RefCell::new(HashMap::new()),
+            parts: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn forget(&self) {
+        self.used_variants.borrow_mut().clear();
+        self.used_tokens.borrow_mut().clear();
+        self.domains.borrow_mut().clear();
+        self.archetypes.borrow_mut().clear();
+        self.parts.borrow_mut().clear();
+    }
+
+    pub(crate) fn touched_definitions(&self, definitions: &In<'_>) -> Vec<u64> {
+        if definitions.whole || definitions.moved {
+            self.domains.borrow_mut().clear();
+            self.archetypes.borrow_mut().clear();
+            return Vec::new();
+        }
+        let mut variants = Vec::new();
+        if !definitions.quiet() {
+            let used = self.used_variants.borrow();
+            let mut domains = self.domains.borrow_mut();
+            let mut archetypes = self.archetypes.borrow_mut();
+            for (_, key) in definitions.deleted().iter().copied().chain(definitions.touched()) {
+                if let Ok(id) = u64::try_from(key) {
+                    domains.remove(&id);
+                    archetypes.remove(&id);
+                    if used.contains(&id) {
+                        variants.push(id);
+                    }
+                }
+            }
+        }
+        variants
+    }
+
+    pub(crate) fn touched(&self, definitions: &In<'_>, lexical: &In<'_>) -> (bool, Vec<u64>) {
+        let lex = lexical.whole
+            || lexical.moved
+            || (!lexical.quiet() && {
+                let used = self.used_tokens.borrow();
+                lexical.deleted().iter().copied().chain(lexical.touched()).any(|(_, key)| u32::try_from(key).is_ok_and(|tok| used.contains(&tok)))
+            });
+        if lex {
+            self.parts.borrow_mut().clear();
+        }
+        let variants = self.touched_definitions(definitions);
+        if lex || definitions.whole || definitions.moved {
+            return (true, Vec::new());
+        }
+        (false, variants)
     }
 
     pub(crate) fn domain(&self, definitions: &In<'_>, variant: u64) -> Option<EquipmentDomain> {
+        if let Some(&cached) = self.domains.borrow().get(&variant) {
+            return cached;
+        }
+        self.used_variants.borrow_mut().insert(variant);
         if !definitions.complete() {
             return None;
         }
-        let slot = definitions.find(u128::from(variant))?;
-        definitions.number(self.flags, slot).map(|flags| EquipmentDomain::of(flags as u64))
+        let domain = definitions.find(u128::from(variant)).and_then(|slot| definitions.number(self.flags, slot)).map(|flags| EquipmentDomain::of(flags as u64));
+        self.domains.borrow_mut().insert(variant, domain);
+        domain
     }
 
     pub(crate) fn archetype(&self, definitions: &In<'_>, recorded: u32, variant: u64) -> u32 {
-        if recorded > 0 || !definitions.complete() {
+        if recorded > 0 {
             return recorded;
         }
-        definitions.find(u128::from(variant)).and_then(|slot| definitions.number(self.archetype, slot)).and_then(|t| u32::try_from(t).ok()).unwrap_or(0)
+        if let Some(&cached) = self.archetypes.borrow().get(&variant) {
+            return cached;
+        }
+        self.used_variants.borrow_mut().insert(variant);
+        if !definitions.complete() {
+            return recorded;
+        }
+        let arch = definitions.find(u128::from(variant)).and_then(|slot| definitions.number(self.archetype, slot)).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
+        self.archetypes.borrow_mut().insert(variant, arch);
+        arch
     }
 
     pub(crate) fn part(&self, names: &Names, lexical: &In<'_>, token: u32) -> Part {
         if token == 0 {
             return Part::named(MID_NO_TYPE, "~type", TYPE_NOT_RECORDED, None);
         }
+        if let Some(cached) = self.parts.borrow().get(&token) {
+            return cached.clone();
+        }
+        self.used_tokens.borrow_mut().insert(token);
         let (code, key) = (MID_TYPE | u64::from(token), format!("t{token}"));
-        if !lexical.complete() {
-            return Part::missing(code, key, &lexical.refusal(TableId::LexicalTokens));
-        }
-        match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
-            Some(Ok(spelling)) => Part::looked(code, key, names, spelling),
-            Some(Err(_)) => Part::missing(code, key, "The equipment type token is not UTF-8"),
-            None => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
-        }
+        let part = if !lexical.complete() {
+            Part::missing(code, key, &lexical.refusal(TableId::LexicalTokens))
+        } else {
+            match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
+                Some(Ok(spelling)) => Part::looked(code, key, names, spelling),
+                Some(Err(_)) => Part::missing(code, key, "The equipment type token is not UTF-8"),
+                None => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
+            }
+        };
+        self.parts.borrow_mut().insert(token, part.clone());
+        part
     }
 }
 
@@ -327,63 +406,69 @@ pub struct Spending {
     kinds: Kinds,
     fields: Fields,
     shown: Shown<Id>,
+    lines: HashMap<u32, HashMap<(u64, u8), Line>>,
+    country_spent: HashMap<u32, Option<i64>>,
+    emitted: HashMap<u32, Vec<Id>>,
+    unplaced: BTreeSet<u32>,
+    lines_unknown: Option<&'static str>,
     refused: bool,
 }
 
 impl Spending {
     fn new(scope: Scope, refits: bool, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
-        Spending { scope, refits, designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST), names, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
+        Spending {
+            scope,
+            refits,
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
+            names,
+            kinds: Kinds::new(),
+            fields: Fields::new(),
+            shown: Shown::new(tree::columns(&COLUMNS)),
+            lines: HashMap::new(),
+            country_spent: HashMap::new(),
+            emitted: HashMap::new(),
+            unplaced: BTreeSet::new(),
+            lines_unknown: None,
+            refused: true,
+        }
     }
 
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
+        self.lines.clear();
+        self.country_spent.clear();
+        self.emitted.clear();
+        self.unplaced.clear();
+        self.lines_unknown = None;
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.kinds.forget();
         self.refused = true;
     }
 
-    fn countries(&self, at: &Hour<'_>) -> BTreeMap<u32, Country> {
+    fn read_line(&self, totals: &In<'_>, slot: u32, key: u128) -> Line {
         let f = &self.fields;
-        let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
-        let unknown_from = |key: u128| {
-            let slot = coverage.find(key)?;
-            let from = coverage.number(f.unknown_from, slot)?;
-            (from <= i64::from(at.hour)).then(|| unknown(coverage.number(f.unknown_reason, slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))
-        };
-        let run = u128::from(ProductionCoverageRow::RUN) << 8;
-        let lines_unknown = unknown_from(run | u128::from(ProductionCoverageRow::LINES));
-        let mut out: BTreeMap<u32, Country> = BTreeMap::new();
-        for (slot, key) in totals.rows() {
-            let line = Line {
-                variant: (key >> 8) as u64,
-                purpose: OutputPurpose::from_raw(key as u8).unwrap_or_default(),
-                spent: totals.number(f.spent, slot),
-                code: totals.number(f.reason, slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0),
-                unproven: totals.number(f.unproven, slot).is_some_and(|u| u != 0),
-                archetype: totals.number(f.archetype, slot).and_then(|t| u32::try_from(t).ok()).unwrap_or(0),
-            };
-            out.entry((key >> 72) as u32).or_default().lines.push(line);
+        Line {
+            variant: (key >> 8) as u64,
+            purpose: OutputPurpose::from_raw(key as u8).unwrap_or_default(),
+            spent: totals.number(f.spent, slot),
+            code: totals.number(f.reason, slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0),
+            unproven: totals.number(f.unproven, slot).is_some_and(|u| u != 0),
+            archetype: totals.number(f.archetype, slot).and_then(|t| u32::try_from(t).ok()).unwrap_or(0),
         }
-        for (_, key) in countries.rows() {
-            out.entry(key as u32).or_default();
-        }
-        let refits = self.refits;
-        for (&id, country) in &mut out {
-            let row = countries.find(u128::from(id));
-            let context = match (row, lines_unknown) {
-                (None, _) => Context::NotShown,
-                (Some(_), Some(why)) => Context::Unknown(why),
-                (Some(_), None) => Context::Known,
-            };
-            let spent = row.map(|slot| countries.number(if refits { f.country_spent } else { f.without_refits }, slot));
-            country.equipment = Some(context.amount(Some(spent.flatten()), UNAVAILABLE));
-            country.context = Some(context);
-        }
-        out
     }
 
-    fn build(&mut self, at: &Hour<'_>, holders: &Holders, ids: &[&Country]) -> (Whole, Tree) {
+    fn read_lines_unknown(&self, at: &Hour<'_>) -> Option<&'static str> {
+        let f = &self.fields;
+        let coverage = at.input(COVERAGE);
+        let run = u128::from(ProductionCoverageRow::RUN) << 8;
+        let slot = coverage.find(run | u128::from(ProductionCoverageRow::LINES))?;
+        let from = coverage.number(f.unknown_from, slot)?;
+        (from <= i64::from(at.hour)).then(|| unknown(coverage.number(f.unknown_reason, slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))
+    }
+
+    fn build(&mut self, at: &Hour<'_>, holders: &Holders, ids: &[u32]) -> (Whole, Tree) {
         let definitions = at.input(DEFINITIONS);
         let lexical = at.input(LEXICAL);
         let scope = self.scope;
@@ -391,23 +476,30 @@ impl Spending {
         let mut equipment: Result<(), &'static str> = Ok(());
         let mut unproven = false;
         let mut leaves: BTreeMap<(u64, Option<OutputPurpose>), (Acc, u32)> = BTreeMap::new();
-        for country in ids {
-            if let (Ok(()), Some(Err(why))) = (equipment, country.equipment) {
+        for &id in ids {
+            let row = self.country_spent.get(&id).copied();
+            let context = match (row, self.lines_unknown) {
+                (None, _) => Context::NotShown,
+                (Some(_), Some(why)) => Context::Unknown(why),
+                (Some(_), None) => Context::Known,
+            };
+            if let (Ok(()), Err(why)) = (equipment, context.amount(Some(row.flatten()), UNAVAILABLE)) {
                 equipment = Err(why);
             }
-            let context = country.context.unwrap_or(Context::NotShown);
-            for line in &country.lines {
-                if !self.refits && line.purpose == OutputPurpose::Refit {
-                    continue;
+            if let Some(lines) = self.lines.get(&id) {
+                for line in lines.values() {
+                    if !self.refits && line.purpose == OutputPurpose::Refit {
+                        continue;
+                    }
+                    if !scope.holds(self.kinds.domain(&definitions, line.variant)) {
+                        continue;
+                    }
+                    let purpose = scope.purposed().then_some(line.purpose);
+                    let entry = leaves.entry((line.variant, purpose)).or_default();
+                    entry.0.add(context.amount(Some(line.spent), unknown(line.code)));
+                    entry.1 = entry.1.max(line.archetype);
+                    unproven |= scope.purposed() && line.purpose == OutputPurpose::Unknown && line.unproven;
                 }
-                if !scope.holds(self.kinds.domain(&definitions, line.variant)) {
-                    continue;
-                }
-                let purpose = scope.purposed().then_some(line.purpose);
-                let entry = leaves.entry((line.variant, purpose)).or_default();
-                entry.0.add(context.amount(Some(line.spent), unknown(line.code)));
-                entry.1 = entry.1.max(line.archetype);
-                unproven |= scope.purposed() && line.purpose == OutputPurpose::Unknown && line.unproven;
             }
         }
         if let Err(why) = equipment
@@ -427,7 +519,7 @@ impl Spending {
                 for (&(variant, purpose), (acc, archetype)) in &leaves {
                     let Some(value) = acc.value() else { continue };
                     let domain = self.kinds.domain(&definitions, variant);
-                    let design = design_part(&mut self.designs, at, holders, variant);
+                    let design = Part::designed_only(variant.saturating_add(1), format!("v{variant}"), self.designs.design(at, holders, variant));
                     let kind = self.kinds.part(&self.names, &lexical, self.kinds.archetype(&definitions, *archetype, variant));
                     let path = match (domain, purpose) {
                         (None, Some(purpose)) => [unresolved(), purpose_part(scope, purpose, true), design],
@@ -449,31 +541,90 @@ impl Spending {
         (whole, tree)
     }
 
+    fn emit_slot(&mut self, at: &Hour<'_>, holders: &Holders, slot: u32) {
+        let old = self.emitted.remove(&slot);
+        let Some(country) = holders.country(slot) else {
+            if let Some(old) = old {
+                for id in old {
+                    self.shown.remove(id);
+                }
+            }
+            return;
+        };
+        let mut held: Vec<u32> = Vec::new();
+        for id in holders.holding().ids_of_slot(slot) {
+            if self.lines.contains_key(&id) || self.country_spent.contains_key(&id) {
+                held.push(id);
+            }
+        }
+        if held.is_empty() {
+            if let Some(old) = old {
+                for id in old {
+                    self.shown.remove(id);
+                }
+            }
+            return;
+        }
+        let (whole, tree) = self.build(at, holders, &held);
+        let mut ids = Vec::new();
+        tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, None);
+        if let Some(old) = old {
+            let keep: HashSet<Id> = ids.iter().copied().collect();
+            for id in old {
+                if !keep.contains(&id) {
+                    self.shown.remove(id);
+                }
+            }
+        }
+        self.emitted.insert(slot, ids);
+    }
+
+    fn update_unplaced(&mut self, holders: &Holders, id: u32) {
+        let has_lines = self.lines.get(&id).is_some_and(|m| !m.is_empty());
+        let placed = has_lines && holders.holding().slots_of_id(id).any(|slot| holders.country(slot).is_some());
+        if has_lines && !placed {
+            self.unplaced.insert(id);
+        } else {
+            self.unplaced.remove(&id);
+        }
+    }
+
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
-        let countries = self.countries(at);
-        let mut by_slot: BTreeMap<u32, Vec<&Country>> = BTreeMap::new();
-        let mut unplaced = BTreeSet::new();
-        for (&id, country) in &countries {
+        let (totals, countries) = (at.input(TOTALS), at.input(COUNTRIES));
+        self.lines.clear();
+        self.country_spent.clear();
+        self.emitted.clear();
+        self.unplaced.clear();
+        self.shown.clear();
+        self.lines_unknown = self.read_lines_unknown(at);
+        for (slot, key) in totals.rows() {
+            let id = (key >> 72) as u32;
+            let line = self.read_line(&totals, slot, key);
+            self.lines.entry(id).or_default().insert((line.variant, key as u8), line);
+        }
+        let spent_col = if self.refits { self.fields.country_spent } else { self.fields.without_refits };
+        for (slot, key) in countries.rows() {
+            self.country_spent.insert(key as u32, countries.number(spent_col, slot));
+        }
+        let mut slots: BTreeSet<u32> = BTreeSet::new();
+        let all_ids: BTreeSet<u32> = self.lines.keys().chain(self.country_spent.keys()).copied().collect();
+        for id in all_ids {
             let mut placed = false;
             for slot in holders.holding().slots_of_id(id) {
                 if holders.country(slot).is_some() {
-                    by_slot.entry(slot).or_default().push(country);
+                    slots.insert(slot);
                     placed = true;
                 }
             }
-            if !placed && !country.lines.is_empty() {
-                unplaced.insert(id);
+            if !placed && self.lines.get(&id).is_some_and(|m| !m.is_empty()) {
+                self.unplaced.insert(id);
             }
         }
-        self.shown.clear();
-        let mut ids = Vec::new();
-        for (&slot, held) in &by_slot {
-            let Some(country) = holders.country(slot) else { continue };
-            let (whole, tree) = self.build(at, holders, held);
-            tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, None);
+        for slot in slots {
+            self.emit_slot(at, holders, slot);
         }
-        let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
+        let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });
     }
@@ -495,15 +646,107 @@ impl Fold for Spending {
                 return self.refuse(&why);
             }
         }
-        let moved = [DEFINITIONS, LEXICAL, TOTALS, COUNTRIES, COVERAGE].iter().any(|&i| stirred(&at.input(i)));
-        if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
-            return;
-        }
+        let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
+        let (kinds_all, kinds_variants) = self.kinds.touched(&at.input(DEFINITIONS), &at.input(LEXICAL));
+        let next_unknown = self.read_lines_unknown(at);
+        let unknown_changed = next_unknown != self.lines_unknown;
+        let rebuild_all = self.refused
+            || at.fresh
+            || holders.whole()
+            || holders.renamed()
+            || changed.all
+            || kinds_all
+            || unknown_changed
+            || totals.whole
+            || totals.moved
+            || countries.whole
+            || countries.moved
+            || coverage.whole
+            || coverage.moved;
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
-        self.rebuild(at);
+        if rebuild_all {
+            self.rebuild(at);
+            return;
+        }
+        let mut dirty_ids: BTreeSet<u32> = BTreeSet::new();
+        let mut dirty_slots: BTreeSet<u32> = BTreeSet::new();
+        if !totals.quiet() {
+            for &(_, key) in totals.deleted() {
+                let id = (key >> 72) as u32;
+                let variant = (key >> 8) as u64;
+                if let Some(map) = self.lines.get_mut(&id) {
+                    map.remove(&(variant, key as u8));
+                    if map.is_empty() {
+                        self.lines.remove(&id);
+                    }
+                    dirty_ids.insert(id);
+                }
+            }
+            for (slot, key) in totals.touched() {
+                let id = (key >> 72) as u32;
+                let line = self.read_line(&totals, slot, key);
+                let map = self.lines.entry(id).or_default();
+                let entry_key = (line.variant, key as u8);
+                if map.get(&entry_key) != Some(&line) {
+                    map.insert(entry_key, line);
+                    dirty_ids.insert(id);
+                }
+            }
+        }
+        if !countries.quiet() {
+            let spent_col = if self.refits { self.fields.country_spent } else { self.fields.without_refits };
+            for &(_, key) in countries.deleted() {
+                let id = key as u32;
+                if self.country_spent.remove(&id).is_some() {
+                    dirty_ids.insert(id);
+                }
+            }
+            for (slot, key) in countries.touched() {
+                let id = key as u32;
+                let next = countries.number(spent_col, slot);
+                if self.country_spent.insert(id, next) != Some(next) {
+                    dirty_ids.insert(id);
+                }
+            }
+        }
+        if !changed.variants.is_empty() || !kinds_variants.is_empty() {
+            let vset: HashSet<u64> = changed.variants.iter().chain(&kinds_variants).copied().collect();
+            for (&id, map) in &self.lines {
+                if map.keys().any(|&(v, _)| vset.contains(&v)) {
+                    dirty_ids.insert(id);
+                }
+            }
+        }
+        for &slot in holders.changed() {
+            dirty_slots.insert(slot);
+            for id in holders.holding().ids_of_slot(slot) {
+                dirty_ids.insert(id);
+            }
+        }
+        if !holders.changed().is_empty() {
+            let check: Vec<u32> = self.unplaced.iter().copied().collect();
+            for id in check {
+                dirty_ids.insert(id);
+            }
+        }
+        if dirty_ids.is_empty() && dirty_slots.is_empty() {
+            return;
+        }
+        for id in dirty_ids {
+            self.update_unplaced(holders, id);
+            for slot in holders.holding().slots_of_id(id) {
+                dirty_slots.insert(slot);
+            }
+        }
+        for slot in dirty_slots {
+            self.emit_slot(at, holders, slot);
+        }
+        let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
+        let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
+        self.shown.populate(Population { unplaced, refused, ..Population::default() });
     }
 
     fn gap(&mut self, why: &str) {
@@ -531,5 +774,9 @@ impl Fold for Spending {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }

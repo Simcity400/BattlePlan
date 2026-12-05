@@ -154,18 +154,18 @@ impl Cycles {
         let read = reader(writer.sink())?;
         match self.timing {
             Timing::Inline => {
-                let image = self.inline(read, length, from, 1)?;
+                let image = self.inline(read, length, from, self.threads)?;
                 self.install(writer, image)
             }
             Timing::Background => {
                 let (urgent, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-                let (pace, spent, codec, budget) = (Arc::clone(&self.pace), Arc::clone(&self.spent), self.codec, self.budget);
+                let (pace, spent, codec, budget, threads) = (Arc::clone(&self.pace), Arc::clone(&self.spent), self.codec, self.budget, self.threads);
                 let (waiting, stopping) = (Arc::clone(&urgent), Arc::clone(&stop));
                 let thread = thread::Builder::new().name("recording compaction".to_owned()).spawn(move || {
                     pace.background();
                     let input = open_at_length(read, length)?;
                     let go_on = || !stopping.load(Ordering::Acquire) && pace.wait(&waiting) && !stopping.load(Ordering::Acquire);
-                    layout(&input, from, &Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
+                    layout(&input, from, &Layout { codec, budget, threads, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
                 })?;
                 self.job = Some(Job { thread, urgent, stop });
                 self.unpublished = Some((writer.file().revision(), length));
@@ -181,7 +181,7 @@ impl Cycles {
             Some(job) => self.finish(job),
             None => Err(io::Error::other("the cycle was laid out by a recorder that stopped")),
         };
-        let image = laid.or_else(|_| reader(writer.sink()).and_then(|read| self.inline(read, pending.length, pending.from, 1)));
+        let image = laid.or_else(|_| reader(writer.sink()).and_then(|read| self.inline(read, pending.length, pending.from, self.threads)));
         match image {
             Ok(image) => self.install(writer, image),
             Err(error) => {

@@ -843,6 +843,10 @@ impl Fold for Aces {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out) && self.first_seen.export(FIRST_SEEN, out, put_hour) && self.deaths.export(DEATHS, out, put_death) && self.keyed.export(out)

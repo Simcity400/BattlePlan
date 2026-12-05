@@ -20,6 +20,8 @@ use viewer_runtime::landed::{Landed, Published, PublishedKeyed};
 
 const WHOLE: Duration = Duration::from_secs(120);
 
+const STEP_JOIN: Duration = Duration::ZERO;
+
 const LOOK: Duration = Duration::from_millis(2);
 
 const UNIT_COUNTERS: &[TableId] = &[
@@ -181,9 +183,91 @@ pub fn tables_shown(shown: Shown) -> Vec<TableId> {
     tables
 }
 
+const DEFERRED_BY_KEY: &[TableId] = &[
+    TableId::CharacterPortraits,
+    TableId::Characters,
+    TableId::ProvinceBuildings,
+    TableId::ScriptVariables,
+    TableId::ScriptVariableNames,
+    TableId::GlobalSavedEventTargets,
+    TableId::AvailableEquipmentVariants,
+    TableId::VariantDefinitions,
+    TableId::CountryCommandPower,
+    TableId::CountryStabilityInputs,
+    TableId::StateCores,
+    TableId::StateFlags,
+    TableId::StateResistance,
+    TableId::RaidAirSites,
+    TableId::RaidAirScores,
+    TableId::RaidIntelInputs,
+    TableId::RaidEquipment,
+    TableId::RaidSpeedInputs,
+    TableId::IntelligenceAgencies,
+    TableId::IntelNetworks,
+    TableId::IntelNetworkAuxiliaries,
+    TableId::Operations,
+    TableId::OperativeMissions,
+    TableId::StrategicOperatives,
+    TableId::CharacterOperatives,
+    TableId::AgencyOperationBuffers,
+    TableId::WeatherRegions,
+    TableId::Ships,
+    TableId::ShipModels,
+    TableId::TaskForces,
+    TableId::TaskForceCounterInputs,
+    TableId::TaskForceMissions,
+    TableId::TaskForceMapMotion,
+    TableId::Fleets,
+    TableId::FleetCounterInputs,
+    TableId::NavalBases,
+    TableId::NavalRepairBases,
+    TableId::NavalRepairQueue,
+    TableId::AirBases,
+    TableId::AirBaseRegistrations,
+    TableId::AirWings,
+    TableId::AirReferenceWitnesses,
+    TableId::AirRegionalMissions,
+    TableId::AceRangeInputs,
+    TableId::LexicalTokens,
+];
+
+const BASE_DEFERRED_EXTRAS: &[TableId] = &[
+    TableId::CountryCivilWars,
+    TableId::CountryWars,
+    TableId::RailwayGunCounterInputs,
+    TableId::OrdersGroupCounterInputs,
+    TableId::LeaderPortraitPaths,
+    TableId::ProvinceUnitOrder,
+    TableId::LandCombatSides,
+    TableId::NavalCombatParticipants,
+    TableId::NavalMissionLedgers,
+];
+
+#[cfg(test)]
 fn declared_at(shown: Shown) -> Vec<TableId> {
     let mut tables = tables_shown(shown);
     tables.extend(NAVAL_LOOKUPS.iter().chain(AIR_LOOKUPS).copied());
+    tables
+}
+
+fn declared_for(shown: Shown, by_key: bool, left_radar: bool) -> Vec<TableId> {
+    let mut tables = tables_shown(shown);
+    tables.extend(BASE_DEFERRED_EXTRAS.iter().copied());
+    if shown.naval_missions {
+        tables.extend(NAVAL_LOOKUPS.iter().copied());
+    }
+    if shown.bases {
+        tables.extend(AIR_LOOKUPS.iter().copied());
+    }
+    if left_radar {
+        tables.retain(|&table| table != TableId::RadarCoverage);
+    }
+    if by_key && !shown.units && !shown.bases && !shown.naval_missions {
+        tables.retain(|table| !DEFERRED_BY_KEY.contains(table));
+        if !shown.land_combats {
+            tables.retain(|&table| table != TableId::LandCombats);
+        }
+    }
     tables
 }
 
@@ -911,7 +995,7 @@ impl Overlay {
         }
         let tables = self.content.tables;
         store.use_columns(TableId::VariantDefinitions);
-        let rows = Arc::new(store.reader("overlay", &overlay_needs()));
+        let rows = Arc::new(store.handle().reader_at("overlay", &overlay_needs(), views::Pace::Step));
         let maker = Maker {
             content: Arc::clone(&self.content),
             shared: Arc::clone(&self.shared),
@@ -919,6 +1003,8 @@ impl Overlay {
             declared: overlay_tables(),
             learned: Vec::new(),
             shown: Shown::EVERY,
+            by_key: false,
+            left_radar: false,
             tables: None,
             tabled: None,
             tabled_count: 0,
@@ -949,7 +1035,7 @@ impl Overlay {
         let Some(Asked { stamp, hour, lay }) = self.asked else { return false };
         let began = Instant::now();
         timeline::mark(self.maker, Mark::JoinBegan);
-        let until = began + WHOLE;
+        let until = began + if settling.strict() { WHOLE } else { STEP_JOIN };
         let shared = Arc::clone(&self.shared);
         let mut held = lock(&shared.held);
         loop {
@@ -961,12 +1047,16 @@ impl Overlay {
             }
             let now = Instant::now();
             let answered = if held.answered_stamp.0 == self.generation { held.answered_stamp.1 } else { 0 };
-            if held.stop || !joins_on(settling.strict(), answered >= stamp, now >= until, || {
-                self.rows.as_ref().is_some_and(|rows| rows.has_rows_at(hour))
-            }) {
+            let wait_step = !settling.strict() && answered < stamp && now < until;
+            if held.stop
+                || (!wait_step
+                    && !joins_on(settling.strict(), answered >= stamp, now >= until, || {
+                        self.rows.as_ref().is_some_and(|rows| rows.has_rows_at(hour))
+                    }))
+            {
                 break;
             }
-            held = shared.signal.wait_timeout(held, until - now).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            held = shared.signal.wait_timeout(held, until.saturating_duration_since(now)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
         }
         timeline::mark(self.maker, Mark::Waited);
         let answered = if held.answered_stamp.0 == self.generation { held.answered_stamp.1 } else { 0 };
@@ -1119,6 +1209,8 @@ struct Maker {
     declared: Vec<TableId>,
     learned: Vec<TableId>,
     shown: Shown,
+    by_key: bool,
+    left_radar: bool,
     tables: Option<OverlayTables>,
     tabled: Option<Tabled>,
     tabled_count: u64,
@@ -1179,7 +1271,8 @@ impl Maker {
     }
 
     fn make(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Hour, Option<LayOutcome>), Gave> {
-        self.declare(want.ask.need(&self.content.counters.defines).shown);
+        let need = want.ask.need(&self.content.counters.defines);
+        self.declare(need.shown, need.by_key, want.left.radar);
         let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
         timeline::mark(self.marks, Mark::Rows);
         note_us("overlay.rows_us", waited_from);
@@ -1286,22 +1379,22 @@ impl Maker {
         self.learned.sort_unstable_by_key(|table| table.index());
         self.learned.dedup();
         if self.learned.len() != before {
-            self.declare_now(self.shown);
+            self.declare_now(self.shown, self.by_key, self.left_radar);
         }
     }
 
-    fn declare(&mut self, shown: Shown) {
-        if self.shown != shown {
-            self.declare_now(shown);
+    fn declare(&mut self, shown: Shown, by_key: bool, left_radar: bool) {
+        if (self.shown, self.by_key, self.left_radar) != (shown, by_key, left_radar) {
+            self.declare_now(shown, by_key, left_radar);
         }
     }
 
-    fn declare_now(&mut self, shown: Shown) {
-        let mut tables = declared_at(shown);
+    fn declare_now(&mut self, shown: Shown, by_key: bool, left_radar: bool) {
+        let mut tables = declared_for(shown, by_key, left_radar);
         tables.extend(self.learned.iter().copied());
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
-        self.shown = shown;
+        (self.shown, self.by_key, self.left_radar) = (shown, by_key, left_radar);
         if self.declared != tables {
             let held = lock(&self.shared.held);
             self.rows.declare_only(&tables);

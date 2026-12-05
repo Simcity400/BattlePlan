@@ -106,7 +106,6 @@ pub struct AirMissionsReply {
 dashboard_base::reply_warnings!(AirMissionsReply);
 
 pub struct Names {
-    catalogue: Result<Arc<Catalogue>, String>,
     regions: Result<BTreeMap<u32, Result<String, String>>, String>,
     missions: Vec<Result<String, String>>,
     strip: Result<(String, Option<String>), String>,
@@ -134,7 +133,7 @@ fn names(source: &Source, load: &LoadContext) -> Names {
         warnings.extend(content.notes.iter().cloned());
         Ok(content.regions.keys().map(|&id| (id, dashboard_world::products::region_names::region_name(cat, &content, id))).collect())
     });
-    Names { catalogue: cat, regions, missions, strip, warnings }
+    Names { regions, missions, strip, warnings }
 }
 
 fn mission_strip(cat: &Catalogue) -> Result<(String, Option<String>), String> {

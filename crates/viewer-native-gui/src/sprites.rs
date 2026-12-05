@@ -5,7 +5,6 @@ use shader_pipeline::gpu::stats::CountedPasses as _;
 #[cfg(test)]
 use viewer_runtime::test_support::test_tga_rgba8;
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::{collections::HashMap, io, sync::Arc};
 
@@ -929,6 +928,8 @@ pub struct SpritePass {
     recording: bool,
     window: Option<WindowKey>,
     uploaded: u64,
+    drawn_dynamic: Vec<usize>,
+    drawn_dynamic_valid: bool,
 }
 
 #[derive(Default)]
@@ -1159,6 +1160,8 @@ impl SpritePass {
             recording: false,
             window: None,
             uploaded: 0,
+            drawn_dynamic: Vec::new(),
+            drawn_dynamic_valid: false,
         })
     }
 
@@ -1341,38 +1344,6 @@ impl SpritePass {
         size: [u32; 2],
         ui_scale: f32,
     ) {
-        self.lazy.mark_drawn(
-            batch
-                .quads
-                .iter()
-                .flat_map(|quad| {
-                    let exact = quad
-                        .exact
-                        .as_ref()
-                        .map_or([None, None], |exact| [exact.second, exact.masking]);
-                    let native = quad
-                        .exact
-                        .as_ref()
-                        .and_then(|e| e.native.as_ref())
-                        .into_iter()
-                        .flat_map(|draw| {
-                            draw.textures
-                                .iter()
-                                .chain(
-                                    draw.bake
-                                        .iter()
-                                        .flat_map(|b| b.draws.iter().flat_map(|d| &d.textures)),
-                                )
-                                .filter_map(|(_, id)| *id)
-                        });
-                    std::iter::once(Some(quad.texture))
-                        .chain(exact)
-                        .flatten()
-                        .chain(native)
-                })
-                .filter(|texture| *texture >= DYNAMIC_BASE)
-                .collect::<BTreeSet<_>>(),
-        );
         self.written = 0;
         self.uploaded += 1;
         self.recording = resident::every().is_some();
@@ -1393,6 +1364,42 @@ impl SpritePass {
                 retained.matches_in_order(batch, &self.scratch.order, size, ui_scale, self.synced)
             })
         };
+        if !(same || reordered) || !self.drawn_dynamic_valid {
+            self.drawn_dynamic.clear();
+            for quad in &batch.quads {
+                if quad.texture >= DYNAMIC_BASE {
+                    self.drawn_dynamic.push(quad.texture);
+                }
+                if let Some(exact) = quad.exact.as_ref() {
+                    if let Some(id) = exact.second.filter(|&id| id >= DYNAMIC_BASE) {
+                        self.drawn_dynamic.push(id);
+                    }
+                    if let Some(id) = exact.masking.filter(|&id| id >= DYNAMIC_BASE) {
+                        self.drawn_dynamic.push(id);
+                    }
+                    if let Some(draw) = exact.native.as_ref() {
+                        for &(_, id) in &draw.textures {
+                            if let Some(id) = id.filter(|&id| id >= DYNAMIC_BASE) {
+                                self.drawn_dynamic.push(id);
+                            }
+                        }
+                        if let Some(bake) = draw.bake.as_ref() {
+                            for sub in &bake.draws {
+                                for &(_, id) in &sub.textures {
+                                    if let Some(id) = id.filter(|&id| id >= DYNAMIC_BASE) {
+                                        self.drawn_dynamic.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.drawn_dynamic.sort_unstable();
+            self.drawn_dynamic.dedup();
+            self.drawn_dynamic_valid = true;
+        }
+        self.lazy.mark_drawn(self.drawn_dynamic.iter().copied());
         let moved = (!same && !reordered && current)
             .then(|| {
                 let _span = viewer_runtime::profiling::span("sprite_moved_windows");

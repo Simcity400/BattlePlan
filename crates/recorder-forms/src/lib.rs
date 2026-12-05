@@ -206,7 +206,7 @@ impl RecordedForms {
                     let cells = if kind == FormKind::Totals {
                         tables.declare(recording_format::forms::totals_spec(TableId::Form(form), &[Class::Hourly]))
                     } else {
-                        tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Bytes, Class::Rare)]))
+                        tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare), (ColumnKind::Bytes, Class::Rare)]))
                     };
                     let attrs_form = decl_form(tables, format!("{name}{TABLE}"), FormKind::Points, carry, seed);
                     let attrs = tables.declare(state_spec(TableId::Form(attrs_form), &[(ColumnKind::Bytes, Class::Rare); 4]));
@@ -387,10 +387,11 @@ impl Forms for RecordedForms {
     }
 
     fn hour(&mut self, hour: &HourIn<'_>, tables: &mut FormTables<'_>) -> io::Result<()> {
-        {
+        let engaged = &mut self.engaged;
+        let engaged_rows = {
             let mut folds: Vec<&mut Folding> = self.datasets.iter_mut().map(|dataset| &mut dataset.fold).collect();
-            self.driver.hour(hour.hour, hour.first, hour.store, &mut folds)?;
-        }
+            self.driver.hour_with(hour.hour, hour.first, hour.store, &mut folds, || engaged.compute(hour))?
+        };
         for dataset in &mut self.datasets {
             Self::write(dataset, tables, hour.hour, hour.first)?;
             if let Some(carry) = &mut dataset.carry
@@ -402,7 +403,7 @@ impl Forms for RecordedForms {
                 }
             }
         }
-        self.engaged.hour(hour, tables);
+        self.engaged.apply(hour.first, engaged_rows, tables);
         self.resumed = false;
         self.last = Some(hour.hour);
         Ok(())
@@ -449,10 +450,14 @@ impl Forms for RecordedForms {
                 Writer::Counts(counts) => counts.save(&mut w),
                 Writer::Withheld => {}
             }
-            let records = dataset.fold.records();
-            w.u8(u8::from(records.is_some()));
-            if let Some(records) = records {
-                save::records(&mut w, &records);
+            if dataset.carry.as_ref().is_some_and(|carry| !carry.is_blind()) && !matches!(dataset.fold, Folding::Off) {
+                w.u8(2);
+            } else {
+                let records = dataset.fold.records();
+                w.u8(u8::from(records.is_some()));
+                if let Some(records) = records {
+                    save::records(&mut w, &records);
+                }
             }
         }
         self.engaged.save(&mut w);
@@ -502,10 +507,15 @@ impl Forms for RecordedForms {
                 Writer::Counts(counts) => counts.load(&mut r).map_err(save::codec)?,
                 Writer::Withheld => {}
             }
-            if r.u8().map_err(save::codec)? == 0 {
-                return Err(save::invalid(format!("{} cannot be continued after a stop: its fold keeps no state it can hand over", dataset.name)));
-            }
-            let records = save::records_of(&mut r).map_err(save::codec)?;
+            let records = match r.u8().map_err(save::codec)? {
+                0 => return Err(save::invalid(format!("{} cannot be continued after a stop: its fold keeps no state it can hand over", dataset.name))),
+                1 => save::records_of(&mut r).map_err(save::codec)?,
+                2 => {
+                    let table = carry.ok_or_else(|| save::invalid(format!("{}: saved state names a carry table that was not recorded", dataset.name)))?;
+                    carry::open_records(committed, table, &dataset.name).map_err(save::invalid)?
+                }
+                tag => return Err(save::codec(CodecError::BadTag(tag))),
+            };
             let mut fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
             fold.import(&records).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
             dataset.fold = fold;

@@ -13,7 +13,7 @@ pub use codec::{Codec, CodecError, Reader, Writer};
 pub use darkness::Darkness;
 pub use log::{AppendError, Log, LogDelta};
 pub use series::{Line, Reading, Series, SeriesDelta, SeriesError, SeriesStep, Summary};
-pub use table::{Column, Row, Table, TableDelta, TableError};
+pub use table::{Column, Row, RowCells, Table, TableDelta, TableError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {

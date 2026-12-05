@@ -27,6 +27,7 @@ impl EngagedForm {
         let at = At { revision: reader.revision(), line: line.id, hour };
         let table = TableId::Form(self.form);
         let mut batch = reader.batch(generation);
+        batch.follow(recording::Follow::Own);
         let alive = batch.alive(&at, table, Keys::All);
         let values = batch.column(&at, ColumnId { table, field: Field::Value(form::VALUE) }, Keys::All);
         let mut answers = batch.run(deadline);

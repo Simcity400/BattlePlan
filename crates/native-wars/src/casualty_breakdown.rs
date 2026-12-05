@@ -850,6 +850,10 @@ impl Fold for CasualtyBreakdownFold {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out, put_life) && self.watch.export(WATCH_PART, out) && self.book.export(BOOK_PART, out) && self.keyed.export(out)

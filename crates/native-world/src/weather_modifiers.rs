@@ -266,6 +266,10 @@ impl Fold for RegionModifiers {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 struct ModifierNames {
@@ -350,6 +354,10 @@ impl Fold for ModifierNames {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }
 

@@ -197,7 +197,7 @@ impl HeldRow {
 fn assembled(columns: Vec<Column>, rows: impl IntoIterator<Item = HeldRow>) -> Table {
     let mut out = Table::new(columns.clone());
     for held in rows {
-        let cells = columns.iter().map(|column| held.cells.get(&column_id(&column.key)).cloned().unwrap_or(Cell::Empty)).collect();
+        let cells: Vec<_> = columns.iter().map(|column| held.cells.get(&column_id(&column.key)).cloned().unwrap_or(Cell::Empty)).collect();
         out.push(held.key.expect("every written row names its key"), cells).expect("a rebuilt row fits");
     }
     out
@@ -216,7 +216,10 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let (_, values) = fields(file, dir, attrs, hour);
     let at = file.keys(&dir.tables[attrs]).expect("keys read").ordinal(ATTR_KEY).expect("the attributes row") as usize;
     let columns: Vec<Column> = cells::columns_of(bytes_of(&values[ATTR_COLUMNS as usize][at])).expect("columns read");
-    let columns = crate::named::labelled(registration(name.split('?').next().unwrap_or(name)).expect("a registered dataset").name(), columns, bytes_of(&values[ATTR_LABELS as usize][at]), &Facts::default()).expect("column labels read");
+    let base_name = name.split('?').next().unwrap_or(name);
+    let reg = registration(base_name).expect("a registered dataset");
+    let decl = crate::decl::written_of(base_name).expect("a declared dataset");
+    let columns = crate::named::labelled(reg.name(), columns, bytes_of(&values[ATTR_LABELS as usize][at]), &Facts::default()).expect("column labels read");
     let missing = match &values[ATTR_MISSING as usize][at] {
         OwnedCell::Missing(id) => Some(text(lexicon, *id)),
         _ => None,
@@ -224,8 +227,32 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let population = cells::population_of(bytes_of(&values[ATTR_POPULATION as usize][at])).expect("population reads");
     let table = table_of(file, dir, name).expect("the form is declared");
     let (alive, values) = fields(file, dir, table, hour);
+    if !totals && values.len() >= 2 {
+        let kept_columns: Vec<usize> = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(at, column)| reg.descriptor().column(&column.key).is_none_or(|spec| kept(decl, spec)).then_some(at))
+            .collect();
+        let mut ordered: Vec<(u64, RowKey, Vec<Cell>)> = Vec::new();
+        for (ordinal, living) in alive.iter().enumerate() {
+            if !matches!(living, OwnedCell::Number(_)) {
+                continue;
+            }
+            let rank = number_of(&values[usize::from(crate::chain::PACKED_RANK)][ordinal]).expect("a rank") as u64;
+            let raw = bytes_of(&values[usize::from(crate::chain::PACKED_ROW)][ordinal]);
+            let (key, row_cells, name_key) = crate::chain::unpack_row(raw, &kept_columns, columns.len()).expect("a packed row reads");
+            let _ = name_key;
+            ordered.push((rank, key, row_cells));
+        }
+        ordered.sort_by_key(|(rank, ..)| *rank);
+        let mut out = Table::new(columns);
+        for (_, key, row_cells) in ordered {
+            out.push(key, row_cells).expect("a rebuilt row fits");
+        }
+        return State { table: out, missing, population };
+    }
     let keys = file.keys(&dir.tables[table]).expect("keys read");
-    let name_key = crate::named::naming_of(name.split('?').next().unwrap_or(name)).and_then(crate::named::Naming::key).map(column_id);
+    let name_key = crate::named::naming_of(base_name).and_then(crate::named::Naming::key).map(column_id);
     let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
     for (ordinal, living) in alive.iter().enumerate() {
         if !matches!(living, OwnedCell::Number(_)) {
@@ -252,7 +279,7 @@ fn shown(name: &str, state: &State) -> State {
     let dropped: Vec<bool> = columns.iter().map(|column| descriptor.column(&column.key).is_some_and(|spec| !kept(decl, spec))).collect();
     let mut out = Table::new(columns);
     for row in state.table.rows() {
-        let cells = row.cells.iter().zip(&dropped).map(|(cell, &dropped)| if dropped { Cell::Empty } else { cell.clone() }).collect();
+        let cells: Vec<_> = row.cells.iter().zip(&dropped).map(|(cell, &dropped)| if dropped { Cell::Empty } else { cell.clone() }).collect();
         out.push(row.key.clone(), cells).expect("a row fits");
     }
     State { table: out, missing: state.missing.clone(), population: state.population.clone() }
@@ -796,20 +823,44 @@ fn carried(reader: &recording::Reader, at: &recording::At, form: FormId) -> reco
 }
 
 fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, name: &str, form: FormId, attrs: FormId) -> State {
-    let name_key = crate::named::naming_of(name.split('?').next().unwrap_or(name)).and_then(crate::named::Naming::key).map(column_id);
+    let base_name = name.split('?').next().unwrap_or(name);
+    let reg = registration(base_name).expect("a registered dataset");
+    let decl = crate::decl::written_of(base_name).expect("a declared dataset");
+    let name_key = crate::named::naming_of(base_name).and_then(crate::named::Naming::key).map(column_id);
     let held = carried(reader, at, attrs);
     let recording::Carried::Table { columns: width, keys, cells: values } = &held.body else { panic!("a chain table's attributes are a table") };
     let row = keys.iter().position(|&key| key == ATTR_KEY).expect("the attributes row");
     let row = &values[row * width..(row + 1) * width];
     let columns = cells::columns_of(&read_bytes(&row[ATTR_COLUMNS as usize])).expect("columns read");
-    let columns = crate::named::labelled(registration(name.split('?').next().unwrap_or(name)).expect("a registered dataset").name(), columns, &read_bytes(&row[ATTR_LABELS as usize]), &Facts::default()).expect("column labels read");
+    let columns = crate::named::labelled(reg.name(), columns, &read_bytes(&row[ATTR_LABELS as usize]), &Facts::default()).expect("column labels read");
     let missing = match &row[ATTR_MISSING as usize] {
         recording::Cell::Missing(id) => Some(Arc::from(reader.text(run, *id).expect("the refusal's text"))),
         _ => None,
     };
     let population = cells::population_of(&read_bytes(&row[ATTR_POPULATION as usize])).expect("population reads");
     let body = carried(reader, at, form);
-    let recording::Carried::Table { keys, cells: values, .. } = &body.body else { panic!("a chain form is a table") };
+    let recording::Carried::Table { columns: body_width, keys, cells: values } = &body.body else { panic!("a chain form is a table") };
+    if *body_width >= 2 {
+        let kept_columns: Vec<usize> = columns
+            .iter()
+            .enumerate()
+            .filter_map(|(at, column)| reg.descriptor().column(&column.key).is_none_or(|spec| kept(decl, spec)).then_some(at))
+            .collect();
+        let mut ordered: Vec<(RowKey, Vec<Cell>)> = Vec::with_capacity(keys.len());
+        for row_idx in 0..keys.len() {
+            let row = &values[row_idx * body_width..(row_idx + 1) * body_width];
+            let _rank = read_number(&row[usize::from(crate::chain::PACKED_RANK)]).expect("a rank") as u64;
+            let raw = read_bytes(&row[usize::from(crate::chain::PACKED_ROW)]);
+            let (key, row_cells, _) = crate::chain::unpack_row(&raw, &kept_columns, columns.len()).expect("a packed row reads");
+            ordered.push((key, row_cells));
+        }
+        ordered.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+        let mut out = Table::new(columns);
+        for (key, row_cells) in ordered {
+            out.push(key, row_cells).expect("a rebuilt row fits");
+        }
+        return State { table: out, missing, population };
+    }
     let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
     for (at, &key) in keys.iter().enumerate() {
         let bytes = read_bytes(&values[at]);

@@ -382,10 +382,6 @@ impl<'a> Running<'a> {
     }
 }
 
-fn parts(state: &BTreeMap<u64, Held>) -> BTreeMap<u64, Bucket> {
-    state.iter().map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: h.missing().cloned(), dark: dark_of(h) })).collect()
-}
-
 pub fn chunk_first(branch: Span, hour: i32) -> Option<i32> {
     let chunks = crate::chunks(branch);
     crate::chunk_of(&chunks, hour).map(|chunk| chunks[chunk].first())
@@ -395,59 +391,69 @@ pub fn closed_of(branch: Span, from: i32, changes: &Changes, shift: u32, buckets
     if buckets.is_empty() {
         return Ok(Vec::new());
     }
-    let chunks = crate::chunks(branch);
     let (a, b) = (buckets.start, buckets.end);
     let window_hour = i32::try_from(bucket_start(a, shift)).unwrap_or(i32::MIN).max(branch.first());
-    let edge_from = i32::try_from(bucket_start(b, shift)).unwrap_or(i32::MIN).max(branch.first());
-    let start = crate::chunk_of(&chunks, window_hour).ok_or("the window starts outside the branch")?;
-    if from > chunks[start].first() {
-        return Err(format!("the change points start at hour {from}, after the window's chunk starts at {}", chunks[start].first()));
+    if !branch.contains(window_hour) {
+        return Err("the window starts outside the branch".to_owned());
     }
-    let mut cost = Cost::default();
-    let level = level_for(shift);
-    let unit_shift = level.map_or(0, |l| LEVELS[l]);
-    let per = 1usize << (shift - unit_shift);
-    let unit_first = bucket_start(a, shift) >> unit_shift;
-    let skip = usize::try_from((i64::from(branch.first()) >> unit_shift) - unit_first).unwrap_or(0);
-    let mut window = Window { first: unit_first, per, skip, pieces: vec![BTreeMap::new(); usize::try_from(b - a).unwrap_or(0)] };
+    if from > window_hour {
+        return Err(format!("the change points start at hour {from}, after the window starts at {window_hour}"));
+    }
     let mut running = Running::new(changes);
-    match level {
-        Some(level) => {
-            let mut reader = LevelReader::only(None);
-            let stop = (bucket_start(b, shift) >> unit_shift) - 1;
-            for chunk in chunks.iter().skip(start) {
-                let units = level_span(*chunk, unit_shift);
-                let through = i64::from(units.last()).min(stop);
-                if through < i64::from(units.first()) {
-                    break;
-                }
-                let last = i64::from(chunk.last()).min(((through + 1) << unit_shift) - 1);
-                let last = i32::try_from(last).unwrap_or(chunk.last());
-                let mut builder = crate::level::LevelBuilder::new(*chunk);
-                for hour in chunk.first()..=last {
-                    let now = running.hour(hour);
-                    builder.changes(hour, if hour == chunk.first() { running.shown() } else { now.to_vec() });
-                }
-                let mut failed: Result<(), String> = Ok(());
-                for (at, bytes) in builder.take(level) {
-                    if failed.is_ok() && i64::from(at) <= through {
-                        failed = reader.entry(i64::from(at), &bytes, |unit, parts| window.put(unit, parts, None, &mut cost)).map_err(|e| e.to_string());
-                    }
-                }
-                failed?;
-            }
-            reader.finish(|unit, parts| window.put(unit, parts, None, &mut cost));
+    let mut out = Vec::with_capacity(usize::try_from(b - a).unwrap_or(0));
+    for bucket in a..b {
+        let lo = i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MIN).max(branch.first());
+        let hi = i32::try_from(bucket_start(bucket + 1, shift) - 1).unwrap_or(i32::MAX).min(branch.last());
+        if lo > hi {
+            out.push(BTreeMap::new());
+            continue;
         }
-        None => {
-            for hour in chunks[start].first()..edge_from {
-                running.hour(hour);
-                if hour >= window_hour {
-                    window.put(i64::from(hour), parts(&running.state), None, &mut cost);
+        running.hour(lo);
+        let mut acc: BTreeMap<u64, (Sum, Held, i32, Option<Arc<str>>, Option<crate::stream::Dark>, bool)> = running
+            .state
+            .iter()
+            .filter(|(_, held)| **held != Held::Absent)
+            .map(|(&key, held)| (key, (Sum::EMPTY, held.clone(), lo, held.missing().cloned(), dark_of(held), false)))
+            .collect();
+        while let Some((at, list)) = running.changes.get(running.next).filter(|(at, _)| *at <= hi) {
+            let h = *at;
+            for (key, next) in list {
+                if *next == Held::Absent {
+                    running.state.remove(key);
+                } else {
+                    running.state.insert(*key, next.clone());
                 }
+                let entry = acc.entry(*key).or_insert_with(|| (Sum::EMPTY, Held::Absent, lo, None, None, false));
+                if entry.1 == *next {
+                    continue;
+                }
+                if h > entry.2 {
+                    entry.0 = entry.0.then(Sum::held(&entry.1));
+                }
+                let next_reason = next.missing();
+                let next_dark = dark_of(next);
+                entry.5 |= crate::level::unlike((entry.3.as_ref(), entry.4.as_ref()), (next_reason, next_dark.as_ref()));
+                if entry.3.is_none() {
+                    entry.3 = next_reason.cloned();
+                }
+                if entry.4.is_none() {
+                    entry.4 = next_dark;
+                }
+                entry.1 = next.clone();
+                entry.2 = h;
             }
+            running.next += 1;
         }
+        let finished = acc
+            .into_iter()
+            .map(|(key, (sum, state, _, reason, dark, varied))| {
+                let sum = sum.then(Sum::held(&state)).vary(varied);
+                (key, Bucket { sum, end: state, reason, dark })
+            })
+            .collect();
+        out.push(finished);
     }
-    Ok(window.finish())
+    Ok(out)
 }
 
 pub fn walked_of(changes: &Changes, from: i32, through: i32) -> (BTreeMap<u64, Held>, Vec<(i32, Vec<(u64, Held)>)>, BTreeMap<u64, Held>) {

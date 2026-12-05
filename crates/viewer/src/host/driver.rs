@@ -206,6 +206,7 @@ pub(crate) fn run(
                 Some(transport) => transport.sample(head, extent, Instant::now())?,
                 None => None,
             },
+            scrubbing: false,
         });
         (head, extent) = (output.head, output.extent);
         if let Some(grab) = output.grab {

@@ -1,6 +1,62 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Debug;
-use std::sync::Arc;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::{Arc, OnceLock, mpsc};
+
+#[derive(Clone, Default)]
+struct FastHash;
+
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let v = u64::from_ne_bytes(chunk.try_into().unwrap());
+            h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        for &b in chunks.remainder() {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+}
+
+impl BuildHasher for FastHash {
+    type Hasher = FastHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> FastHasher {
+        FastHasher(0)
+    }
+}
+
+type KeySet = HashSet<RowKey, FastHash>;
+
+fn retire_state(state: Arc<State>) {
+    if state.table.len() < 4096 || Arc::strong_count(&state) > 1 {
+        drop(state);
+        return;
+    }
+    static TX: OnceLock<mpsc::Sender<Arc<State>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Arc<State>>();
+        let _ = std::thread::Builder::new().name("dataset-retire".into()).spawn(move || {
+            for s in rx {
+                drop(s);
+            }
+        });
+        tx
+    });
+    let _ = tx.send(state);
+}
 
 use widget_core::model::{Cell, Codec, CodecError, Column, Model as _, Reader, Row, RowKey, Table, TableDelta, Writer};
 use widget_core::{Fixed, Reason, Value};
@@ -118,8 +174,8 @@ fn put_row(w: &mut Writer, seen: &mut Seen, key: &RowKey, cells: &[Cell]) {
 
 fn take_row(r: &mut Reader<'_>, known: &mut Vec<Cell>, width: usize) -> Result<Row, CodecError> {
     let key = RowKey::new(r.str()?);
-    let cells = (0..width).map(|_| take_cell(r, known)).collect::<Result<_, _>>()?;
-    Ok(Row { key, cells })
+    let cells: Vec<Cell> = (0..width).map(|_| take_cell(r, known)).collect::<Result<_, _>>()?;
+    Ok(Row::new(key, cells))
 }
 
 fn put_full(w: &mut Writer, state: &State) {
@@ -423,7 +479,9 @@ type Image = Option<(RowKey, Vec<Cell>)>;
 
 pub struct Shown<K> {
     state: State,
+    cached: std::sync::OnceLock<Arc<State>>,
     ids: Vec<K>,
+    row_keys: KeySet,
     handles: Handles<K>,
     rows: BTreeMap<K, Image>,
     cells: Vec<(K, u32, Cell)>,
@@ -554,7 +612,7 @@ impl<K: Ord + Copy> Day<K> {
         }
         let mut next = 0;
         for (id, at) in leaving {
-            let mut cells = rows[at].cells.clone();
+            let mut cells = rows[at].cells.to_vec();
             if touched {
                 let skipped = self.cells[next..].iter().take_while(|(other, ..)| *other < id).count();
                 let own = self.cells[next + skipped..].iter().take_while(|(other, ..)| *other == id).count();
@@ -596,7 +654,7 @@ impl<K: Ord + Copy> Day<K> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record, the rows' handles and the output together")]
-fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: Option<&mut Writer>) -> bool {
+fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, row_keys: &mut KeySet, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: Option<&mut Writer>) -> bool {
     let rows = base.table.rows();
     let width = base.table.columns().len();
     let mut removed: Vec<usize> = Vec::new();
@@ -676,10 +734,17 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, handles: &
         }
     }
     if !inserted.is_empty() {
-        let kept = |at: usize| removed.binary_search(&at).is_err();
+        let mut gone_keys: HashSet<&RowKey, FastHash> = HashSet::with_capacity_and_hasher(removed.len(), FastHash);
+        for &at in &removed {
+            gone_keys.insert(&rows[at].key);
+        }
         let doubled: Vec<K> = {
             let mut taken: BTreeSet<&RowKey> = BTreeSet::new();
-            inserted.iter().filter(|(_, key, _)| !taken.insert(key) || base.table.position(key).is_some_and(kept)).map(|(id, ..)| *id).collect()
+            inserted
+                .iter()
+                .filter(|(_, key, _)| !taken.insert(key) || (row_keys.contains(key) && !gone_keys.contains(key)))
+                .map(|(id, ..)| *id)
+                .collect()
         };
         for id in doubled {
             misplaced(fault, || format!("row {id:?} was set with a key another row already shows"));
@@ -729,19 +794,43 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, handles: &
         }
         return true;
     }
-    let table = TableDelta {
-        reset: None,
-        removed: removed.iter().map(|&at| rows[at].key.clone()).collect(),
-        inserted: inserted.iter().map(|(_, key, cells)| Row { key: key.clone(), cells: cells.clone() }).collect(),
-        cells: changed.iter().map(|(at, column, cell)| (rows[*at].key.clone(), u32::try_from(*column).unwrap_or(u32::MAX), cell.clone())).collect(),
-        moves: inserted.iter().zip(&placed).map(|((_, key, _), &at)| (key.clone(), u32::try_from(at).unwrap_or(u32::MAX))).collect(),
-    };
     crate::fold::visit(ids.len());
     for &at in &removed {
+        row_keys.remove(&base.table.rows()[at].key);
         let handle = handles.of[at];
         handles.gone(handle);
     }
+    for (_, key, _) in &inserted {
+        row_keys.insert(key.clone());
+    }
     let fresh = handles.fresh(inserted.len());
+    if removed.len() + inserted.len() <= 16 {
+        let track_marks = day.is_some() || day.as_deref().is_some_and(|d| !d.marks.is_empty());
+        for &at in removed.iter().rev() {
+            ids.remove(at);
+            handles.of.remove(at);
+            if let Some(d) = day.as_deref_mut()
+                && at < d.marks.len()
+            {
+                d.marks.remove(at);
+            }
+        }
+        for (((id, ..), &pos), handle) in inserted.iter().zip(&placed).zip(fresh) {
+            let pos = pos.min(ids.len());
+            ids.insert(pos, *id);
+            handles.of.insert(pos, handle);
+            if track_marks && let Some(d) = day.as_deref_mut() {
+                if pos <= d.marks.len() {
+                    d.marks.insert(pos, 0);
+                } else {
+                    d.marks.resize(pos + 1, 0);
+                }
+            }
+        }
+        let inserted_rows: Vec<(usize, Row)> = inserted.into_iter().zip(placed).map(|((_, key, cells), at)| (at, Row::new(key, cells))).collect();
+        base.table.apply_sorted(&removed, inserted_rows, changed);
+        return true;
+    }
     let marks = day.as_deref().map(|day| day.marks.as_slice()).unwrap_or_default();
     let of = &handles.of;
     let mut gone = removed.iter().peekable();
@@ -769,15 +858,14 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, handles: &
     if let Some(day) = day {
         day.marks = next_marks;
     }
-    if let Err(why) = base.table.change(&table) {
-        misplaced(fault, || format!("the hour's rows do not apply to the shown table: {why:?}"));
-    }
+    let inserted_rows: Vec<(usize, Row)> = inserted.into_iter().zip(placed).map(|((_, key, cells), at)| (at, Row::new(key, cells))).collect();
+    base.table.apply_sorted(&removed, inserted_rows, changed);
     true
 }
 
 impl<K: Ord + Copy + Debug> Shown<K> {
     pub fn new(columns: Vec<Column>) -> Self {
-        Self { state: State::new(Table::new(columns)), ids: Vec::new(), handles: Handles::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
+        Self { state: State::new(Table::new(columns)), cached: std::sync::OnceLock::new(), ids: Vec::new(), row_keys: KeySet::with_hasher(FastHash), handles: Handles::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -980,7 +1068,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
             match images.next_if(|(other, _)| *other == id) {
                 Some((_, image)) => push(image),
                 None => {
-                    let mut cells = rows[at].cells.clone();
+                    let mut cells = rows[at].cells.to_vec();
                     while let Some((other, column, was)) = began.next_if(|(other, ..)| other <= id) {
                         if other == id {
                             cells[*column as usize] = was.cell();
@@ -1056,12 +1144,20 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         self.handles.set(moved);
         self.handles.of = of;
         self.ids = ids;
+        self.row_keys.clear();
+        self.row_keys.reserve(table.len());
+        self.row_keys.extend(table.rows().iter().map(|r| r.key.clone()));
         let missing = self.missing.take().unwrap_or_else(|| self.state.missing.clone());
         let population = self.population.take().unwrap_or_else(|| self.state.population.clone());
         let next = State { table, missing, population };
         let changed = next != self.state;
         if next.table.columns() != self.state.table.columns() || next.missing != self.state.missing || next.population != self.state.population {
             self.handles.header();
+        }
+        if changed {
+            if let Some(old) = self.cached.take() {
+                retire_state(old);
+            }
         }
         self.state = next;
         if let Some(w) = w {
@@ -1077,13 +1173,18 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
         let population = self.population.take().filter(|p| *p != self.state.population);
         let day = (daily && self.day.start.is_none()).then_some(&mut self.day);
-        let changed = advance(&mut self.state, &mut self.ids, &mut self.handles, changes, &mut singles, missing, population, day, &mut self.fault, w);
+        let changed = advance(&mut self.state, &mut self.ids, &mut self.row_keys, &mut self.handles, changes, &mut singles, missing, population, day, &mut self.fault, w);
+        if changed {
+            if let Some(old) = self.cached.take() {
+                retire_state(old);
+            }
+        }
         self.cells = singles;
         changed
     }
 
     pub fn state(&self) -> Arc<State> {
-        Arc::new(self.state.clone())
+        Arc::clone(self.cached.get_or_init(|| Arc::new(self.state.clone())))
     }
 
     pub fn shown(&self) -> &State {
@@ -1174,7 +1275,11 @@ impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
             ids.push(id);
             of.push(handle);
         }
+        self.row_keys.clear();
+        self.row_keys.reserve(table.len());
+        self.row_keys.extend(table.rows().iter().map(|r| r.key.clone()));
         self.state = State { table, missing, population };
+        self.cached = std::sync::OnceLock::new();
         self.ids = ids;
         self.handles = Handles { of, next, told: None };
         self.fault = fault;

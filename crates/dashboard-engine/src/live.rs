@@ -80,7 +80,8 @@ pub const NOT_LIVE: &str = "not read live";
 pub const ANOTHER_LINE: &str = "another recording or line";
 pub const UNREADABLE: &str = "unreadable";
 
-const WINDOWS_KEPT: usize = 16;
+const WINDOWS_KEPT: usize = 128;
+const SPANS_KEPT: usize = 64;
 
 pub type SeriesOf = fn(&Instance) -> Option<CountrySeries>;
 
@@ -107,10 +108,22 @@ fn refused(name: &'static str, detail: String) -> Refusal {
     Refusal::Refused { name, detail: Arc::from(detail) }
 }
 
+fn guarded_window<T>(instance: &Instance, hour: i32, work: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(res) => res,
+        Err(payload) => {
+            let said = payload.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
+            Err(refused(UNREADABLE, format!("{instance} could not be read at hour {hour}: its reader stopped: {said}")))
+        }
+    }
+}
+
 enum Source {
     Old(Arc<dyn Recorded>),
     Reader(Arc<OnReader>),
 }
+
+const LOGS_KEPT: usize = 64;
 
 pub struct Live {
     source: Source,
@@ -118,16 +131,19 @@ pub struct Live {
     series: SeriesOf,
     folded: Mutex<Vec<dataset::live::States>>,
     windows: Mutex<Vec<((Instance, u32), Stock)>>,
+    spans: Mutex<Vec<((Revision, Instance, i32), (Arc<views::Window>, recorder_forms::windows::HistoryCursor))>>,
+    logs: Mutex<Vec<((Revision, Instance, Scope), recorder_forms::windows::LogCursor)>>,
+    raw_logs: Mutex<Vec<((Revision, Instance, Scope), crate::reader_windows::RawLogCursor)>>,
     work: Mutex<()>,
 }
 
 impl Live {
     pub fn new(recorded: Arc<dyn Recorded>, registered: fn(&str) -> Option<Registration>, series: SeriesOf) -> Self {
-        Self { source: Source::Old(recorded), registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()), work: Mutex::new(()) }
+        Self { source: Source::Old(recorded), registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()), spans: Mutex::new(Vec::new()), logs: Mutex::new(Vec::new()), raw_logs: Mutex::new(Vec::new()), work: Mutex::new(()) }
     }
 
     pub fn on_reader(on: Arc<OnReader>, registered: fn(&str) -> Option<Registration>, series: SeriesOf) -> Self {
-        Self { source: Source::Reader(on), registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()), work: Mutex::new(()) }
+        Self { source: Source::Reader(on), registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()), spans: Mutex::new(Vec::new()), logs: Mutex::new(Vec::new()), raw_logs: Mutex::new(Vec::new()), work: Mutex::new(()) }
     }
 
     pub fn apart(&self) -> Option<Self> {
@@ -174,9 +190,11 @@ impl Live {
     }
 
     fn working<T>(&self, work: impl FnOnce() -> T) -> T {
-        let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         match &self.source {
-            Source::Old(_) => work(),
+            Source::Old(_) => {
+                let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+                work()
+            }
             Source::Reader(on) => on.scoped(work),
         }
     }
@@ -268,7 +286,7 @@ impl Live {
         out
     }
 
-    fn take_stock(&self, instance: &Instance, shift: u32) -> Stock {
+    fn take_stock(&self, instance: &Instance, shift: u32, _span_first: i32) -> Stock {
         let mut held = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         held.iter().position(|((kept, at), _)| kept == instance && *at == shift).map(|at| held.remove(at).1).unwrap_or_default()
     }
@@ -333,7 +351,7 @@ impl Live {
                 let charted = match windowed {
                     Windowed::Walked(dataset) => {
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
-                        let mut stock = self.take_stock(&ask.instance, shift);
+                        let mut stock = self.take_stock(&ask.instance, shift, span.first());
                         let mut source = crate::reader_windows::FromWalk { on, dataset, instance: &ask.instance, span };
                         let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
                             Ok(Some(charted)) => Ok(charted),
@@ -346,32 +364,115 @@ impl Live {
                     Windowed::Chart(series) => {
                         let cells = crate::reader_windows::Cells::of(series, &ask.instance).map_err(|why| refused(UNREADABLE, why))?;
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
-                        let mut stock = self.take_stock(&ask.instance, shift);
-                        let mut source = FromReader { on, cells, generation, span };
+                        let mut stock = self.take_stock(&ask.instance, shift, span.first());
+                        let mut cursor = stock.reader_cursor.take();
+                        let mut source = FromReader { on, cells, generation, span, cursor: &mut cursor };
                         let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
                             Ok(Some(charted)) => Ok(charted),
                             Ok(None) => Err(Refusal::Cancelled),
                             Err(why) => Err(refused(UNREADABLE, why)),
                         };
+                        stock.reader_cursor = cursor;
                         self.put_stock(ask.instance.clone(), shift, stock);
                         charted
                     }
                     Windowed::Form(registration) => {
                         let form = recorder_forms::windows::series_form(on.reader(), registration, &ask.instance).map_err(crate::on_reader::refusal)?;
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
-                        let mut stock = self.take_stock(&ask.instance, shift);
-                        let mut source = crate::reader_windows::FromForm { on, name: ask.instance.to_string(), form, generation, span };
+                        let mut stock = self.take_stock(&ask.instance, shift, span.first());
+                        let mut cursor = stock.form_cursor.take();
+                        let mut source = crate::reader_windows::FromForm { on, name: ask.instance.to_string(), form, generation, span, cursor: &mut cursor };
                         let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
                             Ok(Some(charted)) => Ok(charted),
                             Ok(None) => Err(Refusal::Cancelled),
                             Err(why) => Err(refused(UNREADABLE, why)),
                         };
+                        stock.form_cursor = cursor;
                         self.put_stock(ask.instance.clone(), shift, stock);
                         charted
                     }
-                    Windowed::Log(decl, registration) => crate::reader_windows::log(on, decl, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
-                    Windowed::Raw(registration) => crate::reader_windows::raw_log(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
-                    Windowed::Spans(registration) => crate::reader_windows::history(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
+                    Windowed::Log(decl, registration) => guarded_window(&ask.instance, ask.at.hour, || {
+                        let prev = {
+                            let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
+                            logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
+                            logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == ask.scope).map(|at| logs.remove(at).1)
+                        };
+                        let res = crate::reader_windows::log(on, decl, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span, prev.as_ref());
+                        match res {
+                            Ok((charted, cursor)) => {
+                                let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
+                                logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
+                                logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
+                                if logs.len() > LOGS_KEPT {
+                                    logs.remove(0);
+                                }
+                                Ok(charted)
+                            }
+                            Err(err) => {
+                                if let Some(prev) = prev {
+                                    let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
+                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), prev));
+                                }
+                                Err(err)
+                            }
+                        }
+                    }),
+                    Windowed::Raw(registration) => guarded_window(&ask.instance, ask.at.hour, || {
+                        let prev = {
+                            let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
+                            logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
+                            logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == ask.scope).map(|at| logs.remove(at).1)
+                        };
+                        let res = crate::reader_windows::raw_log(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span, prev.as_ref());
+                        match res {
+                            Ok((charted, cursor)) => {
+                                let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
+                                logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
+                                logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
+                                if logs.len() > LOGS_KEPT {
+                                    logs.remove(0);
+                                }
+                                Ok(charted)
+                            }
+                            Err(err) => {
+                                if let Some(prev) = prev {
+                                    let mut logs = self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner);
+                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), prev));
+                                }
+                                Err(err)
+                            }
+                        }
+                    }),
+                    Windowed::Spans(registration) => guarded_window(&ask.instance, ask.at.hour, || {
+                        let (first, last, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
+                        let (hit, prev) = {
+                            let mut spans = self.spans.lock().unwrap_or_else(PoisonError::into_inner);
+                            spans.retain(|((rev, ..), _)| *rev == ask.at.revision);
+                            if let Some(at) = spans.iter().position(|((_, inst, from), _)| *inst == ask.instance && *from == first) {
+                                if spans[at].1.0.through() >= last {
+                                    (Some(Arc::clone(&spans[at].1.0)), None)
+                                } else {
+                                    (None, Some(spans.remove(at).1))
+                                }
+                            } else {
+                                (None, None)
+                            }
+                        };
+                        let window = match hit {
+                            Some(window) => window,
+                            None => {
+                                let (window, cursor) = crate::reader_windows::history_window(on, registration, &ask.instance, first, last, prev, generation)?;
+                                let mut spans = self.spans.lock().unwrap_or_else(PoisonError::into_inner);
+                                spans.retain(|((rev, inst, from), _)| *rev == ask.at.revision && !(*inst == ask.instance && *from == first));
+                                spans.push(((ask.at.revision, ask.instance.clone(), first), (Arc::clone(&window), cursor)));
+                                if spans.len() > SPANS_KEPT {
+                                    spans.remove(0);
+                                }
+                                window
+                            }
+                        };
+                        Ok(crate::windows::Charted { first, last, shift, slice: Slice { window, through: last }, coverage: Vec::new() })
+                    }),
                 };
                 let charted = match charted {
                     Err(_) if !going() => return Err(Refusal::Cancelled),
@@ -415,7 +516,7 @@ impl Live {
                 let series = Series::of(stream, &series, &ask.instance);
                 let span = recorded.span();
                 let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
-                let mut stock = self.take_stock(&ask.instance, shift);
+                let mut stock = self.take_stock(&ask.instance, shift, span.first());
                 let mut charted = Err(Refusal::Cancelled);
                 recorded.scoped(&mut || {
                     let line = Line { recording: recorded.recording(), stretches: recorded.stretches(), span, facts: recorded.facts() };
@@ -477,10 +578,10 @@ impl Live {
 
     fn delivered(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
         let mut hours: Vec<(u64, i32)> = asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(_, request)| (request.generation, request.hour)).collect();
-        hours.sort_unstable();
+        hours.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         hours.dedup();
         let mut out = Vec::new();
-        for (generation, hour) in hours.into_iter().rev() {
+        for (generation, hour) in hours {
             let held: Vec<&(Instance, Request)> = asks.iter().filter(|(_, request)| request.generation == generation && request.hour == hour && wanted.wants(request)).collect();
             if held.is_empty() {
                 continue;
@@ -491,10 +592,37 @@ impl Live {
                 let answered = self.answered(&questions, &Generation::new(generation), None);
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((_, request), (answer, gapped))| found(answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
-            for (instance, request) in windowed {
-                let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
-                let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
-                out.extend(windowed_found(answer, request.hour).map(|found| Delivery { request: request.clone(), found }));
+            if windowed.len() > 1
+                && let Source::Reader(on) = &self.source
+            {
+                let mut groups: Vec<(Instance, Vec<&(Instance, Request)>)> = Vec::new();
+                for item in windowed {
+                    if let Some(group) = groups.iter_mut().find(|(inst, _)| inst == &item.0) {
+                        group.1.push(item);
+                    } else {
+                        groups.push((item.0.clone(), vec![item]));
+                    }
+                }
+                let results = on.reader().spread(groups, |(_, items)| {
+                    let mut local = Vec::with_capacity(items.len());
+                    for (instance, request) in items {
+                        let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
+                        let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
+                        if let Some(found) = windowed_found(answer, request.hour) {
+                            local.push(Delivery { request: request.clone(), found });
+                        }
+                    }
+                    local
+                });
+                for local in results {
+                    out.extend(local);
+                }
+            } else {
+                for (instance, request) in windowed {
+                    let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
+                    let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
+                    out.extend(windowed_found(answer, request.hour).map(|found| Delivery { request: request.clone(), found }));
+                }
             }
         }
         out

@@ -77,7 +77,7 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
         }
         let launched = counted(launches.get(key).map(|&at| &table.rows()[at].cells[value]));
         let succeeded = counted(successes.get(key).map(|&at| &table.rows()[at].cells[value]));
-        let mut cells = row.cells.clone();
+        let mut cells = row.cells.to_vec();
         cells.extend([Cell::Value(succeeded.clone()), Cell::Value(other_launched(&launched, &succeeded)), readout(&launched, &succeeded)]);
         let _ = filtered.push(RowKey::from(key), cells);
     }

@@ -6,6 +6,7 @@ pub mod live;
 mod on_reader;
 mod reader_windows;
 pub mod page;
+pub mod retire;
 pub mod store;
 pub mod walked;
 mod windows;

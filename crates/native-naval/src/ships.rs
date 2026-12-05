@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dataset::designs::Designs;
@@ -42,6 +44,7 @@ pub const COLUMNS: [ColumnSpec; 7] = [SOURCE, HULL, MAXIMUM, DESIGN, CLASS, TASK
 const SHIP_POLICY: &str = "NAVY_REPAIR_POLICY_";
 const PORT_POLICY: &str = "NAVY_DOCKYARD_REPAIR_POLICY_";
 
+#[derive(Clone)]
 pub struct Ship {
     pub name: TextValue,
     pub art: Cell,
@@ -83,6 +86,7 @@ pub struct Look {
     force_name: usize,
     repair_mode: usize,
     literal: usize,
+    used_tokens: RefCell<HashSet<u32>>,
 }
 
 fn found(input: &In<'_>, id: u64) -> Option<u32> {
@@ -139,6 +143,7 @@ impl Look {
             force_name: fold::column(TableId::TaskForceCounterInputs, "name"),
             repair_mode: fold::column(TableId::NavalRepairTaskForces, "repair_mode"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
+            used_tokens: RefCell::new(HashSet::new()),
         }
     }
 
@@ -154,11 +159,21 @@ impl Look {
             input.touched().iter().chain(input.deleted()).any(|&(_, key)| u64::try_from(key).is_ok_and(|id| ids.binary_search(&id).is_ok()))
         };
         let lexical = at.input(self.lexical);
-        touches(self.first, ships) || touches(self.first + 1, ships) || touches(self.first + 2, forces) || touches(self.first + 3, forces) || lexical.whole || lexical.moved || !lexical.quiet()
+        let lexical_dirty = if lexical.whole || lexical.moved {
+            self.used_tokens.borrow_mut().clear();
+            true
+        } else if lexical.quiet() {
+            false
+        } else {
+            let used = self.used_tokens.borrow();
+            lexical.deleted().iter().copied().chain(lexical.touched()).any(|(_, key)| u32::try_from(key).is_ok_and(|token| used.contains(&token)))
+        };
+        touches(self.first, ships) || touches(self.first + 1, ships) || touches(self.first + 2, forces) || touches(self.first + 3, forces) || lexical_dirty
     }
 
     fn class(&self, at: &Hour<'_>, token: Option<i64>) -> TextValue {
         let Some(token) = token.map(|token| token as i32 as u32) else { return not_recorded(NO_CLASS) };
+        self.used_tokens.borrow_mut().insert(token);
         let tokens = at.input(self.lexical);
         let spelling = tokens
             .find(u128::from(token))

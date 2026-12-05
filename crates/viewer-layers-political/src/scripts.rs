@@ -350,13 +350,10 @@ impl Evaluating {
                 cycle = Cycle::restarted(frame.branch, ours, reason);
                 let _ = cycle.begin(assets, &layer.sweep);
             }
-            cycle.step(&layer.sweep);
-            while job.whole && !cycle.complete() {
-                let before = cycle.progress();
+            if job.whole {
+                cycle.step_all(&layer.sweep);
+            } else {
                 cycle.step(&layer.sweep);
-                if cycle.progress() == before {
-                    break;
-                }
             }
             layer.icons(&cycle, &mut chain.icons)
         });
@@ -511,6 +508,44 @@ impl Scripts {
         use replay_data::rows::{BuildingRow, CountryBuildingResourceRow, DivisionEquipmentRow, ProjectRow, StateBaseResourceRow, mask};
         let mut needs = PRIMED.get().cloned().unwrap_or_default();
         joined(&mut needs, [
+            (TableId::Countries, u64::MAX),
+            (TableId::CountryLinks, u64::MAX),
+            (TableId::Provinces, u64::MAX),
+            (TableId::States, u64::MAX),
+            (TableId::LocalPlayer, u64::MAX),
+            (TableId::RaidPathDistances, u64::MAX),
+            (TableId::RaidCountries, u64::MAX),
+            (TableId::RaidTargetStatuses, u64::MAX),
+            (TableId::Raids, u64::MAX),
+            (TableId::RaidPlayerAllowedTypes, u64::MAX),
+            (TableId::RaidTargets, u64::MAX),
+            (TableId::ScriptVariables, u64::MAX),
+            (TableId::ScriptVariableNames, u64::MAX),
+            (TableId::ScriptFlags, u64::MAX),
+            (TableId::Politics, u64::MAX),
+            (TableId::PoliticalParties, u64::MAX),
+            (TableId::CountryAppearance, u64::MAX),
+            (TableId::CountryCounterInputs, u64::MAX),
+            (TableId::CountryStabilityInputs, u64::MAX),
+            (TableId::FactionMembers, u64::MAX),
+            (TableId::GlobalSavedEventTargets, u64::MAX),
+            (TableId::CountryWars, u64::MAX),
+            (TableId::CountryCivilWars, u64::MAX),
+            (TableId::WarRelations, u64::MAX),
+            (TableId::Subjects, u64::MAX),
+            (TableId::LexicalTokens, u64::MAX),
+            (TableId::UnitLeaders, u64::MAX),
+            (TableId::CompletedFocuses, u64::MAX),
+            (TableId::ModifierDefinitions, u64::MAX),
+            (TableId::AdvisorTokens, u64::MAX),
+            (TableId::ReservedCountryNaming, u64::MAX),
+            (TableId::ActiveIdeas, u64::MAX),
+            (TableId::ResourceDefinitions, u64::MAX),
+            (TableId::StateDynamicModifiers, u64::MAX),
+            (TableId::ProvinceBuildings, u64::MAX),
+            (TableId::StateResourceInputs, u64::MAX),
+            (TableId::StateResources, u64::MAX),
+            (TableId::SliceReads, u64::MAX),
             (TableId::StateBuildings, mask::<BuildingRow>(&["level", "healthy_level"])),
             (TableId::StateBaseResources, mask::<StateBaseResourceRow>(&["amount"])),
             (TableId::CountryBuildingResources, mask::<CountryBuildingResourceRow>(&["building", "count", "resource", "amount"])),

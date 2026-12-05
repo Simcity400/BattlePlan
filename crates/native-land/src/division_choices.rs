@@ -906,7 +906,15 @@ impl Fold for DivisionChoices {
             let table = at.input(input);
             table.whole || table.moved
         });
-        let all = was_refused || moved || !links.quiet() || !lexical.quiet() || held.renamed() || holding.version() != self.seen;
+        if !moved && !lexical.quiet() && !self.awards.is_empty() {
+            let touched: BTreeSet<i32> = lexical.deleted().iter().map(|&(_, k)| k as i32).chain(lexical.touched().into_iter().map(|(_, k)| k as i32)).collect();
+            for (&id, entries) in self.awards.iter() {
+                if entries.values().any(|&(token, _)| token.is_some_and(|t| touched.contains(&t))) {
+                    dirty.insert(id);
+                }
+            }
+        }
+        let all = was_refused || moved || !links.quiet() || held.renamed() || holding.version() != self.seen;
         self.seen = holding.version();
         if self.refused {
             self.shown.refuse(None);
@@ -955,6 +963,10 @@ impl Fold for DivisionChoices {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

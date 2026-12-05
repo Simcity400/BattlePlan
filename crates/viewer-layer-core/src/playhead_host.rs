@@ -449,7 +449,7 @@ impl<P: PlaybackProducts> Opening<P> {
         std::thread::Builder::new()
             .name(OPENING.into())
             .spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 let _ = send.send(make());
             })
             .map_err(|error| io::Error::other(format!("no thread to open it: {error}")))?;
@@ -1664,6 +1664,11 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.frame_step(head, Settling::step(), true, false, self.clock.playing())
     }
 
+    pub fn frame_playing(&mut self, head: Hour) -> io::Result<Frame> {
+        self.stepped &= !self.orders_policy.may_lag();
+        self.frame_step(head, Settling::step(), true, false, true)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn frame_waiting(&mut self, head: Hour) -> io::Result<Frame> {
         self.stepped &= !self.orders_policy.may_lag();
@@ -1935,65 +1940,77 @@ impl<P: PlaybackProducts> MapSide<P> {
             let mut joins = vec![false; self.layers.len()];
             let mut dated = vec![false; self.layers.len()];
             for at in 0..self.layers.len() {
-                if overlay_at == Some(at) {
-                    if let Some(overlay) = self.overlay.as_deref_mut() {
-                        overlay.join(&self.layers[at..], &self.view.perspective, self.branch, settling);
-                    }
+            if overlay_at == Some(at) {
+                if let Some(overlay) = self.overlay.as_deref_mut() {
+                    overlay.join(&self.layers[at..], &self.view.perspective, self.branch, settling);
                 }
-                if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded || self.parked[at].is_some() {
-                    if self.reads[at].is_ok() && (!self.ready[at] || compose[at]) {
-                        viewer_runtime::view_record::add("layers", "frames_not_ready", 1);
-                    }
-                    continue;
+            }
+            if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded || self.parked[at].is_some() {
+                if self.reads[at].is_ok() && (!self.ready[at] || compose[at]) {
+                    viewer_runtime::view_record::add("layers", "frames_not_ready", 1);
                 }
-                let (settling, bound) = self.layer_settling(at, settling);
-                let (before, rest) = self.layers.split_at_mut(at);
-                let (layer, upstream) = (&mut rest[0], Upstream::new(before));
-                let part = &mut frame.layers[at];
-                let timed = layer.timed();
+                continue;
+            }
+            let (settling, bound) = self.layer_settling(at, settling);
+            let (before, rest) = self.layers.split_at_mut(at);
+            let (layer, upstream) = (&mut rest[0], Upstream::new(before));
+            let part = &mut frame.layers[at];
+            let timed = layer.timed();
+            let started = Instant::now();
+            let unparked: Vec<Arc<Step>> = self.unparked[at].drain(..).collect();
+            if !skipped_apply[at] {
+                for step in unparked.iter().chain(applied.iter()) {
+                    layer.apply_with(step, mirrors, &upstream);
+                }
+            }
+            part.apply_ns += started.elapsed().as_nanos() as u64;
+            if !applied.is_empty() {
+                let now = replay_frame::cpu::thread_cycles();
+                part.apply_cycles += replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
+            }
+            let fed = !skipped_apply[at] && layer.wants_ahead();
+            if skipped_apply[at] {
+                self.offered[at] = self.applied;
+            }
+            if fed && (self.applied.is_some() || !unparked.is_empty() || !applied.is_empty()) {
                 let started = Instant::now();
-                if !skipped_apply[at] {
-                    for step in self.unparked[at].drain(..).collect::<Vec<_>>().iter().chain(applied.iter()) {
-                        layer.apply_with(step, mirrors, &upstream);
+                let lent = lent.get_or_insert_with(|| {
+                    let mut steps: Vec<Arc<Step>> = self.pending.iter().cloned().collect();
+                    if let Feed::Playhead { consumer, .. } = &self.feed {
+                        consumer.ahead(&mut steps);
                     }
-                } else {
-                    self.unparked[at].clear();
-                }
-                part.apply_ns += started.elapsed().as_nanos() as u64;
-                if !applied.is_empty() {
-                    let now = replay_frame::cpu::thread_cycles();
-                    part.apply_cycles += replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
-                }
-                let fed = !skipped_apply[at] && layer.wants_ahead();
-                if skipped_apply[at] {
-                    self.offered[at] = self.applied;
-                }
-                if fed && self.applied.is_some() {
-                    let started = Instant::now();
-                    let lent = lent.get_or_insert_with(|| {
-                        let mut steps: Vec<Arc<Step>> = self.pending.iter().cloned().collect();
-                        if let Feed::Playhead { consumer, .. } = &self.feed {
-                            consumer.ahead(&mut steps);
-                        }
-                        steps
-                    });
-                    let restep = applied.iter().chain(lent.iter()).map(|step| step.restep()).max().unwrap_or(0);
-                    if restep > self.resteps[at] {
-                        if self.offered[at].is_some_and(|offered| self.applied.is_none_or(|applied| offered > applied)) {
-                            layer.void_ahead(mirrors, applied_before);
-                            frame.voided += 1;
-                            self.offered[at] = applied_before;
-                        }
-                        self.resteps[at] = restep;
+                    steps
+                });
+                let restep = unparked.iter().chain(applied.iter()).chain(lent.iter()).map(|step| step.restep()).max().unwrap_or(0);
+                if restep > self.resteps[at] {
+                    if self.offered[at].is_some_and(|offered| self.applied.is_none_or(|applied| offered > applied)) {
+                        layer.void_ahead(mirrors, applied_before);
+                        frame.voided += 1;
+                        self.offered[at] = applied_before;
                     }
-                    let reads = self.reads[at].as_ref().expect("a drawn layer reads its tables");
+                    self.resteps[at] = restep;
+                }
+                let reads = self.reads[at].as_ref().expect("a drawn layer reads its tables");
+                if matches!(self.feed, Feed::Reader(_)) {
+                    handed.clear();
+                    for step in unparked.iter().chain(applied.iter()) {
+                        if step.first() <= step.last() {
+                            self.offered[at] = self.offered[at].max(Some(step.last()));
+                        }
+                        handed.push(Arc::clone(step));
+                    }
+                } else if unparked.is_empty() {
                     offer(&applied, lent, self.epoch, reads, &mut self.offered[at], &mut handed);
-                    if !handed.is_empty() {
-                        layer.ahead(&handed);
-                        handed.clear();
-                    }
-                    part.ahead_ns = started.elapsed().as_nanos() as u64;
+                } else {
+                    let combined: Vec<Arc<Step>> = unparked.iter().chain(applied.iter()).cloned().collect();
+                    offer(&combined, lent, self.epoch, reads, &mut self.offered[at], &mut handed);
                 }
+                if !handed.is_empty() {
+                    layer.ahead(&handed);
+                    handed.clear();
+                }
+                part.ahead_ns = started.elapsed().as_nanos() as u64;
+            }
                 let held = self.upstream[at].iter().any(|&upper| !self.ready[upper]);
                 part.dirty = layer.carried().entities;
                 #[cfg(any(test, feature = "test-support"))]
@@ -2786,9 +2803,13 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.applied = Some(last_step.last());
         }
         self.epoch = epoch;
-        if any_reset || sought {
+        if any_reset || sought || backward {
             self.resets_taken += 1;
             self.vision.forget();
+            if let Some(overlay) = self.overlay.as_deref_mut() {
+                overlay.reset();
+            }
+            self.combat.reset();
         }
         let mut held = vec![false; self.layers.len()];
         for at in 0..self.layers.len() {
@@ -2826,20 +2847,47 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.fresh.resize(self.layers.len(), false);
         self.offered.resize(self.layers.len(), None);
         let mut spent = vec![0; self.layers.len()];
-        for at in 0..self.layers.len() {
-            if !compose[at] {
-                continue;
+        let count = compose.iter().filter(|&&wanted| wanted).count();
+        if count >= 2 {
+            let mirrors = Arc::clone(self.mirrors.as_ref().expect("the mirrors are home while not composing"));
+            let mut away = Away {
+                mirrors,
+                layers: std::mem::take(&mut self.layers),
+                compose: compose.to_vec(),
+                upstream: self.upstream.clone(),
+                cost: self.compose_ns.clone(),
+                cancel: Arc::default(),
+                results: Vec::new(),
+            };
+            compose_away(&mut away);
+            self.layers = away.layers;
+            for (at, (result, ns, did)) in away.results.into_iter().enumerate() {
+                if !did {
+                    continue;
+                }
+                (self.compose_ns[at], spent[at]) = (ns, ns);
+                (self.fresh[at], self.offered[at]) = (false, None);
+                match result {
+                    Err(error) => self.reads[at] = Err(error.to_string()),
+                    Ok(()) => self.ready[at] = true,
+                }
             }
-            let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
-            let (before, rest) = self.layers.split_at_mut(at);
-            let started = Instant::now();
-            let result = rest[0].compose_with(mirrors, &Upstream::new(before));
-            let ns = started.elapsed().as_nanos() as u64;
-            (self.compose_ns[at], spent[at]) = (ns, ns);
-            (self.fresh[at], self.offered[at]) = (false, None);
-            match result {
-                Err(error) => self.reads[at] = Err(error.to_string()),
-                Ok(()) => self.ready[at] = true,
+        } else {
+            for at in 0..self.layers.len() {
+                if !compose[at] {
+                    continue;
+                }
+                let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
+                let (before, rest) = self.layers.split_at_mut(at);
+                let started = Instant::now();
+                let result = rest[0].compose_with(mirrors, &Upstream::new(before));
+                let ns = started.elapsed().as_nanos() as u64;
+                (self.compose_ns[at], spent[at]) = (ns, ns);
+                (self.fresh[at], self.offered[at]) = (false, None);
+                match result {
+                    Err(error) => self.reads[at] = Err(error.to_string()),
+                    Ok(()) => self.ready[at] = true,
+                }
             }
         }
         frame.resets += 1;

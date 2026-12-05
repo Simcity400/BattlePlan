@@ -3,12 +3,10 @@ pub use capacity::CapacityListener;
 use job_priority::SpawnCarried as _;
 use capacity::Capacity;
 
-use crate::{parallel::Spawn, worker_priority::background_priority};
-#[cfg(any(test, feature = "test-support"))]
-use crate::{parallel::Workers, retirement::builder_count};
+use crate::{parallel::{Spawn, Workers}, retirement::builder_count, worker_priority::background_priority};
 use std::{
     io,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
 };
 type Job = Box<dyn FnOnce() + Send>;
@@ -110,6 +108,17 @@ impl Drop for Pool {
             let _ = thread.join();
         }
     }
+}
+
+pub fn shared_workers() -> Workers {
+    static WORKERS: OnceLock<Workers> = OnceLock::new();
+    WORKERS
+        .get_or_init(|| {
+            Pool::new(builder_count())
+                .map(|pool| Workers::new(Arc::new(pool)))
+                .unwrap_or_default()
+        })
+        .clone()
 }
 
 #[cfg(any(test, feature = "test-support"))]

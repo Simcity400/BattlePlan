@@ -1666,14 +1666,14 @@ impl ChartStep<'_> {
             return self;
         }
         let cells = vec![Cell::Int(i64::from(hour)), Cell::Empty, kind.cell(), Cell::Text(TextValue::Known(Text::new(r.as_str()).expect("checked reason")))];
-        self.gaps.appended.push(Row { key, cells });
+        self.gaps.appended.push(Row::new(key, cells));
         self
     }
 
     pub fn gap_ends(&mut self, last: i32) -> &mut Self {
         let last_col = self.model.gaps.column(col::LAST).unwrap_or(1);
         if let Some(row) = self.gaps.appended.last_mut().filter(|r| r.cells.get(last_col).is_some_and(|c| *c == Cell::Empty)) {
-            row.cells[last_col] = Cell::Int(i64::from(last));
+            row.cells.make_mut()[last_col] = Cell::Int(i64::from(last));
             return self;
         }
         let open = self.model.gaps.rows().next_back().filter(|r| r.cells.get(last_col).is_some_and(|c| *c == Cell::Empty)).map(|r| r.key.clone());
@@ -1694,14 +1694,14 @@ impl ChartStep<'_> {
             return self;
         }
         let cells = vec![Cell::Int(i64::from(hour)), Cell::Empty, kind.cell(), Cell::Text(TextValue::Known(Text::new(r.as_str()).expect("checked reason")))];
-        self.marker_gaps.appended.push(Row { key, cells });
+        self.marker_gaps.appended.push(Row::new(key, cells));
         self
     }
 
     pub fn marker_gap_ends(&mut self, last: i32) -> &mut Self {
         let last_col = self.model.marker_gaps.column(col::LAST).unwrap_or(1);
         if let Some(row) = self.marker_gaps.appended.last_mut().filter(|r| r.cells.get(last_col).is_some_and(|c| *c == Cell::Empty)) {
-            row.cells[last_col] = Cell::Int(i64::from(last));
+            row.cells.make_mut()[last_col] = Cell::Int(i64::from(last));
             return self;
         }
         let open = self.model.marker_gaps.rows().next_back().filter(|r| r.cells.get(last_col).is_some_and(|c| *c == Cell::Empty)).map(|r| r.key.clone());
@@ -1733,16 +1733,16 @@ impl ChartStep<'_> {
             self.error.get_or_insert(BuildError::DuplicateKey(key));
             return self;
         }
-        self.markers.appended.push(Row {
+        self.markers.appended.push(Row::new(
             key,
-            cells: vec![
+            vec![
                 Cell::Int(i64::from(hour)),
                 Cell::Text(title),
                 detail.map_or(Cell::Empty, Cell::Text),
                 art.map_or(Cell::Empty, Cell::Art),
                 paint.map_or(Cell::Empty, Cell::Paint),
             ],
-        });
+        ));
         self
     }
 

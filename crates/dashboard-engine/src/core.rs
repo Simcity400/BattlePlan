@@ -428,8 +428,10 @@ impl Source {
             None => {}
         }
         let failed = broken || answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_) | Answer::Damaged(_)));
-        if failed || self.verdict_for(hour, generation).is_some() {
-            self.picture.take_if(|r| r.generation != generation);
+        if (failed || self.verdict_for(hour, generation).is_some())
+            && let Some(old) = self.picture.take_if(|r| r.generation != generation)
+        {
+            crate::retire::drop_bg(old);
         }
         if let Some(later) = self.picture.take_if(|r| r.generation == generation && r.shows > clock) {
             self.ahead.push(later);
@@ -441,8 +443,10 @@ impl Source {
             Some(r) if r.generation == generation => best.rank() > r.rank() || (best.rank() == r.rank() && best.hour == r.hour),
             _ => true,
         };
-        if better {
-            self.picture = Some(best.clone());
+        if better
+            && let Some(old) = self.picture.replace(best.clone())
+        {
+            crate::retire::drop_bg(old);
         }
         due
     }
@@ -481,18 +485,26 @@ fn lookahead(grid: i32, stride: i32, position: f64, per_frame: f64, late: u64, l
 const STALE_KEPT: usize = 2 * (AHEAD + 1);
 
 fn late(source: &mut Source, request: &Request, found: Found, generation: u64) -> bool {
-    let Some(at) = source.stale.iter().position(|(a, _)| a.serial == request.serial && a.hour == request.hour) else { return false };
+    let Some(at) = source.stale.iter().position(|(a, _)| a.serial == request.serial && a.hour == request.hour) else {
+        crate::retire::drop_bg(found);
+        return false;
+    };
     let (asked, left) = source.stale[at];
     source.stale.retain(|(a, _)| a.serial > asked.serial);
-    let Found::Reading { shows, quality, content } = found else { return false };
+    let Found::Reading { shows, quality, content } = found else {
+        return false;
+    };
     let reading = Reading { hour: request.hour, shows, quality, content, generation: left };
     let current = source.picture.as_ref().is_some_and(|r| r.generation == generation);
     if current || asked.serial <= source.taken || !reading.is_exact() || !reading.picture() {
+        crate::retire::drop_bg(reading);
         return false;
     }
     source.taken = asked.serial;
     source.took_late = Some((left, reading.shows));
-    source.picture = Some(reading);
+    if let Some(old) = source.picture.replace(reading) {
+        crate::retire::drop_bg(old);
+    }
     true
 }
 
@@ -685,6 +697,8 @@ impl Engine {
     pub fn frame(&mut self, clock: &Clock) -> Frame {
         if clock.generation != self.generation {
             let left = std::mem::replace(&mut self.generation, clock.generation);
+            let mut retired_answers = Vec::new();
+            let mut retired_ahead = Vec::new();
             for source in &mut self.sources {
                 if source.bind != TimeBind::Follow {
                     continue;
@@ -692,9 +706,12 @@ impl Engine {
                 source.stale.extend(source.asked.drain(..).map(|asked| (asked, left)));
                 let over = source.stale.len().saturating_sub(STALE_KEPT);
                 source.stale.drain(..over);
-                source.answers.clear();
-                source.ahead.clear();
+                retired_answers.append(&mut source.answers);
+                retired_ahead.append(&mut source.ahead);
                 source.late = self.floor;
+            }
+            if !retired_answers.is_empty() || !retired_ahead.is_empty() {
+                crate::retire::drop_bg((retired_answers, retired_ahead));
             }
         }
         let moved = match self.pace {
@@ -727,22 +744,41 @@ impl Engine {
         let kept = cadence.slot.min(last);
         let shown = self.shown;
         let mut out = Frame { damaged: std::mem::take(&mut self.reports), ..Frame::default() };
+        let mut retired_answers = Vec::new();
+        let mut retired_ahead = Vec::new();
+        let mut retired_verdicts = Vec::new();
         let (broken, extent) = (&self.broken, self.extent);
         for source in &mut self.sources {
             let id = source.id;
             if source.bind != TimeBind::Follow {
                 let Some(at) = source.fixed_target(extent) else {
-                    source.answers.clear();
+                    retired_answers.append(&mut source.answers);
                     source.asked.clear();
-                    source.ahead.clear();
+                    retired_ahead.append(&mut source.ahead);
                     continue;
                 };
                 let failed = blocking(broken, source, extent, at).next().is_some();
                 out.due.extend(source.settle(at, at, 0, failed).into_iter().map(|r| (id, r)));
-                source.answers.retain(|a| a.hour == at);
-                source.verdict.take_if(|f| f.hour != at);
+                let mut i = 0;
+                while i < source.answers.len() {
+                    if source.answers[i].hour != at {
+                        retired_answers.push(source.answers.swap_remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+                if let Some(old) = source.verdict.take_if(|f| f.hour != at) {
+                    retired_verdicts.push(old);
+                }
                 source.asked.retain(|a| a.hour == at);
-                source.ahead.retain(|r| r.hour == at);
+                let mut j = 0;
+                while j < source.ahead.len() {
+                    if source.ahead[j].hour != at {
+                        retired_ahead.push(source.ahead.swap_remove(j));
+                    } else {
+                        j += 1;
+                    }
+                }
                 if source.quiet {
                     continue;
                 }
@@ -756,7 +792,7 @@ impl Engine {
             }
             if self.outside {
                 source.asked.clear();
-                source.ahead.clear();
+                retired_ahead.append(&mut source.ahead);
                 continue;
             }
             let at = source.at(cadence.slot, cadence.hour);
@@ -771,10 +807,26 @@ impl Engine {
             let wanted = source.read != slot || !source.presentable(at, generation);
             let ahead = if clock.playing { lookahead(grid, cadence.stride, clock.position, per_frame, source.late, last, cadence.next) } else { Vec::new() };
             let held = |hour: i32| hour >= kept && (!changed || hour <= cadence.hour);
-            source.answers.retain(|a| held(a.hour));
-            source.verdict.take_if(|f| !held(f.hour));
+            let mut i = 0;
+            while i < source.answers.len() {
+                if !held(source.answers[i].hour) {
+                    retired_answers.push(source.answers.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(old) = source.verdict.take_if(|f| !held(f.hour)) {
+                retired_verdicts.push(old);
+            }
             source.asked.retain(|a| held(a.hour));
-            source.ahead.retain(|r| held(r.hour));
+            let mut j = 0;
+            while j < source.ahead.len() {
+                if !held(source.ahead[j].hour) {
+                    retired_ahead.push(source.ahead.swap_remove(j));
+                } else {
+                    j += 1;
+                }
+            }
             if source.quiet {
                 continue;
             }
@@ -792,6 +844,9 @@ impl Engine {
                 source.asked.truncate(AHEAD + 1);
             }
             out.requests.extend(asking.into_iter().filter(|r| source.asked.iter().any(|a| a.serial == r.serial)));
+        }
+        if !retired_answers.is_empty() || !retired_ahead.is_empty() || !retired_verdicts.is_empty() {
+            crate::retire::drop_bg((retired_answers, retired_ahead, retired_verdicts));
         }
         self.publish();
         out
@@ -943,6 +998,7 @@ impl Engine {
         let extent = self.extent;
         let Some(index) = self.index(request.source) else {
             self.dropped += 1;
+            crate::retire::drop_bg(found);
             return Delivered::Dropped;
         };
         let source = &mut self.sources[index];
@@ -1000,7 +1056,20 @@ impl Engine {
         {
             source.ahead.push(r.clone());
         }
-        source.answers.retain(|a| a.hour != request.hour);
+        if source.answers.iter().any(|a| a.hour == request.hour) {
+            let mut removed = Vec::new();
+            let mut i = 0;
+            while i < source.answers.len() {
+                if source.answers[i].hour == request.hour {
+                    removed.push(source.answers.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            if !removed.is_empty() {
+                crate::retire::drop_bg(removed);
+            }
+        }
         source.answers.push(Answered { hour: request.hour, answer, issued: asked.issued });
         Delivered::Taken(settled(source, &self.broken, extent, cadence, generation))
     }

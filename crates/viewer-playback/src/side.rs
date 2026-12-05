@@ -4,7 +4,7 @@ use viewer_layer_core::layers::{Gpu, Installs, Layer, Retirement, View, drawn_la
 use replay_data::Hour;
 use std::{
     io,
-    sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::{Duration, Instant},
 };
 use viewer_runtime::landed::Landed;
@@ -103,6 +103,8 @@ struct Shared {
     held: Mutex<Turn>,
     orders_policy: OrdersPolicy,
     first_picture_shown: AtomicBool,
+    want_frame: AtomicU64,
+    ui_waiting: AtomicBool,
     ask: Mutex<Option<Ask>>,
     done: Mutex<Option<u64>>,
     done_signal: Condvar,
@@ -160,6 +162,8 @@ impl SideThread {
         let shared = Arc::new(Shared {
             orders_policy: side.orders_policy(),
             first_picture_shown: AtomicBool::new(false),
+            want_frame: AtomicU64::new(0),
+            ui_waiting: AtomicBool::new(false),
             held: Mutex::new(Turn { side, framed: true, answered: None, ready: None, published: None, reached: None, looks: 0, stop: false, refused: None }),
             ask: Mutex::new(None),
             done: Mutex::new(None),
@@ -252,14 +256,13 @@ impl SideThread {
     }
 
     pub fn window_for(&mut self, serial: u64, wait: Duration) -> Option<Window<'_>> {
-        if !wait.is_zero() && !lock(&self.shared.done).is_some_and(|done| done >= serial) {
-            if let Ok(mut turn) = self.shared.held.try_lock()
-                && !turn.framed
-            {
-                turn.framed = true;
-                drop(turn);
-                self.shared.signal.notify_all();
-            }
+        if wait.is_zero() {
+            return self.window();
+        }
+        if !lock(&self.shared.done).is_some_and(|done| done >= serial) {
+            self.shared.ui_waiting.store(true, Ordering::Release);
+            self.shared.want_frame.fetch_max(serial + 1, Ordering::Release);
+            self.shared.signal.notify_all();
             let deadline = Instant::now() + wait;
             let mut done = lock(&self.shared.done);
             while !done.is_some_and(|seen| seen >= serial) {
@@ -271,7 +274,10 @@ impl SideThread {
                 }
             }
         }
-        self.window()
+        let shared = Arc::clone(&self.shared);
+        let window = self.window();
+        shared.ui_waiting.store(false, Ordering::Release);
+        window
     }
 
     pub fn window(&mut self) -> Option<Window<'_>> {
@@ -720,7 +726,7 @@ fn advance(shared: &Shared) {
                 }
                 shared.signal.notify_all();
             }
-            _ if !turn.framed => {
+            _ if !turn.framed && (turn.answered.is_some_and(|(s, _)| s >= ask.serial) || shared.want_frame.load(Ordering::Acquire) <= ask.serial) => {
                 let since = Instant::now();
                 let due = pace.late(since).is_some();
                 turn = wait(shared, turn);
@@ -765,7 +771,7 @@ fn advance(shared: &Shared) {
                 turn.ready = None;
                 turn.published = Some(now);
                 let made = if matches!(at, Head::Sample(_, true)) {
-                    Made::Playing
+                    Made::SamplePlaying
                 } else if fixed {
                     Made::Still
                 } else if moving.is_some() || viewpoint || turn.side.hurrying() {
@@ -785,6 +791,10 @@ fn advance(shared: &Shared) {
                 (shared.wake)();
                 shared.signal.notify_all();
                 turn = lock(&shared.held);
+                if !turn.framed && shared.ui_waiting.load(Ordering::Acquire) {
+                    let (next, _) = shared.signal.wait_timeout(turn, Duration::from_millis(2)).unwrap_or_else(std::sync::PoisonError::into_inner);
+                    turn = next;
+                }
             }
         }
     }
@@ -810,6 +820,7 @@ fn waiting<'a>(shared: &'a Shared, turn: MutexGuard<'a, Turn>, most: Duration) -
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Made {
     Playing,
+    SamplePlaying,
     Still,
     AtPlayingEnd,
     Stepped,
@@ -831,6 +842,7 @@ fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made
     side.ask_combat(ask.combat.clone().map(Combat));
     match made {
         Made::Playing => side.frame(head).map(drop),
+        Made::SamplePlaying => side.frame_playing(head).map(drop),
         Made::Still => side.frame_still(head).map(drop),
         Made::AtPlayingEnd => side.frame_at_playing_end(head).map(drop),
         Made::Stepped => side.catch_up(head),
@@ -1184,7 +1196,9 @@ impl Products {
             self.movement_of = Some(made);
             self.movement.clear();
             self.pick_divisions.clear();
-            if let Some(units) = viewer_layers_forces::units::of(side) {
+            if side.draws("units")
+                && let Some(units) = viewer_layers_forces::units::of(side)
+            {
                 self.movement.extend(units.movement_positions().map(|(unit, place, scale, fade)| (unit, place.clone(), scale, fade)));
                 self.pick_divisions = units.pick_divisions();
             }
