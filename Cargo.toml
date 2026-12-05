@@ -502,7 +502,6 @@ opt-level = 1
 
 [profile.release]
 lto = "off"
-codegen-units = 16
 
 [profile.release-lto]
 inherits = "release"
