@@ -20,6 +20,7 @@ use content_reader_script::localization_binding::BoundLocalization;
 use content_reader_politics::ideas::{Idea, IdeaCategory as AuthoredCategory, IdeaContent};
 use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
 use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, naming_operands};
+use content_reader_division_names::division_names::Database as DivisionNames;
 use content_reader_events::events::LazyEvents;
 use content_reader_gui::gui::native::Guis;
 use content_reader_key_names::buildings::{BuildingType, Buildings};
@@ -239,6 +240,7 @@ pub struct Decoded {
     guis: Loaded<Arc<Guis>>,
     medals: Loaded<Medals>,
     war_names: Loaded<WarNames>,
+    division_names: Loaded<DivisionNames>,
     province_regions: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_terrains: Loaded<BTreeMap<u32, Result<String, String>>>,
@@ -1168,6 +1170,17 @@ impl Decoded {
         names.prefix(goal_type).map(str::to_owned)
     }
 
+    pub fn division_name_group(&self, from: &dyn Holder, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
+        let names = loaded(&self.division_names, || {
+            let layers = from.layers()?;
+            scoped(from, || content_reader_division_names::division_names::read_directories::<String>(layers, &content_reader_division_names::division_names::DIRECTORIES))
+                .map(|(database, _)| database)
+                .map_err(|error| format!("Division name groups unavailable: {error}"))
+        })?;
+        let name = names.resolve(group, order, ordered).map_err(|why| why.to_string())?;
+        content_reader_localisation::localisation::plain_text(&name)
+    }
+
     pub fn province_strategic_region(&self, from: &dyn Holder, province: u32) -> Result<Option<u32>, String> {
         let by_province = loaded(&self.province_regions, || {
             let mut by_province = BTreeMap::new();
@@ -1460,8 +1473,8 @@ mod source {
             self.decoded.decision_icon(&*self.content, token)
         }
 
-        fn division_name_group(&self, _group: &[u8], _order: i32, _ordered: bool) -> Result<String, String> {
-            refused()
+        fn division_name_group(&self, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
+            self.decoded.division_name_group(&*self.content, group, order, ordered)
         }
 
         fn medal(&self, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {

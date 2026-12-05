@@ -13,6 +13,7 @@ doctest = false
 blake3.workspace = true
 content-reader-country-names.workspace = true
 content-reader-defines.workspace = true
+content-reader-division-names.workspace = true
 content-reader-events.workspace = true
 content-reader-focus.workspace = true
 content-reader-gfx.workspace = true
@@ -51,6 +52,7 @@ workspace = true
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
@@ -75,6 +77,7 @@ unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
 content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
