@@ -113,7 +113,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -142,7 +141,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-rustix = { workspace = true }

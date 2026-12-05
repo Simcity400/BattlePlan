@@ -87,11 +87,11 @@ mod tests {
     fn chain_of_resolves_catalogued_domain_chains_and_refuses_streams() {
         let elections = catalogue::dataset("politics.elections").expect("politics.elections is catalogued");
         let instance = elections.descriptor().instance(elections.descriptor().defaults());
-        assert_eq!(bake::chain_of(&crate::registered(), &instance).unwrap().descriptor.name, "politics.elections");
+        assert_eq!(bake::chain_of(&bake_app::registered(), &instance).unwrap().descriptor.name, "politics.elections");
 
         let air = catalogue::dataset("air.force-size").expect("air.force-size is catalogued");
         let stream_instance = air.descriptor().instance(air.descriptor().defaults());
-        let why = bake::chain_of(&crate::registered(), &stream_instance).err().expect("stream dataset has no table fold").to_string();
+        let why = bake::chain_of(&bake_app::registered(), &stream_instance).err().expect("stream dataset has no table fold").to_string();
         assert!(why.contains("air.force-size") && why.contains("stream"), "unexpected refusal: {why}");
     }
 
@@ -157,14 +157,14 @@ mod tests {
         let (options, identity) = game_folder(&root.0, &[names]);
         let path = root.0.join("campaign.battleplan");
         write_with_facts(&path, &options, &identity, snapshot_records(1, frames));
-        let sourced = crate::sourced(&path, None, None).unwrap();
+        let sourced = bake_app::sourced(&path, None, None).unwrap();
         let opened = &sourced.opened;
         let context = Context { source: Arc::clone(&sourced.source), load: sourced.load(), branch: opened.branch, identities: Arc::clone(&opened.facts.identities) };
         let registration = catalogue::dataset("politics.elections").expect("politics.elections is catalogued");
         let instance = registration.descriptor().instance(registration.descriptor().defaults());
         let evaluator = sourced.source.in_scope(|| evaluate(&context, &instance)).unwrap();
         let hours = vec![100, 102, 104, 105];
-        let fresh = bake::fresh(opened, &crate::registered(), &instance, &hours).unwrap();
+        let fresh = bake::fresh(opened, &bake_app::registered(), &instance, &hours).unwrap();
         assert_eq!(fresh.len(), hours.len());
 
         for (&hour, new) in &fresh {

@@ -80,7 +80,6 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
@@ -106,5 +105,4 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
