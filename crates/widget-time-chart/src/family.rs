@@ -437,8 +437,6 @@ pub const COMPOSED_PARTIAL: &str = "A contributor's reading in these hours is pa
 pub const COMPOSED_MISSING: &str = "A contributor has no recorded value at some of these hours.";
 pub const COMPOSED_NEGATIVE: &str = "A contributor is negative, so no share can be drawn.";
 pub const COMPOSED_ZERO: &str = "The total is zero, so no share can be drawn.";
-pub const COMPOSED_VARIES: &str = "A contributor's reading varies within these hours, so no one composition held throughout them.";
-pub const COMPOSED_INCOMPLETE: &str = "A contributor is absent, missing or partial for part of these hours.";
 pub const LEFT_WITHIN: &str = "It left the listing at some hour in";
 pub const NONE_MIXED: &str = "Listed without a recorded value at some of these hours and absent at the others.";
 
@@ -450,8 +448,6 @@ fn composed(c: Composition) -> Option<&'static str> {
         Composition::Missing => Some(COMPOSED_MISSING),
         Composition::Negative => Some(COMPOSED_NEGATIVE),
         Composition::ZeroTotal => Some(COMPOSED_ZERO),
-        Composition::Varies => Some(COMPOSED_VARIES),
-        Composition::Incomplete => Some(COMPOSED_INCOMPLETE),
     }
 }
 
