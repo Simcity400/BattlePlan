@@ -605,7 +605,7 @@ fn detect_row(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
         ui.horizontal(|ui| {
             row_label(ui, kit, DETECT_FOLDERS, Some("Search Steam libraries and Documents without changing any game files."));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Search, DETECT_FOLDERS).clicked() {
+                if kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Search, DETECT_FOLDERS).clicked() {
                     acts.push(Act::DetectFolders);
                 }
             });
@@ -1248,7 +1248,7 @@ fn font_row(ui: &mut egui::Ui, kit: &Kit, row: &FontRow, (settings, installed): 
                 font_menu(ui, kit, row, (settings, installed), out, acts);
                 if settings.role_changed(row.role) {
                     let label = reset_role_label(row);
-                    let reset = kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Refresh, RESET);
+                    let reset = kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Refresh, RESET);
                     reset.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone()));
                     if reset.clicked() {
                         out.push(settings.with_role_reset(row.role));
@@ -1290,7 +1290,7 @@ fn typography(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, installed: Opti
                 ui.horizontal(|ui| {
                     row_label(ui, kit, RESET_TYPOGRAPHY, Some(RESET_TYPOGRAPHY_HINT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Refresh, RESET_TYPOGRAPHY).clicked() {
+                        if kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Refresh, RESET_TYPOGRAPHY).clicked() {
                             out.push(settings.with_typography_reset());
                         }
                     });
@@ -1645,7 +1645,7 @@ fn diagnostics_page(ui: &mut egui::Ui, kit: &Kit, app: &App, diagnostics: Option
             ui.horizontal(|ui| {
                 row_label(ui, kit, DIAGNOSTICS, Some("Includes folders, theme settings, graphics state and cache size."));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Copy, COPY).clicked() {
+                    if kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Copy, COPY).clicked() {
                         acts.push(Act::CopyDiagnostics);
                     }
                 });

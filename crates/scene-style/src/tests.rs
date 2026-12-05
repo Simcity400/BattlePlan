@@ -1130,7 +1130,7 @@ fn glass_follows_widget_surfaces_and_chrome_glass_the_app_s_own() {
 fn floating_controls_draw_as_the_page_s_in_light_and_without_outlines_in_dark() {
     let page = FamilyStyles::at(Scale::ONE).chrome;
     let floating = page.floating();
-    let swapped = |c: &ChromeStyle| [c.button_band, c.tab_track_band, c.tab_selected_band, c.control_line, c.switch_band, c.switch_on_band, c.switch_line];
+    let swapped = |c: &ChromeStyle| [c.button_band, c.tab_track_band, c.tab_selected_band, c.control_line, c.switch_band, c.switch_line];
     let custom = Theme::custom(ThemeInputs { accent: hex("#2f7d4f"), contrast: 90.0, ..ThemeInputs::reference(Mode::Light) }).expect("a green light theme derives");
     for theme in [Theme::light(), &custom] {
         let light = Tokens::resolve(theme, Scale::ONE);
@@ -1142,7 +1142,7 @@ fn floating_controls_draw_as_the_page_s_in_light_and_without_outlines_in_dark() 
     for line in [floating.control_line, floating.switch_line] {
         assert_eq!(dark.colour(line).alpha, 0.0, "{line:?} draws no outline in a dark menu");
     }
-    assert_eq!(dark.colour(floating.switch_on_band), dark.colour(ColourRole::LensTint), "a dark menu's switch is on in the accent tint");
+    assert_eq!(dark.colour(floating.switch_on_band), dark.colour(ColourRole::Accent), "a dark menu's switch is on in the accent, as on the page");
 }
 
 #[test]
@@ -1370,7 +1370,7 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
         .map(|p| p.name)
         .collect();
     assert!(!required_text.is_empty());
-    for canvas in ["#050505", "#08090b", "#0a0a0a"] {
+    for canvas in ["#000000", "#040404", "#050505", "#08090b", "#0a0a0a"] {
         for contrast in [100.0, least_contrast()] {
             let inputs = ThemeInputs { canvas: hex(canvas), contrast, ..ThemeInputs::DARK };
             let theme = Theme::custom(inputs).unwrap_or_else(|e| panic!("{canvas} at contrast {contrast} must be accepted: {e}"));
@@ -1381,13 +1381,13 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
             }
         }
     }
-    let refused = ["#000000", "#040404", "#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
+    let refused = ["#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
     for canvas in refused {
         let inputs = ThemeInputs { canvas: hex(canvas), ..ThemeInputs::DARK };
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#000000" | "#040404" | "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
+            "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
             "#1e1e2e" | "#202020" | "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),

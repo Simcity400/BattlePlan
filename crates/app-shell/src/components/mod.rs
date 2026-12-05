@@ -178,6 +178,7 @@ impl<'a> PopoverConfig<'a> {
 
 pub struct PopoverScope {
     pub just_opened: bool,
+    keyboard: bool,
     autofocused: bool,
     escape_consumed: bool,
     close_requested: bool,
@@ -186,7 +187,8 @@ pub struct PopoverScope {
 
 impl PopoverScope {
     pub fn autofocus(&mut self, response: &Response) {
-        if self.just_opened && !self.autofocused {
+        let typed = egui::text_edit::TextEditState::load(&response.ctx, response.id).is_some();
+        if self.just_opened && !self.autofocused && (self.keyboard || typed) {
             response.request_focus();
             self.autofocused = true;
         }
@@ -544,6 +546,23 @@ fn rim(painter: &egui::Painter, kit: &Kit, rect: egui::Rect, radius: CornerRadiu
     painter.add(egui::epaint::PathShape::line(left.chain(right).collect(), egui::epaint::PathStroke { width: c.control_stroke, color: fade, kind: StrokeKind::Middle }));
 }
 
+const KEYBOARD_LED: &str = "input keyboard led";
+
+pub fn note_input(ctx: &egui::Context, events: &[egui::Event]) {
+    let led = events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton { pressed: true, .. } => Some(false),
+        egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => Some(true),
+        _ => None,
+    });
+    if let Some(led) = led {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new(KEYBOARD_LED), led));
+    }
+}
+
+pub fn keyboard_led(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::new(KEYBOARD_LED))).unwrap_or(true)
+}
+
 fn focus_ring(ui: &Ui, kit: &Kit, rect: egui::Rect, radius: CornerRadius) {
     ui.painter().rect_stroke(rect, radius, Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)), StrokeKind::Outside);
 }
@@ -641,6 +660,7 @@ pub fn popover_close(ctx: &egui::Context, id: egui::Id, restore_focus: bool) {
     let existing = managed_map(ctx).into_iter().find(|(entry, _)| *entry == id).map(|(_, state)| state);
     if let Some(state) = existing {
         if restore_focus
+            && keyboard_led(ctx)
             && let Some(opener) = state.opener
         {
             ctx.memory_mut(|memory| memory.request_focus(opener));
@@ -730,7 +750,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
     if let Some(pad) = config.padding {
         plate = plate.inner_margin(Kit::margin(pad.x, pad.y));
     }
-    let mut scope = PopoverScope { just_opened, autofocused: false, escape_consumed: false, close_requested: false, keep_open: false };
+    let mut scope = PopoverScope { just_opened, keyboard: keyboard_led(ctx), autofocused: false, escape_consumed: false, close_requested: false, keep_open: false };
     let area = egui::Area::new(config.id)
         .order(config.order)
         .fixed_pos(pos)
@@ -787,6 +807,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         ctx.data_mut(|data| data.remove::<PopoverSession>(session_key));
         record_active_popover(ctx, config.id, false);
         if close_reason != Some(CloseReason::OutsideClick)
+            && keyboard_led(ctx)
             && let Some(target) = opener
         {
             ctx.memory_mut(|memory| memory.request_focus(target));
@@ -1251,28 +1272,32 @@ pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Re
     response
 }
 
-pub fn button_with_icon(ui: &mut Ui, kit: &Kit, primary: bool, size: Size, icon: Icon, label: &str) -> Response {
+pub fn button_with_icon(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, icon: Icon, label: &str) -> Response {
     let c = &kit.c;
     let (height, pad, glyph) = match size {
         Size::Regular => (c.button_height, c.button_pad_x, c.nav_action_glyph_size),
         Size::Small => (c.button_small_height, c.button_small_pad_x, c.popover_small_icon_size),
     };
-    let ink = if primary { kit.ink(c.primary_ink) } else { kit.ink(c.button_ink) };
+    let ink = match kind {
+        Kind::Primary => kit.ink(c.primary_ink),
+        Kind::Secondary => kit.ink(c.button_ink),
+        Kind::Quiet => kit.ink(c.quiet_ink),
+        Kind::Danger => kit.ink(c.danger_ink),
+    };
     let galley = egui::WidgetText::from(kit.weighted(label, c.button_font, ink)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
     let width = (pad + pad + glyph + c.edit_button_gap + galley.size().x).ceil().max(height);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let radius = kit.radius(c.chip_radius);
-    let band = if primary {
-        kit.ink(c.primary_band)
-    } else if response.is_pointer_button_down_on() {
-        kit.ink(c.button_press_band)
-    } else if response.hovered() || response.has_focus() {
-        kit.ink(c.button_hover_band)
-    } else {
-        kit.ink(c.button_band)
+    let band = match kind {
+        Kind::Primary => kit.ink(c.primary_band),
+        Kind::Danger => kit.faded(c.danger_band, c.danger_opacity),
+        _ if response.is_pointer_button_down_on() => kit.ink(c.button_press_band),
+        _ if response.hovered() || response.has_focus() => kit.ink(c.button_hover_band),
+        Kind::Quiet => Color32::TRANSPARENT,
+        Kind::Secondary => kit.ink(c.button_band),
     };
-    let line = if primary { Stroke::NONE } else { Stroke::new(c.control_stroke, kit.ink(c.control_line)) };
+    let line = if kind == Kind::Secondary { Stroke::new(c.control_stroke, kit.ink(c.control_line)) } else { Stroke::NONE };
     let painter = ui.painter();
     painter.rect(rect, radius, band, line, StrokeKind::Inside);
     let content = Vec2::new(glyph + c.edit_button_gap + galley.size().x, glyph.max(galley.size().y));
@@ -1553,7 +1578,7 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
                     if let Some((action_icon, action_label)) = state.action {
                         ui.add_space(c.settings_row_pad_x);
                         let response = match action_icon {
-                            Some(icon) => button_with_icon(ui, kit, true, Size::Regular, icon, action_label),
+                            Some(icon) => button_with_icon(ui, kit, Kind::Primary, Size::Regular, icon, action_label),
                             None => button(ui, kit, Kind::Primary, Size::Regular, action_label),
                         };
                         pressed = response.clicked();
@@ -1925,6 +1950,48 @@ mod tests {
         });
         out.textures_delta.clear();
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(opener));
+    }
+
+    #[test]
+    fn a_menu_opened_by_the_pointer_focuses_no_row_until_a_key_moves_in_it_and_one_opened_by_a_key_focuses_its_row() {
+        let scale = Scale::new(1.0).unwrap();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
+        let kit = Kit::new(&tokens, &styles, true);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::style::fonts());
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let key = |key: egui::Key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let press = egui::Event::PointerButton { pos: egui::pos2(10.0, 10.0), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+        let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(200.0, 40.0), egui::vec2(80.0, 24.0)));
+        let frame = |events: Vec<egui::Event>, pop: Option<egui::Id>| {
+            let mut rows = Vec::new();
+            note_input(&ctx, &events);
+            let mut out = ctx.run_ui(egui::RawInput { events, ..raw.clone() }, |ui| {
+                if let Some(pop) = pop {
+                    popover(ui.ctx(), &kit, PopoverConfig::new(pop, anchor, "Menu"), |ui, scope, kit| {
+                        rows = ["Live", "Pin To A Date…"].map(|label| menu_row(ui, kit, &MenuItem::new(label)).id).to_vec();
+                        scope.autofocus(&menu_row(ui, kit, &MenuItem::new("Last")));
+                        menu_keys(ui.ctx(), &rows);
+                    });
+                }
+            });
+            out.textures_delta.clear();
+            rows
+        };
+        let pointer = egui::Id::new("opened by pointer");
+        frame(vec![press], None);
+        frame(Vec::new(), Some(pointer));
+        frame(Vec::new(), Some(pointer));
+        assert_eq!(ctx.memory(|memory| memory.focused()), None, "a menu opened by the pointer focuses no row, so none draws a focus ring");
+        let rows = frame(vec![key(egui::Key::ArrowDown)], Some(pointer));
+        frame(Vec::new(), Some(pointer));
+        assert!(ctx.memory(|memory| memory.focused()).is_some_and(|id| rows.contains(&id)), "a key moves focus into the menu's rows");
+        let keyed = egui::Id::new("opened by a key");
+        frame(vec![key(egui::Key::Enter)], None);
+        frame(Vec::new(), Some(keyed));
+        frame(Vec::new(), Some(keyed));
+        assert!(ctx.memory(|memory| memory.focused()).is_some_and(|id| !rows.contains(&id)), "a menu opened by a key focuses its chosen row");
     }
 
     #[test]

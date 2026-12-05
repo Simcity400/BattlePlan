@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use egui::accesskit::{Node, NodeId, TreeUpdate};
 use egui::epaint::ClippedShape;
-use egui::{ClippedPrimitive, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Shape, TextFormat};
+use egui::{ClippedPrimitive, Color32, CornerRadius, FontId, Pos2, Rect, Shape, TextFormat};
 use playback_clock::{Extent, Sample};
 use widget_core::date::{format_date, format_date_time, format_time, game_date};
 
@@ -96,7 +96,6 @@ pub enum Piece {
 
 pub struct Drawn {
     pub shapes: Vec<Shape>,
-    pub texts: Vec<(FontId, String)>,
     pub node: Option<(egui::Id, Patch)>,
 }
 
@@ -157,12 +156,10 @@ impl Piece {
                     Some(time) => format!("{}: {label} {time}", date.label),
                     None => format!("{}: {label}", date.label),
                 };
-                let mut texts = vec![(date.date.font_id.clone(), label.clone())];
                 let mut shapes = Vec::new();
                 let center_y = date.rect.center().y;
                 let (date_max, hour) = match time {
                     Some(time) => {
-                        texts.push((date.hour_font.clone(), time.clone()));
                         let hour = ctx.fonts_mut(|fonts| fonts.layout_no_wrap(time, date.hour_font.clone(), date.hour_ink));
                         let hour_x = (date.right - hour.size().x).max(date.x + date.min_slot);
                         ((hour_x - date.x - date.gap).max(date.min_width), Some((hour_x, hour)))
@@ -180,7 +177,7 @@ impl Piece {
                     let height = hour.size().y;
                     galley(egui::pos2(hour_x, center_y - f32::midpoint(height, 0.0)), hour, date.hour_ink, &mut shapes);
                 }
-                Drawn { shapes, texts, node: Some((date.node, Patch::Label(accessible))) }
+                Drawn { shapes, node: Some((date.node, Patch::Label(accessible))) }
             }
             Piece::Fill(fill) => {
                 let position = fill.travel.position(now);
@@ -190,7 +187,7 @@ impl Piece {
                 } else {
                     Vec::new()
                 };
-                Drawn { shapes, texts: Vec::new(), node: Some((fill.node, Patch::Slider { position, value: slider_text(now.hour, &fill.marks) })) }
+                Drawn { shapes, node: Some((fill.node, Patch::Slider { position, value: slider_text(now.hour, &fill.marks) })) }
             }
             Piece::Knob(knob) => {
                 let center = egui::pos2(knob.travel.x_of(knob.travel.position(now)), knob.center_y);
@@ -201,7 +198,7 @@ impl Piece {
                 }
                 shapes.push(knob.shadow.as_shape(Rect::from_center_size(center, egui::Vec2::splat(knob.diameter)), knob.round).into());
                 shapes.push(Shape::Circle(egui::epaint::CircleShape::filled(center, radius, knob.ink)));
-                Drawn { shapes, texts: Vec::new(), node: None }
+                Drawn { shapes, node: None }
             }
         }
     }
@@ -481,10 +478,17 @@ pub struct KeptPiece {
     pub node: Option<(egui::Id, Patch)>,
 }
 
-pub type Glyph = (u32, u32, FontFamily, char);
+pub type Glyph = [u16; 2];
 
-pub fn glyphs(pixels_per_point: f32, texts: &[(FontId, String)]) -> impl Iterator<Item = Glyph> + '_ {
-    texts.iter().flat_map(move |(font, text)| text.chars().map(move |at| (pixels_per_point.to_bits(), font.size.to_bits(), font.family.clone(), at)))
+pub fn texts(shapes: &[Shape]) -> impl Iterator<Item = &egui::Galley> {
+    shapes.iter().filter_map(|shape| match shape {
+        Shape::Text(text) => Some(&*text.galley),
+        _ => None,
+    })
+}
+
+pub fn glyphs(shapes: &[Shape]) -> impl Iterator<Item = Glyph> + '_ {
+    texts(shapes).flat_map(|galley| galley.rows.iter().flat_map(|row| row.row.glyphs.iter())).filter(|glyph| !glyph.uv_rect.is_nothing()).map(|glyph| glyph.uv_rect.min)
 }
 
 pub struct Kept {
@@ -614,5 +618,25 @@ impl Mirror {
             stack.extend(node.children().iter().rev().map(|child| (*child, depth + 1)));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_glyph_the_atlas_takes_in_a_kept_frame_is_unknown_though_its_character_was_drawn_before() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let font = FontId::proportional(13.0);
+        let drawn = |text: &str| vec![Shape::galley(Pos2::ZERO, ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)), Color32::WHITE)];
+        let mut seen = Seen::default();
+        seen.learn(glyphs(&drawn("1 Jun 1940")));
+        assert!(seen.knows(glyphs(&drawn("1 Jun 1940"))), "the same date again draws only glyphs the atlas has sent");
+        let atlas = ctx.fonts(|fonts| fonts.image());
+        let later = drawn("11 Jun 1940");
+        assert!(ctx.fonts(|fonts| fonts.image()) != atlas, "the same characters further along take new subpixel glyphs into the atlas");
+        assert!(!seen.knows(glyphs(&later)), "a kept frame would draw them before the atlas holding them is sent, so they are not known");
     }
 }
