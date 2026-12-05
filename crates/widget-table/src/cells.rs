@@ -400,7 +400,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let y = (cc.mid() + f32::midpoint(figure_h, 0.0)).round().min(cc.height - h);
         let later = cc.later(n, f.bar.is_some());
         let colour = cc.ink(st.behind_bar_band).with_alpha(st.behind_bar_opacity);
-        let span = (right - left).max(0.0);
+        let span = (right - left).clamp(0.0, st.behind_bar_max_width);
         let r = |f: f32| Rect::new(right - span * f, y, right, y + h);
         cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: f32::midpoint(h, 0.0) });
     }
