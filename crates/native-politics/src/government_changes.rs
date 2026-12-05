@@ -145,7 +145,7 @@ impl Stream for GovernmentChanges {
             return;
         }
         self.out.lit();
-        let listed = if changes.whole { changes.rows() } else { changes.touched() };
+        let listed = if changes.whole || changes.moved { changes.rows() } else { changes.touched() };
         for (row, key) in listed {
             if let Some(birth) = self.birth(&changes, &links, &tokens, row, key) {
                 self.out.born_closed(birth);

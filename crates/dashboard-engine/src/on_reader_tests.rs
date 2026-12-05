@@ -117,14 +117,14 @@ fn localised_but_one(plan: &Plan, seed: u64, carried: bool) -> Dual {
     let mut names = dataset::Names::default();
     names.insert("zz_only_entry", "Only Entry");
     let names = Arc::new(names);
-    let forms = RecordedForms::new(Facts { names: Arc::clone(&names), ..Facts::default() });
+    let forms = RecordedForms::new(Facts { names: Arc::clone(&names), groups: Arc::new(plan.groups()), ..Facts::default() });
     let mut dual = dual_with(plan, &everything(seed), carried, Box::new(forms), false);
     Arc::get_mut(&mut dual.old).expect("the campaign has one owner before it is read").0.facts.names = names;
     dual
 }
 
 fn dual_covering(plan: &Plan, covering: &Covering, carried: bool) -> Dual {
-    dual_with(plan, covering, carried, Box::new(RecordedForms::new(Facts::default())), false)
+    dual_with(plan, covering, carried, Box::new(RecordedForms::new(Facts { groups: Arc::new(plan.groups()), ..Facts::default() })), false)
 }
 
 fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn recording_writer::Forms>, still_written: bool) -> Dual {
@@ -472,7 +472,9 @@ const NEVER_FILLED: [Unfilled; 5] = [
     Unfilled { dataset: "production.spending-months?scope=land", reason: NEVER_LIT },
 ];
 
-const NEVER_CHARTED: [&str; 14] = [
+const NEVER_CHARTED: [&str; 16] = [
+    "air.force-parts?measure=manpower&ownership=effective",
+    "naval.supremacy",
     "production.produced?count=ic&measure=day&refits=with",
     "production.produced?count=ic&measure=day&refits=without",
     "production.produced?count=ic&measure=month&refits=with",
@@ -966,7 +968,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     }
     let unread_series: Vec<String> = listed
         .iter()
-        .filter(|(registration, instance, _)| registration.chain() && registration.streams() == Some(Kind::Series) && matches!(back::route(*registration), Route::Form(_)) && window_today(*registration, instance) == WindowToday::Refused)
+        .filter(|(registration, instance, _)| registration.chain() && registration.streams() == Some(Kind::Series) && window_today(*registration, instance) == WindowToday::Refused)
         .map(|(_, instance, _)| instance.to_string())
         .collect();
     assert!(unread_series.is_empty(), "these chain tables are written with their series, and their windows are refused: {unread_series:?}");
@@ -1553,10 +1555,24 @@ fn every_chart_views_marker_log_and_history_beside_its_chart_reads_through_the_r
 }
 
 #[test]
-fn a_chain_table_the_recording_holds_no_series_of_is_refused_as_not_held_over_time() {
+fn a_chain_table_charts_from_its_written_series_and_a_recording_without_it_refuses_as_not_held_over_time() {
+    let plan = recorded_whole(plans().new_tree(&mut TestRunner::deterministic()).expect("a generated plan").current());
+    let hour = plan.first_hour();
+    let (_, written) = dual(&plan, 3, false).on_reader(None);
+    let (_, older) = dual_with(&plan, &everything(3), false, Box::new(recording_writer::NoForms), false).on_reader(None);
+    let charted: Vec<Instance> = listed().into_iter().filter(|(registration, _, _)| registration.chain() && registration.streams() == Some(Kind::Series) && matches!(back::route(*registration), Route::Rows)).map(|(_, instance, _)| instance).collect();
+    assert!(charted.iter().any(|instance| instance.name() == dataset::catalogue::ARMY.name), "the army is charted from its series: {charted:?}");
+    for instance in &charted {
+        if let Err(refusal) = ask_window(&written, instance, &chart_scopes()[0], hour) {
+            panic!("{instance} is refused a window on a recording the recorder wrote its series into: {refusal:?}");
+        }
+        let refusal = ask_window(&older, instance, &chart_scopes()[0], hour).err().unwrap_or_else(|| panic!("{instance} answered a window from a recording holding no series of it"));
+        let Refusal::Refused { name, detail } = &refusal else { panic!("{instance} is refused by name: {refusal:?}") };
+        assert_eq!(*name, crate::reader_windows::NOT_OVER_TIME, "{instance}: {detail}");
+    }
     for instance in [dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults()), dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults())] {
         assert!(catalogue::dataset(instance.name()).is_some_and(Registration::chain), "{instance} is folded from the recording's tables");
-        let refusal = crate::reader_windows::windowed(catalogue::dataset, catalogue::recorded_series, &instance, &chart_scopes()[0]).err().expect("no window is read from a table with no stored series");
+        let refusal = ask_window(&older, &instance, &chart_scopes()[0], hour).err().expect("no window is read from a recording with no stored series");
         let Refusal::Refused { name, detail } = &refusal else { panic!("{instance} is refused by name: {refusal:?}") };
         assert_eq!(*name, crate::reader_windows::NOT_OVER_TIME, "{instance}");
         assert!(detail.starts_with(&instance.to_string()), "the dataset key stays in the details: {detail}");

@@ -119,6 +119,10 @@ impl SeriesWriter {
         self.inherit = Some(Inherit { gone: inherited.gone, keys: inherited.lines.keys().copied().collect(), baseline: Some(inherited.lines) });
     }
 
+    pub(crate) fn restart(&mut self) {
+        self.decoder.reset();
+    }
+
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8], name: &str) -> io::Result<()> {
         let records = self.decoder.hour(hour, bytes).map_err(|why| invalid(format!("{name}: the series hour does not read: {why:?}")))?;
         let mut set: BTreeMap<u64, Option<Reading>> = BTreeMap::new();
