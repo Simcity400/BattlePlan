@@ -57,6 +57,11 @@ mod chart_read_tests;
 #[cfg(test)]
 mod handover_tests;
 #[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: test_allocator::Counting = test_allocator::Counting;
+#[cfg(test)]
+mod test_allocator;
+#[cfg(test)]
 mod history_tests;
 #[cfg(test)]
 mod level_tests;
