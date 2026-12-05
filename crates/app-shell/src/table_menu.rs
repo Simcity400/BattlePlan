@@ -59,7 +59,7 @@ pub fn columns(ui: &mut Ui, kit: &Kit, menu: &Menu, acts: &mut Vec<Act>, set: &d
     let mut lifted = None;
     for (at, column) in menu.columns.iter().enumerate() {
         let label = &*column.label;
-        let (rect, handle) = line(ui, kit, label, !column.locked, |ui| {
+        let (rect, handle) = line(ui, kit, label, Some(!column.locked), |ui| {
             if column.locked {
                 ui.label(kit.text(ALWAYS, TypeRole::Label, c.overlay_quiet_ink));
             } else {
@@ -120,7 +120,7 @@ pub fn table(ui: &mut Ui, kit: &Kit, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
     });
     extra(ui, acts);
     if menu.ranked {
-        line(ui, kit, RANK_CHANGES, false, |ui| {
+        line(ui, kit, RANK_CHANGES, None, |ui| {
             let mut on = menu.rank;
             if kit_ui::switch(ui, kit, &mut on, RANK_CHANGES).changed() {
                 acts.push(put(menu, set, Choices { rank: Some(on), ..menu.choices().clone() }));
@@ -146,11 +146,15 @@ pub fn table(ui: &mut Ui, kit: &Kit, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
     }
 }
 
-fn line(ui: &mut Ui, kit: &Kit, label: &str, movable: bool, controls: impl FnOnce(&mut Ui)) -> (egui::Rect, Option<egui::Response>) {
+fn line(ui: &mut Ui, kit: &Kit, label: &str, grip: Option<bool>, controls: impl FnOnce(&mut Ui)) -> (egui::Rect, Option<egui::Response>) {
     let c = &kit.c;
     let inner = ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), c.row_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         controls(ui);
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let Some(movable) = grip else {
+                ui.add(egui::Label::new(kit.text(label, TypeRole::Body, c.overlay_ink)).truncate());
+                return None;
+            };
             let glyph = c.menu_icon_size;
             let (rect, handle) = ui.allocate_exact_size(egui::vec2(glyph, glyph), if movable { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
             let ink = if movable { kit.ink(c.overlay_quiet_ink) } else { kit.faded(c.overlay_quiet_ink, c.disabled_opacity) };
