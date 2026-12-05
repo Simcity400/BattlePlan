@@ -49,6 +49,8 @@ pub struct BarsSpec {
     pub warnings: Arc<[Arc<str>]>,
     pub info: Option<Arc<str>>,
     pub hatched: Arc<[Arc<str>]>,
+    pub counts: bool,
+    pub segment_labels: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -489,6 +491,8 @@ impl BarsBuilder {
                 warnings: Arc::from([]),
                 info: None,
                 hatched: Arc::from([]),
+                counts: false,
+                segment_labels: true,
             },
             table: Table::new(columns),
             error: None,
@@ -774,6 +778,16 @@ impl BarsBuilder {
         self
     }
 
+    pub fn counted(&mut self) -> &mut Self {
+        self.spec.counts = true;
+        self
+    }
+
+    pub fn unlabelled(&mut self) -> &mut Self {
+        self.spec.segment_labels = false;
+        self
+    }
+
     pub fn top(&mut self, n: u32) -> &mut Self {
         self.spec.top = Some(n);
         self
@@ -826,7 +840,7 @@ impl BarsBuilder {
         if self.split && self.spec.unsplit.is_none() && !self.table.columns().iter().any(|c| c.key.starts_with(col::PART)) {
             self.spec.unsplit = Some(NO_PARTS.into());
         }
-        if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE)) {
+        if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE).or_else(|| self.table.column(col::WHOLE))) {
             let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
             let section = self.table.column(col::SECTION).expect("section column");
             let mut groups: HashMap<RowKey, (usize, bool)> = HashMap::with_capacity(self.table.len());
@@ -866,7 +880,7 @@ impl BarsBuilder {
             if self.spec.unranked.is_none() && open > 0 {
                 self.spec.unranked = Some(incomplete(open, LOWER_BOUND).into());
             }
-            if self.spec.ranks && self.spec.unranked.is_none() {
+            if self.spec.ranks && self.spec.unranked.is_none() && !matches!(self.spec.form, Form::Shares | Form::Stacked) {
                 let rank = self.table.column(col::RANK).expect("rank column");
                 let mut last: Option<(Option<Fixed>, i64)> = None;
                 let mut place = 0i64;
@@ -913,6 +927,8 @@ impl Codec for BarsSpec {
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.info, |w, s| w.str(s));
         w.list(&self.hatched, |w, s| w.str(s));
+        w.bool(self.counts);
+        w.bool(self.segment_labels);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -937,7 +953,9 @@ impl Codec for BarsSpec {
         let warnings = r.list(Reader::str)?.into();
         let info = r.opt(Reader::str)?;
         let hatched = r.list(Reader::str)?.into();
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings, info, hatched })
+        let counts = r.bool()?;
+        let segment_labels = r.bool()?;
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings, info, hatched, counts, segment_labels })
     }
 }
 
