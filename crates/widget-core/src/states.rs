@@ -47,9 +47,19 @@ pub fn date_stamp<T: Hash + Clone>(hour: i32, frame: Rect, cx: &Ctx<'_>, out: &m
     out.node(Node::new(key, Role::Status, plate).name(label));
 }
 
-pub fn opacity(body: &Body, cx: &Ctx<'_>) -> f32 {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldLook {
+    pub spinner: bool,
+    pub dimmed: bool,
+}
+
+pub fn held_look(held_for: f32, playing: bool, f: &scene_style::FrameStyle) -> HeldLook {
+    HeldLook { spinner: held_for >= seconds(f.held_badge_delay_ms), dimmed: !playing && held_for >= seconds(f.held_dim_ms) }
+}
+
+pub fn opacity(body: &Body, held: HeldLook, cx: &Ctx<'_>) -> f32 {
     match body {
-        Body::Held { .. } => cx.styles.frame.held_opacity,
+        Body::Held { .. } if held.dimmed => cx.styles.frame.held_opacity,
         _ => 1.0,
     }
 }

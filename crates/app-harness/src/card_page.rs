@@ -294,6 +294,8 @@ pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
         views: None,
         time: Some(TimeChip::Live { playing }),
         editing: false,
+        measure: None,
+        busy: false,
     }
 }
 

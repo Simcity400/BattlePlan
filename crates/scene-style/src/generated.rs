@@ -1595,7 +1595,7 @@ impl Followers {
 }
 
 pub(crate) const FOLLOWERS: Followers = Followers {
-    rank_follower: RankFollower { interval_count: 2, min_ms: 120, max_ms: 520 },
+    rank_follower: RankFollower { interval_count: 2, min_ms: 520, max_ms: 520 },
     rank_cue: RankCue { show_ms: 2600, fade_ms: 220, jump_ms: 260, jump_hour_count: 96 },
     axis_follower: AxisFollower { grow_ratio: 0.4, shrink_ratio: 0.18, shrink_delay_ms: 400 },
 };

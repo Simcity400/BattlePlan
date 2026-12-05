@@ -47,6 +47,7 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
     let country_name = format!("{title}: choose countries");
     let time_prefix = format!("{title}: time, ");
     let view_prefix = format!("{title} view: ");
+    let measure_prefix = format!("{title}: measure, ");
     for node in semantics {
         if node.bounds.is_empty() {
             continue;
@@ -67,6 +68,9 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
                 } else if let Some(rest) = node.name.strip_prefix(&view_prefix) {
                     controls.view_menu = Some(mapped);
                     controls.view_label = Some(rest.to_owned());
+                } else if let Some(rest) = node.name.strip_prefix(&measure_prefix) {
+                    controls.measure = Some(mapped);
+                    controls.measure_label = Some(rest.to_owned());
                 }
             }
             scene_marks::Role::Label => {

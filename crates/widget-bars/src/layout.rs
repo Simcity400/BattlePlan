@@ -943,7 +943,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     let inset = if body.width() >= st.min_plot + cx.space(SpaceRole::Md) { cx.space(SpaceRole::Xs) } else { 0.0 };
     let left = body.x0 + inset;
     let right = body.x1 - inset;
-    let rank_w = if spec.ranks { st.rank_width + st.flag_gap } else { 0.0 };
+    let rank_w = if spec.ranks { st.rank_width + st.rank_cue_width + st.flag_gap } else { 0.0 };
     let media_w = if media { st.flag_w } else { 0.0 };
     let media_gap = if media { st.flag_gap } else { 0.0 };
     let media_x = left + rank_w;

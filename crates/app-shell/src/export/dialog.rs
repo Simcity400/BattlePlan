@@ -12,7 +12,7 @@ use crate::components::{self as kit_ui, Kind, Kit, Size};
 
 pub const EXPORT_PAGE: &str = "Export";
 pub const EXPORT_MAP: &str = "Export";
-pub const EXPORT_WIDGET: &str = "Export this widget…";
+pub const EXPORT_WIDGET: &str = "Export Widget…";
 pub const TITLE_VIDEO: &str = "Export video";
 pub const TITLE_PICTURE: &str = "Export picture";
 pub const VIDEO: &str = "Video";

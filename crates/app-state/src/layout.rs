@@ -296,7 +296,7 @@ pub enum Change {
 
 pub const NEW_PAGE: &str = "New page";
 pub const DEFAULT_LAYOUT: &str = "Default";
-pub const UNSUPPORTED_TIME: &str = "This widget does not support that time mode. Choose a supported mode in its settings.";
+pub const UNSUPPORTED_TIME: &str = "This widget doesn’t offer that time mode. Choose one from its time menu.";
 pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
 pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which this view can’t choose, so it shows nothing rather than every country. Its saved settings are retained.";
 

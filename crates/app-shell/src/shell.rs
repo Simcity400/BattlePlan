@@ -1283,9 +1283,12 @@ impl Shell {
             for placement in timed {
                 self.timed_since.entry(placement).or_insert(now);
             }
-            let delays = [self.styles.frame.loading_label_delay_ms, self.styles.frame.held_badge_delay_ms].map(|ms| f64::from(ms) / 1000.0);
+            let delays = [self.styles.frame.loading_label_delay_ms, self.styles.frame.held_badge_delay_ms, self.styles.frame.held_dim_ms].map(|ms| f64::from(ms) / 1000.0);
             if let Some(next) = self.timed_since.values().flat_map(|since| delays.map(|delay| since + delay)).filter(|at| *at > now).reduce(f64::min) {
                 self.due_for("widget timer", next - now);
+            }
+            if let Some(after) = self.dashboard.due() {
+                self.due_for("rank cue", f64::from(after));
             }
             self.passes.end(Pass::Dashboard);
         }
@@ -5465,6 +5468,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
             FrameControl::Country => IntentAction::OpenPopover(Popover::Countries),
             FrameControl::Time => IntentAction::OpenPopover(Popover::Time),
             FrameControl::ViewMenu => IntentAction::OpenPopover(Popover::View),
+            FrameControl::Measure => IntentAction::OpenPopover(Popover::Measure),
             FrameControl::View(at) => IntentAction::SetView(at),
             FrameControl::Grip | FrameControl::Icon | FrameControl::Title => IntentAction::ChromeOnly,
         },
@@ -5863,6 +5867,7 @@ mod tests {
             (Intent::Control(FrameControl::Country), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),
             (Intent::Control(FrameControl::ViewMenu), IntentAction::OpenPopover(Popover::View)),
+            (Intent::Control(FrameControl::Measure), IntentAction::OpenPopover(Popover::Measure)),
             (Intent::Control(FrameControl::View(1)), IntentAction::SetView(1)),
             (Intent::Control(FrameControl::Grip), IntentAction::ChromeOnly),
             (Intent::Control(FrameControl::Icon), IntentAction::ChromeOnly),

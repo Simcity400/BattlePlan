@@ -453,6 +453,7 @@ pub struct Presentation {
     pub icon: Option<widget_core::Art>,
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
+    pub measure: Option<String>,
     pub zoom: u16,
     pub editing: bool,
     pub time_static: bool,
@@ -461,7 +462,7 @@ pub struct Presentation {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, zoom: 100, editing: false, time_static: false, table: None }
+        Self { title: None, icon: None, country: None, views: None, measure: None, zoom: 100, editing: false, time_static: false, table: None }
     }
 }
 
@@ -513,6 +514,8 @@ pub trait Hosted: Send {
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool;
 
     fn patch(&mut self) -> Patch;
+
+    fn due(&self) -> Option<f32>;
 
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled;
 
@@ -686,6 +689,8 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
         views: presentation.views.clone(),
         time,
         editing: presentation.editing,
+        measure: presentation.measure.clone(),
+        busy: false,
     }
 }
 
@@ -1424,6 +1429,10 @@ where
 
     fn patch(&mut self) -> Patch {
         self.panel.patch()
+    }
+
+    fn due(&self) -> Option<f32> {
+        self.panel.due()
     }
 
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {

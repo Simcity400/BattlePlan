@@ -6,10 +6,10 @@ use std::collections::VecDeque;
 
 use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest};
 use crate::model::Valid;
-use crate::frame::{self, FrameContent, FrameControl, FrameLayout};
+use crate::frame::{self, FrameContent, FrameControl, FrameLayout, TimeChip};
 use crate::out::{Out, Picture, Target, hit_key};
 use crate::pose::{Clock, Pose};
-use crate::states;
+use crate::states::{self, HeldLook};
 use crate::tooltip::Tooltip;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,6 +125,9 @@ pub struct Panel<F: Family> {
     picked: u64,
     dirty: bool,
     rested: Option<Rested>,
+    steady: Option<TimeChip>,
+    held_for: f32,
+    playing: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -165,6 +168,9 @@ impl<F: Family> Panel<F> {
             picked: 0,
             dirty: true,
             rested: None,
+            steady: None,
+            held_for: 0.0,
+            playing: false,
         }
     }
 
@@ -263,17 +269,31 @@ impl<F: Family> Panel<F> {
 
     pub fn set_body(&mut self, body: Body) {
         if self.body != body {
+            if !matches!((&self.body, &body), (Body::Held { .. }, Body::Held { .. })) {
+                self.held_for = 0.0;
+            }
             self.body = body;
             self.dirty = true;
         }
     }
 
     pub fn set_frame(&mut self, frame: FrameContent) {
+        if let Some(chip) = frame.time.filter(|chip| !matches!(chip.unwrapped(), TimeChip::Held { .. })) {
+            self.steady = Some(chip.unwrapped());
+        }
         if self.frame != frame {
             self.frame = frame;
             self.dirty = true;
         }
     }
+
+    fn held(&self, cx: &Ctx<'_>) -> HeldLook {
+        match self.body {
+            Body::Held { .. } => states::held_look(self.held_for, self.playing, &cx.styles.frame),
+            _ => HeldLook::default(),
+        }
+    }
+
 
     pub fn resize(&mut self, size: (f32, f32)) {
         if self.size != size {
@@ -368,19 +388,22 @@ impl<F: Family> Panel<F> {
         let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
         let shows = state_body.shows_picture();
+        let held = self.held(cx);
+        let presented = presented(&self.frame, self.steady, self.playing, held);
         let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
-            f.content == self.frame && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit()
+            f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit()
         });
         if !unchanged || self.frame_layout.is_none() {
-            self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, shows, cx));
-            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows, hover: self.hover, lit: self.lit() });
+            self.frame_layout = Some(frame::layout(&presented, self.size.0, self.size.1, shows, cx));
+            self.frame_inputs = Some(FrameInputs { content: presented.clone().into_owned(), size: self.size, shows, hover: self.hover, lit: self.lit() });
             self.frame_stamp = Stamp::fresh();
         }
         let fl = self.frame_layout.as_ref().expect("frame layout");
-        let (content, hover, lit) = (&self.frame, self.hover, self.lit());
-        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
+        let (hover, lit) = (self.hover, self.lit());
+        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, cx, out));
+        drop(presented);
         let body = fl.body;
-        self.out.begin_body(states::opacity(state_body, &body_cx));
+        self.out.begin_body(states::opacity(state_body, held, &body_cx));
         match (&self.model, shows) {
             (Some(model), true) => {
                 let model: &F::Model = model;
@@ -437,7 +460,7 @@ impl<F: Family> Panel<F> {
             let fl = self.frame_layout.as_ref().expect("frame layout");
             let (content, hover, lit) = (&self.frame, self.hover, self.lit());
             self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
-            self.out.begin_body(states::opacity(&failed, cx));
+            self.out.begin_body(states::opacity(&failed, HeldLook::default(), cx));
             let text = failed.text(&self.subject);
             states::marks(&failed, &text, fl.body, cx, &mut self.out);
             self.scene.reconcile_from(&mut self.out.b, Fades::NONE);
@@ -459,6 +482,10 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> bool {
+        let before = self.held(cx);
+        self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
+        self.playing = clock.playing;
+        self.dirty |= self.held(cx) != before;
         let rest = Rested { fraction: clock.fraction, interval: clock.interval, playing: clock.playing, reduced: clock.reduced };
         if !clock.reset && self.rested == Some(rest) && self.scene.is_settled() {
             return false;
@@ -486,6 +513,10 @@ impl<F: Family> Panel<F> {
             self.dirty = true;
         }
         true
+    }
+
+    pub fn due(&self) -> Option<f32> {
+        self.pose.due()
     }
 
     pub fn patch(&mut self) -> Patch {
@@ -708,6 +739,13 @@ impl<F: Family> Panel<F> {
     pub fn body_rect(&self) -> Option<Rect> {
         self.frame_layout.as_ref().map(|l| l.body)
     }
+}
+
+fn presented(frame: &FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook) -> std::borrow::Cow<'_, FrameContent> {
+    let Some(chip) = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })) else { return std::borrow::Cow::Borrowed(frame) };
+    let steady = steady.unwrap_or(TimeChip::Live { playing });
+    let time = if chip.is_static() { steady.as_static() } else { steady };
+    std::borrow::Cow::Owned(FrameContent { time: Some(time), busy: held.spinner, ..frame.clone() })
 }
 
 fn body<T>(hit: Hit<Target<T>>) -> Option<Hit<T>> {
