@@ -684,10 +684,7 @@ impl<F: Family> Panel<F> {
                 subject: Some(std::sync::Arc::from("icon")),
                 hour: None,
             }],
-            Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![match *c {
-                FrameControl::View(i) => Intent::SetView(i),
-                other => Intent::Control(other),
-            }],
+            Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![Intent::Control(*c)],
             Some(Target::Action(a)) if primary && pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
             Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
             _ => self.body_input(cx, Input::Release { at, over: None, button }),
@@ -717,7 +714,6 @@ impl<F: Family> Panel<F> {
     pub fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
         if let Some(target) = self.out.picture().target(key) {
             return match target {
-                Target::Frame(FrameControl::View(i)) => vec![Intent::SetView(i)],
                 Target::Frame(other) => vec![Intent::Control(other)],
                 Target::Action(action) => vec![Intent::State(action)],
                 Target::Body(_) => {

@@ -45,7 +45,6 @@
   "busyDotCount": 3,
   "busyPeriodMs": 1200,
   "busyLowOpacity": 0.25,
-  "viewSegmentCount": 3,
   "stateIconStroke": 1.5,
   "platePad": 12,
   "hatchPitch": 5,
@@ -55,7 +54,6 @@
   "chipHoverBand": "header-chip-hover",
   "gripHoverBand": "fill-control",
   "menuHoverBand": "lens-hover-glow",
-  "chipSelectedBand": "fill-control-selected",
   "chipInk": {
    "role": "text-primary",
    "on": ["panel", "chipBand", "chipHoverBand"]
@@ -63,14 +61,6 @@
   "chipHeldInk": {
    "role": "text-primary",
    "on": ["chipHoverBand"]
-  },
-  "viewInk": {
-   "role": "text-secondary",
-   "on": ["chipBand"]
-  },
-  "viewSelectedInk": {
-   "role": "text-primary",
-   "on": ["chipBand+chipSelectedBand"]
   },
   "viewMenuInk": {
    "role": "text-primary",
@@ -183,9 +173,6 @@
   "viewMenuGap": 4,
   "measurePadX": 8,
   "measureGap": 4,
-  "viewSegmentPad": 2,
-  "viewSegmentPadX": 10,
-  "viewSelectedEdge": "fill-control-selected",
   "headerRule": "hairline-strong",
   "panelEdge": "panel-rim",
   "panelHighlight": "panel-rim-top",

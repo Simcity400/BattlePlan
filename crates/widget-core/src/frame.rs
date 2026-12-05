@@ -17,7 +17,6 @@ pub enum FrameControl {
     Title,
     Measure,
     Country,
-    View(u16),
     ViewMenu,
     Time,
     Menu,
@@ -188,7 +187,6 @@ fn time_text(t: &TimeChip, window: Option<&str>, compact: bool) -> String {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
-    Segments(Vec<Rect>),
     Chip { text: Option<ShapedText>, flag: Option<Rect>, chevron: bool, mark: Option<Rect> },
     Menu,
 }
@@ -274,17 +272,6 @@ impl Measure<'_, '_> {
         (self.measure_chrome() + self.w(label, TypeRole::Ui)).ceil()
     }
 
-    fn segments(&self, v: &ViewSwitch) -> Vec<f32> {
-        let pad = self.cx.styles.frame.view_segment_pad_x;
-        v.choices.iter().map(|c| (pad + self.w(c, TypeRole::Ui) + pad).ceil()).collect()
-    }
-
-    fn segments_track(&self, v: &ViewSwitch) -> f32 {
-        let segs = self.segments(v);
-        let pad = self.cx.styles.frame.view_segment_pad;
-        pad + segs.iter().sum::<f32>() + segs.len().saturating_sub(1) as f32 * pad + pad
-    }
-
     fn time(&self, t: &TimeChip, window: Option<&str>, compact: bool, busy: bool) -> f32 {
         let f = &self.cx.styles.frame;
         let label = time_text(t, window, compact);
@@ -328,7 +315,6 @@ enum Form {
 enum DropStage {
     Full = 0,
     NoSummary,
-    ViewMenu,
     Compact,
     Tight,
 }
@@ -336,7 +322,6 @@ enum DropStage {
 struct Stage {
     kind: DropStage,
     summary: bool,
-    view: Form,
     country: Form,
     time: Form,
 }
@@ -348,7 +333,6 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     let available = (width - f.header_pad_left - f.header_pad_right).max(0.0);
 
     let has_views = content.views.as_ref().is_some_and(|v| v.choices.len() > 1);
-    let menu_only = content.views.as_ref().is_some_and(|v| v.choices.len() > f.view_segment_count as usize);
     let has_summary = show_summary && content.summary.as_deref().is_some_and(|s| !s.is_empty());
     let live_compact = content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Live { .. } | TimeChip::Reading { spinner: true, .. }));
 
@@ -361,15 +345,7 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
 
     let country_full = content.country.as_ref().map_or(0.0, |c| m.country(c, false));
     let country_compact = content.country.as_ref().map_or(0.0, |c| m.country(c, true));
-    let (view_full, view_menu) = match content.views.as_ref().filter(|v| v.choices.len() > 1) {
-        Some(v) => {
-            let current = v.choices.get(usize::from(v.current)).map_or("", String::as_str);
-            let menu_w = m.view_menu(current);
-            let full_w = if menu_only { menu_w } else { m.segments_track(v) };
-            (full_w, menu_w)
-        }
-        None => (0.0, 0.0),
-    };
+    let view_w = content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str)));
     let time_full = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), false, content.busy));
     let time_compact = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), true, content.busy));
 
@@ -378,24 +354,20 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     let controls_gaps = right_count.saturating_sub(1) as f32 * f.control_gap;
     let base = grip_w + icon_w + f.menu_width + leading_gaps + f.title_gap + controls_gaps;
 
-    let default_view = if menu_only { Form::Compact } else { Form::Full };
     let live_time = if live_compact { Form::Compact } else { Form::Full };
 
-    let stage0 = base + if has_summary { f.title_gap + summary_w } else { 0.0 } + title_full + view_full + country_full + time_full;
-    let stage1 = base + title_full + view_full + country_full + time_full;
-    let stage2 = base + title_full + view_menu + country_full + time_full;
-    let stage3 = base + title_full + view_menu + country_compact + if live_compact { time_compact } else { time_full };
+    let stage0 = base + if has_summary { f.title_gap + summary_w } else { 0.0 } + title_full + view_w + country_full + time_full;
+    let stage1 = base + title_full + view_w + country_full + time_full;
+    let stage2 = base + title_full + view_w + country_compact + if live_compact { time_compact } else { time_full };
 
     let st = if stage0 <= available {
-        Stage { kind: DropStage::Full, summary: true, view: default_view, country: Form::Full, time: Form::Full }
+        Stage { kind: DropStage::Full, summary: true, country: Form::Full, time: Form::Full }
     } else if has_summary && stage1 <= available {
-        Stage { kind: DropStage::NoSummary, summary: false, view: default_view, country: Form::Full, time: live_time }
-    } else if has_views && !menu_only && stage2 <= available {
-        Stage { kind: DropStage::ViewMenu, summary: false, view: Form::Compact, country: Form::Full, time: live_time }
-    } else if stage3 <= available {
-        Stage { kind: DropStage::Compact, summary: false, view: Form::Compact, country: Form::Compact, time: live_time }
+        Stage { kind: DropStage::NoSummary, summary: false, country: Form::Full, time: live_time }
+    } else if stage2 <= available {
+        Stage { kind: DropStage::Compact, summary: false, country: Form::Compact, time: live_time }
     } else {
-        Stage { kind: DropStage::Tight, summary: false, view: Form::Compact, country: Form::Compact, time: Form::Compact }
+        Stage { kind: DropStage::Tight, summary: false, country: Form::Compact, time: Form::Compact }
     };
 
     let tight = st.kind == DropStage::Tight;
@@ -420,12 +392,8 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     if let Some(c) = &content.country {
         placed_widths.push((FrameControl::Country, m.country(c, st.country == Form::Compact)));
     }
-    if let Some(v) = content.views.as_ref().filter(|v| v.choices.len() > 1) {
-        let current = v.choices.get(usize::from(v.current)).map_or("", String::as_str);
-        match st.view {
-            Form::Full => placed_widths.push((FrameControl::View(0), m.segments_track(v))),
-            Form::Compact => placed_widths.push((FrameControl::ViewMenu, m.view_menu(current))),
-        }
+    if has_views {
+        placed_widths.push((FrameControl::ViewMenu, view_w));
     }
     if let Some(t) = &content.time {
         placed_widths.push((FrameControl::Time, m.time(t, content.window.as_deref(), st.time == Form::Compact, content.busy)));
@@ -500,22 +468,6 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
     let hit = hit_of(rect, f.hit_target, f.header_height);
     let centred_box = |x: f32, w: f32, h: f32| Rect::from_size(x, (rect.centre().y - f32::midpoint(h, 0.0)).round(), w, h);
     match control {
-        FrameControl::View(_) => {
-            let v = content.views.as_ref().expect("view switch");
-            let m = Measure { cx };
-            let pad = f.view_segment_pad;
-            let mut x = rect.x0 + pad;
-            let segs = m
-                .segments(v)
-                .into_iter()
-                .map(|w| {
-                    let r = Rect::new(x, rect.y0 + pad, x + w, rect.y1 - pad);
-                    x = r.x1 + pad;
-                    r
-                })
-                .collect();
-            Placed { control, rect, hit, look: Look::Segments(segs), name: v.label.clone() }
-        }
         FrameControl::ViewMenu => {
             let v = content.views.as_ref().expect("view switch");
             let current = v.choices.get(usize::from(v.current)).cloned().unwrap_or_default();
@@ -685,34 +637,6 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         let key = Key::of(("frame", p.control));
         let hovered = hover == Some(p.control);
         match &p.look {
-            Look::Segments(segs) => {
-                let v = content.views.as_ref().expect("view switch");
-                chip(out, Key::of(("frame", "views")), p.rect, chip_radius, false, cx);
-                let group = out.node(Node::new(Key::of(("frame", "views", "group")), Role::Group, p.rect).name(v.label.clone()));
-                let seg_radius = (chip_radius - f.view_segment_pad).max(0.0);
-                for (i, (r, label)) in segs.iter().zip(&v.choices).enumerate() {
-                    let index = u16::try_from(i).unwrap_or(u16::MAX);
-                    let control = FrameControl::View(index);
-                    let k = Key::of(("frame", control));
-                    let selected = index == v.current;
-                    if selected {
-                        out.b.rect(
-                            k.child("wash"),
-                            *r,
-                            &RectStyle::fill(cx.ink(f.chip_selected_band)).radius(seg_radius).stroke(cx.hairline(), cx.ink(f.view_selected_edge)),
-                        );
-                    }
-                    let t = cx.shape(label, TypeRole::Ui, None);
-                    let ink = if selected || hover == Some(control) { f.view_selected_ink } else { f.view_ink };
-                    out.b.text(k, Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), &t)), &t, cx.ink(ink));
-                    out.hit_frame(control, hit_of(*r, f.hit_target, f.header_height));
-                    out.node(Node::new(Key::of(("hit", crate::out::Target::<T>::Frame(control))), Role::Button, *r).parent(group).name(label.clone()).value(
-                        if selected { "selected" } else { "" },
-                        if selected { "selected" } else { "" },
-                    ));
-                }
-                continue;
-            }
             Look::Chip { text, flag, chevron, mark } => {
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
                 let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));

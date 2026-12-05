@@ -265,9 +265,9 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             self.edit(root, "family-styles.json", lambda s: s["frame"].update(
-                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand", "chrome", "chrome+chipBand", "backdrop+chipBand"], "opacity": "heldOpacity"},
+                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipHoverBand", "chrome", "chrome+chipBand", "backdrop+chipBand"], "opacity": "heldOpacity"},
                 chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
-                chipSelectedBand="accent-soft",
+                chipHoverBand="accent-soft",
                 heldOpacity=0.37,
                 pulseLowOpacity=0.25,
             ))

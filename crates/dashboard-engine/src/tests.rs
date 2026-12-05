@@ -1321,8 +1321,8 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
     assert_eq!(page.panel_of::<Bars>(0).unwrap().zoom(), 1.5);
 
     let semantics = page.hosted(0).semantics();
-    let lines = semantics.iter().find(|n| n.role == scene_marks::Role::Button && n.name == "Lines").expect("view switch button");
-    assert_eq!(page.activate(0, &kit.cx(), lines.key), vec![widget_core::Intent::SetView(1)]);
+    let views = semantics.iter().find(|n| n.role == scene_marks::Role::Button && n.name == "Frontline Force view: Race").expect("view chip");
+    assert_eq!(page.activate(0, &kit.cx(), views.key), vec![widget_core::Intent::Control(widget_core::FrameControl::ViewMenu)]);
 
     page.set_presentation(0, crate::Presentation { measure: Some("Fielded Manpower".into()), ..presentation });
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
