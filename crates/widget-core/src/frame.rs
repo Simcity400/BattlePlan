@@ -595,7 +595,7 @@ fn chip<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, li
     }
 }
 
-pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, _lit: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
+pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, _lit: bool, reduced: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let panel = Rect::new(0.0, 0.0, l.width, l.height);
     let full = cx.tokens.glass(GlassTier::Full, GlassSurface::Panel);
@@ -774,7 +774,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                         Some(Mark::Spinner) => {
                             let c = r.centre();
                             let outer = f32::midpoint(r.width(), 0.0);
-                            out.b.turning_arc(key.child("spinner"), c, (outer - f.spinner_stroke, outer), PI + FRAC_PI_2, crate::pose::seconds(f.spinner_turn_ms), cx.ink(f.spinner_mark));
+                            let turn = if reduced { 0.0 } else { crate::pose::seconds(f.spinner_turn_ms) };
+                            out.b.turning_arc(key.child("spinner"), c, (outer - f.spinner_stroke, outer), PI + FRAC_PI_2, turn, cx.ink(f.spinner_mark));
                         }
                         _ => {}
                     }
