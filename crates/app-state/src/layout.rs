@@ -508,7 +508,7 @@ impl Catalogue {
         for option in &entry.options {
             let stored = || options.get(&option.name).filter(|value| option.kind.holds(value)).cloned().unwrap_or_else(|| option.kind.default_value());
             let shown = option.when.as_ref().is_none_or(|when| {
-                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (shown, value))| *shown && when.holds(value))
+                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (_, value))| when.holds(value))
             });
             values.push((shown, if shown { stored() } else { option.kind.default_value() }));
         }

@@ -34,10 +34,10 @@ pub const VALUE_DECIMALS: u8 = 5;
 
 pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
     name: "air.force-parts",
-    version: 3,
+    version: 4,
     title: "Air force mix by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds air force totals for at the hour; the companion series keys the measure by slot",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds air force totals for at the hour; the companion series keys the measure by slot << 32, and each part the slot holds of it by (slot << 32) | the series id of the part column's key (2^31 and above)",
     columns: &[
         NAME,
         PAINT,
@@ -314,6 +314,46 @@ impl AirForceParts {
         }
     }
 
+    fn counted_parts(&mut self, slot: u32, lookups: &Lookups<'_>) -> Result<BTreeMap<String, Result<i128, Arc<str>>>, Arc<str>> {
+        let mut out: BTreeMap<String, Result<i128, Arc<str>>> = BTreeMap::new();
+        if self.measured == Measured::Value {
+            for (variant, value) in self.priced(slot, &lookups.stats)? {
+                let part = self.part(variant, lookups);
+                let sum = out.entry(part.key.clone()).or_insert(Ok(0));
+                *sum = sum.clone().and_then(|sum| sum.checked_add(value).ok_or_else(|| Arc::from(TOO_LARGE)));
+            }
+            return Ok(out);
+        }
+        if let Some(why) = &self.mix_refused {
+            return Err(Arc::from(why.as_str()));
+        }
+        let total = self.totals.get(&slot).copied().flatten();
+        let entries: Vec<(Option<u64>, Option<i64>)> = self.mix.get(&slot).into_iter().flatten().map(|(&unit, &value)| (unit, value)).collect();
+        if entries.is_empty() && total != Some(0) {
+            return Err(Arc::from(NOT_SPLIT));
+        }
+        let mut known: i128 = 0;
+        let mut counted = true;
+        for (unit, value) in entries {
+            let part = self.part(unit, lookups);
+            let sum = out.entry(part.key.clone()).or_insert(Ok(0));
+            match value {
+                Some(value) => {
+                    known += i128::from(value);
+                    *sum = sum.clone().map(|sum| sum + i128::from(value));
+                }
+                None => {
+                    counted = false;
+                    *sum = Err(Arc::from(NOT_COUNTED));
+                }
+            }
+        }
+        if counted && total.is_some_and(|total| known != i128::from(total)) {
+            return Err(Arc::from(NOT_RECONCILED));
+        }
+        Ok(out)
+    }
+
     fn series_hour(&mut self, totals: &In<'_>, lookups: &Lookups<'_>, touched: &BTreeSet<u32>, all: bool) {
         if !totals.complete() {
             self.series.dark(dataset::stream::Dark::Blind(Arc::from(totals.refusal(TableId::AirForceTotals))));
@@ -321,7 +361,7 @@ impl AirForceParts {
         }
         let relist = self.series.lit() || all;
         if relist {
-            let gone: Vec<u64> = self.series.keys().filter(|key| u32::try_from(*key).is_ok_and(|slot| !self.totals.contains_key(&slot))).collect();
+            let gone: Vec<u64> = self.series.keys().filter(|key| !self.totals.contains_key(&((key >> 32) as u32))).collect();
             for key in gone {
                 self.series.gone(key);
             }
@@ -329,14 +369,29 @@ impl AirForceParts {
         let slots: BTreeSet<u32> = if relist { self.totals.keys().copied().collect() } else { touched.clone() };
         for slot in slots {
             if !self.totals.contains_key(&slot) {
-                self.series.gone(u64::from(slot));
+                self.series.gone(u64::from(slot) << 32);
+                self.series.parts(slot, Ok(Vec::new()));
                 continue;
             }
             let reading = match self.measure_of(slot, lookups).and_then(|value| i64::try_from(value).map_err(|_| Arc::from(TOO_LARGE))) {
                 Ok(value) => dataset::stream::Reading::Value(value),
                 Err(why) => dataset::stream::Reading::Missing(why),
             };
-            self.series.set(u64::from(slot), reading);
+            self.series.set(u64::from(slot) << 32, reading);
+            let parts = if self.measured == Measured::Manpower { Ok(BTreeMap::new()) } else { self.counted_parts(slot, lookups) };
+            let readings = parts.as_ref().map_err(Arc::clone).map(|parts| {
+                parts
+                    .iter()
+                    .map(|(key, value)| {
+                        let reading = match value.clone().and_then(|value| i64::try_from(value).map_err(|_| Arc::from(TOO_LARGE))) {
+                            Ok(value) => dataset::stream::Reading::Value(value),
+                            Err(why) => dataset::stream::Reading::Missing(why),
+                        };
+                        (key.as_str(), reading)
+                    })
+                    .collect()
+            });
+            self.series.parts(slot, readings);
         }
     }
 

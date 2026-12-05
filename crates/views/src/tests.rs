@@ -2307,7 +2307,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
 
     let army_lines = find("army-size", "lines").unwrap();
     let host_opts = army_lines.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("strength")))]).unwrap();
-    assert_eq!(army_lines.sources(&host_opts).unwrap()[0].to_string(), "land.army?count=host&parts=none", "the lines read every measure's series from one instance");
+    assert_eq!(army_lines.sources(&host_opts).unwrap()[0].to_string(), "land.army?count=host&parts=none", "the lines read the race's instance, so a measure without parts reads none");
     let Program::TimeChart(army_step) = army_lines.program else { panic!("army-size/lines is TimeChart") };
     let mut army_src = series_hours(0, 10, |hour, out| {
         out.lit();
@@ -2327,6 +2327,60 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::new(1_250_000, 5).unwrap())),
         other => panic!("unexpected strength answer: {other:?}"),
     }
+    let split_strength = army_lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("strength"))), ("split".to_owned(), OptionValue::Toggle(true)), ("endLabels".to_owned(), OptionValue::Toggle(false))]).unwrap();
+    let m_str = (army_step.project)(&split_strength, &played.slice(10), &beside, 10).unwrap();
+    assert!(!m_str.spec().split && !m_str.spec().end_labels, "a measure without parts offers no Split and keeps its End Labels choice: {:?}", m_str.spec());
+
+    let (infantry, armour, cavalry) = (dataset::parts::series_id("infantry"), dataset::parts::series_id("armour"), dataset::parts::series_id("cavalry"));
+    let mut parted_src = series_hours(0, 12, |hour, out| {
+        out.lit();
+        out.set(part_key(3, dataset::army::PART_BATTALIONS), Stored::Value(if hour < 8 { 40 } else { 30 }));
+        out.set(part_key(3, infantry), Stored::Value(30));
+        if hour < 8 {
+            out.set(part_key(3, armour), Stored::Value(10));
+        } else {
+            out.gone(part_key(3, armour));
+        }
+        if hour >= 10 {
+            out.set(part_key(3, cavalry), Stored::Value(2));
+        }
+        out.set(part_key(5, dataset::army::PART_BATTALIONS), Stored::Value(45));
+        out.set(part_key(5, infantry), Stored::Value(5));
+        out.set(part_key(5, armour), if hour == 11 { Stored::Missing(Arc::from("The battalions of a unit group were not recorded at this hour")) } else { Stored::Value(40) });
+    });
+    let army_reads = [crate::series::HOLDERS, crate::army_size::READ];
+    let army_sides = [crate::Side::Read(holders_state(&[("KAA", 3, 0, None, "Kandor", 1), ("KBB", 5, 0, None, "Brelen", 2)])), crate::Side::Read(Arc::new(army_state))];
+    let army_beside = crate::Beside::new(&army_reads, &army_sides);
+    let split_opts = army_lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("split".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    assert_eq!(army_lines.sources(&split_opts).unwrap()[0].to_string(), "land.army?count=owner&parts=line");
+    let mut parted = Played::open(&mut parted_src, 0, 6, 0);
+    let mut stepped = (army_step.project)(&split_opts, &parted.slice(6), &army_beside, 6).unwrap();
+    let gains = parted.extend(&mut parted_src, 9);
+    (army_step.step)(&split_opts, &parted.slice(9), &army_beside, &mut stepped, &gains, 9).unwrap();
+    let at_nine = (army_step.project)(&split_opts, &parted.slice(9), &army_beside, 9).unwrap();
+    assert_eq!(*stepped, *at_nine, "a split steps as it projects");
+    let gains = parted.extend(&mut parted_src, 12);
+    assert!((army_step.step)(&split_opts, &parted.slice(12), &army_beside, &mut stepped, &gains, 12).is_err_and(|why| why.contains("projected again")), "a part a drawn country takes up projects the chart again");
+    let model = (army_step.project)(&split_opts, &parted.slice(12), &army_beside, 12).unwrap();
+    assert!(model.spec().split && model.spec().measure.as_ref() == "Line Battalions" && !model.spec().end_labels, "{:?}", model.spec());
+    let parts_of = |model: &widget_time_chart::TimeChartModel, tag: &str| {
+        model.parts_of(&RowKey::from(tag)).map(|k| (model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.paint(k), model.role(k))).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        parts_of(&model, "KAA"),
+        [(Some("Armour".to_owned()), Paint::Series(0), widget_time_chart::Role::Part), (Some("Infantry".to_owned()), Paint::Series(1), widget_time_chart::Role::Part), (None, Paint::Series(2), widget_time_chart::Role::Part)],
+        "a country's unit groups follow its line, largest across the chart first and coloured in that order, named from land.army's part columns"
+    );
+    assert!(matches!(model.name(&RowKey::new(format!("KAA~part{cavalry}"))), Some(TextValue::NotRecorded(why)) if why.as_str().contains("land.army")), "a part land.army does not name at the hour is not recorded, saying where its name was looked for");
+    assert_eq!(parts_of(&model, "KBB").into_iter().map(|(name, paint, _)| (name, paint)).collect::<Vec<_>>(), [(Some("Armour".to_owned()), Paint::Series(0)), (Some("Infantry".to_owned()), Paint::Series(1))], "one part has one colour in every country");
+    let part_at = |tag: &str, part: u32, hour: i32| model.answer(&RowKey::new(format!("{tag}~part{part}")), hour);
+    assert!(matches!(part_at("KAA", armour, 12), Some(widget_time_chart::Answer::Absent { .. })), "a group the country no longer fields is absent");
+    assert!(matches!(part_at("KBB", armour, 11), Some(widget_time_chart::Answer::Listed { value: Value::NotRecorded(why), .. }) if why.as_str().contains("not recorded")), "a part not recorded says why: {:?}", part_at("KBB", armour, 11));
+    let chosen = army_lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KBB")]))]).unwrap();
+    let only = (army_step.project)(&chosen, &parted.slice(12), &army_beside, 12).unwrap();
+    assert!(!only.spec().split);
+    assert!(only.keys().all(|k| k.as_str().starts_with("KBB")), "a chosen country keeps its parts for the hover, and no other country's: {:?}", only.keys().collect::<Vec<_>>());
+    assert_eq!(only.parts_of(&RowKey::from("KBB")).count(), 2);
 
     let fac_lines = find("factories", "lines").unwrap();
     let Program::TimeChart(fac_step) = fac_lines.program else { panic!("factories/lines is TimeChart") };
@@ -2656,7 +2710,8 @@ fn an_option_shown_by_another_reads_its_default_while_hidden_and_a_view_refuses_
     const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split bars by kind", kind: OptionKind::Toggle { default: false }.shown_when(When::equal("kind", "both")) };
     const NAMES: OptionSpec = OptionSpec { name: "names", label: "Names in bars", kind: OptionKind::Toggle { default: true }.shown_when(When::on("split")) };
     const WINDOW: OptionSpec = OptionSpec { name: "days", label: "Window length in days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(14) }.shown_when(When::one_of("kind", &["ships", "convoys"])) };
-    static SCHEMA: [OptionSpec; 4] = [KIND, SPLIT, NAMES, WINDOW];
+    const LEGEND: OptionSpec = OptionSpec { name: "legend", label: "Legend", kind: OptionKind::Toggle { default: true }.shown_when(When::off("split")) };
+    static SCHEMA: [OptionSpec; 5] = [KIND, SPLIT, NAMES, WINDOW, LEGEND];
     let of = |given: &[(&str, OptionValue)]| Options::of(&SCHEMA, given.iter().map(|(name, value)| ((*name).to_owned(), value.clone()))).unwrap();
     let choice = |value: &str| OptionValue::Choice(Arc::from(value));
 
@@ -2667,7 +2722,9 @@ fn an_option_shown_by_another_reads_its_default_while_hidden_and_a_view_refuses_
     assert_eq!(shown.count("days"), Some(14), "and an option whose rule fails reads its default");
     let hidden = of(&[("kind", choice("ships")), ("split", OptionValue::Toggle(true)), ("names", OptionValue::Toggle(false)), ("days", OptionValue::Count(Some(30)))]);
     assert!(!hidden.toggle("split"), "a hidden option is not applied: the view reads its default");
-    assert!(hidden.toggle("names"), "an option shown by a hidden option is hidden too, so it reads its default");
+    assert!(hidden.toggle("names"), "an option shown by a hidden option follows its default, so while Split is hidden Names is hidden too and reads its default");
+    assert!(!of(&[("kind", choice("ships")), ("split", OptionValue::Toggle(true)), ("legend", OptionValue::Toggle(false))]).toggle("legend"), "and an option shown while a hidden switch is off stays shown, reading its value");
+    assert!(of(&[("split", OptionValue::Toggle(true)), ("legend", OptionValue::Toggle(false))]).toggle("legend"), "while the shown switch is on it hides that option");
     assert_eq!(hidden.count("days"), Some(30), "one of several values shows an option");
     assert_eq!(hidden, of(&[("kind", choice("ships")), ("days", OptionValue::Count(Some(30)))]), "two widgets that differ only in hidden values read the same, so they share one read");
     assert!(matches!(Options::of(&SCHEMA, [("split".to_owned(), choice("on"))]), Err(crate::OptionError::Invalid { option: "split", .. })), "a hidden option still refuses a value of another kind");

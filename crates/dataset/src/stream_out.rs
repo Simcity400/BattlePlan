@@ -181,6 +181,36 @@ impl SeriesOut {
         self.held.keys().copied()
     }
 
+    pub fn parts(&mut self, slot: u32, parts: Result<Vec<(&str, Reading)>, Arc<str>>) {
+        let base = u64::from(slot) << 32;
+        let held: Vec<u64> = self.held.range(base | u64::from(crate::parts::SERIES_FROM)..=base | u64::from(u32::MAX)).map(|(&key, _)| key).collect();
+        let now: BTreeMap<u64, Reading> = match parts {
+            Err(why) => BTreeMap::from([(base | u64::from(crate::parts::UNSPLIT), Reading::Missing(why))]),
+            Ok(parts) => {
+                let mut named: BTreeMap<u64, (&str, Reading)> = BTreeMap::new();
+                for (name, reading) in parts {
+                    let key = base | u64::from(crate::parts::series_id(name));
+                    match named.get_mut(&key) {
+                        Some((was, shared)) if *was != name => *shared = Reading::Missing(Arc::from(crate::parts::SHARED_ID)),
+                        Some(_) => {}
+                        None => {
+                            named.insert(key, (name, reading));
+                        }
+                    }
+                }
+                named.into_iter().map(|(key, (_, reading))| (key, reading)).collect()
+            }
+        };
+        for key in held {
+            if !now.contains_key(&key) {
+                self.gone(key);
+            }
+        }
+        for (key, reading) in now {
+            self.set(key, reading);
+        }
+    }
+
     pub fn take(&mut self, out: &mut Vec<u8>) -> bool {
         if std::mem::take(&mut self.out.checkpoint) {
             self.seed(out);
