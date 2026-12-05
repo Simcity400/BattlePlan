@@ -68,6 +68,20 @@ fn scoped<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> T {
     executable_tables::scope(from.tables(), work)
 }
 
+pub const NO_REGISTRIES: &str = "The recording's trigger and effect registries are unavailable, so its scripts are not read";
+
+pub(crate) fn registries() -> Result<(), String> {
+    match executable_tables::current().map(|tables| tables.registries.as_ref()) {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(withheld)) => Err(format!("{NO_REGISTRIES}: {withheld}")),
+        None => Err(format!("{NO_REGISTRIES}: no recording's tables are in scope")),
+    }
+}
+
+fn scripted<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> Result<T, String> {
+    scoped(from, || registries().map(|()| work()))
+}
+
 fn role_of(mask: u64) -> Result<Role, String> {
     let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
     let mut unknown = mask;
@@ -279,7 +293,7 @@ impl Decoded {
     pub fn doctrines(&self, from: &dyn Holder) -> Result<&Doctrines, String> {
         loaded(&self.doctrines, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_military::doctrines::read(layers)).map_err(|error| format!("The recording's doctrine definitions are unreadable: {error}"))
+            scripted(from, || content_reader_military::doctrines::read(layers))?.map_err(|error| format!("The recording's doctrine definitions are unreadable: {error}"))
         })
     }
 
@@ -328,7 +342,7 @@ impl Decoded {
     pub fn technologies(&self, from: &dyn Holder) -> Result<&Technologies, String> {
         loaded(&self.technologies, || {
             let layers = from.layers()?;
-            scoped(from, || Technologies::read(layers))
+            scripted(from, || Technologies::read(layers))?
         })
     }
 
@@ -356,14 +370,14 @@ impl Decoded {
     pub fn leaders(&self, from: &dyn Holder) -> Result<&Leaders<String>, String> {
         loaded(&self.leaders, || {
             let layers = from.layers()?;
-            scoped(from, || Leaders::<String>::load(layers, &|_| None)).map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
+            scripted(from, || Leaders::<String>::load(layers, &|_| None))?.map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
         })
     }
 
     pub fn decisions(&self, from: &dyn Holder) -> Result<&Arc<Decisions>, String> {
         loaded(&self.decisions, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_politics::decisions::read_shared(layers)).map_err(|error| format!("The recording's decisions are unreadable: {error}"))
+            scripted(from, || content_reader_politics::decisions::read_shared(layers))?.map_err(|error| format!("The recording's decisions are unreadable: {error}"))
         })
     }
 
@@ -371,14 +385,14 @@ impl Decoded {
         if continuous {
             loaded(&self.continuous_focuses, || {
                 let layers = from.layers()?;
-                scoped(from, || content_reader_focus::focus::read_database(layers, FocusDatabase::Continuous))
+                scripted(from, || content_reader_focus::focus::read_database(layers, FocusDatabase::Continuous))?
                     .map(|(focuses, _)| focuses)
                     .map_err(|error| format!("The recording's continuous focuses are unreadable: {error}"))
             })
         } else {
             loaded(&self.focuses, || {
                 let layers = from.layers()?;
-                scoped(from, || content_reader_focus::focus::read_national(layers))
+                scripted(from, || content_reader_focus::focus::read_national(layers))?
                     .map(|(focuses, _)| focuses)
                     .map_err(|error| format!("The recording's national focuses are unreadable: {error}"))
             })
@@ -395,7 +409,7 @@ impl Decoded {
     pub fn equipment(&self, from: &dyn Holder) -> Result<&Arc<Equipment>, String> {
         loaded(&self.equipment, || {
             let layers = from.layers()?;
-            let db = scoped(from, || Equipment::shared_complete(layers)).map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
+            let db = scripted(from, || Equipment::shared_complete(layers))?.map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
             if let Some(why) = &db.lost {
                 return Err(format!("The recording's equipment definitions are refused: {why}"));
             }
@@ -406,7 +420,7 @@ impl Decoded {
     pub fn sub_units(&self, from: &dyn Holder) -> Result<&SubUnits, String> {
         loaded(&self.sub_units, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_key_names::unit_leader::sub_units(layers)).map_err(|error| format!("The recording's sub-unit definitions are unreadable: {error}"))
+            scripted(from, || content_reader_key_names::unit_leader::sub_units(layers))?.map_err(|error| format!("The recording's sub-unit definitions are unreadable: {error}"))
         })
     }
 
@@ -414,7 +428,7 @@ impl Decoded {
         loaded(&self.sub_unit_needs, || {
             let layers = from.layers()?;
             let equipment = self.equipment(from)?;
-            scoped(from, || SubUnitNeeds::read(layers, equipment)).map_err(|error| format!("The recording's sub-unit equipment needs are unreadable: {error}"))
+            scripted(from, || SubUnitNeeds::read(layers, equipment))?.map_err(|error| format!("The recording's sub-unit equipment needs are unreadable: {error}"))
         })
     }
 
@@ -445,14 +459,14 @@ impl Decoded {
     fn special_projects(&self, from: &dyn Holder) -> Result<&SpecialProjects, String> {
         loaded(&self.special_projects, || {
             let layers = from.layers()?;
-            scoped(from, || SpecialProjects::read(layers)).map_err(|error| format!("The recording's special project definitions are unreadable: {error}"))
+            scripted(from, || SpecialProjects::read(layers))?.map_err(|error| format!("The recording's special project definitions are unreadable: {error}"))
         })
     }
 
     pub fn faction_upgrades(&self, from: &dyn Holder) -> Result<&Arc<FactionUpgrades>, String> {
         loaded(&self.faction_upgrades, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_politics::faction_upgrades::cached(layers)).map_err(|error| format!("The recording's faction upgrade definitions are unreadable: {error}"))
+            scripted(from, || content_reader_politics::faction_upgrades::cached(layers))?.map_err(|error| format!("The recording's faction upgrade definitions are unreadable: {error}"))
         })
     }
 
@@ -470,7 +484,10 @@ impl Decoded {
     }
 
     pub fn faction_template(&self, from: &dyn Holder, template: &str, token_of: &mut TokenOf<'_>) -> Result<Option<String>, String> {
-        let templates = loaded(&self.faction_templates, || from.layers()?.faction_templates())?;
+        let templates = loaded(&self.faction_templates, || {
+            let layers = from.layers()?;
+            scripted(from, || layers.faction_templates())?
+        })?;
         let Some(bound) = templates.get(template)? else { return Ok(None) };
         self.bound(from, bound, token_of).map(Some).map_err(|why| format!("Faction template {template:?}: {why}"))
     }
@@ -849,7 +866,7 @@ impl Decoded {
 
     fn goals(&self, from: &dyn Holder) -> Result<Arc<Goals>, String> {
         let layers = from.layers()?;
-        scoped(from, || content_reader_politics::faction_goals::cached(layers))
+        scripted(from, || content_reader_politics::faction_goals::cached(layers))?
     }
 
     fn regions(&self, from: &dyn Holder) -> Result<&StrategicRegions, String> {
@@ -1106,7 +1123,7 @@ impl Decoded {
 
     pub fn event(&self, from: &dyn Holder, token: &str) -> Result<Option<Event>, String> {
         let events = from.events()?;
-        let found = scoped(from, || events.get(token.as_bytes()))?;
+        let found = scripted(from, || events.get(token.as_bytes()))??;
         if let Some(reason) = &found.refused {
             return Err(reason.clone());
         }
@@ -1166,7 +1183,7 @@ impl Decoded {
     pub fn war_goal_name_prefix(&self, from: &dyn Holder, goal_type: &str) -> Result<String, String> {
         let names = loaded(&self.war_names, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_wargoals::wargoals::read_names(layers)).map_err(|error| error.to_string())
+            scripted(from, || content_reader_wargoals::wargoals::read_names(layers))?.map_err(|error| error.to_string())
         })?;
         names.prefix(goal_type).map(str::to_owned)
     }
@@ -1174,7 +1191,7 @@ impl Decoded {
     pub fn division_name_group(&self, from: &dyn Holder, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
         let names = loaded(&self.division_names, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_division_names::division_names::read_directories::<String>(layers, &content_reader_division_names::division_names::DIRECTORIES))
+            scripted(from, || content_reader_division_names::division_names::read_directories::<String>(layers, &content_reader_division_names::division_names::DIRECTORIES))?
                 .map(|(database, _)| database)
                 .map_err(|error| format!("Division name groups unavailable: {error}"))
         })?;

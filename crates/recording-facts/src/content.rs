@@ -130,6 +130,7 @@ impl Holder for Content {
                 let opened = self.opened()?;
                 let layers = &opened.content.layers;
                 executable_tables::scope(opened.tables, || {
+                    crate::definitions::registries().map_err(std::io::Error::other)?;
                     let defines = content_reader_defines::defines::for_layers(layers)?;
                     let officers = crate::definitions::officers(&defines)?;
                     let ideas = content_reader_politics::ideas::catalogue(layers, &officers)?;
