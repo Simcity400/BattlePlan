@@ -3,6 +3,7 @@ pub mod command_power;
 pub mod command_power_view;
 pub mod elections;
 pub mod exiles;
+pub mod government_changes;
 pub mod governments_in_exile;
 pub mod next_elections;
 pub mod parties;
@@ -31,6 +32,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&elections::DATASET),
     dataset::Registration::Chain(&exiles::DATASET),
     dataset::Registration::Chain(&parties::DATASET),
+    dataset::Registration::Stream(&government_changes::DATASET),
     dataset::Registration::Chain(&power_balance::DATASET),
     dataset::Registration::Chain(&power_spending::DATASET),
     dataset::Registration::Stream(&stability::DATASET),

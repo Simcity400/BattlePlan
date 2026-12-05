@@ -454,14 +454,32 @@ fn composed(c: Composition) -> Option<&'static str> {
 pub const TOTAL: &str = "Total";
 pub const RANGES: &str = "A range is the lowest and highest reading in the hours this column covers.";
 
-fn shares(said: &[(&RowKey, Said<'_>)]) -> Option<(Vec<Option<String>>, Fixed)> {
-    let counts: Vec<Fixed> = said.iter().map(|(_, s)| s.measured.filter(|m| !m.is_negative())).collect::<Option<_>>()?;
+fn shares(model: &TimeChartModel, said: &[(&RowKey, Said<'_>)], hour: i32) -> Option<(Vec<Option<String>>, Fixed)> {
+    let counts: Vec<Fixed> = said.iter().map(|(key, _)| layer_value(model, key, hour).filter(|m| !m.is_negative())).collect::<Option<_>>()?;
     let total = counts.iter().try_fold(Fixed::ZERO, |sum, &c| sum.checked_add(c).ok())?;
     let parts = counts
         .iter()
         .map(|&c| Ratio::of(c, total).ok().flatten().and_then(|r| format_share_ratio(r.numerator(), r.denominator()).ok()))
         .collect();
     Some((parts, total))
+}
+
+fn layer_value(model: &TimeChartModel, key: &RowKey, hour: i32) -> Option<Fixed> {
+    match model.answer(key, hour) {
+        Some(Answer::At { value, .. }) => value.exact(),
+        Some(Answer::Held { exact: Some((lo, hi)), .. }) if lo == hi => Some(lo),
+        Some(Answer::Absent { .. }) => Some(Fixed::ZERO),
+        _ => None,
+    }
+}
+
+fn stack_sum(model: &TimeChartModel, said: &[(&RowKey, Said<'_>)], hour: i32) -> Value {
+    let layers = said.iter().filter(|(key, _)| model.role(key) != Role::Ceiling);
+    let mut total = Some(Fixed::ZERO);
+    for (key, _) in layers {
+        total = total.zip(layer_value(model, key, hour)).and_then(|(sum, v)| sum.checked_add(v).ok());
+    }
+    total.map_or_else(|| Value::NotRecorded(widget_core::value::Reason::new(crate::facts::STACK_UNREAD).expect("fixed reason")), Value::known)
 }
 
 fn with_share(row: TipRow, share: &str) -> TipRow {
@@ -558,7 +576,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             if model.spec().form == Form::Lines {
                 said.sort_by(|a, b| b.1.measured.cmp(&a.1.measured));
             }
-            let shares = (model.spec().form == Form::Share).then(|| shares(&said)).flatten();
+            let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, *h)).flatten();
             let lines: Vec<TipRow> = said
                 .iter()
                 .enumerate()
@@ -575,8 +593,17 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 widget_core::missing::met(why, None, Some(*h));
             }
             let read = lines.first().and_then(|r| r.hour).filter(|&at| lines.iter().all(|r| r.hour == Some(at)));
-            let mut rows = Vec::with_capacity(lines.len());
-            for ((key, _), row) in said.iter().zip(lines) {
+            let stacked = model.spec().form != Form::Lines;
+            let mut rows = Vec::with_capacity(lines.len() + 1);
+            if stacked {
+                let total = match &shares {
+                    Some((_, total)) => Value::known(*total),
+                    None => stack_sum(model, &said, *h),
+                };
+                rows.push(TipRow::of(TOTAL, &formatted(&total, model)).strong());
+            }
+            let ordered: Vec<(&(&RowKey, Said<'_>), TipRow)> = if stacked { said.iter().zip(lines).rev().collect() } else { said.iter().zip(lines).collect() };
+            for ((key, _), row) in ordered {
                 let focused = parted && Some(*key) == nearest;
                 rows.push(if focused { row.strong() } else { row });
                 if focused {
@@ -587,9 +614,6 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                     rows.extend(parts);
                 }
                 rows.extend(fact_rows(model, key.as_str(), *h, true));
-            }
-            if let Some((_, total)) = shares {
-                rows.push(TipRow::of(TOTAL, &formatted(&Value::known(total), model)).strong());
             }
             rows.extend(fact_rows(model, "", *h, false));
             let tip = Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));

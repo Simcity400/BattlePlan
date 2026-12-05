@@ -450,6 +450,7 @@ impl Catalogue {
             if offers(VALUE_AXIS) && bounded && !placement.options.contains_key(VALUE_AXIS) {
                 placement.options.insert(VALUE_AXIS.to_owned(), OptionValue::Choice(CUSTOM_AXIS.to_owned()));
             }
+            placement.options.retain(|name, _| offers(name));
         }
         document
     }

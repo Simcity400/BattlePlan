@@ -457,7 +457,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         "a member that joins, then leads, an existing faction joined it, and its leadership is not a founding"
     );
     assert!(marked(&(stepping.project)(&compared, &slice_full, &marked_beside, 10).unwrap()).is_empty(), "two countries compared carry no markers");
-    assert_eq!(stability_markers::REFUSED, [stability_markers::RULING_PARTY, stability_markers::ENEMY_CAPITULATION, stability_markers::WARS]);
+    assert_eq!(stability_markers::REFUSED, [stability_markers::ENEMY_CAPITULATION, stability_markers::WARS]);
 
     let unread = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Without(Arc::from("Ideas are not known at this hour")), Side::Without(Arc::from("Focus is not known at this hour")), Side::Without(Arc::from("Factions are not known at this hour"))];
     let blind = (stepping.project)(&chosen, &slice_full, &Beside::with_windows(&MARKER_TABLES, &unread, &MARKER_WINDOWS, &windows), 10).unwrap();

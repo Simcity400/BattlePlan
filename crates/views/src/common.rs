@@ -7,6 +7,12 @@ use crate::{CountryScope, OptionKind, OptionSpec, Options, When};
 
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
 pub const TOP_CHOICES: &[u32] = &[5, 10, 15, 20];
+pub const SHOWN: OptionSpec = OptionSpec { kind: OptionKind::Count { min: 1, max: 1_500, default: Some(9) }, ..TOP };
+pub const SHOWN_CHOICES: &[u32] = &[5, 9, 15];
+
+pub fn top_choices(spec: &OptionSpec) -> &'static [u32] {
+    if *spec == SHOWN { SHOWN_CHOICES } else { TOP_CHOICES }
+}
 pub const FOLLOW: OptionSpec = OptionSpec { name: "follow", label: "Always Show", kind: OptionKind::Country };
 pub const COUNTRIES: OptionSpec = OptionSpec { name: "countries", label: "Countries", kind: OptionKind::Countries };
 pub const COUNTRY: OptionSpec = OptionSpec { name: "country", label: "Country", kind: OptionKind::Country };

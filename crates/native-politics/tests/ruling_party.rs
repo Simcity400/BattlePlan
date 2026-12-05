@@ -363,4 +363,30 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     assert!(window.extend(10, gains.clone()));
     (stepping.step)(&chosen, &Slice { window, through: 10 }, &beside, &mut stepped, &gains, 10).unwrap();
     assert_eq!(*stepped, *model);
+    assert!(model.spec().ruled && model.spec().soft, "ideology hues are softened and changes are ruled across the plot");
+    assert_eq!((model.markers.len(), model.marker_gap_spans().len()), (0, 0), "a recording without government changes shows no marker and no gap");
+
+    let change = |id: u64, at: i64, slot: i64, token: &str| dataset::log_read::Row {
+        position: id,
+        occurrence: dataset::log::Occurrence::of(at as i32, dataset::log::Birth { id, index: vec![(1, slot as u64)], cells: vec![Cell::Value(widget_core::Value::known(Fixed::from(at))), Cell::Value(widget_core::Value::known(Fixed::from(slot))), Cell::Text(known(token))], children: Vec::new() }),
+    };
+    let page = dataset::log_read::Page {
+        hour: 10,
+        ask: dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None },
+        total: 3,
+        bounded: false,
+        rows: vec![change(0, 4, 0, "kral_party"), change(1, 5, 1, "velor_party"), change(2, 8, 0, "zz_unlisted")],
+        gaps: Vec::new(),
+        light: None,
+        cost: dataset::log_read::Cost::default(),
+    };
+    let win_reads = [views::Read { dataset: &native_politics::government_changes::GOVERNMENT_CHANGES, params: &[] }];
+    let win_sides = [views::WindowSide::Read(Slice { window: Window::new(views::Base::Log(Box::new(page)), 0, 10, Vec::new()), through: 10 })];
+    let marked = Beside::with_windows(view.beside(), &sides, &win_reads, &win_sides);
+    let model = (stepping.project)(&chosen, &slice_full, &marked, 10).unwrap();
+    let marker_col = |name: &str| model.markers.column(name).unwrap();
+    assert_eq!(model.markers.len(), 2, "only the chosen country's changes are marked");
+    let titles: Vec<Option<&str>> = (0..model.markers.len()).map(|row| model.markers.get(row, marker_col("title")).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str())).collect();
+    assert_eq!(titles, [Some("Kral Front"), Some("zz_unlisted")], "a change reads the new party's name, or its token when the parties table lists none");
+    assert_eq!(model.markers.get(0, marker_col("paint")), Some(&Cell::Paint(kral_paint)), "in the new party's colour");
 }
