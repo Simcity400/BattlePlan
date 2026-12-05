@@ -1,7 +1,7 @@
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use app_harness::capture::{ReadbackSlot, RenderTarget};
+use app_capture::capture::{ReadbackSlot, RenderTarget};
 use app_state::map::{Camera, Kept};
 use scene_marks::{Fades, Rect, Scene};
 use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, WidgetId};

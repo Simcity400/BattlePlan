@@ -1,5 +1,4 @@
 pub mod breakdown_page;
-pub mod capture;
 pub mod card_page;
 pub mod dashboard;
 pub mod family_charts;
@@ -10,10 +9,10 @@ pub mod heat_page;
 pub mod table_page;
 pub mod timeline_page;
 pub mod page;
-pub mod present;
 
+pub use app_capture::{Difference, Look, Shot, capture, ctx_revision, present};
 use scene_marks::{Build, Fades, Scene};
-use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, Target, WidgetId};
+use scene_render::{Placement, Renderer, RendererOptions, Target, WidgetId};
 use scene_text::TextSystem;
 use std::path::Path;
 use std::sync::Arc;
@@ -42,82 +41,6 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }))
             .map_err(|e| format!("no GPU device on {}: {e}", info.name))?;
         Ok(Gpu { device, queue, adapter: info })
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Shot {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Difference {
-    pub max: u8,
-    pub mean: f64,
-    pub over: f64,
-}
-
-impl Shot {
-    pub fn write_png(&self, path: &Path) -> std::io::Result<()> {
-        self.png_into(std::fs::File::create(path)?)
-    }
-
-    pub fn png_into<W: std::io::Write>(&self, out: W) -> std::io::Result<()> {
-        use std::io::Write;
-        let mut f = std::io::BufWriter::new(out);
-        let mut e = png::Encoder::new(&mut f, self.width, self.height);
-        e.set_color(png::ColorType::Rgba);
-        e.set_depth(png::BitDepth::Eight);
-        let mut w = e.write_header().map_err(std::io::Error::other)?;
-        w.write_image_data(&self.rgba).map_err(std::io::Error::other)?;
-        w.finish().map_err(std::io::Error::other)?;
-        f.flush()
-    }
-
-    pub fn read_png(path: &Path) -> std::io::Result<Shot> {
-        let d = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
-        let mut r = d.read_info().map_err(std::io::Error::other)?;
-        let mut buf = vec![0; r.output_buffer_size().unwrap_or(0)];
-        let info = r.next_frame(&mut buf).map_err(std::io::Error::other)?;
-        buf.truncate(info.buffer_size());
-        if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
-            return Err(std::io::Error::other("golden is not 8-bit RGBA"));
-        }
-        Ok(Shot { width: info.width, height: info.height, rgba: buf })
-    }
-
-    pub fn compare(&self, other: &Shot, threshold: u8) -> Option<Difference> {
-        if (self.width, self.height) != (other.width, other.height) {
-            return None;
-        }
-        let mut max = 0u8;
-        let mut sum = 0u64;
-        let mut over = 0u64;
-        for (a, b) in self.rgba.chunks_exact(4).zip(other.rgba.chunks_exact(4)) {
-            let d = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
-            max = max.max(d);
-            sum += u64::from(d);
-            if d > threshold {
-                over += 1;
-            }
-        }
-        let n = (self.width * self.height).max(1) as f64;
-        Some(Difference { max, mean: sum as f64 / n, over: over as f64 / n })
-    }
-
-    pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Result<Shot, String> {
-        let inside = |at: u32, len: u32, max: u32| len > 0 && at.checked_add(len).is_some_and(|end| end <= max);
-        if !inside(x, w, self.width) || !inside(y, h, self.height) {
-            return Err(format!("crop {x},{y},{w},{h} is not inside the {}x{} picture", self.width, self.height));
-        }
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for row in y..y + h {
-            let a = ((row * self.width + x) * 4) as usize;
-            rgba.extend_from_slice(&self.rgba[a..a + (w * 4) as usize]);
-        }
-        Ok(Shot { width: w, height: h, rgba })
     }
 }
 
@@ -195,12 +118,6 @@ impl Offscreen {
         }
         Shot { width: w, height: h, rgba }
     }
-}
-
-pub struct Look {
-    pub backdrop: BackdropSpec,
-    pub tier: GlassTier,
-    pub text_gamma: (f32, f32),
 }
 
 pub fn render_scenes(gpu: &Gpu, text: &Arc<TextSystem>, size: (u32, u32), look: &Look, ramps: &[(scene_marks::RampId, &scene_style::Ramp)], scenes: Vec<(Placement, Build)>) -> Shot {
@@ -282,10 +199,6 @@ impl Page for family_page::FamilyPage {
     fn step(&mut self, dt: f64, text: &TextSystem, out: &mut dyn FnMut(usize, &Placement, scene_marks::Patch)) -> page::StepStats {
         family_page::FamilyPage::step(self, dt, text, out)
     }
-}
-
-pub fn ctx_revision(mode: scene_style::Mode, scale: f32) -> u64 {
-    scene_marks::Key::of(("widget-ctx", mode, scale.to_bits())).0
 }
 
 pub fn open_page(cfg: page::PageConfig) -> Box<dyn Page> {

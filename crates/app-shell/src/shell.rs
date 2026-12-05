@@ -195,7 +195,7 @@ pub enum Done {
     ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
-    ExportPreviewed { token: Token, result: Result<(app_harness::Shot, u64, f64), String> },
+    ExportPreviewed { token: Token, result: Result<(app_capture::Shot, u64, f64), String> },
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
     ExportProbed(Option<String>),
@@ -383,7 +383,7 @@ pub struct Shell {
     pub(crate) published: crate::publish::Shared,
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
-    export_shot: Option<(Token, app_harness::Shot, u64, f64)>,
+    export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
     export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
     export_encoder: Option<Option<String>>,
     export_jobs: u64,
@@ -647,7 +647,7 @@ impl Shell {
         let mut shell = Self {
             app,
             text,
-            revision: app_harness::ctx_revision(mode, ppp),
+            revision: app_capture::ctx_revision(mode, ppp),
             look,
             grid,
             unavailable: crate::catalogue::unavailable(),
@@ -807,7 +807,7 @@ impl Shell {
     }
 
     fn dress(&mut self) {
-        let mut look = app_harness::family_page::look(&self.tokens);
+        let mut look = app_capture::look(&self.tokens);
         if self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Solid {
             look.backdrop.lights.clear();
         }
@@ -2533,7 +2533,7 @@ impl Shell {
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.look.reduced;
-        let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
+        let fades = if dt > 0.0 && !reduced { app_capture::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };
         self.passes.end(Pass::Dashboard);
@@ -2612,7 +2612,7 @@ impl Shell {
         }
         let layers = crate::details::stacked(analytics, map_pass, panes, Some(&mut self.chrome));
         let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers };
-        let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
+        let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
         if let Err(why) = drawn {
             self.post(About::Fact(FRAME.into()), format!("The frame couldn’t be drawn: {why:?}"), Dismissal::ByUser);
         }
@@ -2711,7 +2711,7 @@ impl Shell {
                 layers.push(Layer::Chrome(chrome));
             }
             let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: Vec::new(), layers };
-            let drawn = DrawLayout::screen(frame.size, frame.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
+            let drawn = DrawLayout::screen(frame.size, frame.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
             match drawn {
                 Ok(_) => output.drawn = true,
                 Err(why) => self.post(About::Fact(FRAME.into()), format!("The pop-out map couldn’t be drawn: {why:?}"), Dismissal::ByUser),

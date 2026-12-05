@@ -25,12 +25,12 @@ impl Offscreen {
         Self { texture }
     }
 
-    pub fn shot(&self, gpu: &Gpu) -> Result<app_harness::Shot, String> {
+    pub fn shot(&self, gpu: &Gpu) -> Result<app_capture::Shot, String> {
         read(gpu, &self.texture)
     }
 }
 
-pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_harness::Shot, String> {
+pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_capture::Shot, String> {
     {
         let (width, height) = (texture.width(), texture.height());
         let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -63,7 +63,7 @@ pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_harness::Shot, Str
             }
         }
         buffer.unmap();
-        Ok(app_harness::Shot { width, height, rgba })
+        Ok(app_capture::Shot { width, height, rgba })
     }
 }
 
@@ -94,12 +94,12 @@ fn unconfirmed(path: &Path, warning: Option<String>) {
     }
 }
 
-pub fn write_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(), String> {
+pub fn write_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(), String> {
     shell.confine(path, false)?;
     output_shot(shell, shot, path)
 }
 
-fn output_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(), String> {
+fn output_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(), String> {
     crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
 }
 

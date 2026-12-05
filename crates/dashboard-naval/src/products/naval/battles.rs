@@ -8,22 +8,7 @@ use std::{collections::{BTreeMap, BTreeSet, HashMap}, io, sync::atomic::AtomicBo
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
 
-pub mod tail;
-
-pub fn battle_id(combat: u64, first_hour: i32) -> String {
-    format!("combat:{combat}:{first_hour}")
-}
-
-pub fn parse_id(id: &str) -> Option<(u64, i32)> {
-    let mut parts = id.strip_prefix("combat:")?.split(':');
-    let combat = parts.next()?.parse().ok()?;
-    let first = parts.next()?.parse().ok()?;
-    parts.next().is_none().then_some((combat, first))
-}
-
-pub fn parse_result_id(id: &str) -> Option<u64> {
-    id.strip_prefix("result:")?.parse().ok()
-}
+pub use dashboard_naval_battles::{battle_id, parse_id, parse_result_id, tail};
 
 fn branch(branch_id: &str) -> io::Result<u64> {
     branch_id.parse().map_err(|_| dashboard_core::invalid("Invalid branch"))

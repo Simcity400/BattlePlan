@@ -1,7 +1,6 @@
 pub mod cli;
 pub mod data;
 mod open;
-pub mod oracles;
 mod pictures;
 
 pub use open::{Content, Inputs, Sourced, cli_inputs, commands, open, open_with, sourced, sourced_with};
