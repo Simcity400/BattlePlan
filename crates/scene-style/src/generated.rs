@@ -779,6 +779,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "timeChart.missingInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "timeChart.tailMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "timeChart.markerMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "timeChart.markerLabelInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "timeChart.dateChipInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeChart.hoverChipInk", ink: Ink::Role(ColourRole::MarkRing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::TextPrimary, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeChart.bandLabelInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
@@ -2331,6 +2332,7 @@ pub struct TimeChartStyle {
     pub missing_ink: ColourRole,
     pub tail_mark: ColourRole,
     pub marker_mark: ColourRole,
+    pub marker_label_ink: ColourRole,
     pub mark_ring: ColourRole,
     pub crosshair: ColourRole,
     pub end_label_font: TypeRole,
@@ -2394,6 +2396,8 @@ pub struct TimeChartStyle {
     pub soft_ratio: f32,
     pub rule_stroke: f32,
     pub rule_label_gap: f32,
+    pub fill_ink_dark: ColourRole,
+    pub fill_ink_light: ColourRole,
 }
 
 impl TimeChartStyle {
@@ -2480,6 +2484,7 @@ impl TimeChartStyle {
             missing_ink: ColourRole::Missing,
             tail_mark: ColourRole::TextTertiary,
             marker_mark: ColourRole::TextSecondary,
+            marker_label_ink: ColourRole::TextSecondary,
             mark_ring: ColourRole::MarkRing,
             crosshair: ColourRole::Crosshair,
             end_label_font: TypeRole::Ui,
@@ -2543,6 +2548,8 @@ impl TimeChartStyle {
             soft_ratio: 0.36,
             rule_stroke: scale.px(1.0),
             rule_label_gap: scale.px(4.0),
+            fill_ink_dark: ColourRole::FillInkDark,
+            fill_ink_light: ColourRole::FillInkLight,
         }
     }
 }
