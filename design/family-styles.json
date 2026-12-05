@@ -505,6 +505,7 @@
   "missingInk": "missing",
   "tailMark": "text-tertiary",
   "markerMark": "text-secondary",
+  "markerLabelInk": "text-secondary",
   "markRing": "mark-ring",
   "crosshair": "crosshair",
   "endLabelFont": "type-ui",
@@ -573,7 +574,9 @@
   "softTint": "soft-tint",
   "softRatio": 0.36,
   "ruleStroke": 1,
-  "ruleLabelGap": 4
+  "ruleLabelGap": 4,
+  "fillInkDark": "fill-ink-dark",
+  "fillInkLight": "fill-ink-light"
  },
  "bars": {
   "padX": 12,

@@ -81,6 +81,8 @@
   "heatMatrix.fillInkLight": "colour",
   "timeline.fillInkDark": "colour",
   "timeline.fillInkLight": "colour",
+  "timeChart.fillInkDark": "colour",
+  "timeChart.fillInkLight": "colour",
   "table.rankMotion": "follower",
   "bars.rankMotion": "follower",
   "bars.liftShadow": "elevation",
@@ -509,6 +511,7 @@
    "missingInk",
    "tailMark",
    "markerMark",
+   "markerLabelInk",
    "markRing",
    "crosshair",
    "endLabelFont",
@@ -571,7 +574,9 @@
    "softTint",
    "softRatio",
    "ruleStroke",
-   "ruleLabelGap"
+   "ruleLabelGap",
+   "fillInkDark",
+   "fillInkLight"
   ],
   "bars": [
    "padX",

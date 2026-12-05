@@ -269,6 +269,8 @@ pub struct MarkerPlace {
     pub hit: Rect,
     pub ruled: bool,
     pub label: Option<ShapedText>,
+    pub ink: Color,
+    pub rule: Vec<(f32, f32, Color)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -359,6 +361,40 @@ pub fn chunk_origin(l: &ChartLayout, chunk: u64) -> u64 {
 
 pub fn axis_key(epoch: u64) -> AxisKey {
     AxisKey(Key::of(("time-chart-domain", epoch)))
+}
+
+fn fills_at(model: &TimeChartModel, lines: &[LinePlace], hour: i32, y_px: impl Fn(f32) -> f32, cx: &Ctx<'_>) -> Vec<(f32, f32, Color)> {
+    let panel = cx.ink(scene_style::ColourRole::GlassPanelFlat);
+    let opacity = cx.styles.time_chart.stack_fill_opacity;
+    bands_at(model, hour)
+        .into_iter()
+        .zip(lines)
+        .filter_map(|(band, line)| {
+            let (a, z) = band.filter(|(a, z)| z > a)?;
+            let c = line.colour;
+            let fill = widget_core::ctx::mix(panel, Color::rgba(c.r(), c.g(), c.b(), u8::MAX), opacity * line.opacity);
+            Some((y_px(z), y_px(a), fill))
+        })
+        .collect()
+}
+
+fn fill_at(fills: &[(f32, f32, Color)], y: f32) -> Option<Color> {
+    fills.iter().find(|&&(top, bottom, _)| top <= y && y <= bottom).map(|&(.., fill)| fill)
+}
+
+fn rule_inks(fills: &[(f32, f32, Color)], (top, bottom): (f32, f32), bare: Color, on_fill: impl Fn(Color) -> Color) -> Vec<(f32, f32, Color)> {
+    let mut cuts: Vec<f32> = fills.iter().flat_map(|&(a, z, _)| [a, z]).map(|y| y.clamp(top, bottom)).chain([top, bottom]).collect();
+    cuts.sort_by(f32::total_cmp);
+    cuts.dedup();
+    let mut out: Vec<(f32, f32, Color)> = Vec::with_capacity(cuts.len());
+    for (&a, &z) in cuts.iter().zip(cuts.iter().skip(1)) {
+        let ink = fill_at(fills, f32::midpoint(a, z)).map_or(bare, &on_fill);
+        match out.last_mut() {
+            Some(last) if last.2 == ink => last.1 = z,
+            _ => out.push((a, z, ink)),
+        }
+    }
+    out
 }
 
 pub fn softened(paint: Paint, soft: bool, cx: &Ctx<'_>) -> Color {
@@ -637,7 +673,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mut labels: Vec<EndLabel> = Vec::new();
     let in_view = window.1 >= head;
     if spec.end_labels && in_view && spec.months.is_none() {
-        let bands = bands_at(model);
+        let bands = bands_at(model, model.hour());
         let shares = if spec.form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
         for (i, k) in keys.iter().enumerate() {
             if model.role(k) == Role::Tail {
@@ -1013,6 +1049,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let text_opts = widget_core::format::FormatOptions::default();
     let mut last_icon = f32::NEG_INFINITY;
     let mut label_end = f32::NEG_INFINITY;
+    let (lo, hi) = domain.shown_at_rest();
+    let y_px = |v: f32| if hi > lo { plot.y1 - (v - lo) / (hi - lo) * plot.height() } else { plot.y1 };
+    let on_fill = |fill: Color| widget_core::ctx::readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
     let markers: Vec<MarkerPlace> = markers_all
         .into_iter()
         .filter_map(|m| {
@@ -1051,10 +1090,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 if let Some(t) = &label {
                     label_end = px + st.rule_label_gap + t.width + st.rule_label_gap;
                 }
-                return Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon: None, unshown: None, colour, shown, hit: Rect::new(px - half, plot.y0, px + half, plot.y1), ruled: true, label });
+                let fills = if spec.form == Form::Lines { Vec::new() } else { fills_at(model, &lines, m.hour, y_px, cx) };
+                let bare = if shown == Shown::Missing { colour } else { cx.ink(st.marker_mark) };
+                let rule = rule_inks(&fills, (plot.y0, plot.y1), bare, on_fill);
+                let ink = label.as_ref().map_or(colour, |t| fill_at(&fills, plot.y0 + st.rule_label_gap + f32::midpoint(t.ascent, 0.0)).map_or_else(|| cx.ink(st.marker_label_ink), on_fill));
+                return Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon: None, unshown: None, colour, shown, hit: Rect::new(px - half, plot.y0, px + half, plot.y1), ruled: true, label, ink, rule });
             }
             let hit = Rect::new(px - half, marker_lane.y0, px + half, marker_lane.y1);
-            Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, unshown, colour, shown, hit, ruled: false, label: None })
+            Some(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, unshown, colour, shown, hit, ruled: false, label: None, ink: colour, rule: Vec::new() })
         })
         .collect();
 
@@ -1170,7 +1213,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if same_ticks && b.axis_band == axis_band && b.origin == model.origin() && b.x_origin == x_origin && b.plot == plot {
             stamps.tlabels = b.stamps.tlabels;
         }
-        let drawn = |m: &MarkerPlace| (m.key.clone(), m.at, m.icon.clone(), m.colour, m.shown, m.hit.width(), m.hit.y0, m.hit.y1, m.label.as_ref().map(|t| t.width.to_bits()));
+        let drawn = |m: &MarkerPlace| (m.key.clone(), m.at, m.icon.clone(), m.colour, m.shown, m.hit.width(), m.hit.y0, m.hit.y1, m.label.as_ref().map(|t| t.width.to_bits()), m.ink, m.rule.clone());
         if b.markers.len() == markers.len() && b.markers.iter().map(drawn).eq(markers.iter().map(drawn)) && b.marker_gaps == marker_gaps && b.x_origin == x_origin && b.px_per_hour == px_per_hour {
             stamps.markers = b.stamps.markers;
         }
