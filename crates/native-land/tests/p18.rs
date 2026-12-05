@@ -805,4 +805,7 @@ fn army_losses_by_month_equipment_view_draws_the_chosen_ledger_by_type_and_a_mon
     assert_eq!(keys, ["t:zq_rifle", "t:zq_truck"]);
     assert!(matches!(model.answer(&RowKey::new("t:zq_rifle"), jan_close), Some(Answer::At { value, .. }) if value.exact() == Fixed::new(250_000, 5).ok()));
     assert!(matches!(model.answer(&RowKey::new("t:zq_truck"), hour), Some(Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "February cannot be read, so every part of it is not recorded");
+    let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))]).unwrap();
+    let none = (stepping.project)(&options, &slice, &beside, hour).unwrap();
+    assert_eq!((none.keys().len(), none.spec().empty.as_deref()), (0, Some("Nothing lost in combat at this date.")), "a country with nothing in the ledger says so in a sentence");
 }
