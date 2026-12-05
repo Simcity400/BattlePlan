@@ -186,6 +186,13 @@ struct Held {
     size: ArtSize,
     id: ArtId,
     pass: u64,
+    scale: u64,
+}
+
+struct Crowded {
+    size: ArtSize,
+    id: ArtId,
+    retry: bool,
 }
 
 #[derive(Default)]
@@ -197,10 +204,13 @@ pub struct Art {
     unread: Option<String>,
     sprites: HashMap<Arc<str>, Vec<Held>>,
     missing: HashMap<Arc<str>, ArtId>,
+    crowded: HashMap<Arc<str>, Vec<Crowded>>,
+    blanks: HashSet<ArtId>,
     asked: HashSet<(Arc<str>, ArtSize)>,
     retired: Vec<ArtId>,
     free: Vec<ArtId>,
     scale: Option<f32>,
+    scales: u64,
     pass: u64,
     swept: u64,
     next: u32,
@@ -216,7 +226,11 @@ pub struct Art {
 
 impl ArtAtlas for Art {
     fn sprite(&self, handle: &str, size: ArtSize) -> Option<ArtId> {
-        self.missing.get(handle).copied().or_else(|| self.sprites.get(handle)?.iter().find(|held| held.size == size).map(|held| held.id))
+        if let Some(&id) = self.missing.get(handle) {
+            return Some(id);
+        }
+        let held = self.sprites.get(handle).and_then(|list| list.iter().find(|held| held.size == size).or_else(|| list.iter().max_by_key(|held| (held.scale, held.pass))));
+        held.map(|held| held.id).or_else(|| self.crowded.get(handle)?.iter().find(|crowded| crowded.size == size).map(|crowded| crowded.id))
     }
 
     fn shown(&self, handle: &str) -> bool {
@@ -228,7 +242,7 @@ impl ArtAtlas for Art {
     }
 
     fn placeholder(&self, sprite: ArtId) -> bool {
-        self.missing.values().any(|id| *id == sprite)
+        self.missing.values().any(|id| *id == sprite) || self.crowded.values().flatten().any(|crowded| crowded.id == sprite)
     }
 }
 
@@ -303,8 +317,20 @@ impl Art {
         self.sprites.values().map(Vec::len).sum()
     }
 
+    fn retire_blank(&mut self, id: ArtId) {
+        self.retired.push(id);
+    }
+
+    fn retire_crowded(&mut self) {
+        let ids: Vec<ArtId> = self.crowded.drain().flat_map(|(_, list)| list.into_iter().map(|crowded| crowded.id)).collect();
+        for id in ids {
+            self.retire_blank(id);
+        }
+    }
+
     fn retire_all(&mut self) {
         self.retired.extend(self.sprites.drain().flat_map(|(_, held)| held.into_iter().map(|held| held.id)));
+        self.retire_crowded();
         self.asked.clear();
         self.revision += 1;
     }
@@ -318,22 +344,33 @@ impl Art {
         self.loader = None;
         self.unread = None;
         self.retire_all();
-        self.retired.extend(self.missing.drain().map(|(_, id)| id));
+        let missing: Vec<ArtId> = self.missing.drain().map(|(_, id)| id).collect();
+        for id in missing {
+            self.retire_blank(id);
+        }
         self.reading = set.as_ref().is_some_and(|set| set.game.is_some() && set.user.is_some());
         set.filter(|_| self.reading)
     }
 
     pub fn rescale(&mut self, scale: f32) {
         if self.scale.replace(scale).is_some_and(|was| was != scale) {
-            self.retire_all();
+            self.scales += 1;
+            self.retire_crowded();
+            self.revision += 1;
         }
+    }
+
+    fn holds(&self, handle: &str, size: ArtSize) -> bool {
+        self.missing.contains_key(handle)
+            || self.sprites.get(handle).is_some_and(|list| list.iter().any(|held| held.size == size))
+            || self.crowded.get(handle).is_some_and(|list| list.iter().any(|crowded| crowded.size == size && !crowded.retry))
     }
 
     pub fn wanted(&mut self, wants: Vec<(Arc<str>, ArtSize)>) -> Vec<(Arc<str>, ArtSize)> {
         self.pass += 1;
         let mut fresh: Vec<(Arc<str>, ArtSize)> = Vec::new();
         for want in wants {
-            if self.sprite(&want.0, want.1).is_none() && !self.asked.contains(&want) && !fresh.contains(&want) {
+            if !self.holds(&want.0, want.1) && !self.asked.contains(&want) && !fresh.contains(&want) {
                 fresh.push(want);
             }
         }
@@ -343,7 +380,7 @@ impl Art {
         let refused = if self.without_folders() { Some(NO_GAME_FOLDER.to_owned()) } else { self.unread.clone() };
         if let Some(why) = refused {
             for (handle, _) in fresh {
-                self.placeholder(handle, why.clone());
+                self.withhold(handle, why.clone());
             }
             return Vec::new();
         }
@@ -362,16 +399,62 @@ impl Art {
         })
     }
 
-    fn placeholder(&mut self, handle: Arc<str>, reason: String) {
-        if self.missing.contains_key(&handle) {
-            return;
-        }
+    fn blank(&mut self, reason: String) -> ArtId {
         let id = self.id();
-        self.missing.insert(handle, id);
+        self.blanks.insert(id);
         self.unregistered.push((id, reason.clone()));
         self.placeholders += 1;
         *self.reasons.entry(reason).or_default() += 1;
         self.revision += 1;
+        id
+    }
+
+    fn withhold(&mut self, handle: Arc<str>, reason: String) {
+        if self.missing.contains_key(&handle) {
+            return;
+        }
+        if let Some(list) = self.crowded.remove(&handle) {
+            for crowded in list {
+                self.retire_blank(crowded.id);
+            }
+        }
+        let id = self.blank(reason);
+        self.missing.insert(handle, id);
+    }
+
+    fn crowd(&mut self, handle: Arc<str>, size: ArtSize, reason: String) {
+        if let Some(crowded) = self.crowded.get_mut(&handle).and_then(|list| list.iter_mut().find(|crowded| crowded.size == size)) {
+            crowded.retry = false;
+            return;
+        }
+        let id = self.blank(reason);
+        self.crowded.entry(handle).or_default().push(Crowded { size, id, retry: false });
+    }
+
+    fn settle(&mut self, handle: Arc<str>, size: ArtSize, placed: Result<ArtId, scene_render::ArtError>) {
+        match placed {
+            Ok(id) => {
+                if let Some(list) = self.crowded.get_mut(&handle)
+                    && let Some(at) = list.iter().position(|crowded| crowded.size == size)
+                {
+                    let crowded = list.remove(at);
+                    if list.is_empty() {
+                        self.crowded.remove(&handle);
+                    }
+                    self.retire_blank(crowded.id);
+                }
+                let scales = self.scales;
+                let list = self.sprites.entry(handle).or_default();
+                let stale: Vec<ArtId> = list.iter().filter(|held| held.scale < scales).map(|held| held.id).collect();
+                list.retain(|held| held.scale == scales);
+                list.push(Held { size, id, pass: self.pass, scale: scales });
+                self.retired.extend(stale);
+                self.loaded += 1;
+                self.revision += 1;
+            }
+            Err(scene_render::ArtError::AtlasFull) => self.crowd(handle, size, scene_render::ArtError::AtlasFull.to_string()),
+            Err(error) => self.withhold(handle, error.to_string()),
+        }
     }
 
     pub fn register(&mut self, renderer: &mut scene_render::Renderer, queue: &wgpu::Queue) {
@@ -382,6 +465,10 @@ impl Art {
 
     fn release(&mut self, renderer: &mut scene_render::Renderer, candidates: &[ArtId]) {
         let released: HashSet<ArtId> = renderer.release_art(candidates).into_iter().collect();
+        self.freed(released);
+    }
+
+    fn freed(&mut self, released: HashSet<ArtId>) {
         if released.is_empty() {
             return;
         }
@@ -392,6 +479,16 @@ impl Art {
         }
         self.sprites.retain(|_, list| !list.is_empty());
         if self.held() != before {
+            self.revision += 1;
+        }
+        let mut pictures = false;
+        for id in &released {
+            pictures |= !self.blanks.remove(id);
+        }
+        if pictures && !self.crowded.is_empty() {
+            for crowded in self.crowded.values_mut().flatten() {
+                crowded.retry = true;
+            }
             self.revision += 1;
         }
         self.released += released.len() as u64;
@@ -441,19 +538,13 @@ impl Art {
                                 *self.fallbacks.entry(note.clone()).or_default() += 1;
                             }
                             let id = self.id();
-                            match self.place(renderer, queue, id, &image) {
-                                Ok(()) => {
-                                    self.sprites.entry(handle).or_default().push(Held { size, id, pass: self.pass });
-                                    self.loaded += 1;
-                                    self.revision += 1;
-                                }
-                                Err(error) => {
-                                    self.free.extend(renderer.release_art(&[id]));
-                                    self.placeholder(handle, error.to_string());
-                                }
+                            let placed = self.place(renderer, queue, id, &image).map(|()| id);
+                            if placed.is_err() {
+                                self.free.extend(renderer.release_art(&[id]));
                             }
+                            self.settle(handle, size, placed);
                         }
-                        Err(unavailable) => self.placeholder(handle, unavailable.reason),
+                        Err(unavailable) => self.withhold(handle, unavailable.reason),
                     }
                 }
                 None
@@ -562,6 +653,48 @@ mod tests {
 
         let bad = dispatch(&Stub, "bogus/1/nope", SIZE).expect_err("unknown handle must become a named placeholder");
         assert!(bad.reason.contains("bogus/1/nope"), "{}", bad.reason);
+    }
+
+    #[test]
+    fn a_full_atlas_stands_in_at_its_size_until_space_is_released_and_a_new_scale_keeps_the_old_size_drawn() {
+        let flag = dataset::art::flag(["ZZA"], "ZZA").handle;
+        let other = dataset::art::flag(["ZZB"], "ZZB").handle;
+        let lost = dataset::art::flag(["ZZC"], "ZZC").handle;
+        let want = |handle: &Arc<str>, size: ArtSize| vec![(Arc::clone(handle), size)];
+        let mut art = Art { loader: Some(Arc::new(Stub)), ..Art::default() };
+        art.rescale(1.0);
+
+        assert_eq!(art.wanted(want(&flag, SIZE)), want(&flag, SIZE));
+        art.settle(Arc::clone(&flag), SIZE, Err(scene_render::ArtError::AtlasFull));
+        let standing = art.sprite(&flag, SIZE).expect("a placeholder stands in while the atlas is full");
+        assert!(art.placeholder(standing) && !art.shown(&flag));
+        assert_eq!(art.wanted(want(&flag, [32, 21])), want(&flag, [32, 21]), "a full atlas is not a content fact: the flag is still asked at other sizes");
+        assert!(art.wanted(want(&flag, SIZE)).is_empty(), "no retry before the renderer releases space");
+
+        art.settle(Arc::clone(&other), SIZE, Ok(ArtId(90)));
+        art.freed(HashSet::from([ArtId(90)]));
+        assert_eq!(art.wanted(want(&flag, SIZE)), want(&flag, SIZE), "a released picture makes room, so the flag is asked again");
+        assert_eq!(art.sprite(&flag, SIZE), Some(standing), "the placeholder stays drawn while the retry is in flight");
+        art.settle(Arc::clone(&flag), SIZE, Ok(ArtId(91)));
+        assert_eq!(art.sprite(&flag, SIZE), Some(ArtId(91)));
+        assert!(!art.placeholder(ArtId(91)) && art.shown(&flag) && art.retired.contains(&standing));
+
+        assert_eq!(art.wanted(want(&other, SIZE)), want(&other, SIZE));
+        art.settle(Arc::clone(&other), SIZE, Err(scene_render::ArtError::AtlasFull));
+        art.freed(HashSet::from([standing]));
+        assert!(art.wanted(want(&other, SIZE)).is_empty(), "releasing a placeholder frees no atlas space, so nothing is retried");
+
+        art.withhold(Arc::clone(&lost), "zz flag unavailable".to_owned());
+        let unavailable = art.sprite(&lost, SIZE).expect("content that is missing has a placeholder");
+        assert_eq!(art.sprite(&lost, [32, 21]), Some(unavailable), "missing content is missing at every size");
+        assert!(art.wanted(want(&lost, [32, 21])).is_empty());
+
+        art.rescale(2.0);
+        assert_eq!(art.sprite(&flag, [40, 26]), Some(ArtId(91)), "a new scale keeps the old size drawn until the new one arrives");
+        assert_eq!(art.wanted(want(&flag, [40, 26])), want(&flag, [40, 26]));
+        art.settle(Arc::clone(&flag), [40, 26], Ok(ArtId(92)));
+        assert_eq!(art.sprite(&flag, [40, 26]), Some(ArtId(92)));
+        assert!(art.retired.contains(&ArtId(91)), "the old size is released once the new one is drawn");
     }
 
     fn png_1x1(rgba: [u8; 4]) -> Vec<u8> {
