@@ -98,6 +98,16 @@ pub trait Projection: 'static {
         None
     }
 
+    fn hover(&self, model: &<Self::Family as Family>::Model, state: &<Self::Family as Family>::State) -> Option<i32> {
+        let _ = (model, state);
+        None
+    }
+
+    fn exact(&self, state: &<Self::Family as Family>::State, hour: i32, read: Result<Model<Self>, widget_core::value::Reason>) -> Option<<Self::Family as Family>::State> {
+        let _ = (state, hour, read);
+        None
+    }
+
     fn ready(&self, options: &Options, content: &Content, answered: &Beside<'_>) -> bool {
         let _ = (options, content, answered);
         true
@@ -224,15 +234,13 @@ impl<F: Family<Model: Clone + Stamp> + 'static> Projection for Stamped<F> {
 pub struct Steps<F: Family> {
     pub stepping: Stepping<F::Model>,
     pub zoom: fn(&F::State) -> Option<(i32, i32)>,
+    pub hover: fn(&F::Model, &F::State) -> Option<i32>,
+    pub exact: fn(&F::State, i32, Result<F::Model, widget_core::value::Reason>) -> Option<F::State>,
 }
 
 impl<F: Family> Steps<F> {
     pub fn new(stepping: Stepping<F::Model>) -> Self {
-        Steps { stepping, zoom: |_| None }
-    }
-
-    pub fn zoomed(stepping: Stepping<F::Model>, zoom: fn(&F::State) -> Option<(i32, i32)>) -> Self {
-        Steps { stepping, zoom }
+        Steps { stepping, zoom: |_| None, hover: |_, _| None, exact: |_, _, _| None }
     }
 }
 
@@ -256,6 +264,14 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
 
     fn zoom(&self, state: &F::State) -> Option<(i32, i32)> {
         (self.zoom)(state)
+    }
+
+    fn hover(&self, model: &F::Model, state: &F::State) -> Option<i32> {
+        (self.hover)(model, state)
+    }
+
+    fn exact(&self, state: &F::State, hour: i32, read: Result<Model<Self>, widget_core::value::Reason>) -> Option<F::State> {
+        (self.exact)(state, hour, read.map(Valid::into_model))
     }
 
     fn detached(&self) -> Option<Detached<Valid<F::Model>>> {
@@ -545,6 +561,10 @@ pub trait Hosted: Send {
     fn zoom(&self) -> Option<(i32, i32)>;
 
     fn rows(&self) -> Option<u32>;
+
+    fn hover_hour(&self) -> Option<i32>;
+
+    fn hover_read(&mut self, hour: i32, read: Result<&Content, widget_core::value::Reason>);
 
     fn exact(&self, hour: i32, next: Option<i32>) -> Option<crate::page::Outstanding>;
 
@@ -1363,7 +1383,7 @@ where
                         Err(_) => self.keep_drawn(&decision, &mut built),
                     }
                 }
-                (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. } | Body::Unavailable { .. }, _) => {
+                (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. } | Body::Unavailable { .. } | Body::NotOverTime { .. }, _) => {
                     self.clear();
                     (decision.body.clone(), decision.chip, decision.generation)
                 }
@@ -1515,6 +1535,29 @@ where
 
     fn rows(&self) -> Option<u32> {
         self.projection.rows(self.panel.state())
+    }
+
+    fn hover_hour(&self) -> Option<i32> {
+        self.projection.hover(self.panel.model()?, self.panel.state())
+    }
+
+    fn hover_read(&mut self, hour: i32, read: Result<&Content, widget_core::value::Reason>) {
+        let read = match read {
+            Ok(content) => {
+                let options = self.placement.options.unranked();
+                let projection = &mut self.projection;
+                let (model, done) = project_with(self.placement.view, &options, (&self.reads, &self.beside), (&self.window_reads, &self.window_beside), projection.steps(), content, hour, |options, content, beside, hour| projection.project(options, content, beside, hour));
+                self.work = self.work.plus(done);
+                match model {
+                    Ok(model) => Ok(model),
+                    Err(_) => return,
+                }
+            }
+            Err(why) => Err(why),
+        };
+        if let Some(state) = self.projection.exact(self.panel.state(), hour, read) {
+            self.panel.set_state(state);
+        }
     }
 
     fn exact(&self, hour: i32, next: Option<i32>) -> Option<crate::page::Outstanding> {

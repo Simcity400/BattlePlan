@@ -340,6 +340,7 @@ fn handed(found: Option<&Found>) -> String {
         Some(Found::Gap(gap)) => format!("the gap {}..={}", gap.first, gap.last),
         Some(Found::Reading { content, .. }) => format!("a reading missing {:?}", content.missing()),
         Some(Found::Failed(why)) => format!("a failure: {why}"),
+        Some(Found::NotOverTime(why)) => format!("not held over time: {why}"),
         Some(Found::Outside) => "outside the recording".to_owned(),
         Some(Found::Nothing) => "nothing".to_owned(),
         Some(Found::Damaged { why, .. }) => format!("damage: {why}"),
@@ -1511,5 +1512,22 @@ fn every_chart_views_marker_log_and_history_beside_its_chart_reads_through_the_r
     }
     for ((view, instance, _), read) in companions.iter().zip(&read) {
         assert!(*read > 0, "{} beside {}/{} was never read", instance, view.kind, view.view);
+    }
+}
+
+#[test]
+fn a_chain_table_the_recording_holds_no_series_of_is_refused_as_not_held_over_time() {
+    for instance in [dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults()), dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults())] {
+        assert!(catalogue::dataset(instance.name()).is_some_and(Registration::chain), "{instance} is folded from the recording's tables");
+        let refusal = crate::reader_windows::windowed(catalogue::dataset, catalogue::recorded_series, &instance, &chart_scopes()[0]).err().expect("no window is read from a table with no stored series");
+        let Refusal::Refused { name, detail } = &refusal else { panic!("{instance} is refused by name: {refusal:?}") };
+        assert_eq!(*name, crate::reader_windows::NOT_OVER_TIME, "{instance}");
+        assert!(detail.starts_with(&instance.to_string()), "the dataset key stays in the details: {detail}");
+        let Some(Found::NotOverTime(kept)) = crate::live::refusal_found(refusal.clone()) else { panic!("{instance} reaches the widget as a missing series, not a failure") };
+        let mut engine = crate::core::Engine::new();
+        let source = engine.source(instance.clone(), Some(chart_scopes()[0].clone()));
+        let request = engine.frame(&crate::cadence::Clock { position: 100.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 }).requests.remove(0);
+        assert!(engine.deliver(crate::core::Delivery { request, found: Found::NotOverTime(kept.clone()) }).accepted());
+        assert_eq!(engine.decide(source, false).body, widget_core::Body::NotOverTime { detail: kept }, "{instance} says plainly what the recording lacks");
     }
 }

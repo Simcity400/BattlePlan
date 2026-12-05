@@ -259,7 +259,7 @@ fn sorted(values: &[(String, String)]) -> Vec<(String, String)> {
 }
 
 fn refusal(snapshot: &Value, at: usize) -> Option<String> {
-    snapshot["dashboard"]["widgets"][at]["semantics"].as_array()?.iter().filter_map(|node| node["name"].as_str()).find(|name| name.starts_with("Couldn’t load")).map(str::to_owned)
+    snapshot["dashboard"]["widgets"][at]["semantics"].as_array()?.iter().filter_map(|node| node["name"].as_str()).find(|name| name.starts_with("Couldn’t load") || name.starts_with("This recording doesn’t hold")).map(str::to_owned)
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
                         agreed.push((view.clone(), values.clone()));
                     }
                 }
-                _ => assert!(refusal(shot, at).is_some_and(|why| why.contains(" is not read live ")), "{view} is refused by name where today's path draws it ({today_body}): {body} {:?}", refusal(shot, at)),
+                _ => assert!(refusal(shot, at).is_some_and(|why| why.contains(" is not read live ") || why.ends_with("over time, so it has no line yet.")), "{view} is refused by name where today's path draws it ({today_body}): {body} {:?}", refusal(shot, at)),
             }
         }
         assert!(agreed.iter().any(|(view, values)| view.ends_with("/table") && values.iter().any(|(name, value)| [name, value].iter().any(|text| text.contains("Zedland")))), "a table widget shows the recording's values with its countries' names: {ours:#?}");

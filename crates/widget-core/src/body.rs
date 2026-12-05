@@ -122,6 +122,9 @@ pub enum Body {
     Unavailable {
         message: String,
     },
+    NotOverTime {
+        detail: String,
+    },
     Refused {
         refusal: Refusal,
     },
@@ -390,7 +393,7 @@ impl Body {
             Body::OutsideRecording { .. } => BodyKind::OutsideRecording,
             Body::NotRecorded { .. } => BodyKind::NotRecorded,
             Body::NotApplicable { .. } => BodyKind::NotApplicable,
-            Body::Unavailable { .. } => BodyKind::Unavailable,
+            Body::Unavailable { .. } | Body::NotOverTime { .. } => BodyKind::Unavailable,
             Body::Refused { .. } => BodyKind::Refused,
             Body::Failed { .. } => BodyKind::FailedRetry,
             Body::Empty { .. } => BodyKind::Empty,
@@ -668,6 +671,23 @@ impl StateText {
     }
 }
 
+pub fn not_over_time(subject: &str) -> String {
+    const SMALL: [&str; 11] = ["a", "an", "and", "by", "for", "in", "of", "on", "or", "the", "to"];
+    let named: Vec<String> = subject
+        .split_whitespace()
+        .enumerate()
+        .map(|(at, word)| {
+            let mut letters = word.chars();
+            match letters.next() {
+                Some(_) if at > 0 && SMALL.contains(&word) => word.to_owned(),
+                Some(first) => first.to_uppercase().chain(letters).collect(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    format!("This recording doesn’t hold {} over time, so it has no line yet.", named.join(" "))
+}
+
 fn time_actions(subject: &Subject) -> Vec<Action> {
     if subject.pinned { vec![Action::ChangeTime] } else { Vec::new() }
 }
@@ -744,6 +764,11 @@ impl Body {
             },
             Body::Unavailable { message } => StateText {
                 title: Some(message.clone()),
+                ..StateText::default()
+            },
+            Body::NotOverTime { detail } => StateText {
+                title: Some(not_over_time(&subject.subject)),
+                actions: vec![Action::Details { technical: detail.clone() }],
                 ..StateText::default()
             },
             Body::Refused { refusal } => data_missing(subject, Some(refusal.reason.as_str()), refusal.cause.as_ref()),

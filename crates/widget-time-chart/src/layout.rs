@@ -13,7 +13,7 @@ use crate::axis::{TimeTick, ValueAxis, log_axis, time_ticks, value_axis};
 use crate::facts::{bands_at, data_extent, end_piece, glides, positive_extent};
 use crate::family::TimeChart;
 pub use crate::facts::{Piece, Raw, name_of, split, uneven};
-use crate::facts::{said_at, said_last};
+use crate::facts::{said_hovered, said_last};
 use crate::model::{Answer, Form, Interpolation, Role, Scale, Span, TimeChartModel, col};
 use crate::months::{self, MonthsPlace};
 
@@ -70,9 +70,42 @@ pub struct ChartState {
     pub over: Option<ChartTarget>,
     pub legend_from: Option<RowKey>,
     pub playback: Option<i32>,
+    pub exact: Option<Exactly>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Exactly {
+    pub hour: i32,
+    pub read: Result<Arc<TimeChartModel>, widget_core::value::Reason>,
+}
+
+impl PartialEq for Exactly {
+    fn eq(&self, other: &Self) -> bool {
+        self.hour == other.hour
+            && match (&self.read, &other.read) {
+                (Ok(a), Ok(b)) => Arc::ptr_eq(a, b),
+                (Err(a), Err(b)) => a == b,
+                _ => false,
+            }
+    }
+}
+
+impl Exactly {
+    pub fn at(exact: Option<&Exactly>, hour: i32) -> Option<&Exactly> {
+        exact.filter(|e| e.hour == hour)
+    }
 }
 
 impl ChartState {
+    pub fn wanted(&self, model: &TimeChartModel) -> Option<i32> {
+        let hour = self.shown_hour()?;
+        (model.summarised(hour) && Exactly::at(self.exact.as_ref(), hour).is_none()).then_some(hour)
+    }
+
+    pub fn read(&self, hour: i32, read: Result<TimeChartModel, widget_core::value::Reason>) -> ChartState {
+        ChartState { exact: Some(Exactly { hour, read: read.map(Arc::new) }), ..self.clone() }
+    }
+
     pub fn pointed(&self) -> Option<ChartTarget> {
         if let Some(p) = &self.pinned {
             return Some(p.target());
@@ -258,6 +291,7 @@ pub struct HoverPlace {
     pub nearest: Option<RowKey>,
     pub dots: Vec<Dot>,
     pub chip: Option<DateChip>,
+    pub exact: Option<Exactly>,
 }
 
 #[derive(Clone, Debug)]
@@ -1222,8 +1256,9 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     if let Some(m) = &l.months {
         let s = m.slot_of(hour)?;
         let hour = m.hour_of(s);
-        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), dots: Vec::new(), chip: None });
+        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), dots: Vec::new(), chip: None, exact: None });
     }
+    let exact = Exactly::at(state.exact.as_ref(), hour).cloned();
     let at = model.offset(hour)? as f32;
     if at < l.window.0 || at > l.window.1 || hour > model.hour() {
         return None;
@@ -1233,7 +1268,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
         if l.form != Form::Lines && line.role != Role::Ceiling {
             continue;
         }
-        let Some(said) = said_at(model, &line.key, hour) else { continue };
+        let Some(said) = said_hovered(model, exact.as_ref(), &line.key, hour) else { continue };
         let Some(m) = said.measured else { continue };
         dots.push(Dot { key: line.key.clone(), value: l.scale.y(m.plotted()), colour: line.colour, shown: said.shown() });
     }
@@ -1245,5 +1280,5 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     dots.retain(|d| parted && Some(&d.key) == nearest.as_ref());
     let px = l.to_px(at);
     let chip = Some(date_chip(hour, px, l, prior, cx));
-    Some(HoverPlace { hour, at, px, nearest, dots, chip })
+    Some(HoverPlace { hour, at, px, nearest, dots, chip, exact })
 }

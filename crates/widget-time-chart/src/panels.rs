@@ -314,7 +314,7 @@ fn hover(model: &TimeChartModel, state: &ChartState, place: &PanelsPlace) -> Opt
     let at = model.offset(hour)? as f32;
     let pointed = state.pointer_x.zip(state.pointer_y).and_then(|(x, y)| place.at(Point::new(x, y))).map(|(p, _)| p);
     let panel = pointed.or_else(|| state.line.as_ref().and_then(|k| place.panels.iter().find(|p| &p.key == k))).or_else(|| place.panels.first())?;
-    Some(HoverPlace { hour, at, px: place.x_in(panel, at), nearest: Some(panel.key.clone()), dots: Vec::new(), chip: None })
+    Some(HoverPlace { hour, at, px: place.x_in(panel, at), nearest: Some(panel.key.clone()), dots: Vec::new(), chip: None, exact: crate::layout::Exactly::at(state.exact.as_ref(), hour).cloned() })
 }
 
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {

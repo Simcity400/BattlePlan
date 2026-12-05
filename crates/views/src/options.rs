@@ -386,6 +386,16 @@ impl Options {
         }).filter(|tag| !tag.contains('#'))
     }
 
+    pub fn unranked(&self) -> Options {
+        let mut out = self.clone();
+        for (name, value) in &mut out.0 {
+            if *name == crate::common::TOP.name {
+                *value = OptionValue::Count(None);
+            }
+        }
+        out
+    }
+
     pub(crate) fn holding(&self, held: Arc<Held>) -> Options {
         Options(self.0.clone(), Some(held))
     }
