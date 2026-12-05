@@ -63,7 +63,7 @@ fn rows(hour: i32) -> Vec<(u32, Vec<widget_core::model::Cell>)> {
 
 fn job(cache: &Cache, chunk: Span, kill: Option<i32>) -> Option<(Done, Done)> {
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", chunk.first().to_string()), 1))];
+    let mut lanes = [Lane::new(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", chunk.first().to_string()), 1), dataset::StateCodec::default())];
     let mut stream = [StreamLane::new(1, keys("ramp", chunk), chunk)];
     let mut folds = [Folding::Chain(Box::new(Scripted::new(&["name"], rows))), Folding::Stream(Box::new(Ramp::new()))];
     let mut feed = Hours { stop: kill.map(|at| (&stop, at)) };
@@ -373,7 +373,7 @@ fn a_busy_stream_does_not_buffer_the_rest_of_another_lanes_pass() {
     Ramp::new().seed(&mut first);
     let held = cache.stream_writer(&ramp[0].1, chunk, &first).unwrap();
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1))];
+    let mut lanes = [Lane::new(CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1), dataset::StateCodec::default())];
     let mut stream = [StreamLane::new(1, ramp, chunk)];
     let mut folds = [Folding::Chain(Box::new(Scripted::new(&["name"], rows))), Folding::Stream(Box::new(Ramp::new()))];
     drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
@@ -391,9 +391,9 @@ fn a_busy_chain_beside_its_own_series_does_not_buffer_its_cells() {
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let chunk = Span::new(0, 499).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("chain").param("chunk", "0"), 1);
-    let held = drive::acquire(&cache, &key, chunk, || counted().shown.state()).unwrap().unwrap();
+    let held = drive::acquire(&cache, &key, chunk, dataset::StateCodec::default(), || counted().shown.state()).unwrap().unwrap();
     let stop = AtomicBool::new(false);
-    let mut lanes = [Lane::new(key)];
+    let mut lanes = [Lane::new(key, dataset::StateCodec::default())];
     let mut stream = [StreamLane::new(0, keys("counted", chunk), chunk)];
     let mut folds = [Folding::Chain(Box::new(counted()))];
     drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);
@@ -491,12 +491,12 @@ fn a_busy_chain_releases_daily_before_images_while_its_series_runs() {
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let chunk = Span::new(0, 499).unwrap();
     let key = CacheKey::new(b"recording".to_vec(), 1, ViewKey::new("churning").param("chunk", "0"), 1);
-    let held = drive::acquire(&cache, &key, chunk, || std::sync::Arc::new(dataset::State::default())).unwrap().unwrap();
+    let held = drive::acquire(&cache, &key, chunk, dataset::StateCodec::default(), || std::sync::Arc::new(dataset::State::default())).unwrap().unwrap();
     let stop = AtomicBool::new(false);
     let churning = crate::test_fold::Churning::new();
     let shown = std::sync::Arc::clone(&churning.shown);
     let days = std::sync::Arc::clone(&churning.days);
-    let mut lanes = [Lane::new(key)];
+    let mut lanes = [Lane::new(key, dataset::StateCodec::default())];
     let mut stream = [StreamLane::new(0, keys("churning", chunk), chunk)];
     let mut folds = [Folding::Chain(Box::new(churning))];
     drive::produce(&cache, chunk, &mut lanes, &mut stream, &mut folds, &mut Hours { stop: None }, &stop);

@@ -48,7 +48,8 @@ pub static NAVY_CLASSES: Descriptor = Descriptor {
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "The chosen measure for one ship class, or for one role (the classes sharing the recorded content's unit categories, named by each category joined with \" / \"), labelled from the recording's own localisation; classes without a recorded spelling, and classes whose role the content does not give, remain separate; columns are ordered by the recording's sub-unit content order")
             .unit("Ships")
-            .family(),
+            .family()
+            .words(part_words),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -100,6 +101,11 @@ const NO_STRENGTH: &str = "The hull strength was not recorded at this hour";
 const TOO_LARGE: &str = "The hull strength is too large to show";
 const UNPLACED_WHY: &str = "Some navy totals could not be placed on a country because who holds a tag is not known at this hour";
 pub(crate) const UNAVAILABLE: &str = "Ship class name unavailable";
+
+fn part_words(key: &str) -> Option<String> {
+    let part = key.strip_prefix(PART)?;
+    (part.starts_with(":role/") || part.starts_with(":ship/")).then(|| UNAVAILABLE.to_owned())
+}
 pub(crate) const ROLE_JOIN: &str = " / ";
 const FIGURES: usize = 4;
 

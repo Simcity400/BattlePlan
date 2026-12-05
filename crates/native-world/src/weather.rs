@@ -648,7 +648,7 @@ mod tests {
         assert_eq!(naval_model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>(), [key(1, 10).to_string()], "only the chosen region, for the chosen modifier");
         assert_eq!(naval_model.lanes.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"));
         assert_eq!(tile_at(&naval_model, key(1, 10), 3), Some(Tile::Level(Value::known(Fixed::from_i64(-5_000, 3).unwrap()))));
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "12099 bytes f7dd6b7c9699900b4dcd52e8bf722299d76f1281674ea135a015f9bb6c595826");
+        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "11565 bytes be950b4cc53a2da8dfe5c7e7040950db49becb7defccc5da7ffdf4903c19adba");
     }
 
     #[test]
@@ -658,6 +658,6 @@ mod tests {
         let inst = instance();
         bake::testing::check_dataset(&camp, reg, &inst, &[5, 11, 18]).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "4171 bytes 116715d58f7b29d677d124f41a777760fd999c38a1558e2c9a48322c685c03ca");
+        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "4230 bytes 513db889ca4cfc19999801e0e05dfa66f7c7b89a8991b2d5230f189fda08c030");
     }
 }

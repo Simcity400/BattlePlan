@@ -431,7 +431,7 @@ fn division_choices_is_a_function_of_the_recording_and_pinned() {
         &choices_inst,
         &CUTS,
         1,
-        "7758 bytes 455d523d7355bc3951fcb593afa4322741eb36779a6dba53ebb7bca207f24367",
+        "6806 bytes 21667dfac70045c9b1eaded77089f6f0ada24a2c099782901de18ec9ea1e95e1",
     );
 }
 

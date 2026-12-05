@@ -331,10 +331,10 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
 fn trade_and_aid_datasets_stored_bytes_and_version_pins() {
     let campaign = campaign();
     let pins: [(Registration, &str); 4] = [
-        (Registration::Chain(&crate::lend_lease_balance::DATASET), "4376 bytes 6213f766d96b15275c0f08e6885a70edbe529be5807455d74ebc77ca3d000fef"),
-        (Registration::Chain(&crate::licences::DATASET), "1761 bytes 4ca86ac53ef83165e11a49dc181722b4783692e5aa07fa3772dd57c80d1ed020"),
+        (Registration::Chain(&crate::lend_lease_balance::DATASET), "3907 bytes bcc82088b426f216204ea346800d57da359fc5dcbedd4c33108b636152898c25"),
+        (Registration::Chain(&crate::licences::DATASET), "1713 bytes aa9a710a75f26a5f55d260eea2e7f38da36c0067dc349786f54530113d58b1eb"),
         (Registration::Stream(&crate::resource_series::DATASET), "2651 bytes 6ad26334507ff0ae62c18f348f0e585d3428e65cd58610cc89a050bccd94862f"),
-        (Registration::Chain(&crate::resource_names::DATASET), "2266 bytes 69717499a65906a23d74f34e6c0ce02ef824a3667fe18ec7a1bd3fc2df29b8c3"),
+        (Registration::Chain(&crate::resource_names::DATASET), "2170 bytes 65fc70fc0c381fdd1d38a3dd6d0620e42963d6ae6e2426c850c338548e25dd13"),
     ];
     for (registration, _) in pins {
         let descriptor = registration.descriptor();

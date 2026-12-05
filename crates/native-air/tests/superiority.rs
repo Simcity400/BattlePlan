@@ -861,7 +861,7 @@ fn air_superiority_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&superiority::DATASET);
     let instance = SUPERIORITY.instance(SUPERIORITY.defaults());
     check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    assert_pin(&campaign, registration, &instance, &[24, 48], 2, "18553 bytes b748e668c06c824926ccfd5884f4c6578daac66bcdc6892207f9948ba730e724");
+    assert_pin(&campaign, registration, &instance, &[24, 48], 2, "18065 bytes 3ebb8ab51a0ceb013254ea1bc9dac7f25207943c076e62e65bd5cf9237e64cac");
 }
 
 #[test]
@@ -870,5 +870,5 @@ fn air_superiority_sides_stored_bytes_and_version_pin() {
     let sides_reg = Registration::Chain(&superiority_sides::DATASET);
     let sides_inst = SUPERIORITY_SIDES.instance(SUPERIORITY_SIDES.defaults());
     check_dataset(&sides_camp, sides_reg, &sides_inst, &[24, 48]).unwrap();
-    assert_pin(&sides_camp, sides_reg, &sides_inst, &[24, 48], 2, "5283 bytes 9445586ee7b1fac95c505f176027a427d35f5716cb4b6ec9be71a02a8e2f909d");
+    assert_pin(&sides_camp, sides_reg, &sides_inst, &[24, 48], 2, "4821 bytes 15cf49f09dc617afdd2d8108f3514c6ba1d4418c1e9e190b90119f669ef4e505");
 }

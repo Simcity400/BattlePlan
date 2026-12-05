@@ -46,7 +46,8 @@ pub static SUNK_CLASSES: Descriptor = Descriptor {
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "Naval losses of one ship class (part:ship:<class>, canonicalised and ordered by the recording's naval sub-unit content order) or convoys (part:convoys); class tokens without a recorded spelling remain separate")
             .unit("Ships and Convoys")
-            .family(),
+            .family()
+            .words(part_words),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -76,6 +77,14 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const UNAVAILABLE: &str = "Ship class name unavailable";
+const CONVOYS_LABEL: &str = "Convoys";
+
+fn part_words(key: &str) -> Option<String> {
+    if key == CONVOY_PART {
+        return Some(CONVOYS_LABEL.to_owned());
+    }
+    key.strip_prefix(PART)?.starts_with("ship::token/").then(|| UNAVAILABLE.to_owned())
+}
 pub const NOT_RECONCILED: &str = "Ship class breakdown does not reconcile with the recorded ship loss total at this hour";
 pub const MONTH_CLASSES_MISSING: &str = "The month's opening ship class counts were not recorded";
 
@@ -481,7 +490,7 @@ impl SunkClasses {
             .map_or(self.parts.len() as u32, |m| m.saturating_add(1))
             .max(self.parts.len() as u32);
         out.push(
-            Column::new(CONVOY_PART, "Convoys")
+            Column::new(CONVOY_PART, CONVOYS_LABEL)
                 .format(Format::Integer)
                 .paint(Paint::Series(u8::try_from(convoy_slot % 256).unwrap_or(0))),
         );

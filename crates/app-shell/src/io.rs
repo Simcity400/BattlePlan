@@ -383,7 +383,7 @@ pub fn hold_writer(guard: &Guard, cache: &Path, recording: &Path, instance: &Ins
     let (key, chunk) = first_unit(&cache, recording, instance)?;
     guard.check(&cache.path(&key))?;
     let fresh = std::cell::Cell::new(false);
-    let writer = cache.writer(&key, chunk, || dataset::StateCodec, || {
+    let writer = cache.writer(&key, chunk, || dataset::StateCodec::of(instance.descriptor), || {
         fresh.set(true);
         Arc::new(dataset::State::default())
     }).map_err(|error| error.to_string())?;
@@ -871,7 +871,7 @@ mod manifest_tests {
         let absent = absent_desc.instance(absent_desc.defaults());
         let chunk = *dataset::chunks(span).first().unwrap();
         let key = dataset::cache_key(&recording, &written, chunk);
-        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::new(dataset::State::default())).unwrap();
+        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec::of(written.descriptor), || Arc::new(dataset::State::default())).unwrap();
         let state = Arc::new(dataset::State::default());
         for hour in 1..=47 {
             writer.append_hour(hour, Some(&state)).unwrap();

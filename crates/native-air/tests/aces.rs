@@ -338,5 +338,5 @@ fn aces_dataset_is_a_function_of_the_recording_and_pinned() {
     check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
     bake::carried::check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
     bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-    assert_pin(&campaign, reg, &instance, &[4, 9], 3, "5949 bytes 85b58316e18fe12b76732d401655de351180f644d72bd8086e86d5f638ddde4b");
+    assert_pin(&campaign, reg, &instance, &[4, 9], 3, "6116 bytes 152a171d43e74f60f0707baaf099dfaf335c50d6a00c90a0561f6f72667eabb4");
 }

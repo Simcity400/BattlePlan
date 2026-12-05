@@ -57,7 +57,7 @@ fn diplomacy_relations_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_diplomacy::relations::DATASET);
     let instance = native_diplomacy::relations::RELATIONS.instance(native_diplomacy::relations::RELATIONS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4340 bytes 3ccf7e64db51e973feefc40b32bce77b86e0215595c282dcb61e6d159bba40fc");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4236 bytes 0c1c2d6f52e250e4c0126ccb95b69ec3459dae01267392e7245e453ed15a87ee");
 }
 
 fn synthetic_autonomy_campaign(subjects: u32, hours: u32) -> Campaign {
@@ -109,7 +109,7 @@ fn diplomacy_autonomy_levels_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_diplomacy::autonomy::DATASET);
     let instance = native_diplomacy::autonomy::AUTONOMY_LEVELS.instance(native_diplomacy::autonomy::AUTONOMY_LEVELS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "2684 bytes d20d6d309dee4622390d2edd76d5527c4461ce15133956c318a8fe9879d69914");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "2594 bytes 1e2d11a18f323664977e5e324a9287530047ece7a258f6630e705b1da8f61e0d");
 }
 
 fn synthetic_war_goals_campaign(countries: u32, hours: u32) -> Campaign {
@@ -168,7 +168,7 @@ fn diplomacy_war_goals_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_diplomacy::war_goals::DATASET);
     let instance = native_diplomacy::war_goals::WAR_GOALS.instance(native_diplomacy::war_goals::WAR_GOALS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "10329 bytes 0c118887bf4ae73eaabaf632ff61653a45b461882f26f5c9c807d284d9b23f3a");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "9867 bytes a5f041b9c6dc8579e4c8e5686a051f1be991bf7b5c90b5dfe0a635676285ea4e");
 }
 
 fn synthetic_volunteers_campaign(countries: u32, hours: u32) -> Campaign {
@@ -204,7 +204,7 @@ fn diplomacy_volunteers_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_diplomacy::volunteers::DATASET);
     let instance = native_diplomacy::volunteers::VOLUNTEERS.instance(native_diplomacy::volunteers::VOLUNTEERS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1676 bytes 8ba10a136055f33fe2eef4d89dbb686fba11397b682d2c209699f129653d929c");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1532 bytes be7d55c20c8f3a0cc3729d3b4771edbaba1605bfa1004dd132d16a499bba5ac1");
 }
 
 fn synthetic_pacts_campaign(countries: u32, hours: u32) -> Campaign {
@@ -261,7 +261,7 @@ fn diplomacy_pact_kinds_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_diplomacy::pacts::KINDS_DATASET);
     let instance = native_diplomacy::pacts::PACT_KINDS.instance(native_diplomacy::pacts::PACT_KINDS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "2040 bytes 861a3190c867882f2f95eee888bb476b97437607ddc702daa6665f2b95b95450");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1986 bytes af90d32e5f103c9ea9fa99fceeea29ec401e9842563bdcffa936ebbfe2fcef04");
 }
 
 fn synthetic_civil_wars_campaign(countries: u32, hours: u32) -> Campaign {

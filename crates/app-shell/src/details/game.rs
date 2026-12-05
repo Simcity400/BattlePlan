@@ -52,7 +52,7 @@ pub const ENDPOINTS: [&str; 3] = [DESIGNER, ORGANISATION, AGENCY];
 
 pub const KINDS: &[Kind] = &[
     Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: through_reader, window: &games::equipment_designer::DESIGNER },
-    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military-Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
+    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
     Kind { spec: spec_of(AGENCY, (880.0, 680.0)), title: "Intelligence Agency", read: through_reader, window: &games::intelligence_agency::AGENCY },
 ];
 

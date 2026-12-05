@@ -319,7 +319,7 @@ fn research_slots_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::slots::DATASET);
     let instance = native_research::slots::SLOTS.instance(native_research::slots::SLOTS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4784 bytes fd20ea20ddeeacce0a03d905b2d64ec0938674656d291b6f86d1fda9922e2b56");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4304 bytes 815c573f2a1a4fbdd8a02895dad98df6616981a0a13fa389537ae439acfd512e");
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn research_folders_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::slots::FOLDERS_DATASET);
     let instance = native_research::slots::FOLDERS.instance(native_research::slots::FOLDERS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "654 bytes 419eab1e941e04151a945a08fdbca1c729146572f31fa2b74cc7c32c0cc3f5d7");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "570 bytes 4803d08ad8ce572f7811d9a425aa3f026ebcf8080264f62baffc4a7bf451505e");
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn research_technologies_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1830 bytes bb12fc0a00453720e3c7dc43f8ac857c3ce144799228657c9cfe7debad17be36");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1632 bytes f40b984f56a56947731c58adc49b1b161af8ed57820553c5816560458620fcfa");
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn research_doctrine_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::doctrine::DATASET);
     let instance = native_research::doctrine::DOCTRINE.instance(native_research::doctrine::DOCTRINE.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "12132 bytes 043d0a2eaab69e117c50442fcbaf9d116bf61562bb3c1a6ee079509a038d2273");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "11016 bytes 72e9a24b48e06231ee2473b7df6f774b0be612007b17892714d6cc331c55012b");
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn research_doctrine_folders_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::doctrine::DOCTRINE_FOLDERS_DATASET);
     let instance = native_research::doctrine::DOCTRINE_FOLDERS.instance(native_research::doctrine::DOCTRINE_FOLDERS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "648 bytes d91cc95b5fdf1c55250c30c13af78e907aa2dfeaeb3b77b37fb2f7e12d3c92b7");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "576 bytes e89ea059bdc58a4025faa2116069cd58a72e5c53eda72176c0f1e2ddfc53d524");
 }
 
 fn synthetic_projects_campaign(countries: u32, hours: u32) -> Campaign {
@@ -488,7 +488,7 @@ fn research_projects_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "7746 bytes 740d05f5c6712aed15c66f60c3bec887b87058611b98fec82b852762ceb61aef");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "7095 bytes d0967184105c7c5b3cced762ee095de3a4ba8dc04d0b840dd0c4271d2ad47bdb");
 }
 
 #[test]
@@ -508,5 +508,5 @@ fn research_project_names_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
     bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "1186 bytes ba6d5a576cf55b21adc43ab5f4b2c53b14084679a601c7c60206475277ca848e");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "1030 bytes 9db546578384dfb07ba2283316bcd4d74f05da34699b2682f281d7eb87cab80c");
 }

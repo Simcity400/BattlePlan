@@ -502,7 +502,7 @@ fn encoded_len(value: &impl Encode) -> u64 {
 
 fn full_bytes(state: &State) -> Vec<u8> {
     let mut out = Vec::new();
-    timeline::Codec::encode_full(&mut StateCodec, &Arc::new(state.clone()), &mut out);
+    timeline::Codec::encode_full(&mut StateCodec::default(), &Arc::new(state.clone()), &mut out);
     out
 }
 

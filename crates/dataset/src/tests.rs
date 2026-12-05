@@ -68,6 +68,90 @@ fn chunks_cut_the_branch_at_fixed_absolute_hours() {
     assert_eq!(chunk_of(&cut, branch.last() + 1), None);
 }
 
+fn other_part(key: &str) -> Option<String> {
+    (key == "part:other").then(|| "Other".to_owned())
+}
+
+fn other_part_reworded(key: &str) -> Option<String> {
+    (key == "part:other").then(|| "Everything Else".to_owned())
+}
+
+static WORDED: crate::Descriptor = crate::Descriptor {
+    name: "test.worded",
+    version: 1,
+    title: "Worded",
+    shape: crate::Shape::Table,
+    key: "row key",
+    columns: &[
+        crate::NAME,
+        crate::ColumnSpec::new("count", crate::CellKind::Value, "A count").label("Divisions").unit("Divisions"),
+        crate::ColumnSpec::new("part:", crate::CellKind::Value, "One part").family().words(other_part),
+    ],
+    cadence: crate::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "",
+};
+
+static REWORDED: crate::Descriptor = crate::Descriptor {
+    name: "test.worded",
+    version: 1,
+    title: "Worded",
+    shape: crate::Shape::Table,
+    key: "row key",
+    columns: &[
+        crate::NAME,
+        crate::ColumnSpec::new("count", crate::CellKind::Value, "A count").label("Division Count").unit("Units"),
+        crate::ColumnSpec::new("part:", crate::CellKind::Value, "One part").family().words(other_part_reworded),
+    ],
+    cadence: crate::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "",
+};
+
+fn worded_columns(descriptor: &'static crate::Descriptor) -> Vec<Column> {
+    let count = descriptor.column("count").unwrap();
+    let unit = widget_core::NumberFormat::new(0).unit(count.unit.unwrap());
+    let other = descriptor.worded("part:other").unwrap();
+    vec![
+        Column::new("name", crate::NAME.label),
+        Column::new("count", count.label).format(widget_core::Format::Number(unit)),
+        Column::new("part:other", other.as_ref()),
+        Column::new("part:panzer", "Panzer"),
+    ]
+}
+
+fn worded_bytes(descriptor: &'static crate::Descriptor) -> (Vec<u8>, Vec<u8>, State) {
+    let mut shown = crate::Shown::<u32>::new(Vec::new());
+    shown.reset(worded_columns(descriptor));
+    let known = |n: i128| Cell::Value(Value::known(Fixed::integer(n)));
+    shown.set(1, RowKey::from("GER"), vec![Cell::Text(TextValue::from_option(Some("Germany"), Reason::new("no name").unwrap())), known(40), known(3), known(37)]);
+    let mut out = Vec::new();
+    assert!(shown.take(&mut out), "the first hour sets the columns and the row");
+    let codec = StateCodec::of(descriptor);
+    let reset = codec.settled(shown.shown(), &out).into_owned();
+    let mut full = Vec::new();
+    StateCodec::of(descriptor).encode_full(&Arc::new(shown.shown().clone()), &mut full);
+    (reset, full, shown.shown().clone())
+}
+
+#[test]
+fn rewording_a_label_or_unit_leaves_the_stored_bytes_unchanged() {
+    let (reset, full, _) = worded_bytes(&WORDED);
+    let (reset_again, full_again, reworded) = worded_bytes(&REWORDED);
+    assert_eq!(reset, reset_again, "a fold's reset hour stores the same bytes whatever our labels and units say");
+    assert_eq!(full, full_again, "a whole state stores the same bytes whatever our labels and units say");
+    let mut codec = StateCodec::of(&REWORDED);
+    let read = codec.decode_full(&full).unwrap();
+    assert_eq!(*read, reworded, "the bytes stored under the old wording read back in the new wording");
+    assert_eq!(read.table.columns(), worded_columns(&REWORDED).as_slice());
+    assert_eq!(&*read.table.columns()[3].label, "Panzer", "a part named from the recording keeps its recorded name");
+    let mut held = Arc::new(State::default());
+    codec.apply_delta(&mut held, &reset).unwrap();
+    assert_eq!(*held, reworded, "a reset hour reads back in the new wording too");
+}
+
 fn table(rows: &[(String, Option<i64>, u8)]) -> Table {
     let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("battalions", "Battalions")]);
     for (key, value, paint) in rows {
@@ -91,7 +175,7 @@ proptest! {
         if refused { next.missing = Some(Arc::from("refused")); }
         next.population = crate::rows::Population { refused: floor.then(|| Reason::new("a holder is not known").unwrap()), unplaced, breakdown: None };
         let next = Arc::new(next);
-        let mut codec = StateCodec;
+        let mut codec = StateCodec::default();
         let mut bytes = Vec::new();
         codec.encode_delta(&base, &next, &mut bytes);
         let mut state = Arc::clone(&base);

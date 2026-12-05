@@ -745,7 +745,7 @@ fn occupied_states_are_keyed_by_state_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::occupied_states::DATASET);
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "countries are named through their slots, so other ids on the same slots store the same bytes");
     assert_eq!(stored(registration, Variant { alias: true, ..ORDINARY }), stored(registration, ORDINARY), "a controller named through another link of the same slot is the same occupier");
-    pinned(registration, 3, "67043 bytes 30a2928092b7ccea9d9fc4f297fb6f749d5c09ae208f0bca20c3610324937315");
+    pinned(registration, 3, "64656 bytes 19b3519078f3e264ab7ff7cd4973c5bf94b4a357b6dfe7c70305305663b87ccc");
 }
 
 #[test]

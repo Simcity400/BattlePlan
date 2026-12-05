@@ -189,7 +189,7 @@ impl Root {
     pub(crate) fn write_chain_state(&self, instance: &Instance, state: Arc<dataset::State>) {
         for chunk in dataset::chunks(self.branch) {
             let key = dataset::cache_key(&self.recording, instance, chunk);
-            let mut writer = self.cache.writer(&key, chunk, || dataset::StateCodec, || Arc::clone(&state)).unwrap();
+            let mut writer = self.cache.writer(&key, chunk, || dataset::StateCodec::of(instance.descriptor), || Arc::clone(&state)).unwrap();
             for day in 0..chunk.day_count() {
                 writer.append_day(day, None).unwrap();
             }
@@ -1560,7 +1560,7 @@ fn fallback(name: &str) -> Fallback {
         table.push(RowKey::from("AAA"), vec![Cell::Text(widget_core::TextValue::from_option(Some("marker 4319"), widget_core::Reason::new("no name").unwrap()))]).unwrap();
         Arc::new(dataset::State::new(table))
     };
-    let mut writer = root.cache.writer(&early, chunks[0], || dataset::StateCodec, || Arc::new(dataset::State::default())).unwrap();
+    let mut writer = root.cache.writer(&early, chunks[0], || dataset::StateCodec::of(army.descriptor), || Arc::new(dataset::State::default())).unwrap();
     for day in 0..chunks[0].day_count() {
         writer.append_day(day, None).unwrap();
     }

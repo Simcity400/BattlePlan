@@ -235,5 +235,5 @@ fn economy_resources_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&DATASET);
     let instance = RESOURCES.instance(RESOURCES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "6631 bytes 4ebbb00634c7ee0bdda010861436f27e2ae73d0abd2b0cd6bd7e2b126b392803");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "6407 bytes a9ca5bdee53a1d6a4824a0c985e6ee2363cbf092763680f3375af697140f49c1");
 }

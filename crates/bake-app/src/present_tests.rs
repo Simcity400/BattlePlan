@@ -116,7 +116,7 @@ fn damage_a_record(path: &std::path::Path) {
 
 fn reads_every_hour(campaign: &Campaign, instance: &dataset::Instance) -> bool {
     let span = chunk(campaign);
-    let Ok(Some(mut cursor)) = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, span), span, dataset::StateCodec) else { return false };
+    let Ok(Some(mut cursor)) = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, span), span, dataset::StateCodec::of(instance.descriptor)) else { return false };
     (span.first()..=span.last()).all(|hour| cursor.seek(hour).is_ok())
 }
 
@@ -147,7 +147,7 @@ fn a_damaged_unit_under_a_published_chain_is_present_refused_by_a_reader_and_reb
     let instance = &plan.instances[2];
     let chain = files(&campaign, &plan, 2)[0].clone();
     damage_a_record(&chain);
-    assert!(campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, chunk(&campaign)), chunk(&campaign), dataset::StateCodec).unwrap().is_some(), "the damage leaves the header readable");
+    assert!(campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, chunk(&campaign)), chunk(&campaign), dataset::StateCodec::of(instance.descriptor)).unwrap().is_some(), "the damage leaves the header readable");
     let damaged = std::fs::read(&chain).unwrap();
     run(&campaign, &plan);
     assert_eq!(std::fs::read(&chain).unwrap(), damaged, "a unit under a published chain was scanned or rewritten by the bake");
@@ -310,13 +310,13 @@ fn a_dataset_whose_fold_fails_is_withheld_by_name_and_the_others_bake() {
     assert!(failed[0].1.contains(dataset::MISPLACED) && failed[0].1.contains("hour 4310"), "and its error: {}", failed[0].1);
     for instance in &plan.instances[..2] {
         for chunk in &chunks {
-            let cursor = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, *chunk), *chunk, dataset::StateCodec).unwrap();
+            let cursor = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, *chunk), *chunk, dataset::StateCodec::of(instance.descriptor)).unwrap();
             let frontier = cursor.unwrap_or_else(|| panic!("{instance} {chunk:?} was never baked: {ended}")).frontier();
             assert_eq!((frontier.fine_through, frontier.coarse_through), (chunk.last(), Some(chunk.last())), "{instance} {chunk:?} is baked whole");
         }
     }
     assert!(dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "the datasets that baked are published");
-    let factories_at = |chunk: Span| campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], chunk), chunk, dataset::StateCodec).unwrap().map(|c| c.frontier().fine_through);
+    let factories_at = |chunk: Span| campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], chunk), chunk, dataset::StateCodec::of(plan.instances[2].descriptor)).unwrap().map(|c| c.frontier().fine_through);
     assert!(factories_at(chunks[0]).is_none_or(|through| through < 4_310), "nothing of the failed dataset from its failing hour on is stored");
     assert_eq!(factories_at(chunks[1]), None, "the failed dataset's later chunks are not attempted");
 }
@@ -338,7 +338,7 @@ fn armies() -> Vec<dataset::Instance> {
 
 fn baked_whole(campaign: &Campaign, instance: &dataset::Instance, chunks: &[Span], ended: &Ended) {
     for chunk in chunks {
-        let cursor = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, *chunk), *chunk, dataset::StateCodec).unwrap();
+        let cursor = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, instance, *chunk), *chunk, dataset::StateCodec::of(instance.descriptor)).unwrap();
         let frontier = cursor.unwrap_or_else(|| panic!("{instance} {chunk:?} was never baked: {ended:?}")).frontier();
         assert_eq!((frontier.fine_through, frontier.coarse_through), (chunk.last(), Some(chunk.last())), "{instance} {chunk:?} is baked whole");
     }
@@ -402,7 +402,7 @@ fn a_combined_fold_fault_stops_its_series_at_the_same_hour() {
     let Ended::Withheld(failed) = &done.ended else { panic!("the faulting dataset is withheld, not {:?}", done.ended) };
     assert_eq!(failed.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), [plan.instances[2].to_string()], "{failed:?}");
     let recording = &campaign.opened.recording;
-    let chain = campaign.cache.open(&dataset::cache_key(recording, &plan.instances[2], chunks[0]), chunks[0], dataset::StateCodec).unwrap().map(|c| c.frontier().fine_through);
+    let chain = campaign.cache.open(&dataset::cache_key(recording, &plan.instances[2], chunks[0]), chunks[0], dataset::StateCodec::of(plan.instances[2].descriptor)).unwrap().map(|c| c.frontier().fine_through);
     let series = campaign.cache.open_stream(&dataset::stream_key(recording, &plan.instances[2], chunks[0], dataset::Level::Hour), chunks[0]).unwrap().map(|c| c.frontier().fine_through);
     assert!(chain.is_none_or(|t| t < 4_310) && series.is_none_or(|t| t < 4_310), "the chain stopped at {chain:?} and its series at {series:?}: neither may hold the faulting hour");
     for instance in &plan.instances[..2] {
@@ -560,7 +560,7 @@ fn a_discard_is_refused_by_a_writer_and_an_absent_unit_is_gone() {
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
     let span = chunk(&campaign);
     let key = dataset::cache_key(&campaign.opened.recording, &plan.instances[0], span);
-    let writer = bake::testing::acquire(&campaign.cache, &key, span, || std::sync::Arc::new(dataset::State::default())).unwrap().expect("the writer of a whole unit");
+    let writer = bake::testing::acquire(&campaign.cache, &key, span, dataset::StateCodec::default(), || std::sync::Arc::new(dataset::State::default())).unwrap().expect("the writer of a whole unit");
     assert!(!discard(&campaign, &plan, 0), "a unit a writer holds is not reported gone");
     assert!(campaign.cache.path(&key).exists(), "and its chain is kept");
     drop(writer);
@@ -643,7 +643,7 @@ fn score_only_republication_does_not_certify_held_factories_damage() {
     let factories = files(&campaign, &plan, 2);
     damage_a_record(&factories[0]);
     std::fs::remove_file(factories.last().unwrap()).unwrap();
-    let reader = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], span), span, dataset::StateCodec).unwrap().expect("a reader holds the damaged chain");
+    let reader = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], span), span, dataset::StateCodec::of(plan.instances[2].descriptor)).unwrap().expect("a reader holds the damaged chain");
     run(&campaign, &plan);
     assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "the run that met held damage withdrew the manifest");
     run(&campaign, &Plan { instances: vec![plan.instances[3].clone()], ..plan.clone() });
@@ -721,7 +721,7 @@ fn discard_does_not_report_gone_across_a_concurrent_recreation() {
     let mut recreate = true;
     let gone = dataset::discard_unit_between(&campaign.cache, recording, registration, instance, span, || {
         if std::mem::take(&mut recreate) {
-            let writer = bake::testing::acquire(&campaign.cache, &key, span, || std::sync::Arc::new(dataset::State::default())).unwrap().expect("a bake recreates the chain the discard just removed");
+            let writer = bake::testing::acquire(&campaign.cache, &key, span, dataset::StateCodec::default(), || std::sync::Arc::new(dataset::State::default())).unwrap().expect("a bake recreates the chain the discard just removed");
             writer.close().unwrap();
         }
     })
@@ -835,7 +835,7 @@ fn damage_never_withdraws_a_discovery_record_and_never_needs_to() {
     let factories = files(&campaign, &plan, 2);
     damage_a_record(&factories[0]);
     std::fs::remove_file(factories.last().unwrap()).unwrap();
-    let reader = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], span), span, dataset::StateCodec).unwrap().expect("a reader holds the damaged chain");
+    let reader = campaign.cache.open(&dataset::cache_key(&campaign.opened.recording, &plan.instances[2], span), span, dataset::StateCodec::of(plan.instances[2].descriptor)).unwrap().expect("a reader holds the damaged chain");
     run(&campaign, &plan);
     assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "the run that met held damage withdrew the manifest");
     assert_eq!(std::fs::read(&record).unwrap(), started, "damage changed the discovery record");

@@ -367,6 +367,7 @@ pub(crate) struct Lane {
     pub fold: Option<usize>,
     pub key: CacheKey,
     pub writer: Option<Writer<StateCodec>>,
+    codec: StateCodec,
     pub cost: Cost,
     pub done: Option<io::Result<Done>>,
     since: i32,
@@ -374,8 +375,8 @@ pub(crate) struct Lane {
 }
 
 impl Lane {
-    pub(crate) fn new(key: CacheKey) -> Self {
-        Self { fold: None, key, writer: None, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS }
+    pub(crate) fn new(key: CacheKey, codec: StateCodec) -> Self {
+        Self { fold: None, key, writer: None, codec, cost: Cost::default(), done: None, since: 0, commit: COMMIT_HOURS }
     }
 
     fn complete(&self) -> bool {
@@ -384,7 +385,7 @@ impl Lane {
 
     fn write(&mut self, cache: &Cache, chunk: Span, hour: i32, fold: &mut dyn Fold, out: &Outputs, took: Took) -> Result<(), Error> {
         if hour == chunk.first() {
-            match acquire(cache, &self.key, chunk, || fold.state())? {
+            match acquire(cache, &self.key, chunk, self.codec, || fold.state())? {
                 Ok(mut writer) => {
                     if chunk.day_end(0) == hour && writer.next_day() == Some(0) {
                         writer.append_day_delta(0, None, || fold.state())?;
@@ -403,10 +404,12 @@ impl Lane {
         if let Some(day_changed) = took.day
             && writer.next_day() == Some(day)
         {
-            writer.append_day_delta(day, day_changed.then_some(out.day.as_slice()), || fold.state())?;
+            let bytes = self.codec.settled(fold.shown(), &out.day);
+            writer.append_day_delta(day, day_changed.then_some(&*bytes), || fold.state())?;
         }
         if writer.next_hour() == Some(hour) {
-            writer.append_hour_delta(hour, took.changed.then_some(out.hour.as_slice()), || fold.state())?;
+            let bytes = self.codec.settled(fold.shown(), &out.hour);
+            writer.append_hour_delta(hour, took.changed.then_some(&*bytes), || fold.state())?;
         }
         self.since += 1;
         if self.since >= self.commit && (writer.pending_bytes() >= COMMIT_BYTES || self.since >= self.commit * 4) {
@@ -421,8 +424,8 @@ fn io(error: Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-pub fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, initial: impl FnOnce() -> std::sync::Arc<dataset::State>) -> Result<Result<Writer<StateCodec>, Skip>, Error> {
-    match cache.writer(key, chunk, || StateCodec, initial) {
+pub fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, codec: StateCodec, initial: impl FnOnce() -> std::sync::Arc<dataset::State>) -> Result<Result<Writer<StateCodec>, Skip>, Error> {
+    match cache.writer(key, chunk, || codec, initial) {
         Ok(writer) => Ok(Ok(writer)),
         Err(Error::WriterBusy) => Ok(Err(Skip::WriterBusy)),
         Err(Error::InUse) => Ok(Err(Skip::InUse)),
@@ -579,7 +582,7 @@ pub(crate) fn finish(cache: &Cache, chunk: Span, lane: &mut Lane) -> Finished {
             return Err(Error::Corrupt("the writer refused what it was handed"));
         }
         let written = writer.commit()?;
-        let mut cursor = cache.open(&lane.key, chunk, StateCodec)?.ok_or(Error::Corrupt("the committed timeline does not open"))?;
+        let mut cursor = cache.open(&lane.key, chunk, lane.codec)?.ok_or(Error::Corrupt("the committed timeline does not open"))?;
         if cursor.scan_chain()? == written { Ok(()) } else { Err(Error::Corrupt("the stored chain is not the one written")) }
     });
     lane.cost.verify_ns += spent;
@@ -615,7 +618,7 @@ pub(crate) fn rebuild<'a>(cache: &Cache, key: &CacheKey, chunk: Span, stop: &Ato
         Err(error) => return (cost, Err(error)),
     };
     let mut folds = [Folding::Chain(fold)];
-    let mut lanes = [Lane::new(key.clone())];
+    let mut lanes = [Lane::new(key.clone(), StateCodec::default())];
     produce(cache, chunk, &mut lanes, &mut [], &mut folds, feed.as_mut(), stop);
     let [mut lane] = lanes;
     let done = match finish(cache, chunk, &mut lane) {

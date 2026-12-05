@@ -546,7 +546,7 @@ mod tests {
         bake::testing::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
         bake::carried::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
         bake::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
-        bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "1406 bytes 9bfdb0e9392040e9d600fac81599dd0c5d33d05bd7bee0124e236301ded56e6d");
+        bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "1310 bytes ecbb037b52ce7a4020ad211b166bddb449f5a738bd26242d13dc6131ed2a80e8");
         let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
         let fac_names = bake::testing::states(&camp, names_reg, &names_inst);
 

@@ -713,7 +713,7 @@ fn production_stockpile_stored_bytes_and_version_pin() {
     let reg = Registration::Chain(&stockpile::DATASET);
     let inst = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 2, "8156 bytes eb2d5cadeb5a5f8fef5158989bb750914a57a1aaa6cb8e3b4a7df464ac881765");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 2, "7806 bytes fd804adceb51ff94cd172b586f4aacc2403ce01e7e7426f2618ace2bb8fe4a38");
 }
 
 #[test]
@@ -725,7 +725,7 @@ fn production_losses_destruction_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "15625 bytes 1197619539a82d5b3b89b5aa37dca1851fe154061c51a845df7a8acfce4b9307");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "15331 bytes 6b4c46feb879ccd368713da5ac95127ad6108e065660160df121aac63b0b4f28");
 }
 
 #[test]
@@ -737,7 +737,7 @@ fn production_losses_combat_log_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "12055 bytes 7c67b86ab7dc05d2126f57a99917848a8d0ccd038d645e34ca4df34077dbff18");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "11761 bytes a3b34fc5f9ba890cbf37c378f5345208f5eb17250729c92e57b38ca2a6b191a6");
 }
 
 thread_local! {

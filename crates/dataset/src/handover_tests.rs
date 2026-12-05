@@ -156,7 +156,7 @@ impl Lane {
             let mut day = Vec::new();
             self.shown.take_day(&mut day);
             if !day.is_empty() {
-                StateCodec.apply_delta(&mut self.day, &day).expect("a day's change applies to the day before");
+                StateCodec::default().apply_delta(&mut self.day, &day).expect("a day's change applies to the day before");
             }
         }
         bytes

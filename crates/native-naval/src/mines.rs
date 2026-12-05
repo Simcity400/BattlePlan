@@ -679,6 +679,6 @@ mod tests {
         let reg = Registration::Chain(&DATASET);
         let instance = MINES.instance(MINES.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[24, 48]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "1746 bytes dd80e886863eeb22714f3643deaedb3a2c2c137047f0eced98c4bdc62c484993");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "1716 bytes c0a024e410f916913f71a52e59e8c7bdacbcb8d0bbfa1be9751706fad975bb96");
     }
 }

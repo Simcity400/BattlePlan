@@ -156,6 +156,6 @@ fn naval_supremacy_stored_bytes_and_version_pin() {
         &instance,
         &[24, 48],
         2,
-        "19013 bytes 994b17325a864c09ef401faeedf35fbe3e13a96d48b85d3d4bd7433f710b7165",
+        "17981 bytes 21911053c50db476e453f096a34654ea084c0271ebdb511a7e457fcabe24aa5b",
     );
 }

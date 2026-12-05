@@ -314,7 +314,7 @@ fn pin_campaign(countries: u32, regions: u32, hours: u32) -> Campaign {
 
 #[test]
 fn air_statistic_channels_stored_bytes_and_version_pin() {
-    assert_pin(&campaign(), Registration::Chain(&statistic_channels::DATASET), &CHANNELS.instance(CHANNELS.defaults()), &[1], 1, "5051 bytes 5416ea69161e1a13c013184440e377f7d479ab78870cdd3a4aa4762b7ec177e0");
+    assert_pin(&campaign(), Registration::Chain(&statistic_channels::DATASET), &CHANNELS.instance(CHANNELS.defaults()), &[1], 1, "5006 bytes 962b60378dff7ae98d3e8520fe3ea967e14d88e981bc8266c696d65dea3384cb");
 }
 
 #[test]
@@ -323,5 +323,5 @@ fn air_statistics_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&statistics::DATASET);
     let instance = STATISTICS.instance(STATISTICS.defaults());
     check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    assert_pin(&campaign, registration, &instance, &[24, 48], 1, "11546 bytes fb73cefa597fb478d9db50a712d27b407fa5d5091fd8e2a7d657e41ff15c844e");
+    assert_pin(&campaign, registration, &instance, &[24, 48], 1, "9704 bytes 21761ece076498434a07367e121fc841bee40fea86126e4faf04b99fc266a671");
 }

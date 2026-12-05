@@ -474,7 +474,7 @@ fn decryption_is_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&decryption::DATASET);
     let instance = DECRYPTION.instance(DECRYPTION.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 16]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 16], 2, "10585 bytes 4809db65ad3a2d071b466b24d10042f410fef80cd8e9dad072eeb519e8b3f2c5");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 16], 2, "10137 bytes 201f0d964fd266ae1128067ad71d1bf0045839f52c7be15d1c81f5b9cff8cc2b");
 }
 
 fn coverage_campaign() -> Campaign {
@@ -572,5 +572,5 @@ fn coverage_is_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&coverage::DATASET);
     let instance = COVERAGE.instance(COVERAGE.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[7, 13]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[7, 13], 1, "3874 bytes 5a54ee6621a746afaab4f8862468358cd241b024887dfb8e1cd866d47b2049e6");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[7, 13], 1, "3272 bytes 2cafdc38f3553609894e02c2e5a796851b6acda0f6da9716468d1e0f4d75a943");
 }

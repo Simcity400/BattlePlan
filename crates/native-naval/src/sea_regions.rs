@@ -267,7 +267,7 @@ mod tests {
         let (campaign, ..) = sea_campaign();
         let instance = SEA_REGIONS.instance(SEA_REGIONS.defaults());
         bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[1]).unwrap();
-        bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[1], 1, "616 bytes 310f875e7484df625d23dbcd91d2b9da8488c3b0da221a34987a40060cfbb5bc");
+        bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[1], 1, "576 bytes 14c2283b7f35522d114586af02dd4afd0d02f27629c310d2204bd1545fa083d9");
     }
 
     #[test]
