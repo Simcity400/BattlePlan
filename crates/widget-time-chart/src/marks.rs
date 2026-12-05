@@ -636,9 +636,11 @@ fn rules(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget
         out.b.select_slot(*slot);
         let k = Key::of(("tc", "marker-rule", m.key.as_str()));
         out.owned(ChartTarget::Marker(m.key.clone()), reach, |out| {
-            out.b.line(k.child("rule"), (Point::new(0.0, plot.y0), Point::new(0.0, plot.y1)), st.rule_stroke, m.colour);
+            for (at, &(y0, y1, ink)) in m.rule.iter().enumerate() {
+                out.b.line(k.child(("rule", at)), (Point::new(0.0, y0), Point::new(0.0, y1)), st.rule_stroke, ink);
+            }
             if let Some(label) = &m.label {
-                out.b.text(k.child("label"), Point::new(st.rule_label_gap, (plot.y0 + st.rule_label_gap + label.ascent).round()), label, m.colour);
+                out.b.text(k.child("label"), Point::new(st.rule_label_gap, (plot.y0 + st.rule_label_gap + label.ascent).round()), label, m.ink);
             }
         });
     }
