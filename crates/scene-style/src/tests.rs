@@ -1130,7 +1130,7 @@ fn glass_follows_widget_surfaces_and_chrome_glass_the_app_s_own() {
 fn floating_controls_draw_as_the_page_s_in_light_and_without_outlines_in_dark() {
     let page = FamilyStyles::at(Scale::ONE).chrome;
     let floating = page.floating();
-    let swapped = |c: &ChromeStyle| [c.button_band, c.tab_track_band, c.tab_selected_band, c.control_line, c.switch_band, c.switch_on_band, c.switch_line];
+    let swapped = |c: &ChromeStyle| [c.button_band, c.tab_track_band, c.tab_selected_band, c.control_line, c.switch_band, c.switch_line];
     let custom = Theme::custom(ThemeInputs { accent: hex("#2f7d4f"), contrast: 90.0, ..ThemeInputs::reference(Mode::Light) }).expect("a green light theme derives");
     for theme in [Theme::light(), &custom] {
         let light = Tokens::resolve(theme, Scale::ONE);
@@ -1142,7 +1142,7 @@ fn floating_controls_draw_as_the_page_s_in_light_and_without_outlines_in_dark() 
     for line in [floating.control_line, floating.switch_line] {
         assert_eq!(dark.colour(line).alpha, 0.0, "{line:?} draws no outline in a dark menu");
     }
-    assert_eq!(dark.colour(floating.switch_on_band), dark.colour(ColourRole::LensTint), "a dark menu's switch is on in the accent tint");
+    assert_eq!(dark.colour(floating.switch_on_band), dark.colour(ColourRole::Accent), "a dark menu's switch is on in the accent, as on the page");
 }
 
 #[test]
