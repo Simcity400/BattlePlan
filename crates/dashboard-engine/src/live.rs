@@ -357,7 +357,7 @@ impl Live {
                         charted
                     }
                     Windowed::Form(registration) => {
-                        let (form, name) = recorder_forms::windows::series_form(on.reader(), registration, &ask.instance).map_err(crate::on_reader::refusal)?;
+                        let (form, name) = crate::reader_windows::series_form(on, registration, &ask.instance)?;
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
                         let mut stock = self.take_stock(&ask.instance, shift);
                         let mut source = crate::reader_windows::FromForm { on, name, form, generation, span };

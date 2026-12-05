@@ -622,6 +622,8 @@ impl Fold for AirForceParts {
         if totals.complete() {
             if self.refused || totals.whole || totals.moved {
                 self.totals = totals.rows().into_iter().map(|(slot, key)| (key as u32, totals.number(self.total, slot))).collect();
+                all = true;
+                shape = true;
             } else {
                 for &(_, key) in totals.deleted() {
                     self.totals.remove(&(key as u32));

@@ -84,11 +84,18 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
                     OUTPUT_NOT_STORED,
                     format!("{instance} is charted from its stream's output, which the recording does not store, so its windows are not read from this recording format"),
                 )),
-                (None, _, None) if registration.chain() && registration.streams() == Some(Kind::Series) => Err(refused(NOT_OVER_TIME, format!("{instance} is not read live as a window: the recording stores no chart series for this table"))),
+                (None, _, None) if registration.chain() && registration.streams() == Some(Kind::Series) => Ok(Windowed::Form(registration)),
                 (None, _, _) => Err(refused(NOT_LIVE, format!("{instance} is not read live as a window"))),
             },
         },
     }
+}
+
+pub(crate) fn series_form(on: &OnReader, registration: Registration, instance: &Instance) -> Result<(FormId, String), Refusal> {
+    forms::series_form(on.reader(), registration, instance).map_err(|why| match registration.chain() {
+        true => refused(NOT_OVER_TIME, format!("{instance} is not read live as a window: the recording stores no chart series for this table")),
+        false => refusal(why),
+    })
 }
 
 pub(crate) struct FromForm<'a> {
