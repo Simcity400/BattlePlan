@@ -363,7 +363,7 @@ fn land_supply_stored_bytes_and_version_pin() {
 #[test]
 fn supply_health_view_draws_share_bands_and_steps() {
     let view: &View = &supply_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("supply-health", "default", "Supply health", "Army", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("supply-health", "default", "Supply Health", "Army", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("supply health is a time chart") };
 
     let mut out = SeriesOut::new(supply::ABSENT);

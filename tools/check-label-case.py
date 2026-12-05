@@ -37,17 +37,7 @@ FIELDS = {
     "View": ("title", "label"),
     "StaticPreset": ("title",),
 }
-REBUILT = "its area-chart views are being rebuilt in another change"
-PENDING = {
-    "crates/native-economy/src/fuel_view.rs": REBUILT,
-    "crates/native-land/src/army_parts_view.rs": REBUILT,
-    "crates/native-land/src/supply_view.rs": REBUILT,
-    "crates/native-politics/src/command_power_view.rs": REBUILT,
-    "crates/native-politics/src/ruling_party_view.rs": REBUILT,
-    "crates/native-production/src/months_view.rs": REBUILT,
-    "crates/native-wars/src/occupation_reserve_views.rs": REBUILT,
-    "crates/native-world/src/world_tension.rs": REBUILT,
-}
+PENDING = {}
 SITE = re.compile(r"\b(?:OptionSpec|View|StaticPreset)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")

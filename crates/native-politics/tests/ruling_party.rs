@@ -260,7 +260,7 @@ fn politics_parties_stored_bytes_and_version_pin() {
 #[test]
 fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_steps() {
     let view: &View = &ruling_party_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("ruling-party", "default", "Ruling party", "Politics", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("ruling-party", "default", "Ruling Party", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("ruling party is a time chart") };
 
     let kral = ordered_part(0).unwrap();

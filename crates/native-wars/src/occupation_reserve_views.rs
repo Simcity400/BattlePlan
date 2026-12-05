@@ -32,12 +32,12 @@ fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hou
     widget_bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(|refusal| refusal.to_string())
 }
 
-pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 
 const BREAKDOWN_PARTS: Parts = Parts { names: Names::Labels(&dataset::holders::HOLDERS), form: Form::Stacked, area: true, drawn: &[] };
 
-pub const HELD: &str = "Reserve manpower held";
-pub const NEGATIVE_ENTRIES: &str = "Negative entries";
+pub const HELD: &str = "Reserve Manpower Held";
+pub const NEGATIVE_ENTRIES: &str = "Negative Entries";
 const BREAKDOWN_FACTS: &[Fact] = &[Fact { part: TOTAL, label: HELD, format: Format::Integer, decimals: 0 }, Fact { part: NEGATIVE, label: NEGATIVE_ENTRIES, format: Format::Integer, decimals: 0 }];
 
 fn breakdown(options: &Options, beside: &Beside<'_>) -> Lines {
@@ -55,9 +55,9 @@ fn step_breakdown(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
 pub static BREAKDOWN: View = View {
     kind: "occupation-reserve-manpower",
     view: "breakdown",
-    title: "Occupation reserve manpower",
+    title: "Occupation Reserve Manpower",
     group: "Occupation",
-    label: "Holder breakdown",
+    label: "Holder Breakdown",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, HOLDERS],
     options: BREAKDOWN_OPTIONS,
@@ -66,7 +66,7 @@ pub static BREAKDOWN: View = View {
 };
 
 const MAIN_LOOK: MixLook = MixLook {
-    measure: "Reserve manpower",
+    measure: "Reserve Manpower",
     format: Format::Integer,
     form: MixForm::Stacked,
     names: Names::Labels(&dataset::countries::COUNTRIES),
@@ -90,7 +90,7 @@ fn sources_only(state: &State) -> State {
 pub static MAIN: View = View {
     kind: "occupation-reserve-manpower",
     view: "main",
-    title: "Occupation reserve manpower",
+    title: "Occupation Reserve Manpower",
     group: "Occupation",
     label: "Holders",
     family: Family::Bars,
@@ -228,8 +228,8 @@ mod tests {
     fn occupation_reserve_views_draw_stacked_bars_and_stacked_history_across_holder_changes() {
         assert_eq!(MAIN.hosted(), Ok(()));
         assert_eq!(BREAKDOWN.hosted(), Ok(()));
-        assert_eq!((MAIN.kind, MAIN.view, MAIN.title, MAIN.group, MAIN.label), ("occupation-reserve-manpower", "main", "Occupation reserve manpower", "Occupation", "Holders"));
-        assert_eq!((BREAKDOWN.kind, BREAKDOWN.view, BREAKDOWN.title, BREAKDOWN.group, BREAKDOWN.label), ("occupation-reserve-manpower", "breakdown", "Occupation reserve manpower", "Occupation", "Holder breakdown"));
+        assert_eq!((MAIN.kind, MAIN.view, MAIN.title, MAIN.group, MAIN.label), ("occupation-reserve-manpower", "main", "Occupation Reserve Manpower", "Occupation", "Holders"));
+        assert_eq!((BREAKDOWN.kind, BREAKDOWN.view, BREAKDOWN.title, BREAKDOWN.group, BREAKDOWN.label), ("occupation-reserve-manpower", "breakdown", "Occupation Reserve Manpower", "Occupation", "Holder Breakdown"));
 
         let camp = campaign(ORDINARY);
         let registration = Registration::Stream(&DATASET);

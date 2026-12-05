@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPEC = importlib.util.spec_from_file_location("check_label_case", os.path.join(ROOT, "tools", "check-label-case.py"))
@@ -66,8 +67,8 @@ class Scan(unittest.TestCase):
         self.assertEqual(lines, ["crates/native-demo/src/view.rs:2: OptionSpec label 'Area fill': 'fill' starts in lowercase; write it in Title Case"])
 
     def test_a_pending_file_is_skipped_while_it_refuses_and_fails_once_it_does_not(self):
-        name = sorted(lc.PENDING)[0]
-        with tempfile.TemporaryDirectory() as temp:
+        name = "crates/native-demo/src/rebuilt.rs"
+        with mock.patch.dict(lc.PENDING, {name: "rebuilt elsewhere"}), tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             path = root / name
             path.parent.mkdir(parents=True)

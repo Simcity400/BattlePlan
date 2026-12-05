@@ -1454,7 +1454,7 @@ fn following_an_hour_places_and_writes_only_what_it_changed_and_answers_as_a_fre
             );
         }
         assert!(follows.iter().all(|work| work.built == 0 && work.stepped == 2 && work.batches == 0), "{countries} countries: every followed hour steps both datasets from the hour shown, rebuilds neither and runs no batch for the hour before");
-        assert!(legs.iter().filter(|(leg, _)| *leg == Leg::Stride).all(|(_, work)| work.built == 0 && work.stepped == 2), "{countries} countries: a stride of a day steps both datasets and rebuilds neither");
+        assert!(legs.iter().filter(|(leg, _)| *leg == Leg::Stride).all(|(_, work)| work.built == 0 && work.stepped == 4), "{countries} countries: a stride of a day steps both datasets to the hour before and then to the hour, and rebuilds neither");
         assert!(legs.iter().any(|(leg, work)| *leg == Leg::Back && work.stepped > 0), "{countries} countries: a drag back steps the kept datasets");
         assert!(legs.iter().any(|(leg, work)| *leg == Leg::Branch && work.built > 0), "{countries} countries: the first hour after a load is built fresh");
         followed.push(legs);
