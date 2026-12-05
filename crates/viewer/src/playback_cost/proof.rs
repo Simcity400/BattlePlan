@@ -207,17 +207,16 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     }
     fs::create_dir(&options.out)?;
     let out = fs::canonicalize(&options.out)?;
-    let config = dashboard_core::config::Config::load()?;
-    let mut resolve = config.resolve_options()?;
+    let user = platform::Folders::from_env();
+    let config = dashboard_core::config::Config::load_in(&user)?;
+    let mut resolve = config.resolve_options_in(&user)?;
     resolve.cache_dir = out.join("cache/content");
     fs::create_dir_all(&resolve.cache_dir)?;
     let (local, roaming) = (out.join("cache/local"), out.join("cache/roaming"));
     fs::create_dir_all(&local)?;
     fs::create_dir_all(&roaming)?;
-    unsafe {
-        std::env::set_var("LOCALAPPDATA", local);
-        std::env::set_var("APPDATA", roaming);
-    }
+    platform::enter(platform::Folders::under(&roaming, &local))?;
+    shader_pipeline::cache::persist_in(platform::process());
     replay_frame::cpu::enable();
     let hz = tsc_hz();
     let (units, branch) = units::at_path(&options.recording, None)?;
@@ -295,7 +294,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         told: Instant::now(),
         hz,
         rows: match &options.rows {
-            Some(sets) => Some(playhead_host::views::proof::Line::open(side.views().handle(), document.playback.branch(), sets, options.timing, &document.source_path, &resolve)?),
+            Some(sets) => Some(playhead_host::views::proof::Line::open(side.views().handle(), sets, options.timing)?),
             None => None,
         },
         hovers: match &options.hovers {
@@ -412,7 +411,7 @@ impl Proof<'_> {
         self.told = Instant::now();
         self.frames.flush()?;
         self.compares.flush()?;
-        let playhead = side.entry().playhead();
+        let playhead = side.older_playhead()?.playhead();
         let (report, _, counters) = playhead.held();
         eprintln!(
             "{}",
@@ -435,15 +434,12 @@ impl Proof<'_> {
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
                 frames += 1;
             }
-            if let Some(error) = side.entry().playhead().error() {
+            if let Some(error) = side.older_playhead()?.playhead().error() {
                 return Err(io::Error::other(format!("The playhead stopped: {error}")));
             }
-            let newest = side.entry().playhead().newest().unwrap_or(first);
+            let newest = side.older_playhead()?.playhead().newest().unwrap_or(first);
             let head = applied.map_or(newest, |hour| newest.min(hour + quantum));
             self.tell(side, "flat")?;
-            if let Some(rows) = &mut self.rows {
-                rows.drive(head);
-            }
             if let Some(scripts) = &mut self.scripts {
                 scripts.frame(side, head, true);
             }
@@ -518,13 +514,10 @@ impl Proof<'_> {
             let mut composed = None;
             let mut progress = Instant::now();
             loop {
-                if let Some(error) = side.entry().playhead().error() {
+                if let Some(error) = side.older_playhead()?.playhead().error() {
                     return Err(io::Error::other(format!("The playhead stopped: {error}")));
                 }
                 self.tell(side, "seek")?;
-                if let Some(rows) = &mut self.rows {
-                    rows.drive(target);
-                }
                 if let Some(stepper) = &mut self.stepper {
                     stepper.frame(target);
                 }
@@ -656,7 +649,7 @@ impl Proof<'_> {
                 writeln!(self.compares, "{}", json!({"hour": hour, "why": why, "compare": name, "entries": compared.entries, "differing": compared.differing, "first": compared.first, "notes": compared.notes, "source": source}))?;
             }
         }
-        let every = match document.playback.replay().seek_selected(branch, hour, None)? {
+        let every = match document.playback.older_format()?.seek_selected(branch, hour, None)? {
             replay::campaign::SeekResult::Frame(frame) => frame,
             replay::campaign::SeekResult::Gap { reason, .. } => return Err(io::Error::other(format!("Today's reader finds a gap at {hour}: {reason}"))),
         };
@@ -748,7 +741,8 @@ fn stalled(progress: &mut Instant, what: &str) -> io::Result<()> {
 }
 
 fn is_block_end(timeline: &Timeline, side: &MapSide, hour: Hour) -> bool {
-    let runs = side.entry().pages().runs();
+    let Some(entry) = side.playhead_entry() else { return false };
+    let runs = entry.pages().runs();
     timeline.pieces().iter().find(|piece| piece.first <= hour && hour <= piece.last).is_some_and(|piece| {
         let first = runs[piece.run].first_hour;
         (hour - first + 1) % replay_columnar::unit::BLOCK as Hour == 0

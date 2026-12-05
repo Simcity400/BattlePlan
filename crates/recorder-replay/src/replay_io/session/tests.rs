@@ -1,4 +1,5 @@
 use super::*;
+use replay::campaign::recorded::is_not_saved;
 use crate::{
     replay_io::{Destination, finalize_session_ahead},
     test_support::{
@@ -47,6 +48,10 @@ impl Root {
     }
 
     fn end(&self, session: &Path, destination: Destination) -> crate::replay_io::Finalized {
+        self.end_with(session, Live::default(), destination)
+    }
+
+    fn end_with(&self, session: &Path, live: Live, destination: Destination) -> crate::replay_io::Finalized {
         let settings = self.settings();
         let naming = Naming {
             localisation: None,
@@ -57,7 +62,7 @@ impl Root {
             session,
             &self.target(),
             &|| Ok(()),
-            Live::default(),
+            live,
             naming,
             &|_| destination,
         )
@@ -83,12 +88,11 @@ impl Drop for Root {
 }
 
 fn newest_frames(path: &Path) -> Vec<(u64, i32)> {
-    let replay = Replay::open_newest(path).unwrap();
-    replay
+    let recorded = Recorded::open_newest(path).unwrap();
+    recorded
         .index
         .iter()
-        .flat_map(|block| replay.read_block(block).unwrap())
-        .map(|frame| (frame.branch, frame.hour))
+        .flat_map(|span| (span.first_hour..=span.last_hour).map(move |hour| (span.branch, hour)))
         .collect()
 }
 
@@ -114,7 +118,7 @@ fn a_new_campaign_s_hours_wait_unseen_in_one_file_until_a_save_names_it() {
         None
     );
     assert!(is_not_saved(
-        &Replay::open_path(&waiting)
+        &Recorded::open_path(&waiting)
             .err()
             .expect("no saved revision")
     ));
@@ -188,7 +192,7 @@ const LONG: std::ops::RangeInclusive<i32> = 5..=1450;
 fn recording_while_held(
     root: &Root,
     finished: bool,
-    paused: Option<(&Path, usize)>,
+    paused: Option<(&Path, u64)>,
 ) -> (PathBuf, Live) {
     let settings = root.settings();
     let naming = Naming {
@@ -206,14 +210,14 @@ fn recording_while_held(
     let campaign_dir = session.join(campaign());
     let in_newest = std::cell::Cell::new(false);
     let stop = || {
-        let Some((recording, blocks)) = paused else {
+        let Some((recording, hours)) = paused else {
             return false;
         };
         let held = in_newest.get();
         in_newest.set(
             replay_journal::columnar_journal::segments(&campaign_dir).is_ok_and(|held| held.len() == 1),
         );
-        held && Replay::open_path(recording).is_ok_and(|saved| saved.index.len() > blocks)
+        held && Recorded::open_path(recording).is_ok_and(|saved| saved.hours() > hours)
     };
     let mut live = Live::default();
     live.advance(&session, &root.target(), &|_| true, naming, &stop)
@@ -242,8 +246,8 @@ fn assert_discarded(root: &Root, session: &Path, recording: &Path, before: &[u8]
 fn stop_s_discard_after_the_collector_detached_leaves_the_recording_as_it_was() {
     let root = Root::new("session-discard-detached");
     let (recording, seed) = root.saved_first();
-    let blocks = Replay::open_path(&recording).unwrap().index.len();
-    let (session, mut live) = recording_while_held(&root, true, Some((&recording, blocks)));
+    let hours = Recorded::open_path(&recording).unwrap().hours();
+    let (session, mut live) = recording_while_held(&root, true, Some((&recording, hours)));
     assert!(
         recorded_frames(&recording).contains(&(10, 5)),
         "Auto save saved the session's first block"
@@ -422,7 +426,11 @@ fn hours_a_session_s_end_leaves_waiting_are_discarded_or_saved_later_in_the_same
 const SECOND: &str = "8bb2e3e7-f322-45b0-9514-010098493828";
 
 fn write_second_campaign(session: &Path) {
-    let mut records = load_segment_records(12, 5..=6, RELOAD);
+    write_second_capture(session, 5..=6, false);
+}
+
+fn write_second_capture(session: &Path, hours: std::ops::RangeInclusive<i32>, finished: bool) {
+    let mut records = load_segment_records(12, hours, RELOAD);
     for record in &mut records {
         if let replay_capture_spool::spool::Record::Frame(frame) = record {
             frame.tables[TableId::Campaign.index()] = replay_frame::frame::TableUpdate::Snapshot(
@@ -432,7 +440,7 @@ fn write_second_campaign(session: &Path) {
             );
         }
     }
-    write_capture(&session.join(SECOND), 0, &records, false);
+    write_capture(&session.join(SECOND), 0, &records, finished);
 }
 
 #[test]
@@ -545,17 +553,230 @@ fn a_capture_its_collector_never_finished_prints_one_stop_line() {
     let session = root.0.join("sessions").join("1");
     write_capture(&session.join(campaign()), 0, &allocation_records(), false);
     let ended = root.end(&session, Destination::Recording);
-    let replay = Replay::open_newest(&ended.replays[0]).unwrap();
+    let replay = Recorded::open_newest(&ended.replays[0]).unwrap();
     assert_eq!(
         crate::replay_io::stop_lines(&replay),
         ["stop spool=1 capture=0 branch=9 last_hour=Some(4): the collector ended before finishing this file"]
     );
     let finished = Root::new("inspect-no-stop");
     let ended = finished.end(&finished.first_session(), Destination::Recording);
-    let replay = Replay::open_newest(&ended.replays[0]).unwrap();
+    let replay = Recorded::open_newest(&ended.replays[0]).unwrap();
     assert!(crate::replay_io::stop_lines(&replay).is_empty());
 }
 
+fn compacted_through_its_hours(recording: &Path) -> bool {
+    live::compacted_through_every_hour(recording).unwrap()
+}
+
+fn left_waiting_by_the_save_prompt(root: &Root) -> (PathBuf, PathBuf, Live) {
+    let settings = root.settings();
+    let (recording, _) = root.saved_first();
+    assert!(compacted_through_its_hours(&recording), "the first session ended compacted through its hours");
+    let hours = Recorded::open_path(&recording).unwrap().hours();
+    let (session, mut live) = recording_while_held(root, true, Some((&recording, hours)));
+    live.advance(&session, &root.target(), &|_| false, naming(&settings), &|| false)
+        .unwrap();
+    let newest = live::newest(&recording).unwrap();
+    assert!(
+        newest.saved.is_some_and(|saved| saved != newest.revision && saved.length < newest.revision.length),
+        "the hours written under the save prompt are not saved"
+    );
+    assert!(live::holds_revision(&recording, newest.saved.unwrap()).unwrap(), "compaction never rewrites the saved revision a discard goes back to");
+    assert!(session.join(campaign()).join(WRITING_FILE).exists(), "the session still names the revision it began at");
+    (recording, session, live)
+}
+
+fn all_hours() -> Vec<(u64, i32)> {
+    FIRST.into_iter().chain(LONG.map(|hour| (10, hour))).collect()
+}
+
+#[test]
+fn a_session_the_save_prompt_left_waiting_is_saved_and_ends_compacted_through_its_hours() {
+    let root = Root::new("session-prompt-saved-compacted");
+    let (target, settings) = (root.target(), root.settings());
+    let (recording, session, mut live) = left_waiting_by_the_save_prompt(&root);
+    let saved = live.save(&session, &target, campaign(), naming(&settings)).unwrap();
+    assert_eq!(saved, Some(recording.clone()));
+    root.end_with(&session, live, Destination::Recording);
+    assert!(!session.join(campaign()).join(WRITING_FILE).exists());
+    assert_eq!(newest_frames(&recording), all_hours());
+    let newest = live::newest(&recording).unwrap();
+    assert_eq!(newest.saved, Some(newest.revision), "the recording is saved");
+    assert!(compacted_through_its_hours(&recording), "every hour of the ended session was compacted");
+}
+
+#[test]
+fn a_session_whose_unsaved_hours_are_discarded_keeps_its_saved_hours_compacted() {
+    let root = Root::new("session-prompt-discarded-compacted");
+    let (target, settings) = (root.target(), root.settings());
+    let (recording, _) = root.saved_first();
+    let session = root.0.join("sessions").join("2");
+    let campaign_dir = session.join(campaign());
+    write_capture(&campaign_dir, 0, &load_segment_records(10, LONG, RELOAD), true);
+    let mut live = Live::default();
+    live.advance(&session, &target, &|_| true, naming(&settings), &|| false)
+        .unwrap();
+    write_capture(&campaign_dir, 1, &load_segment_records(11, 7..=300, THIRD_LOAD), true);
+    live.advance(&session, &target, &|_| false, naming(&settings), &|| false)
+        .unwrap();
+    let newest = live::newest(&recording).unwrap();
+    assert!(newest.saved.is_some_and(|saved| saved != newest.revision), "the second capture's hours are not saved");
+    live.discard(&session, &target, campaign(), Discarded::Unsaved)
+        .unwrap();
+    assert!(!campaign_dir.join(WRITING_FILE).exists(), "the discard ends the session's writing");
+    assert_eq!(newest_frames(&recording), all_hours(), "the unsaved capture is discarded");
+    assert!(compacted_through_its_hours(&recording), "the recording the discard leaves was compacted through its hours");
+}
+
+#[test]
+fn a_recording_a_session_never_ended_is_taken_up_whole_by_the_next_session() {
+    let root = Root::new("session-unclean-compacted-later");
+    let (recording, _, live) = left_waiting_by_the_save_prompt(&root);
+    drop(live);
+    let later = root.0.join("sessions").join("3");
+    write_capture(&later.join(campaign()), 0, &load_segment_records(11, 7..=8, THIRD_LOAD), true);
+    root.end(&later, Destination::Recording);
+    let mut hours = all_hours();
+    hours.extend([(11, 7), (11, 8)]);
+    assert_eq!(newest_frames(&recording), hours);
+    assert!(compacted_through_its_hours(&recording), "the next session's end compacts through every hour");
+}
+
+struct Gate {
+    open: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+    waited: std::sync::atomic::AtomicU64,
+}
+
+impl live::Pace for Gate {
+    fn wait(&self, urgent: &AtomicBool) -> bool {
+        self.waited.fetch_add(1, Ordering::Relaxed);
+        let mut open = self.open.lock().unwrap();
+        while !*open && !urgent.load(Ordering::Acquire) {
+            open = self.changed.wait(open).unwrap();
+        }
+        true
+    }
+
+    fn wake(&self) {
+        let _open = self.open.lock().unwrap();
+        self.changed.notify_all();
+    }
+}
+
+impl Gate {
+    fn shut() -> Arc<Gate> {
+        Arc::new(Gate { open: std::sync::Mutex::new(false), changed: std::sync::Condvar::new(), waited: std::sync::atomic::AtomicU64::new(0) })
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+}
+
+fn naming(settings: &Path) -> Naming<'_> {
+    Naming {
+        localisation: None,
+        settings,
+        report: None,
+    }
+}
+
+const WEEKS: std::ops::RangeInclusive<i32> = 5..=400;
+
+const RECORDS_A_STEP: u32 = 40;
+
+fn capture_under_way(root: &Root, live: &mut Live, name: &str) -> (PathBuf, PathBuf) {
+    let settings = root.settings();
+    let session = root.0.join("sessions").join("1");
+    if name == SECOND {
+        write_second_capture(&session, WEEKS, false);
+    } else {
+        write_capture(&session.join(name), 0, &load_segment_records(10, WEEKS, RELOAD), false);
+    }
+    for _ in 0..WEEKS.count() {
+        let taken = std::cell::Cell::new(0);
+        let stop = || {
+            taken.set(taken.get() + 1);
+            taken.get() > RECORDS_A_STEP
+        };
+        live.advance(&session, &root.target(), &|_| true, naming(&settings), &stop)
+            .unwrap();
+        if let Some(recording) = locate(&root.target(), name).unwrap()
+            && waiting(live, name)
+            && newest_frames(&recording).len() > 7 * 24
+        {
+            return (session, recording);
+        }
+    }
+    panic!("the capture under way never stopped while a compaction of its second week waited for the game");
+}
+
+fn waiting(live: &Live, name: &str) -> bool {
+    live.campaigns.get(name).and_then(|held| held.writer.as_ref()).is_some_and(|(_, writer, _)| writer.compaction_running())
+}
+
+fn installed(live: &mut Live, name: &str) -> usize {
+    let compactions = live.campaigns.get_mut(name).and_then(|held| held.writer.as_mut()).map(|(_, writer, _)| writer.compactions()).unwrap_or_default();
+    compactions.iter().filter(|outcome| matches!(outcome, live::Compaction::Installed { .. })).count()
+}
+
+#[test]
+fn another_campaign_s_hours_are_written_while_one_campaign_s_compaction_waits_for_the_game() {
+    let root = Root::new("session-compaction-off-the-loop");
+    let (target, settings) = (root.target(), root.settings());
+    let gate = Gate::shut();
+    let mut live = Live::default();
+    live.paced(gate.clone());
+    let (session, _) = capture_under_way(&root, &mut live, SECOND);
+    assert!(waiting(&live, SECOND), "the capture under way has a compaction waiting for the game");
+    installed(&mut live, SECOND);
+    write_capture(&session.join(campaign()), 0, &load_segment_records(10, LONG, RELOAD), true);
+    live.advance(&session, &target, &|_| true, naming(&settings), &|| false)
+        .unwrap();
+    let first = locate(&target, campaign()).unwrap().expect("the other campaign's recording");
+    assert_eq!(newest_frames(&first).len(), LONG.count(), "the other campaign's hours are written while the first's compaction waits");
+    assert!(installed(&mut live, SECOND) > 0, "the compaction the game never let through is installed at its campaign's next commit");
+    gate.open();
+    drop(live);
+    assert!(gate.waited.load(Ordering::Acquire) > 0, "the compaction asked the game's gate");
+}
+
+#[test]
+fn a_recorder_that_exits_while_a_compaction_waits_leaves_the_recording_at_its_last_revision() {
+    let root = Root::new("session-compaction-exit");
+    let gate = Gate::shut();
+    let mut live = Live::default();
+    live.paced(gate);
+    let (_, recording) = capture_under_way(&root, &mut live, campaign());
+    assert!(waiting(&live, campaign()), "a compaction waits for the game");
+    let (written, frames) = (fs::read(&recording).unwrap(), newest_frames(&recording));
+    assert!(frames.len() > 7 * 24, "the recording committed more than a week before the exit");
+    drop(live);
+    assert!(fs::read(&recording).unwrap() == written, "the recording is as its last revision left it");
+    assert_eq!(newest_frames(&recording), frames, "and reads every hour it committed");
+}
+
+#[test]
+fn a_new_capture_of_a_recording_goes_on_after_it_and_its_end_compacts_through_every_hour() {
+    let root = Root::new("session-compaction-new-capture");
+    let (target, settings) = (root.target(), root.settings());
+    let mut live = Live::default();
+    let session = root.0.join("sessions").join("1");
+    write_capture(&session.join(campaign()), 0, &load_segment_records(10, LONG, RELOAD), true);
+    live.advance(&session, &target, &|_| true, naming(&settings), &|| false)
+        .unwrap();
+    let recording = locate(&target, campaign()).unwrap().expect("the capture's recording");
+    assert!(compacted_through_its_hours(&recording), "the first capture's end compacted through its hours");
+    write_capture(&session.join(campaign()), 1, &load_segment_records(11, 7..=300, THIRD_LOAD), true);
+    live.advance(&session, &target, &|_| true, naming(&settings), &|| false)
+        .unwrap();
+    assert!(compacted_through_its_hours(&recording), "the new capture's end compacts through both captures' hours");
+    let mut hours: Vec<(u64, i32)> = LONG.map(|hour| (10, hour)).collect();
+    hours.extend((7..=300).map(|hour| (11, hour)));
+    assert_eq!(newest_frames(&recording), hours);
+}
 #[test]
 fn a_discard_accepted_after_a_deferred_save_keeps_the_campaign_from_being_published() {
     let mut live = Live::default();

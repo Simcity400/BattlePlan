@@ -11,7 +11,7 @@ pub use resolver::{
     resolve, resolve_equipment_icon,
     resolve_flag, resolve_flag_pixels, resolve_portrait_entry, resolve_sprite,
     resolve_sprite_or_texture, resolve_sprite_type, resolve_sprite_type_on_layers,
-    resolve_text_icon, resolve_texture, resolve_with_sprites, sprite_definition,
+    resolve_text_icon, resolve_texture, resolve_with_sprites, sprite_definition, url_bytes,
 };
 
 use super::ContentOptions;
@@ -180,7 +180,7 @@ fn technology_children(
             let enabled = world
                 .as_ref()
                 .map(|world| {
-                    engine_dlc::dlc_feature_state::NAME_MASKS
+                    engine_dlc_features::dlc_feature_state::NAME_MASKS
                         .iter()
                         .any(|(name, mask)| mask & (1 << 7) != 0 && world.has_dlc(name))
                 })
@@ -2614,7 +2614,7 @@ mod tests {
                 tables.category_names.as_mut().unwrap().push(("fixture_dock", FLOATING_HARBOR_CLASSIFIER_MASK));
             })
             .enter();
-        let feature_dlc = engine_dlc::dlc_feature_state::NAME_MASKS
+        let feature_dlc = engine_dlc_features::dlc_feature_state::NAME_MASKS
             .iter()
             .find(|(_, mask)| *mask == 1 << 7)
             .unwrap()

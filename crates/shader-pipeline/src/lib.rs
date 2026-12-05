@@ -101,7 +101,7 @@ impl Compiled {
     }
 }
 
-pub const DXC_VERSION: &str = "1.9.0.5402 (0d3ee6b55-dirty)";
+pub const DXC_VERSION: &str = "1.9 0d3ee6b5";
 
 pub struct Compiler {
     library: dxc::Library,
@@ -110,18 +110,19 @@ pub struct Compiler {
 impl Compiler {
     pub fn discover() -> Result<Self, String> {
         let exe = std::env::current_exe().map_err(|_| MISSING_COMPILER.to_owned())?;
-        Self::at(&exe.with_file_name("dxcompiler.dll"))
+        Self::at(&exe.with_file_name(dxc::LIBRARY))
     }
 
     pub fn at(library: &Path) -> Result<Self, String> {
         if !library.is_file() {
             return Err(MISSING_COMPILER.into());
         }
-        let version = dxc::product_version(library)?;
+        let loaded = dxc::Library::load(library)?;
+        let version = loaded.version()?;
         if version != DXC_VERSION {
-            return Err(format!("dxcompiler.dll is {version:?}, not the pinned {DXC_VERSION}"));
+            return Err(format!("{} is {version:?}, not the pinned {DXC_VERSION}", dxc::LIBRARY));
         }
-        Ok(Self { library: dxc::Library::load(library)? })
+        Ok(Self { library: loaded })
     }
 
     pub fn compile(
@@ -226,7 +227,10 @@ impl Compiler {
     }
 }
 
+#[cfg(windows)]
 const MISSING_COMPILER: &str = "DXC not found: dxcompiler.dll is not beside the application";
+#[cfg(not(windows))]
+const MISSING_COMPILER: &str = "DXC not found: libdxcompiler.so is not beside the application";
 
 fn link(outputs: &BTreeMap<u32, String>, inputs: &BTreeMap<u32, String>) -> Result<(), String> {
     for (location, semantic) in inputs {

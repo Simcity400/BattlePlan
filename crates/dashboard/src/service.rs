@@ -133,6 +133,14 @@ impl Service {
         emit: Arc<dyn Fn(DataEvent) -> bool + Send + Sync>,
         folder: Option<PathBuf>,
     ) -> io::Result<Arc<Self>> {
+        Self::with_parts(emit, folder, map_settings::Store::open())
+    }
+
+    pub fn with_parts(
+        emit: Arc<dyn Fn(DataEvent) -> bool + Send + Sync>,
+        folder: Option<PathBuf>,
+        map_settings: map_settings::Store,
+    ) -> io::Result<Arc<Self>> {
         let parallelism = parallelism();
         let priority_jobs = Arc::new(AtomicUsize::new(0));
         let lane = |lane: Lane| channel::<LoadJob>(MAX_PENDING, queue::share(lane.threads(parallelism)), Arc::clone(&priority_jobs));
@@ -142,7 +150,7 @@ impl Service {
         let (replays, replays_jobs) = lane(Lane::Replays);
         let inner = Arc::new(Inner {
             lease_namespace: uuid::Uuid::new_v4(),
-            map_settings: Mutex::new(map_settings::Store::open()),
+            map_settings: Mutex::new(map_settings),
             content: dashboard_base::presentation::Config::new(None),
             visual_catalogue: Mutex::new(None),
             presentation_generation: std::sync::atomic::AtomicU64::new(0),
@@ -230,7 +238,7 @@ impl Service {
     pub fn content_bound(&self) -> bool {
         self.inner
             .content()
-            .is_some_and(|content| content.options.game_dir.join("hoi4.exe").is_file())
+            .is_some_and(|content| content_reader_layers::GameExecutable::find(&content.options.game_dir).is_some())
     }
 
     fn replace_content(&self, content: Option<ContentOptions>) {

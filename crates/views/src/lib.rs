@@ -1,0 +1,374 @@
+pub mod army_size;
+pub mod breakdown;
+pub mod chart;
+pub mod choices;
+pub mod common;
+pub mod flow;
+pub mod factories;
+pub mod history;
+mod labels;
+pub mod lanes;
+mod lines;
+pub mod log;
+pub mod matrix;
+mod options;
+pub mod pairs;
+pub mod series;
+pub mod stamp;
+pub mod table;
+pub mod window;
+
+use std::fmt;
+use std::sync::Arc;
+
+use dataset::{Descriptor, Instance, ParamError, State};
+use widget_bars::{BarsModel, Bind};
+use widget_core::model::Valid;
+
+pub use dataset;
+pub use options::{Choices, CountryScope, Follow, FollowIn, Followed, Is, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Bars,
+    Table,
+    Meter,
+    Breakdown,
+    Card,
+    Flow,
+    HeatMatrix,
+    TimeChart,
+    Timeline,
+    HeatLanes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Param {
+    Fixed(&'static str),
+    Option(&'static str),
+    Rows(&'static str),
+    Toggle { option: &'static str, on: &'static str, off: &'static str },
+}
+
+pub fn rows_param(keys: &[Arc<str>]) -> String {
+    let mut keys: Vec<&str> = keys.iter().map(|key| &**key).collect();
+    keys.sort_unstable_by(|a, b| (a.len(), a).cmp(&(b.len(), b)));
+    keys.dedup();
+    keys.join(",")
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Read {
+    pub dataset: &'static Descriptor,
+    pub params: &'static [(&'static str, Param)],
+}
+
+pub use dataset::rows::Population;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Side {
+    Read(Arc<State>),
+    Without(Arc<str>),
+}
+
+impl Side {
+    pub fn same(&self, other: &Side) -> bool {
+        match (self, other) {
+            (Side::Read(a), Side::Read(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Side::Without(a), Side::Without(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum WindowSide {
+    Read(Slice),
+    Without(Arc<str>),
+}
+
+impl WindowSide {
+    pub fn same(&self, other: &WindowSide) -> bool {
+        match (self, other) {
+            (WindowSide::Read(a), WindowSide::Read(b)) => a.same(b),
+            (WindowSide::Without(a), WindowSide::Without(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    pub fn follows(&self, earlier: &WindowSide) -> bool {
+        match (self, earlier) {
+            (WindowSide::Read(a), WindowSide::Read(b)) => a.follows(b),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Beside<'a> {
+    reads: &'a [Read],
+    sides: &'a [Side],
+    window_reads: &'a [Read],
+    windows: &'a [WindowSide],
+}
+
+impl<'a> Beside<'a> {
+    pub const NONE: Beside<'static> = Beside { reads: &[], sides: &[], window_reads: &[], windows: &[] };
+
+    pub fn new(reads: &'a [Read], sides: &'a [Side]) -> Self {
+        Beside { reads, sides, window_reads: &[], windows: &[] }
+    }
+
+    pub fn with_windows(reads: &'a [Read], sides: &'a [Side], window_reads: &'a [Read], windows: &'a [WindowSide]) -> Self {
+        Beside { reads, sides, window_reads, windows }
+    }
+
+    pub fn of(&self, dataset: &Descriptor) -> Option<&'a Side> {
+        self.reads.iter().zip(self.sides).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
+    }
+
+    pub fn window(&self, dataset: &Descriptor) -> Option<&'a WindowSide> {
+        self.window_reads.iter().zip(self.windows).find(|(read, _)| read.dataset.name == dataset.name).map(|(_, side)| side)
+    }
+
+    pub fn reads(&self) -> &'a [Read] {
+        self.reads
+    }
+}
+
+pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, String>;
+
+pub struct Stepping<M> {
+    pub project: fn(&Options, &Slice, &Beside<'_>, i32) -> Result<Valid<M>, String>,
+    pub step: fn(&Options, &Slice, &Beside<'_>, &mut Valid<M>, &[(i32, Gain)], i32) -> Result<(), String>,
+    pub trailing: fn(&Options) -> Option<u32>,
+}
+
+impl<M> Clone for Stepping<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for Stepping<M> {}
+
+#[derive(Clone, Copy)]
+pub enum Program {
+    Bars(fn(&Options) -> Bind),
+    BarsAt(PerHour<BarsModel>),
+    Table(PerHour<widget_table::TableModel>),
+    Meter(PerHour<widget_meter::MeterModel>),
+    Breakdown(PerHour<widget_breakdown::BreakdownModel>),
+    Card(PerHour<widget_card::CardModel>),
+    Flow(PerHour<widget_flow::FlowModel>),
+    HeatMatrix(PerHour<widget_heat::MatrixModel>),
+    TimeChart(Stepping<widget_time_chart::TimeChartModel>),
+    Timeline(Stepping<widget_timeline::TimelineModel>),
+    HeatLanes(Stepping<widget_heat::LanesModel>),
+    Log(log::LogProgram),
+    Stamped(Stamped),
+}
+
+#[derive(Clone, Copy)]
+pub enum Stamped {
+    Bars(PerHour<BarsModel>),
+    Table(PerHour<widget_table::TableModel>),
+    Meter(PerHour<widget_meter::MeterModel>),
+    Breakdown(PerHour<widget_breakdown::BreakdownModel>),
+    Card(PerHour<widget_card::CardModel>),
+    Flow(PerHour<widget_flow::FlowModel>),
+    HeatMatrix(PerHour<widget_heat::MatrixModel>),
+    Log(log::LogProgram),
+}
+
+impl Program {
+    pub fn log(&self) -> Option<log::LogProgram> {
+        match self {
+            Program::Log(program) | Program::Stamped(Stamped::Log(program)) => Some(*program),
+            _ => None,
+        }
+    }
+
+    pub fn trailing(&self, options: &Options) -> Option<Option<u32>> {
+        match self {
+            Program::TimeChart(s) => Some((s.trailing)(options)),
+            Program::Timeline(s) => Some((s.trailing)(options)),
+            Program::HeatLanes(s) => Some((s.trailing)(options)),
+            Program::Log(_) | Program::Stamped(Stamped::Log(_)) => Some(None),
+            Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) | Program::Stamped(_) => None,
+        }
+    }
+}
+
+impl fmt::Debug for Program {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Program::Bars(_) => "Bars",
+            Program::BarsAt(_) => "BarsAt",
+            Program::Table(_) => "Table",
+            Program::Meter(_) => "Meter",
+            Program::Breakdown(_) => "Breakdown",
+            Program::Card(_) => "Card",
+            Program::Flow(_) => "Flow",
+            Program::HeatMatrix(_) => "HeatMatrix",
+            Program::TimeChart(_) => "TimeChart",
+            Program::Timeline(_) => "Timeline",
+            Program::HeatLanes(_) => "HeatLanes",
+            Program::Log(_) => "Log",
+            Program::Stamped(Stamped::Bars(_)) => "Stamped(Bars)",
+            Program::Stamped(Stamped::Table(_)) => "Stamped(Table)",
+            Program::Stamped(Stamped::Meter(_)) => "Stamped(Meter)",
+            Program::Stamped(Stamped::Breakdown(_)) => "Stamped(Breakdown)",
+            Program::Stamped(Stamped::Card(_)) => "Stamped(Card)",
+            Program::Stamped(Stamped::Flow(_)) => "Stamped(Flow)",
+            Program::Stamped(Stamped::HeatMatrix(_)) => "Stamped(HeatMatrix)",
+            Program::Stamped(Stamped::Log(_)) => "Stamped(Log)",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choose {
+    pub option: &'static str,
+    pub prompt: &'static str,
+}
+
+#[derive(Debug)]
+pub struct View {
+    pub kind: &'static str,
+    pub view: &'static str,
+    pub title: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub family: Family,
+    pub reads: &'static [Read],
+    pub options: &'static [OptionSpec],
+    pub program: Program,
+    pub choose: Option<Choose>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewError {
+    Dataset(&'static str),
+    Param(ParamError),
+    Option(OptionError),
+    Beside { view: String, dataset: &'static str },
+    Choices { view: String, option: &'static str, why: &'static str },
+    Shown { view: String, option: &'static str, why: &'static str },
+}
+
+impl fmt::Display for ViewError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ViewError::Dataset(name) => write!(f, "no dataset is named {name}"),
+            ViewError::Param(e) => e.fmt(f),
+            ViewError::Option(e) => e.fmt(f),
+            ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead: {dataset} is not a table, or the view's program takes nothing beside its first read"),
+            ViewError::Choices { view, option, why } => write!(f, "{view} offers the option {option} from the recording's rows, and {why}"),
+            ViewError::Shown { view, option, why } => write!(f, "{view} shows the option {option} only while another option holds a value, and {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ViewError {}
+
+impl View {
+    pub fn id(&self) -> String {
+        format!("{}/{}", self.kind, self.view)
+    }
+
+    pub fn options(&'static self, given: impl IntoIterator<Item = (String, OptionValue)>) -> Result<Options, ViewError> {
+        Options::of(self.options, given).map_err(ViewError::Option)
+    }
+
+    pub fn unbound(&self, options: &Options) -> Option<Choose> {
+        let choose = self.choose?;
+        let set = |spec: &OptionSpec| options.row(spec.name).is_some() || !options.rows(spec.name).is_empty();
+        let follows = |spec: &OptionSpec| spec.kind.choices().is_some_and(|choices| choices.unset.follows());
+        let open = match self.options.iter().find(|spec| spec.name == choose.option) {
+            Some(spec) if spec.kind.choices().is_some() => !set(spec),
+            _ => options.country(choose.option).is_none() && !self.options.iter().any(|spec| follows(spec) && set(spec)),
+        };
+        open.then_some(choose)
+    }
+
+    pub fn prompt(&self, options: &Options) -> Option<widget_core::body::Choice> {
+        let choose = self.unbound(options)?;
+        let choices = self.options.iter().find(|spec| spec.name == choose.option).and_then(|spec| spec.kind.choices());
+        Some(match choices {
+            Some(choices) => widget_core::body::Choice::Row { prompt: choose.prompt.to_owned(), action: choices.choose },
+            None => widget_core::body::Choice::Country { prompt: Some(choose.prompt.to_owned()) },
+        })
+    }
+
+    pub fn beside(&self) -> &[Read] {
+        self.reads.get(1..).unwrap_or(&[])
+    }
+
+    pub fn sides(&self) -> Vec<Read> {
+        let mut sides = self.beside().to_vec();
+        let chooses_countries = self.options.iter().any(|o| matches!(o.kind.plain(), OptionKind::Country | OptionKind::Countries));
+        if self.program.log().is_some() && chooses_countries && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
+            sides.push(series::HOLDERS);
+        }
+        sides
+    }
+
+    pub fn hosted(&self) -> Result<(), ViewError> {
+        let primary_series = self.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
+        let max_beside = match self.program {
+            Program::Bars(_) if primary_series => 1,
+            Program::Bars(_) => 0,
+            _ => usize::MAX,
+        };
+        if let Some(read) = self.beside().get(max_beside) {
+            return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
+        }
+        let allowed_beside = |shape: dataset::Shape| match self.program {
+            Program::TimeChart(_) => matches!(shape, dataset::Shape::Table | dataset::Shape::Log | dataset::Shape::History),
+            _ => shape == dataset::Shape::Table,
+        };
+        if let Some(read) = self.beside().iter().find(|read| !allowed_beside(read.dataset.shape)) {
+            return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
+        }
+        for option in self.options {
+            choices::hosted(self, option).map_err(|why| ViewError::Choices { view: self.id(), option: option.name, why })?;
+        }
+        if let Some((option, why)) = options::refused(self.options) {
+            return Err(ViewError::Shown { view: self.id(), option, why });
+        }
+        Ok(())
+    }
+
+    pub fn sources(&self, options: &Options) -> Result<Vec<Instance>, ViewError> {
+        self.reads
+            .first()
+            .into_iter()
+            .copied()
+            .chain(self.sides())
+            .map(|read| {
+                let descriptor = read.dataset;
+                let values: Vec<(&str, std::borrow::Cow<'_, str>)> = read
+                    .params
+                    .iter()
+                    .map(|(name, param)| {
+                        let value = match param {
+                            Param::Fixed(v) => std::borrow::Cow::Borrowed(*v),
+                            Param::Option(o) => std::borrow::Cow::Borrowed(options.choice(o)),
+                            Param::Rows(o) => std::borrow::Cow::Owned(rows_param(options.rows(o))),
+                            Param::Toggle { option, on, off } => std::borrow::Cow::Borrowed(if options.toggle(option) { *on } else { *off }),
+                        };
+                        (*name, value)
+                    })
+                    .collect();
+                descriptor.params(values.iter().map(|(name, value)| (*name, &**value))).map(|p| descriptor.instance(p)).map_err(ViewError::Param)
+            })
+            .collect()
+    }
+}
+
+pub static VIEWS: &[&View] = &[&army_size::RACE, &army_size::MIX, &army_size::TABLE, &lines::ARMY_LINES, &factories::RACE, &factories::MIX, &factories::COUNTRY_VIEW, &lines::FACTORY_LINES];
+
+#[cfg(test)]
+mod tests;

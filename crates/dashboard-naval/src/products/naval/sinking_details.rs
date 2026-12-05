@@ -1,6 +1,9 @@
-use super::battles::battle_id;
+use super::battles::{battle_id, parse_id, parse_result_id};
 use dashboard_base::Source;
 use dashboard_query::{Query, read};
+use game_model::battle_link::{
+    LiveIncarnation, ResultRef, ResultSourceLink, SinkingMatch, gate_sinking_at_hour, proven_deletion_hour, resolve_sinking,
+};
 use replay_columnar::manifest::Status;
 use replay_data::rows::{NavalResultObservationRow as Observation, Recorded, SunkShipEntry, TableId, tables};
 use replay_lanes::{
@@ -109,25 +112,37 @@ pub fn resolve_attribution(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LiveIncarnation {
-    first_hour: i32,
-    last_hour: i32,
-    deletion_hour: Option<i32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ResultLink {
-    result_id: u64,
-    result_hour: i32,
-    start_hour: i32,
-    end_hour: i32,
+pub fn gate_battle_at_hour(battle: &mut ShipSinkingBattle, hour: i32) -> Option<i32> {
+    let ShipSinkingBattle::Linked { live_id, result_id, first_hour, result_hour, .. } = battle else {
+        return None;
+    };
+    let combat = live_id.as_deref().and_then(parse_id).map_or(1, |(combat, _)| combat);
+    let result = result_id
+        .as_deref()
+        .and_then(parse_result_id)
+        .zip(*result_hour)
+        .map(|(id, at)| ResultRef { id, from_hour: at, result_hour: at });
+    let (gated, next_change) = gate_sinking_at_hour(
+        SinkingMatch::Linked { combat, live_first_hour: *first_hour, result },
+        hour,
+    );
+    match gated {
+        SinkingMatch::Linked { result: None, .. } => {
+            *result_id = None;
+            *result_hour = None;
+        }
+        SinkingMatch::Linked { result: Some(_), .. } => {}
+        SinkingMatch::Unlinked(_) => {
+            *battle = battle_not_recorded();
+        }
+    }
+    next_change
 }
 
 #[derive(Default)]
 pub(crate) struct BattleIndex {
     live: HashMap<u64, Vec<LiveIncarnation>>,
-    results_by_combat: HashMap<u64, Vec<ResultLink>>,
+    results_by_combat: HashMap<u64, Vec<ResultSourceLink>>,
     results: HashMap<u64, i32>,
 }
 
@@ -205,9 +220,10 @@ impl BattleIndex {
                         && (combats.contains(&obs.combat) || needed_results.contains(&row.id))
                     {
                         combats.insert(obs.combat);
-                        index.results_by_combat.entry(obs.combat).or_default().push(ResultLink {
+                        index.results_by_combat.entry(obs.combat).or_default().push(ResultSourceLink {
                             result_id: row.id,
                             result_hour: row.result_hour,
+                            from_hour: row.result_hour,
                             start_hour: first_hour,
                             end_hour: row.result_hour,
                         });
@@ -237,9 +253,10 @@ impl BattleIndex {
                     };
                     if combats.contains(&combat) || needed_results.contains(&result) {
                         combats.insert(combat);
-                        index.results_by_combat.entry(combat).or_default().push(ResultLink {
+                        index.results_by_combat.entry(combat).or_default().push(ResultSourceLink {
                             result_id: result,
                             result_hour,
+                            from_hour: result_hour,
                             start_hour: created,
                             end_hour: game_hour.min(result_hour),
                         });
@@ -295,19 +312,22 @@ impl BattleIndex {
             } else {
                 Vec::new()
             };
-            let raw_incarnations: Vec<(u64, i32, i32, Option<i32>)> = spans
-                .into_iter()
-                .filter(|&(_, first_hour, ..)| first_hour <= requested_hour)
-                .map(|(combat, first_hour, last_hour, gone)| {
-                    let deletion_hour = (gone
-                        && last_hour.checked_add(1).is_some_and(|next| next <= requested_hour && complete_at(&combat_statuses, last_hour) && complete_at(&combat_statuses, next)))
-                    .then_some(last_hour + 1);
-                    (combat, first_hour, last_hour, deletion_hour)
-                })
+            let starts: BTreeSet<(u64, i32)> = spans
+                .iter()
+                .filter(|&&(_, first_hour, ..)| first_hour <= requested_hour)
+                .map(|&(combat, first_hour, ..)| (combat, first_hour))
                 .collect();
-            let starts: BTreeSet<(u64, i32)> = raw_incarnations.iter().map(|&(combat, first_hour, ..)| (combat, first_hour)).collect();
-            for (combat, first_hour, last_hour, deletion_hour) in raw_incarnations {
-                let deletion_hour = deletion_hour.filter(|&del| !starts.contains(&(combat, del)));
+            for (combat, first_hour, last_hour, gone) in spans.into_iter().filter(|&(_, first_hour, ..)| first_hour <= requested_hour) {
+                let next_complete = last_hour.checked_add(1).is_some_and(|next| complete_at(&combat_statuses, next));
+                let restarted = last_hour.checked_add(1).is_some_and(|del| starts.contains(&(combat, del)));
+                let deletion_hour = proven_deletion_hour(
+                    gone,
+                    last_hour,
+                    requested_hour,
+                    complete_at(&combat_statuses, last_hour),
+                    next_complete,
+                    restarted,
+                );
                 merged_live
                     .entry((combat, first_hour))
                     .and_modify(|existing| {
@@ -338,83 +358,40 @@ impl BattleIndex {
     }
 
     pub(crate) fn resolve_sinking(&self, combat: u64, sink_hour: i32) -> ShipSinkingBattle {
-        if combat == 0 {
-            return battle_not_recorded();
-        }
-        let live = if let Some(incarnations) = self.live.get(&combat) {
-            let exact: Vec<LiveIncarnation> = incarnations
-                .iter()
-                .copied()
-                .filter(|inc| inc.first_hour <= sink_hour && sink_hour <= inc.last_hour)
-                .collect();
-            if exact.len() > 1 {
-                return battle_not_recorded();
-            }
-            if let Some(one) = exact.first().copied() {
-                Some(one)
-            } else {
-                let del: Vec<LiveIncarnation> = incarnations
-                    .iter()
-                    .copied()
-                    .filter(|inc| inc.deletion_hour == Some(sink_hour))
-                    .collect();
-                if del.len() > 1 {
-                    return battle_not_recorded();
-                }
-                del.first().copied()
-            }
-        } else {
-            None
-        };
-
-        let mut matched_results: BTreeMap<u64, i32> = BTreeMap::new();
-        if let Some(links) = self.results_by_combat.get(&combat) {
-            for link in links {
-                if link.start_hour <= sink_hour && sink_hour <= link.end_hour {
-                    matched_results.insert(link.result_id, link.result_hour);
-                }
-            }
-        }
-        if matched_results.len() > 1 {
-            return battle_not_recorded();
-        }
-        let result = matched_results.into_iter().next();
-
-        match (live, result) {
-            (Some(inc), Some((result_id, result_hour))) => {
-                if inc.first_hour > result_hour {
-                    return battle_not_recorded();
-                }
-                let live_id = battle_id(combat, inc.first_hour);
+        let incarnations = self.live.get(&combat).map_or(&[][..], Vec::as_slice);
+        let result_links = self.results_by_combat.get(&combat).map_or(&[][..], Vec::as_slice);
+        match resolve_sinking(combat, sink_hour, incarnations, result_links) {
+            SinkingMatch::Linked { combat, live_first_hour: Some(first_hour), result: Some(res) } => {
+                let live_id = battle_id(combat, first_hour);
                 ShipSinkingBattle::Linked {
                     id: live_id.clone(),
                     live_id: Some(live_id),
-                    result_id: Some(format!("result:{result_id}")),
-                    first_hour: Some(inc.first_hour),
-                    result_hour: Some(result_hour),
+                    result_id: Some(format!("result:{}", res.id)),
+                    first_hour: Some(first_hour),
+                    result_hour: Some(res.result_hour),
                 }
             }
-            (None, Some((result_id, result_hour))) => {
-                let res_id = format!("result:{result_id}");
+            SinkingMatch::Linked { live_first_hour: None, result: Some(res), .. } => {
+                let res_id = format!("result:{}", res.id);
                 ShipSinkingBattle::Linked {
                     id: res_id.clone(),
                     live_id: None,
                     result_id: Some(res_id),
                     first_hour: None,
-                    result_hour: Some(result_hour),
+                    result_hour: Some(res.result_hour),
                 }
             }
-            (Some(inc), None) => {
-                let lid = battle_id(combat, inc.first_hour);
+            SinkingMatch::Linked { combat, live_first_hour: Some(first_hour), result: None } => {
+                let lid = battle_id(combat, first_hour);
                 ShipSinkingBattle::Linked {
                     id: lid.clone(),
                     live_id: Some(lid),
                     result_id: None,
-                    first_hour: Some(inc.first_hour),
+                    first_hour: Some(first_hour),
                     result_hour: None,
                 }
             }
-            (None, None) => battle_not_recorded(),
+            SinkingMatch::Linked { live_first_hour: None, result: None, .. } | SinkingMatch::Unlinked(_) => battle_not_recorded(),
         }
     }
 

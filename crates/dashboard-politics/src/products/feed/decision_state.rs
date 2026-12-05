@@ -1,9 +1,15 @@
 use super::{EventFeedKind, EventFeedRow, row::FeedEvent};
 use dashboard_query::Query;
+use game_model::decisions as rules;
+pub use game_model::decisions::{
+    COUNTRY_DECISION_STATE_REFUSED, DECISION_CONTAINER_NOT_RECORDED, DECISION_INSTANCE_MISMATCH,
+    DECISION_NO_MISSION_LIFECYCLE, DECISION_OCCURRENCE_NOT_FOUND, EVENT_FEED_HISTORY_INCOMPLETE,
+    EVENT_FEED_HISTORY_NOT_RECORDED,
+};
 use replay_data::{
     event_feed_rows::{
         EventFeedCoverage, EventFeedHistoryRow, EventFeedScriptChange,
-        decisions::{Operation, REENABLE, REMOVAL, TAKEN, TARGETED, TARGETED_TIMED, TIMED},
+        decisions::Operation,
     },
     rows::{TableId, tables},
 };
@@ -12,14 +18,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io};
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
-
-pub const EVENT_FEED_HISTORY_NOT_RECORDED: &str = "event feed history was not recorded at this hour";
-pub const EVENT_FEED_HISTORY_INCOMPLETE: &str = "event feed history was incomplete or refused at this hour";
-pub const COUNTRY_DECISION_STATE_REFUSED: &str = "decision state for this country was refused at this hour";
-pub const DECISION_OCCURRENCE_NOT_FOUND: &str = "decision occurrence was not found in event feed history";
-pub const DECISION_CONTAINER_NOT_RECORDED: &str = "decision container or instance metadata was not recorded";
-pub const DECISION_INSTANCE_MISMATCH: &str = "decision card edges belong to different decision instances";
-pub const DECISION_NO_MISSION_LIFECYCLE: &str = "decision has no mission lifecycle state";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
@@ -34,6 +32,20 @@ pub enum DecisionLifecycleState {
     Unsupported { raw: i32 },
     NotApplicable { reason: String },
     NotRecorded { reason: String },
+}
+
+fn from_lifecycle(state: rules::Lifecycle) -> DecisionLifecycleState {
+    match state {
+        rules::Lifecycle::Active => DecisionLifecycleState::Active,
+        rules::Lifecycle::Available => DecisionLifecycleState::Available,
+        rules::Lifecycle::Completed => DecisionLifecycleState::Completed,
+        rules::Lifecycle::Failed { observed_hour } => DecisionLifecycleState::Failed { observed_hour },
+        rules::Lifecycle::Aborted => DecisionLifecycleState::Aborted,
+        rules::Lifecycle::ReEnableCooldown => DecisionLifecycleState::ReEnableCooldown,
+        rules::Lifecycle::Unsupported { raw } => DecisionLifecycleState::Unsupported { raw },
+        rules::Lifecycle::NotApplicable { reason } => not_applicable(reason),
+        rules::Lifecycle::NotRecorded { reason } => not_recorded(reason),
+    }
 }
 
 pub(crate) fn not_recorded(reason: &str) -> DecisionLifecycleState {
@@ -52,27 +64,9 @@ pub(crate) fn applies(event: &FeedEvent) -> bool {
     EventFeedKind::of_code(event.code).is_some_and(super::text::names_decision)
 }
 
+#[cfg(test)]
 pub(crate) fn decode(container: u8, lifecycle: i32, observed_hour: i32) -> DecisionLifecycleState {
-    match container {
-        TIMED => match lifecycle {
-            0 => DecisionLifecycleState::Active,
-            1 => DecisionLifecycleState::Completed,
-            2 => DecisionLifecycleState::Failed { observed_hour },
-            3 => DecisionLifecycleState::Aborted,
-            4 => DecisionLifecycleState::ReEnableCooldown,
-            raw => DecisionLifecycleState::Unsupported { raw },
-        },
-        TARGETED | TARGETED_TIMED => match lifecycle {
-            0 => DecisionLifecycleState::Available,
-            1 => DecisionLifecycleState::Completed,
-            2 => DecisionLifecycleState::ReEnableCooldown,
-            3 => DecisionLifecycleState::Failed { observed_hour },
-            4 => DecisionLifecycleState::Aborted,
-            raw => DecisionLifecycleState::Unsupported { raw },
-        },
-        TAKEN | REENABLE | REMOVAL => not_applicable(DECISION_NO_MISSION_LIFECYCLE),
-        _ => not_recorded(DECISION_CONTAINER_NOT_RECORDED),
-    }
+    from_lifecycle(rules::decode_lifecycle(container, lifecycle, observed_hour))
 }
 
 pub(crate) fn resolve_in_pack(event: &FeedEvent, pack: &EventFeedHistoryRow) -> DecisionLifecycleState {
@@ -116,38 +110,20 @@ pub(crate) fn resolve_in_pack(event: &FeedEvent, pack: &EventFeedHistoryRow) -> 
         Some(_) => return not_recorded(DECISION_CONTAINER_NOT_RECORDED),
         None => None,
     };
-    if change.is_some_and(|change| matches!(change.container, TAKEN | REENABLE | REMOVAL)) {
-        return not_applicable(DECISION_NO_MISSION_LIFECYCLE);
-    }
-    if event.lifecycle.is_none() && script.lifecycle.is_none() {
-        let expects_lifecycle = matches!(
-            EventFeedKind::of_code(event.code),
-            Some(EventFeedKind::DecisionTimedOut | EventFeedKind::DecisionCompleted | EventFeedKind::DecisionActivated | EventFeedKind::DecisionDurationChanged)
-        );
-        if expects_lifecycle {
-            return not_recorded(DECISION_CONTAINER_NOT_RECORDED);
-        }
-        return not_applicable(DECISION_NO_MISSION_LIFECYCLE);
-    }
-    let Some(change) = change else {
-        return not_recorded(DECISION_CONTAINER_NOT_RECORDED);
-    };
-    if !matches!(change.operation, Operation::Store | Operation::Update | Operation::PassCut) {
-        return not_recorded(DECISION_CONTAINER_NOT_RECORDED);
-    }
-    let Some(instance) = script.instance else {
-        return not_recorded(DECISION_CONTAINER_NOT_RECORDED);
-    };
-    if event.instance.is_some_and(|recorded| recorded != instance) {
-        return not_recorded(DECISION_CONTAINER_NOT_RECORDED);
-    }
-    let Some(lifecycle) = script.lifecycle else {
-        return not_recorded(DECISION_CONTAINER_NOT_RECORDED);
-    };
-    if event.lifecycle != Some(lifecycle) {
-        return not_recorded(DECISION_CONTAINER_NOT_RECORDED);
-    }
-    decode(change.container, lifecycle, event.read_hour)
+    let expects_lifecycle = matches!(
+        EventFeedKind::of_code(event.code),
+        Some(EventFeedKind::DecisionTimedOut | EventFeedKind::DecisionCompleted | EventFeedKind::DecisionActivated | EventFeedKind::DecisionDurationChanged)
+    );
+    from_lifecycle(rules::resolve_lifecycle_change(
+        change.map(|c| c.container),
+        change.is_some_and(|c| matches!(c.operation, Operation::Store | Operation::Update | Operation::PassCut)),
+        expects_lifecycle,
+        event.instance,
+        script.instance,
+        event.lifecycle,
+        script.lifecycle,
+        event.read_hour,
+    ))
 }
 
 pub(crate) fn resolve_all(query: &Query<'_>, events: &[&FeedEvent], readers: &mut Option<Readers>) -> io::Result<Vec<Option<DecisionLifecycleState>>> {

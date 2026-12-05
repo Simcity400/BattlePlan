@@ -30,6 +30,14 @@ setup = ["python", "toolchain", "node"]
 [group.rust]
 setup = ["rust"]
 
+[group.rust-linux]
+setup = ["rust", "apt"]
+
+[platform.linux]
+roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "bake", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux", "bake-app", "bake-check"]
+exclude = ["app-update"]
+cfg = ['target_family = "unix"', 'target_os = "linux"']
+
 [[job]]
 name = "machine-paths"
 group = "linux"
@@ -37,6 +45,15 @@ tier = "check"
 toolchain = "python"
 inputs = ["**"]
 command = ["{python}", "tools/check-machine-paths.py"]
+
+[[job]]
+name = "formal-models"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["formal/tla/**", "tools/tla.py", "crates/timeline/src/**", "crates/bake/src/**", "crates/dataset/src/store.rs"]
+ci-only = true
+command = ["{python}", "tools/tla.py"]
 
 [[job]]
 name = "game-content"
@@ -55,6 +72,14 @@ toolchain = "python"
 base = true
 inputs = ["AGENTS.md", "tools/agent-context-budget.json", "tools/check-agent-context.py"]
 command = ["{python}", "tools/check-agent-context.py", "--against", "{base}"]
+
+[[job]]
+name = "docs"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["**"]
+command = ["{python}", "tools/check-docs.py"]
 
 [[job]]
 name = "comments"
@@ -83,6 +108,22 @@ inputs = ["ui/src/**", "tools/check-colour-literals.py"]
 command = ["{python}", "tools/check-colour-literals.py"]
 
 [[job]]
+name = "design-tokens"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["design/**", "crates/scene-style/src/generated.rs", "tools/design.py"]
+command = ["{python}", "tools/design.py", "check"]
+
+[[job]]
+name = "widget-literals"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["crates/widget-*/**", "crates/app-shell/src/**", "tools/check-widget-literals.py", "tools/widget-literals-ratchet.json"]
+command = ["{python}", "tools/check-widget-literals.py"]
+
+[[job]]
 name = "workflows"
 group = "linux"
 tier = "check"
@@ -96,7 +137,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/**/*.rs", "fuzz/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py"]
+inputs = ["crates/**/*.rs", "vendor/**/*.rs", "tools/check-suppressions.py"]
 command = ["{python}", "tools/check-suppressions.py", "--against", "{base}"]
 
 [[job]]
@@ -105,7 +146,7 @@ group = "linux"
 tier = "check"
 kind = "files"
 toolchain = "python"
-inputs = ["crates/**", "tools/**", "docs/**", "ui/src/**", "fuzz/**", "*.md"]
+inputs = ["crates/**", "tools/**", "docs/**", "ui/src/**", "*.md"]
 shared = ["tools/check-citations.py"]
 command = ["{python}", "tools/check-citations.py", "{files}"]
 whole = ["{python}", "tools/check-citations.py"]
@@ -246,17 +287,6 @@ shards = 1
 warm = ["cargo", "clippy", "--workspace", "--all-targets", "--keep-going", "--no-deps"]
 
 [[job]]
-name = "fuzz-build"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-inputs = ["fuzz/**", "crates/replay-files/**"]
-manifest = "fuzz/Cargo.toml"
-command = ["cargo", "check", "--all-targets", "--manifest-path", "fuzz/Cargo.toml", "--target-dir", "target"]
-ci-only = true
-warm = ["cargo", "check", "--all-targets", "--manifest-path", "fuzz/Cargo.toml", "--target-dir", "target"]
-
-[[job]]
 name = "dashboard-contract"
 group = "rust"
 tier = "check"
@@ -264,9 +294,31 @@ toolchain = "rust"
 inputs = ["ui/src/generated/dashboard.ts"]
 package = "dashboard"
 ci-only = true
-command = ["cargo", "nextest", "run", "--cargo-profile", "ci", "-p", "dashboard", "--lib", "--no-tests=fail", "the_ui_holds_the_current_contract"]
-warm = ["cargo", "test", "--profile", "ci", "-p", "dashboard", "--lib", "--no-run"]
+command = ["cargo", "nextest", "run", "-p", "dashboard", "--lib", "--no-tests=fail", "the_ui_holds_the_current_contract"]
+warm = ["cargo", "test", "-p", "dashboard", "--lib", "--no-run"]
 widen = [".config/nextest.toml"]
+
+[[job]]
+name = "design-tests"
+group = "rust"
+tier = "check"
+toolchain = "rust"
+inputs = ["design/**", "tools/design.py", "tools/design_test.py"]
+package = "scene-style"
+ci-only = true
+command = ["{python}", "tools/design_test.py"]
+warm = ["cargo", "test", "-p", "scene-style", "--lib", "--no-run"]
+
+[[job]]
+name = "release-signer"
+group = "rust"
+tier = "check"
+toolchain = "rust"
+inputs = ["tools/release-signer/**"]
+manifest = "tools/release-signer/Cargo.toml"
+ci-only = true
+command = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml", "--target-dir", "target"]
+warm = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml", "--target-dir", "target", "--no-run"]
 
 [[job]]
 name = "dashboard-shipped"
@@ -275,8 +327,8 @@ tier = "check"
 toolchain = "rust"
 package = "dashboard"
 ci-only = true
-command = ["cargo", "check", "--profile", "ci", "-p", "dashboard", "--lib"]
-warm = ["cargo", "check", "--profile", "ci", "-p", "dashboard", "--lib"]
+command = ["cargo", "check", "-p", "dashboard", "--lib"]
+warm = ["cargo", "check", "-p", "dashboard", "--lib"]
 
 [[job]]
 name = "rust-test"
@@ -284,8 +336,37 @@ group = "rust"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
-command = ["cargo", "nextest", "run", "--cargo-profile", "ci", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
+command = ["cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
 shards = 8
-warm = ["cargo", "test", "--profile", "ci", "--workspace", "--no-run", "--no-fail-fast"]
+warm = ["cargo", "test", "--workspace", "--no-run", "--no-fail-fast"]
 widen = [".config/nextest.toml"]
+
+[[job]]
+name = "rust-linux"
+group = "rust-linux"
+tier = "check"
+kind = "crates"
+toolchain = "rust"
+platform = "linux"
+command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
+report = "target/nextest/hosted/junit.xml"
+shards = 2
+warm = ["cargo", "test", "--no-run", "--no-fail-fast", "{packages}"]
+widen = [".config/nextest.toml", "tools/linux-setup.sh"]
+
+[[job]]
+name = "rust-linux-clippy"
+group = "rust-linux"
+tier = "check"
+kind = "crates"
+toolchain = "rust"
+platform = "linux"
+base = true
+dependents = false
+shared = ["tools/check-clippy.py"]
+command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
+ci-only = true
+shards = 1
+warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
+widen = ["tools/linux-setup.sh"]

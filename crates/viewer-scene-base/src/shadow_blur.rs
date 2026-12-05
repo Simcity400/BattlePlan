@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, io, sync::Arc};
 
 use super::shader_sources;
-use eframe::wgpu::{self, util::DeviceExt};
+use wgpu::{self, util::DeviceExt};
 use content_reader_layers::ResolvedLayers;
 use content_reader_gui::pdxshader::program::Stage;
 use content_reader_image::native::Decode;

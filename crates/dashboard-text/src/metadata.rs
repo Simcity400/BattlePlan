@@ -470,13 +470,17 @@ fn damage(
 }
 
 pub fn build_warnings(replay: &Replay) -> Vec<String> {
+    identity_build_warnings(&replay.identity)
+}
+
+pub fn identity_build_warnings(identity: &replay_data::identity::Identity) -> Vec<String> {
     use engine_executable::{build, executable_tables};
     let installed = executable_tables::is_initialized().then(executable_tables::get);
     let recorded = build::RecordedBuild {
-        version: &replay.identity.game_version,
+        version: &identity.game_version,
         identity: build::ExecutableIdentity {
-            size: replay.identity.exe_size,
-            sha256: replay.identity.exe_hash,
+            size: identity.exe_size,
+            sha256: identity.exe_hash,
         },
     };
     let Some(tables) = installed else {

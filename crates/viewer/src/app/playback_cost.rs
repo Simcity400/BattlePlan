@@ -9,6 +9,7 @@ use std::{
 };
 
 mod extra_maps;
+pub(crate) mod harness_map;
 mod lean;
 pub(crate) mod pictures;
 pub(crate) mod toggle;
@@ -329,7 +330,7 @@ pub(super) fn stepped_frame_ready(viewer: &Viewer) -> bool {
 #[test]
 fn the_playback_harness_keeps_the_named_capture_refusal() {
     let mut viewer = Viewer::create(super::Config::default(), Options::default(), None,
-        Arc::new(std::sync::Mutex::new(None)), None, None);
+        Arc::new(std::sync::Mutex::new(None)), None);
     viewer.capture_note = Some("The Buildings inputs did not cover the requested hour".to_owned());
     assert_eq!(capture_alive(&viewer).unwrap_err().to_string(), viewer.capture_note.as_deref().unwrap());
 }
@@ -633,7 +634,6 @@ pub(crate) fn measure(
         options.clone(),
         None,
         Arc::new(Mutex::new(None)),
-        None,
         Some((state.device.clone(), state.queue.clone())),
     );
     viewer.campaign_tab = schedule.campaign_tab;
@@ -651,12 +651,12 @@ pub(crate) fn measure(
     if let Some(names) = &schedule.layers {
         crate::playhead_host::register_only(names.clone());
     }
-    let at = crate::playhead_host::At { branch, hour: start, playing: false, speed: schedule.paced.unwrap_or(0.0) };
+    let at = crate::playhead_host::At { branch, hour: start, fraction: 0.0, playing: false, speed: schedule.paced.unwrap_or(0.0) };
     let policy = viewer.orders_policy();
     let side = viewer_playback::map_open::for_document_at(&document, Some(at), policy).map_err(io::Error::other)?;
     viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).map_err(io::Error::other)?);
     if let Some(side) = &viewer.playhead_map {
-        document.playback.read_rosters_of(side.entry());
+        document.playback.read_rosters_of(side.older_playhead()?);
     }
     viewer.playhead_opened = true;
     let mut extras = extra_maps::Extras::open(&document, viewer.playhead_map.as_ref(), schedule.paced.unwrap_or(1440.0), policy)?;
@@ -686,7 +686,6 @@ pub(crate) fn measure(
         frames: 1,
         index: 0,
         paced: schedule.paced.is_some(),
-        export: None,
         video: None,
     });
     let ctx = egui::Context::default();
@@ -756,7 +755,7 @@ pub(crate) fn measure(
         let rate = crate::playhead_host::settings().rate;
         match schedule.paced {
             Some(speed) => side.anchor(start, !schedule.paused, speed, false),
-            None => hold_at_step(side.entry(), start, f64::from(schedule.step.max(1)) * rate),
+            None => hold_at_step(side.older_playhead()?, start, f64::from(schedule.step.max(1)) * rate),
         }
     }
     let mut sought = 0u32;
@@ -795,7 +794,7 @@ pub(crate) fn measure(
                 && sought_back.is_none()
                 && reached_end
             {
-                viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, true, speed, true, None, Instant::now(), last);
+                viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, true, speed, true, Duration::ZERO, Instant::now(), last);
                 layered.seek(index, back, start_us);
                 sought_back = Some(paced::seek_back_end(back, speed, SEEK_BACK_SECONDS, last));
             }
@@ -974,10 +973,10 @@ pub(crate) fn measure(
                     .map(|(name, shown, wrote)| json!({"name": name, "shown": shown, "us": wrote.ns / 1000, "bytes": wrote.bytes, "writes": wrote.writes}))
                     .collect();
                 layered.political = side.names().iter().position(|&name| name == "political");
-                let mut record = layered.frame(side.last_frame(), head, cycle_hz, (index, start_us + wall_us), side.entry().playhead().newest(), phases);
+                let mut record = layered.frame(side.last_frame(), head, cycle_hz, (index, start_us + wall_us), side.playhead_entry().and_then(|entry| entry.playhead().newest()), phases);
                 record["side_missed"] = json!(side.products().missed);
                 record["installs"] = json!(installs);
-                let (kept, _, counters) = side.entry().playhead().held();
+                let (kept, _, counters) = side.playhead_entry().map(|entry| entry.playhead().held()).unwrap_or_default();
                 record["ring_steps"] = json!(kept.ring_steps);
                 record["room_held_ms"] = json!(counters.room_held_ns as f64 / 1e6);
                 record["join_held_ms"] = json!(counters.join_held_ns as f64 / 1e6);
@@ -1041,7 +1040,7 @@ pub(crate) fn measure(
         let hour = match schedule.seek_back.filter(|_| index == hours) {
             Some(back) => {
                 let speed = f64::from(schedule.step.max(1)) * crate::playhead_host::settings().rate;
-                viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, false, speed, true, None, Instant::now(), last);
+                viewer.anchor_playback(Playhead { branch, hour: back, fraction: 0.0 }, false, speed, true, Duration::ZERO, Instant::now(), last);
                 back
             }
             None => i32::try_from(i64::from(start) + offset).map_err(io::Error::other)?,
@@ -1248,9 +1247,10 @@ pub(crate) fn measure(
         "vertical_sync": false,
         "present_mode": schedule.windowed.then(|| format!("{:?}", state.surface_config.present_mode)),
         "desired_maximum_frame_latency": schedule.windowed.then_some(state.surface_config.desired_maximum_frame_latency),
-        "attached_display_hz": content_reader_settings::settings::display_refresh_hz(
-            window.as_ref().map(|window| window.hwnd()),
-        ),
+        "attached_display_hz": match &window {
+            Some(window) => window.refresh_hz(),
+            None => content_reader_settings::settings::display_refresh_hz(None),
+        },
         "frame_limit_hz": viewer_runtime::frame_limit::limit(),
         "scope": "The harness renders to offscreen textures with no surface, so no frame waits for vertical sync or a swap chain. gpu_wait_us is the harness's own drain after each submission, which a window does not pay: there the next frame's CPU work overlaps the GPU's, and a frame waits only when the GPU is a whole frame behind (the swap chain's queue is full). A frame's GPU work by pass is each frame's view record `gpu_passes` (microseconds, read back frames later: `frames_ago`), or `not_recorded` on an adapter without timestamps.",
     });
@@ -1312,7 +1312,7 @@ pub(crate) fn measure(
         }
     }
     if let Some(side) = &viewer.playhead_map {
-        let (now, peak, counters) = side.entry().playhead().held();
+        let (now, peak, counters) = side.older_playhead()?.playhead().held();
         let (host, readers) = side.with_side(|side| (side.held(), side.readers()));
         report["stepper"] = json!({
             "steps": counters.steps, "stalls": counters.stalls, "stalled_steps": counters.stalled_steps, "piece_waits": counters.piece_waits,
@@ -1659,10 +1659,86 @@ fn layer_costs(layers: &Value) -> std::collections::BTreeMap<String, Value> {
     layers["layers"].as_array().into_iter().flatten().filter_map(|layer| Some((layer["name"].as_str()?.to_owned(), layer.clone()))).collect()
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "standalone Package 3 frame comparison entry point wired into Package 1 runner later"))]
+pub(crate) fn compare_frame_publication(
+    frame: &crate::playhead_host::Frame,
+    layer_names: &[&str],
+    required_layers: &[&str],
+    overlay_hour: Option<replay_data::Hour>,
+    branch: replay_data::BranchId,
+    generation: u64,
+    requested_hour: replay_data::Hour,
+    max_lag_hours: i32,
+) -> Vec<viewer_layer_core::playhead_host::fixed_turn::TurnFailure> {
+    use viewer_layer_core::playhead_host::fixed_turn::{PublicationStamp, StampExpectation, evaluate_stamp};
+
+    let mut failures = Vec::new();
+    let expected = StampExpectation {
+        frame: frame.made,
+        branch,
+        generation,
+        requested_hour,
+        max_lag_hours,
+        allowance: 1,
+        admitted: 1,
+    };
+    for &required in required_layers {
+        let pos = layer_names.iter().position(|&name| name == required);
+        let stamp = match pos.and_then(|at| frame.layers.get(at)) {
+            Some(part) => PublicationStamp {
+                name: required.to_owned(),
+                is_overlay: false,
+                branch: Some(branch),
+                generation: Some(generation),
+                requested_hour,
+                installed_hour: part.shown,
+                drawn_hour: part.shown,
+                valid_from: part.shown,
+                valid_through: part.shown,
+                lag_hours: None,
+                withheld_reason: part.shown.is_none().then(|| format!("layer {required} had no shown hour")),
+                carried: u64::from(part.upload_carried) + part.dirty as u64,
+            },
+            None => PublicationStamp {
+                name: required.to_owned(),
+                is_overlay: false,
+                branch: None,
+                generation: None,
+                requested_hour,
+                installed_hour: None,
+                drawn_hour: None,
+                valid_from: None,
+                valid_through: None,
+                lag_hours: None,
+                withheld_reason: Some(format!("required layer {required} absent from frame")),
+                carried: 0,
+            },
+        };
+        let _ = evaluate_stamp(expected, stamp, &mut failures);
+    }
+    let overlay = PublicationStamp {
+        name: "overlay".to_owned(),
+        is_overlay: true,
+        branch: overlay_hour.map(|_| branch),
+        generation: overlay_hour.map(|_| generation),
+        requested_hour,
+        installed_hour: overlay_hour,
+        drawn_hour: overlay_hour,
+        valid_from: overlay_hour,
+        valid_through: overlay_hour,
+        lag_hours: None,
+        withheld_reason: overlay_hour.is_none().then(|| "overlay had no published hour".to_owned()),
+        carried: 0,
+    };
+    let _ = evaluate_stamp(expected, overlay, &mut failures);
+    failures
+}
+
 #[cfg(test)]
 mod seek_record_tests {
-    use super::Layered;
+    use super::{Layered, compare_frame_publication};
     use crate::playhead_host::{Frame, LayerFrame};
+    use viewer_layer_core::playhead_host::fixed_turn::TurnFailureKind;
 
     fn frame(sought: bool, swapped: bool, fresh: [bool; 2], drawn: i32) -> Frame {
         Frame {
@@ -1698,5 +1774,24 @@ mod seek_record_tests {
         assert_eq!(mark("all_content"), (Some(5), Some(110.0)));
         assert_eq!(seek["frames_to_shown"], 3);
         assert_eq!(seek["compose_ms"]["snow"], 5.0);
+    }
+
+    #[test]
+    fn frame_publication_comparison_flags_carried_layer_stale_overlay_and_missing_required() {
+        let mut built = frame(false, false, [true, true], 264);
+        built.layers[1].upload_carried = true;
+        let failures = compare_frame_publication(
+            &built,
+            &["political", "weather"],
+            &["political", "weather", "intel"],
+            Some(216),
+            1,
+            1,
+            264,
+            24,
+        );
+        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::CarriedLayer && f.name == "weather"));
+        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::MissingRequiredPicture && f.name == "intel"));
+        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::StaleOverlay && f.name == "overlay"));
     }
 }

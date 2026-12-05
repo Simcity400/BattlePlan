@@ -42,24 +42,16 @@ pub(crate) struct Line {
     readers: Vec<(&'static Set, ViewReader)>,
     triggers: Vec<TableId>,
     totals: BTreeMap<String, (u64, u64, u64)>,
-    roster: Option<super::roster::RosterLine>,
     window: Option<super::window::WindowLine>,
 }
 
 impl Line {
-    pub(crate) fn open(views: Views, branch: replay_data::BranchId, names: &str, timing: bool, path: &std::path::Path, content: &content_reader_layers::ResolveOptions) -> io::Result<Self> {
+    pub(crate) fn open(views: Views, names: &str, timing: bool) -> io::Result<Self> {
         let mut readers = Vec::new();
-        let mut roster = None;
         let mut window = None;
         let mut triggers = SETS.iter().find(|set| set.name == "triggers").map_or_else(Vec::new, |set| set.tables.to_vec());
         for name in names.split(',').filter(|name| !name.is_empty()) {
             let (name, listed) = name.split_once('@').map_or((name, None), |(name, file)| (name, Some(file)));
-            if name == "roster" {
-                let tag = listed.ok_or_else(|| io::Error::other("The roster set names its country: roster@<TAG>"))?;
-                let pace = if timing { Pace::PerSecond(4) } else { Pace::Step };
-                roster = Some(super::roster::RosterLine::open(&views, path, branch, tag, content, pace)?);
-                continue;
-            }
             if name == "window" {
                 window = Some(super::window::WindowLine::open(&views, listed.unwrap_or("fit"), if timing { Pace::PerSecond(4) } else { Pace::Step })?);
                 continue;
@@ -77,13 +69,7 @@ impl Line {
             let tables = if set.name == "triggers" { triggers.clone() } else { set.tables.to_vec() };
             readers.push((set, views.reader_at(set.name, &tables.iter().copied().map(Need::every).collect::<Vec<Need>>(), pace)));
         }
-        Ok(Self { views, readers, triggers, totals: BTreeMap::new(), roster, window })
-    }
-
-    pub(crate) fn drive(&mut self, _hour: replay_data::Hour) {
-        if let Some(roster) = &mut self.roster {
-            roster.poll();
-        }
+        Ok(Self { views, readers, triggers, totals: BTreeMap::new(), window })
     }
 
     pub(crate) fn compare(&mut self, document: &Document, hour: replay_data::Hour, why: &str, out: &mut impl Write) -> io::Result<()> {
@@ -92,18 +78,7 @@ impl Line {
         for (set, reader) in &self.readers {
             frames.push(if set.name == "triggers" { None } else { Some((at_hour(reader, hour)?, called.elapsed().as_secs_f64() * 1e3)) });
         }
-        if self.roster.is_some() {
-            let frame = at_hour(&self.roster.as_ref().expect("roster").reader, hour)?;
-            let compared = match frame {
-                Some(frame) => {
-                    let (entries, differing, first) = self.roster.as_mut().expect("roster").compare(&frame, hour);
-                    Compared { entries, differing, first, notes: json!({}) }
-                }
-                None => Compared::default(),
-            };
-            self.note("roster:text".into(), &compared, hour, why, out)?;
-        }
-        let today: Arc<DecodedFrame> = match document.playback.replay().seek_selected(document.playback.branch(), hour, None)? {
+        let today: Arc<DecodedFrame> = match document.playback.older_format()?.seek_selected(document.playback.branch(), hour, None)? {
             SeekResult::Frame(frame) => Arc::new(*frame),
             SeekResult::Gap { reason, .. } => return Err(io::Error::other(format!("Today's reader finds a gap at {hour}: {reason}"))),
         };
@@ -226,7 +201,6 @@ impl Line {
             "tables": held.iter().map(|(table, bytes)| json!({"table": format!("{table:?}"), "rows_bytes": bytes})).collect::<Vec<Value>>(),
             "triggers_declared": self.triggers.iter().map(|table| format!("{table:?}")).collect::<Vec<_>>(),
             "undeclared_reads": undeclared_reads(),
-            "roster": self.roster.as_ref().map(|roster| roster.summary(distribution)),
             "window_declared": self.window.as_ref().map(|window| window.tables().iter().map(|table| format!("{table:?}")).collect::<Vec<_>>()),
             "window_relaid": self.window.as_ref().map(|window| window.relaid),
             "window_spent": self.window.as_ref().map(|window| window.spent(distribution)),

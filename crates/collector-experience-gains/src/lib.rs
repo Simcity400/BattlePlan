@@ -12,6 +12,9 @@ use collector_projection::table_conversion;
 use collector_test_support as _;
 use collector_timing::hook_timing;
 
+#[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub mod instances;
 pub mod experience_gains;
 pub mod tables;
 

@@ -15,7 +15,7 @@ pub struct EffectiveValue {
     pub effective: i64,
 }
 
-pub use game_model::modifiers::RequestedOperand;
+pub use game_base::modifiers::RequestedOperand;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotCapacity {

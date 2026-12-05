@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::{collections::BTreeMap, io};
 use viewer_gpu::textures::load_image;
 
-use eframe::wgpu;
+use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
 use content_reader_map::map::MapData;

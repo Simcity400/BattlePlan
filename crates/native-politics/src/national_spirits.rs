@@ -1,0 +1,101 @@
+use dataset::State;
+use dataset::rows::{holders, reason};
+use views::common::COUNTRY;
+use views::series::LABELS;
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
+use widget_card::{ArtShape, CardBuilder, CardModel};
+use widget_core::date::format_day;
+use widget_core::model::{Cell, Valid};
+use widget_core::{Format, NumberFormat, TextValue};
+
+use crate::ideas::{ACTIVE, ACTIVE_ART_AT, ACTIVE_DESCRIPTION_AT, HELD_BEFORE_AT, KIND_AT, NAME_AT, SINCE_AT, is_spirit};
+
+pub const CHOOSE: &str = "Choose a country to see its national spirits.";
+pub const NONE: &str = "No national spirits at this date.";
+const NO_NAME: &str = "The dataset holds no name for this idea";
+const NO_SINCE: &str = "The dataset holds no start for this holding";
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY];
+const READS: &[Read] = &[Read { dataset: &ACTIVE, params: &[] }, LABELS];
+
+fn text(cell: &Cell, why: &str) -> TextValue {
+    match cell {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(why)),
+    }
+}
+
+fn whole(cell: &Cell) -> Option<i64> {
+    match cell {
+        Cell::Value(value) => value.exact().and_then(|fixed| i64::try_from(fixed.trunc()).ok()),
+        _ => None,
+    }
+}
+
+fn since(row: &[Cell]) -> TextValue {
+    match (whole(&row[SINCE_AT]).and_then(|hour| i32::try_from(hour).ok()), whole(&row[HELD_BEFORE_AT])) {
+        (Some(hour), Some(_)) => widget_card::named(&format!("Active since {}", format_day(hour))),
+        _ => TextValue::NotRecorded(reason(NO_SINCE)),
+    }
+}
+
+fn sort_name(value: &TextValue) -> String {
+    value.text().map(|text| text.as_str().to_owned()).unwrap_or_default()
+}
+
+fn sub(row: &[Cell]) -> TextValue {
+    let kind = text(&row[KIND_AT], NO_NAME);
+    if matches!(kind, TextValue::Known(_))
+        && let Some(Cell::Text(desc)) = row.get(ACTIVE_DESCRIPTION_AT)
+    {
+        return desc.clone();
+    }
+    kind
+}
+
+fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
+    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    if let Some(Side::Read(labels)) = beside.of(LABELS.dataset)
+        && labels.missing.is_none()
+        && holders(&labels.table, tag).next().is_none()
+    {
+        return Err(format!("No country holds {tag} at this hour."));
+    }
+    let table = &state.table;
+    let mut spirits: Vec<(i64, String, &str, &[Cell])> = holders(table, tag)
+        .filter_map(|key| table.position(key))
+        .map(|at| (table.rows()[at].key.as_str(), table.rows()[at].cells.as_slice()))
+        .filter(|(_, row)| is_spirit(&text(&row[KIND_AT], NO_NAME)))
+        .map(|(key, row)| (whole(&row[SINCE_AT]).unwrap_or(i64::MAX), sort_name(&text(&row[NAME_AT], NO_NAME)), key, row))
+        .collect();
+    spirits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(b.2)));
+    let mut builder = CardBuilder::new(hour, "Held", Format::Number(NumberFormat::new(0)));
+    builder.art_shape(ArtShape::Icon);
+    for (_, _, key, row) in &spirits {
+        let mut item = builder.item(key, text(&row[NAME_AT], NO_NAME)).sub(sub(row)).figure("Since", since(row));
+        if let Some(Cell::Art(art)) = row.get(ACTIVE_ART_AT) {
+            item = item.art(art.clone());
+        }
+        let _ = item;
+    }
+    if spirits.is_empty() {
+        builder.list("none", None, Vec::new(), widget_card::named(NONE));
+    }
+    builder.build().map_err(|refusal| refusal.to_string())
+}
+
+pub static DEFAULT: View = View {
+    kind: "national-spirits",
+    view: "default",
+    title: "National spirits",
+    group: "Politics",
+    label: "Cards",
+    family: Family::Card,
+    reads: READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: "country", prompt: CHOOSE }),
+    program: Program::Stamped(views::Stamped::Card(card)),
+};

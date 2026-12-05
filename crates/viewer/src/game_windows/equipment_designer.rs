@@ -1,7 +1,8 @@
 use super::{
-    ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
-    GameWindowRender, GameWindowRequest, GameWindowTooltip, Prepared, RenderParams, Service,
-    WindowCacheKey, container_holder, layout_window, strip_markup,
+    ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
+    GameWindowRender, GameWindowRequest, GameWindowTooltip, Made, NO_FRAMES, Prepared, RenderParams, Service,
+    Wanted, WindowCacheKey, container_holder, layout_window, strip_markup,
+    facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
 };
 use super::compose::{disable_by_name, find_direct, hide_by_name, set_text_by_name, spell};
 use content_reader_equipment_graphics::equipment_graphics::countries as graphics_countries;
@@ -46,12 +47,11 @@ use viewer_native_gui::native_text::{COLOR, ICON};
 mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
-const NOT_RECORDED_VALUE: &str = "n/a";
+const NOT_RECORDED_VALUE: &str = super::DASH;
 const NOT_RECORDED_TOOLTIP: &str =
     "Not recorded: this stat is not recorded in the current recording format and is never guessed.";
-const PREVIEW_3D_TOOLTIP: &str = "3D model preview is not rendered in BattlePlan.";
 
-const REQUIRED_TABLES: &[TableId] = &[
+pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::VariantDefinitions,
     TableId::VariantModules,
     TableId::VariantUpgrades,
@@ -771,7 +771,8 @@ pub fn compute_read_hour(request_hour: i32, samples: &[(TableId, i32)]) -> (i32,
 }
 
 pub struct RenderContext<'a> {
-    pub source: &'a Source,
+    pub source: Option<&'a Source>,
+    pub frames: Option<&'a viewer_playback::reader_frames::Frames>,
     pub content: &'a Arc<ResolvedContent>,
     pub layers: &'a ResolvedLayers,
     pub resolve: &'a ResolveOptions,
@@ -780,6 +781,7 @@ pub struct RenderContext<'a> {
     pub decode: Decode,
     pub admitted_gen: (u64, u64),
     pub extra_warnings: Vec<String>,
+    pub intelligence: Option<&'a std::sync::OnceLock<super::facts::Intelligence>>,
 }
 
 pub(super) fn script_tables() -> Result<(), String> {
@@ -959,14 +961,37 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
     sha2::Digest::finalize(hasher.0).into()
 }
 
-pub fn render(
+pub const SUBJECT: &str = "design:";
+
+pub struct Designer;
+
+pub const DESIGNER: Designer = Designer;
+
+impl Window for Designer {
+    fn compose(&self, service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+        let variant = subject_of(facts, SUBJECT, "equipment design")?;
+        compose(service, context_of(service, art, facts)?, request_of(facts, view, serde_json::json!({ "variant": variant })), cancel)
+    }
+}
+
+pub fn render(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<GameWindowRender, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Bitmap)?.bitmap()
+}
+
+pub fn compose(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Panel)?.panel()
+}
+
+fn made(
     service: &Service,
     ctx: RenderContext<'_>,
     request: GameWindowRequest,
     cancel: &AtomicBool,
-) -> Result<GameWindowRender, GameWindowError> {
+    wanted: Wanted,
+) -> Result<Made, GameWindowError> {
     let RenderContext {
         source,
+        frames,
         content,
         layers,
         resolve,
@@ -975,6 +1000,7 @@ pub fn render(
         decode,
         admitted_gen,
         mut extra_warnings,
+        intelligence: _,
     } = ctx;
     let target: Target = serde_json::from_value(request.target.clone())
         .map_err(|error| GameWindowError::refused(format!("Invalid equipment designer target: {error}")))?;
@@ -987,22 +1013,26 @@ pub fn render(
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
 
-    let frame = match source
-        .replay_ref()
-        .seek_selected(branch_id, request.hour, Some(REQUIRED_TABLES))
-        .map_err(|error| {
-            GameWindowError::failed(format!(
-                "Could not seek recording to hour {}: {error}",
-                request.hour
-            ))
-        })? {
-        SeekResult::Frame(frame) => frame,
-        SeekResult::Gap { reason, .. } => {
-            return Err(GameWindowError::refused(format!(
-                "Hour {} is not recorded on this branch: {reason}",
-                request.hour
-            )));
-        }
+    let frame = match (frames, source) {
+        (Some(frames), _) => service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+        (None, None) => return Err(GameWindowError::refused(NO_FRAMES)),
+        (None, Some(source)) => match source
+            .replay_ref()
+            .seek_selected(branch_id, request.hour, Some(REQUIRED_TABLES))
+            .map_err(|error| {
+                GameWindowError::failed(format!(
+                    "Could not seek recording to hour {}: {error}",
+                    request.hour
+                ))
+            })? {
+            SeekResult::Frame(frame) => Arc::from(frame),
+            SeekResult::Gap { reason, .. } => {
+                return Err(GameWindowError::refused(format!(
+                    "Hour {} is not recorded on this branch: {reason}",
+                    request.hour
+                )));
+            }
+        },
     };
 
     let definition = witnessed_single_key::<tables::VariantDefinitions, _>(&frame, variant_id, |row| row.id)
@@ -1187,7 +1217,8 @@ pub fn render(
         .collect();
     let (provisional_read_hour, _) = compute_read_hour(request.hour, &base_samples);
 
-    service.render_composed_from_layers(
+    service.made_from_layers(
+        wanted,
         cache_key,
         layers,
         RenderParams {
@@ -2180,7 +2211,6 @@ fn apply_equipment_icon(
     control_name: &str,
     icon: &ResolvedEquipmentIcon,
     resources: &dyn Resources,
-    tooltips: &mut BTreeMap<String, GameWindowTooltip>,
 ) {
     let Some(control) = find_direct(root, control_name) else {
         return;
@@ -2205,40 +2235,10 @@ fn apply_equipment_icon(
                 }
             }
         }
-        ResolvedEquipmentIcon::Missing { reason }
-        | ResolvedEquipmentIcon::Failed { reason } => {
-            let _ = instance.hide(root, control);
-            if let Some(parent) = control_name
-                .rsplit_once('/')
-                .and_then(|(prefix, _)| find_direct(root, prefix))
-            {
-                tooltips.insert(
-                    parent.path.clone(),
-                    GameWindowTooltip {
-                        title: "Icon missing".to_owned(),
-                        body: Some(reason.clone()),
-                        detail: None,
-                    },
-                );
-            }
-        }
-        ResolvedEquipmentIcon::Refused { reason, construct } => {
-            let _ = instance.hide(root, control);
-            if let Some(parent) = control_name
-                .rsplit_once('/')
-                .and_then(|(prefix, _)| find_direct(root, prefix))
-            {
-                tooltips.insert(
-                    parent.path.clone(),
-                    GameWindowTooltip {
-                        title: format!("Icon refused ({construct})"),
-                        body: Some(reason.clone()),
-                        detail: None,
-                    },
-                );
-            }
-        }
-        ResolvedEquipmentIcon::NoneExpected => {
+        ResolvedEquipmentIcon::Missing { .. }
+        | ResolvedEquipmentIcon::Failed { .. }
+        | ResolvedEquipmentIcon::Refused { .. }
+        | ResolvedEquipmentIcon::NoneExpected => {
             let _ = instance.hide(root, control);
         }
     }
@@ -2320,15 +2320,9 @@ fn configure_main_window(
             if data.build_resources.is_none() {
                 tooltips.insert(
                     res_el.path.clone(),
-                    GameWindowTooltip {
-                        title: "Not recorded".to_owned(),
-                        body: Some(
-                            data.design_state_reason
+                    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![data.design_state_reason
                                 .clone()
-                                .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),
-                        ),
-                        detail: None,
-                    },
+                                .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),] },
                 );
             } else if let Some(list) = data.build_resources.as_deref()
                 && list.iter().any(|entry| entry.key.is_none())
@@ -2340,14 +2334,10 @@ fn configure_main_window(
                     .collect();
                 tooltips.insert(
                     res_el.path.clone(),
-                    GameWindowTooltip {
-                        title: "Not recorded".to_owned(),
-                        body: Some(format!(
+                    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
                             "Not recorded: resource token(s) {} have no spelling in LexicalTokens.",
                             missing_tokens.join(", ")
-                        )),
-                        detail: None,
-                    },
+                        )] },
                 );
             }
         }
@@ -2362,14 +2352,10 @@ fn configure_main_window(
         {
             tooltips.insert(
                 cost_el.path.clone(),
-                GameWindowTooltip {
-                    title: loc_or(localisation, "STAT_COMMON_BUILD_COST_IC")
+                GameWindowTooltip { title: loc_or(localisation, "STAT_COMMON_BUILD_COST_IC")
                         .trim_end_matches(':')
                         .trim()
-                        .to_owned(),
-                    body: Some(data.stats.missing_reason()),
-                    detail: None,
-                },
+                        .to_owned(), body: None, detail: None, missing: vec![data.stats.missing_reason()] },
             );
         }
 
@@ -2403,7 +2389,6 @@ fn configure_main_window(
             "icon_selection_container/btn_equipment_icon",
             equipment_icon,
             resources,
-            tooltips,
         );
 
         if let Some(niche) = find_direct(root, "niche_button") {
@@ -2437,11 +2422,7 @@ fn configure_main_window(
                     }
                     tooltips.insert(
                         team_button.path.clone(),
-                        GameWindowTooltip {
-                            title: loc_or(localisation, &mio.name),
-                            body: Some(body),
-                            detail,
-                        },
+                        GameWindowTooltip { title: loc_or(localisation, &mio.name), body: Some(body), detail: detail, missing: Vec::new() },
                     );
                     hide_by_name(instance, root, "design_company_icon");
                 } else if let Some(company) = find_direct(root, "design_company_icon") {
@@ -2452,11 +2433,7 @@ fn configure_main_window(
                     }
                     tooltips.insert(
                         company.path.clone(),
-                        GameWindowTooltip {
-                            title: loc_or(localisation, &mio.name),
-                            body: Some(body),
-                            detail,
-                        },
+                        GameWindowTooltip { title: loc_or(localisation, &mio.name), body: Some(body), detail: detail, missing: Vec::new() },
                     );
                 }
                 true
@@ -2467,11 +2444,7 @@ fn configure_main_window(
                 reason,
             } => {
                 let detail = trait_count.map(|count| format!("{count} applied MIO traits"));
-                let tip = GameWindowTooltip {
-                    title: format!("{NOT_RECORDED_VALUE} (MIO #{id})"),
-                    body: Some(reason.clone()),
-                    detail,
-                };
+                let tip = GameWindowTooltip { title: format!("{NOT_RECORDED_VALUE} (MIO #{id})"), body: None, detail: detail, missing: vec![reason.clone()] };
                 if let Some(team_button) = find_direct(root, "design_team_button") {
                     if let Ok(bound) = instance.control(root, team_button) {
                         bound.sprite = Some(b"GFX_idea_unknown".to_vec());
@@ -2512,21 +2485,13 @@ fn configure_main_window(
                 if let Some(dom) = find_direct(root, "info/ship_designer_naval_dominance_value") {
                     tooltips.insert(
                         dom.path.clone(),
-                        GameWindowTooltip {
-                            title: loc_or(localisation, "SHIP_DESIGNER_NAVAL_DOMINANCE_NAME"),
-                            body: Some(NOT_RECORDED_TOOLTIP.to_owned()),
-                            detail: None,
-                        },
+                        GameWindowTooltip { title: loc_or(localisation, "SHIP_DESIGNER_NAVAL_DOMINANCE_NAME"), body: None, detail: None, missing: vec![NOT_RECORDED_TOOLTIP.to_owned()] },
                     );
                 }
                 if let Some(preview_btn) = find_direct(root, "toggle_model_selector_button") {
                     tooltips.insert(
                         preview_btn.path.clone(),
-                        GameWindowTooltip {
-                            title: loc_or(localisation, "SELECT_3D_MODEL"),
-                            body: Some(PREVIEW_3D_TOOLTIP.to_owned()),
-                            detail: None,
-                        },
+                        GameWindowTooltip { title: loc_or(localisation, "SELECT_3D_MODEL"), body: None, detail: None, missing: Vec::new() },
                     );
                 }
             }
@@ -2570,14 +2535,10 @@ fn configure_main_window(
                         if let Some(role_el) = find_direct(root, "dropdown_tank_roles/role_text") {
                             tooltips.insert(
                                 role_el.path.clone(),
-                                GameWindowTooltip {
-                                    title: "Not recorded".to_owned(),
-                                    body: Some(format!(
+                                GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
                                         "Tank role could not be determined from witnessed classification for '{}'.",
                                         data.equipment_key
-                                    )),
-                                    detail: None,
-                                },
+                                    )] },
                             );
                         }
                     }
@@ -2587,21 +2548,13 @@ fn configure_main_window(
                 if let Some(preview_box) = find_direct(root, "border_container") {
                     tooltips.insert(
                         preview_box.path.clone(),
-                        GameWindowTooltip {
-                            title: loc_or(localisation, "SELECT_3D_MODEL"),
-                            body: Some(PREVIEW_3D_TOOLTIP.to_owned()),
-                            detail: None,
-                        },
+                        GameWindowTooltip { title: loc_or(localisation, "SELECT_3D_MODEL"), body: None, detail: None, missing: Vec::new() },
                     );
                 }
                 if let Some(select_btn) = find_direct(root, "select3d_button") {
                     tooltips.insert(
                         select_btn.path.clone(),
-                        GameWindowTooltip {
-                            title: loc_or(localisation, "SELECT_3D_MODEL"),
-                            body: Some(PREVIEW_3D_TOOLTIP.to_owned()),
-                            detail: None,
-                        },
+                        GameWindowTooltip { title: loc_or(localisation, "SELECT_3D_MODEL"), body: None, detail: None, missing: Vec::new() },
                     );
                 }
             }
@@ -2629,14 +2582,10 @@ fn configure_main_window(
                         if let Some(role_el) = find_direct(root, "plane_role/role_text") {
                             tooltips.insert(
                                 role_el.path.clone(),
-                                GameWindowTooltip {
-                                    title: "Not recorded".to_owned(),
-                                    body: Some(format!(
+                                GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
                                         "Plane role could not be determined from witnessed classification for '{}'.",
                                         data.equipment_key
-                                    )),
-                                    detail: None,
-                                },
+                                    )] },
                             );
                         }
                     }
@@ -2653,11 +2602,7 @@ fn configure_main_window(
                 if let Some(preview_btn) = find_direct(root, "toggle_model_selector_button") {
                     tooltips.insert(
                         preview_btn.path.clone(),
-                        GameWindowTooltip {
-                            title: loc_or(localisation, "SELECT_3D_MODEL"),
-                            body: Some(PREVIEW_3D_TOOLTIP.to_owned()),
-                            detail: None,
-                        },
+                        GameWindowTooltip { title: loc_or(localisation, "SELECT_3D_MODEL"), body: None, detail: None, missing: Vec::new() },
                     );
                 }
             }
@@ -2701,15 +2646,9 @@ fn configure_main_window(
                                 {
                                     tooltips.insert(
                                         level_el.path.clone(),
-                                        GameWindowTooltip {
-                                            title: label,
-                                            body: Some(
-                                                unresolved_reason
+                                        GameWindowTooltip { title: label, body: None, detail: None, missing: vec![unresolved_reason
                                                     .clone()
-                                                    .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),
-                                            ),
-                                            detail: None,
-                                        },
+                                                    .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),] },
                                     );
                                 }
                             }
@@ -2740,13 +2679,9 @@ fn configure_main_window(
                         {
                             tooltips.insert(
                                 level_el.path.clone(),
-                                GameWindowTooltip {
-                                    title: label,
-                                    body: Some(format!(
+                                GameWindowTooltip { title: label, body: None, detail: None, missing: vec![format!(
                                         "Not recorded: upgrade levels are unavailable at this hour ({reason})."
-                                    )),
-                                    detail: None,
-                                },
+                                    )] },
                             );
                         }
                         disable_by_name(instance, root, &format!("{container_name}/btn_dec"));
@@ -2806,11 +2741,7 @@ fn configure_main_window(
                         .map(|count| format!("{count} applied MIO traits"));
                     tooltips.insert(
                         roster.path.clone(),
-                        GameWindowTooltip {
-                            title: loc_or(localisation, &mio.name),
-                            body: Some(body),
-                            detail,
-                        },
+                        GameWindowTooltip { title: loc_or(localisation, &mio.name), body: Some(body), detail: detail, missing: Vec::new() },
                     );
                 }
             }
@@ -2826,11 +2757,7 @@ fn configure_main_window(
                     let detail = trait_count.map(|count| format!("{count} applied MIO traits"));
                     tooltips.insert(
                         roster.path.clone(),
-                        GameWindowTooltip {
-                            title: format!("{NOT_RECORDED_VALUE} (MIO #{id})"),
-                            body: Some(reason.clone()),
-                            detail,
-                        },
+                        GameWindowTooltip { title: format!("{NOT_RECORDED_VALUE} (MIO #{id})"), body: None, detail: detail, missing: vec![reason.clone()] },
                     );
                 }
             }
@@ -3078,22 +3005,18 @@ fn compose_unknown_auto_upgrade(
         set_text_by_name(instance, stat_root, "label", NOT_RECORDED_VALUE.to_owned());
         set_text_by_name(instance, stat_root, "value", String::new());
     })?;
-    let tip = GameWindowTooltip {
-        title: loc_or(
+    let tip = GameWindowTooltip { title: loc_or(
             localisation,
             "EQUIPMENT_DESIGNER_AUTO_UPGRADED_CHECKBOX_BUTTON_DESC",
         )
         .lines()
         .next()
         .unwrap_or("EQUIPMENT_DESIGNER_AUTO_UPGRADED_CHECKBOX_BUTTON_DESC")
-        .to_owned(),
-        body: Some(
+        .to_owned(), body: None, detail: None, missing: vec![
             data.design_state_reason
             .clone()
             .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),
-        ),
-        detail: None,
-    };
+        ] };
     plan.sub_windows.push(ComposedSubWindow {
         before_part: root_holder.before,
         parts: root_holder.place(pos, &na_layout),
@@ -3325,19 +3248,11 @@ fn compose_module_slots(
                 sprite,
             } => (
                 sprite.as_str(),
-                GameWindowTooltip {
-                    title: loc_or(localisation, module),
-                    body: Some(loc_or(localisation, slot)),
-                    detail: None,
-                },
+                GameWindowTooltip { title: loc_or(localisation, module), body: Some(loc_or(localisation, slot)), detail: None, missing: Vec::new() },
             ),
             SlotIcon::Empty { slot, sprite } => (
                 sprite.as_str(),
-                GameWindowTooltip {
-                    title: loc_or(localisation, slot),
-                    body: Some(empty_slot_body.clone()),
-                    detail: None,
-                },
+                GameWindowTooltip { title: loc_or(localisation, slot), body: Some(empty_slot_body.clone()), detail: None, missing: Vec::new() },
             ),
             SlotIcon::Unknown {
                 slot,
@@ -3345,19 +3260,11 @@ fn compose_module_slots(
                 reason,
             } => (
                 sprite.as_str(),
-                GameWindowTooltip {
-                    title: loc_or(localisation, slot),
-                    body: Some(reason.clone()),
-                    detail: None,
-                },
+                GameWindowTooltip { title: loc_or(localisation, slot), body: None, detail: None, missing: vec![reason.clone()] },
             ),
             SlotIcon::Locked { sprite } => (
                 sprite.as_str(),
-                GameWindowTooltip {
-                    title: locked_slot_title.clone(),
-                    body: None,
-                    detail: None,
-                },
+                GameWindowTooltip { title: locked_slot_title.clone(), body: None, detail: None, missing: Vec::new() },
             ),
         };
         let slot_layout = layout_window(slot_root, resources, viewport, |instance| {
@@ -3452,7 +3359,7 @@ fn configure_upgrade_view(
     equipment_icon: &ResolvedEquipmentIcon,
     tooltips: &mut BTreeMap<String, GameWindowTooltip>,
 ) {
-    apply_equipment_icon(instance, sub_root, "archetype", equipment_icon, resources, tooltips);
+    apply_equipment_icon(instance, sub_root, "archetype", equipment_icon, resources);
     match &data.upgrades {
         RecordedUpgrades::Available {
             entries,
@@ -3497,15 +3404,9 @@ fn configure_upgrade_view(
                             {
                                 tooltips.insert(
                                     level_el.path.clone(),
-                                    GameWindowTooltip {
-                                        title: label,
-                                        body: Some(
-                                            unresolved_reason
+                                    GameWindowTooltip { title: label, body: None, detail: None, missing: vec![unresolved_reason
                                                 .clone()
-                                                .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),
-                                        ),
-                                        detail: None,
-                                    },
+                                                .unwrap_or_else(|| NOT_RECORDED_TOOLTIP.to_owned()),] },
                                 );
                             }
                         }
@@ -3553,13 +3454,9 @@ fn configure_upgrade_view(
                     if let Some(level_el) = find_direct(sub_root, &format!("{child_name}/level")) {
                         tooltips.insert(
                             level_el.path.clone(),
-                            GameWindowTooltip {
-                                title: label,
-                                body: Some(format!(
+                            GameWindowTooltip { title: label, body: None, detail: None, missing: vec![format!(
                                     "Not recorded: upgrade levels are unavailable at this hour ({reason})."
-                                )),
-                                detail: None,
-                            },
+                                )] },
                         );
                     }
                     disable_by_name(
@@ -3706,16 +3603,11 @@ fn compose_stat_grid(
         let mut overrides = BTreeMap::new();
         let desc_key = format!("{}_DESC", line.label_key);
         let desc_text = loc_opt(localisation, &desc_key);
-        let body = line.detail.clone().or(desc_text.clone()).or(missing_loc_note.clone());
-        let detail = if line.detail.is_some() {
-            desc_text.or(missing_loc_note)
-        } else {
-            missing_loc_note
-        };
         let tooltip = GameWindowTooltip {
             title: full_label.trim_end_matches(':').trim().to_owned(),
-            body,
-            detail,
+            body: desc_text,
+            detail: None,
+            missing: line.detail.clone().into_iter().chain(missing_loc_note).collect(),
         };
         let mut placed_regions = holder.place_regions(place, &row_layout.regions);
         if placed_regions.is_empty() {

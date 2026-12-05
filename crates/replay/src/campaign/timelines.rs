@@ -1,38 +1,18 @@
 
 use super::{BlockIndex, Replay, SeekResult};
-use replay_data::{BranchId, Hour, codec::invalid_static, rows::{ClockRow, TableId, TableRows}};
-use replay_frame::{branches::{BranchReason, BranchStart, Gap, Parentage}, frame::TableView};
+pub use branch_links::{Evidence, Link};
+use branch_links::{Counters, Extent, counters, found_link};
+use replay_data::{BranchId, Hour, codec::invalid_static, rows::{TableId, TableRows}};
+use replay_frame::{branches::{BranchStart, Gap, Parentage}, frame::TableView};
 use std::{
     collections::{BTreeMap, HashMap},
     io,
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Evidence {
-    Counters,
-    Only,
-    Process,
-    Unrecorded,
-    Unconfirmed,
-    Chosen,
-}
-
-impl Evidence {
-    pub fn open(self) -> bool {
-        matches!(self, Self::Unconfirmed | Self::Unrecorded | Self::Chosen)
-    }
-}
 
 pub type Choices = BTreeMap<BranchId, BranchId>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Link {
-    pub segment: BranchId,
-    pub parent: Option<BranchId>,
-    pub evidence: Evidence,
-    pub candidates: Vec<BranchId>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
@@ -43,16 +23,7 @@ pub struct Piece {
 }
 
 pub fn command_hours(pieces: &[Piece]) -> Vec<(Hour, Hour)> {
-    pieces
-        .iter()
-        .enumerate()
-        .map(|(at, piece)| {
-            let last = pieces
-                .get(at + 1)
-                .map_or(piece.last_hour, |next| piece.last_hour.min(next.declared - 1));
-            (piece.declared.min(piece.first_hour), last)
-        })
-        .collect()
+    replay_capture_spool::commands::command_hours(&super::commands::line_pieces(pieces))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,14 +111,21 @@ impl Timelines {
     }
 }
 
-pub fn choices_path(campaign: &[u8]) -> PathBuf {
-    let digest = blake3::hash(campaign);
-    replay_settings::recorder_settings::histories_folder()
-        .join(format!("{}.json", &digest.to_hex()[..32]))
+pub fn choices_path(campaign: &[u8]) -> io::Result<PathBuf> {
+    choices_path_in(platform::process(), campaign)
 }
 
-pub fn read_choices(campaign: &[u8]) -> Choices {
-    read_choices_at(&choices_path(campaign))
+pub fn choices_path_in(folders: &platform::Folders, campaign: &[u8]) -> io::Result<PathBuf> {
+    let digest = blake3::hash(campaign);
+    Ok(replay_settings::recorder_settings::histories_folder_in(folders)?.join(format!("{}.json", &digest.to_hex()[..32])))
+}
+
+pub fn read_choices(campaign: &[u8]) -> io::Result<Choices> {
+    read_choices_in(platform::process(), campaign)
+}
+
+pub fn read_choices_in(folders: &platform::Folders, campaign: &[u8]) -> io::Result<Choices> {
+    Ok(read_choices_at(&choices_path_in(folders, campaign)?))
 }
 
 fn read_choices_at(path: &Path) -> Choices {
@@ -162,98 +140,31 @@ fn read_choices_at(path: &Path) -> Choices {
         .unwrap_or_default()
 }
 
-pub fn write_choice(campaign: &[u8], segment: BranchId, parent: Option<BranchId>) -> io::Result<()> {
-    let path = choices_path(campaign);
-    let mut choices = read_choices_at(&path);
-    match parent {
-        Some(parent) => choices.insert(segment, parent),
-        None => choices.remove(&segment),
-    };
-    let held: BTreeMap<String, String> = choices
-        .into_iter()
-        .map(|(segment, parent)| (segment.to_string(), parent.to_string()))
-        .collect();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+pub fn write_choice(campaign: &[u8], segment: BranchId, parent: Option<BranchId>) -> io::Result<Option<String>> {
+    write_choice_in(platform::process(), campaign, segment, parent)
+}
+
+pub fn write_choice_in(folders: &platform::Folders, campaign: &[u8], segment: BranchId, parent: Option<BranchId>) -> io::Result<Option<String>> {
+    let path = choices_path_in(folders, campaign)?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
     }
-    let staged = path.with_extension("json.new");
-    std::fs::write(&staged, serde_json::to_vec(&held).map_err(io::Error::other)?)?;
-    std::fs::rename(staged, path)
-}
-
-type Counters = [Option<u32>; 13];
-
-fn counters(clock: &ClockRow) -> Counters {
-    let signed = |value: Option<i32>| value.map(|value| value as u32);
-    [
-        clock.debug_current_ref_id,
-        signed(clock.unit),
-        signed(clock.order_index),
-        signed(clock.front_index),
-        signed(clock.theatre_index),
-        signed(clock.theater_group_index),
-        signed(clock.military_deployment_line_index),
-        signed(clock.military_deployment_conveyor_index),
-        signed(clock.equipment_variant_index),
-        signed(clock.country_leader_index),
-        signed(clock.navy_id),
-        signed(clock.land_combat_id),
-        signed(clock.multiplayer_random_count),
-    ]
-}
-
-fn advance(from: u32, to: u32) -> i64 {
-    i64::from(to.wrapping_sub(from) as i32)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Verdict {
-    Unknown,
-    Contradicts,
-    Allows,
-}
-
-fn verdict(before: &Counters, seen: &Counters) -> Verdict {
-    let mut compared = false;
-    for k in 0..before.len() {
-        let (Some(from), Some(now)) = (before[k], seen[k]) else {
-            continue;
+    replay_settings::exit::EXIT.under_lock(&path.with_extension("lock"), replay_settings::exit::What::Change, |receipt| {
+        let mut choices = read_choices_at(&path);
+        match parent {
+            Some(parent) => choices.insert(segment, parent),
+            None => choices.remove(&segment),
         };
-        compared = true;
-        if advance(from, now) < 0 {
-            return Verdict::Contradicts;
-        }
-    }
-    if compared {
-        Verdict::Allows
-    } else {
-        Verdict::Unknown
-    }
+        let held: BTreeMap<String, String> = choices
+            .into_iter()
+            .map(|(segment, parent)| (segment.to_string(), parent.to_string()))
+            .collect();
+        let bytes = serde_json::to_vec(&held).map_err(io::Error::other)?;
+        Ok(receipt.replace(&path, |out| io::Write::write_all(out, &bytes))?.warning)
+    })
 }
 
-struct Extent {
-    start: BranchStart,
-    first: Hour,
-    last: Hour,
-    recorded: Vec<(Hour, Hour)>,
-}
 
-impl Extent {
-    fn records(&self, hour: Hour) -> bool {
-        let at = self.recorded.partition_point(|(_, last)| *last < hour);
-        self.recorded.get(at).is_some_and(|(first, _)| *first <= hour)
-    }
-
-    fn recorded_before(&self, hour: Hour) -> Option<Hour> {
-        let at = self.recorded.partition_point(|(first, _)| *first < hour);
-        at.checked_sub(1)
-            .map(|at| self.recorded[at].1.min(hour - 1))
-    }
-
-    fn first_recorded(&self) -> Option<Hour> {
-        self.recorded.first().map(|(first, _)| *first)
-    }
-}
 
 fn extents(replay: &Replay) -> io::Result<(Vec<Extent>, Vec<(BranchId, Hour, Hour)>)> {
     let mut held: BTreeMap<BranchId, Extent> = BTreeMap::new();
@@ -304,7 +215,7 @@ struct Clocks<'a> {
     read: HashMap<(BranchId, Hour), Option<Counters>>,
 }
 
-impl Clocks<'_> {
+impl branch_links::Clocks for Clocks<'_> {
     fn at(&mut self, segment: BranchId, hour: Hour) -> Option<Counters> {
         let replay = self.replay;
         *self.read.entry((segment, hour)).or_insert_with(|| {
@@ -346,131 +257,6 @@ fn link(
     links
 }
 
-fn found_link(
-    clocks: &mut Clocks<'_>,
-    earlier: &[Extent],
-    unseen: &[(BranchId, Hour, Hour)],
-    starts: &[BranchId],
-    extent: &Extent,
-) -> Link {
-    let id = extent.start.id;
-    let cut = extent.first;
-    let none = Link {
-        segment: id,
-        parent: None,
-        evidence: Evidence::Unconfirmed,
-        candidates: Vec::new(),
-    };
-    let Some(seen_hour) = extent.first_recorded() else {
-        return none;
-    };
-    let saved = extent
-        .start
-        .loaded_hour
-        .filter(|hour| *hour < seen_hour)
-        .unwrap_or(seen_hour.saturating_sub(1));
-    let seen = clocks.at(id, seen_hour);
-
-    if extent.start.reason == BranchReason::HourDiscontinuity
-        && let Some(before) = earlier.last()
-        && before.start.session == extent.start.session
-        && before.last < cut
-        && !starts
-            .iter()
-            .any(|&held| before.start.id < held && held < id)
-    {
-        return Link {
-            segment: id,
-            parent: Some(before.start.id),
-            evidence: Evidence::Process,
-            candidates: Vec::new(),
-        };
-    }
-
-    let judge = |clocks: &mut Clocks<'_>, held: &Extent, before: Hour| -> Verdict {
-        if !held.records(before) {
-            return Verdict::Unknown;
-        }
-        let Some(seen) = seen else {
-            return Verdict::Unknown;
-        };
-        let Some(from) = clocks.at(held.start.id, before) else {
-            return Verdict::Unknown;
-        };
-        verdict(&from, &seen)
-    };
-
-    let played: Vec<(&Extent, Verdict)> = earlier
-        .iter()
-        .filter(|held| held.first <= saved && saved <= held.last)
-        .map(|held| (held, judge(clocks, held, saved)))
-        .collect();
-    if !played.is_empty() {
-        let allowed: Vec<BranchId> = played
-            .iter()
-            .filter(|(_, verdict)| *verdict == Verdict::Allows)
-            .map(|(held, _)| held.start.id)
-            .collect();
-        let open: Vec<BranchId> = played
-            .iter()
-            .filter(|(_, verdict)| *verdict != Verdict::Contradicts)
-            .map(|(held, _)| held.start.id)
-            .collect();
-        let gapped = unseen
-            .iter()
-            .any(|&(held, first, last)| held < id && first <= saved && saved <= last);
-        if allowed.len() == 1 && open.len() == 1 && !gapped {
-            return Link {
-                segment: id,
-                parent: Some(allowed[0]),
-                evidence: if played.len() == 1 {
-                    Evidence::Only
-                } else {
-                    Evidence::Counters
-                },
-                candidates: Vec::new(),
-            };
-        }
-        let candidates = if open.is_empty() {
-            played.iter().map(|(held, _)| held.start.id).collect()
-        } else {
-            open
-        };
-        return Link {
-            segment: id,
-            parent: candidates.last().copied(),
-            evidence: Evidence::Unconfirmed,
-            candidates,
-        };
-    }
-
-    let before: Vec<(&Extent, Verdict)> = earlier
-        .iter()
-        .filter_map(|held| {
-            let last = held.recorded_before(cut)?;
-            Some((held, judge(clocks, held, last)))
-        })
-        .collect();
-    let allowed: Vec<BranchId> = before
-        .iter()
-        .filter(|(_, verdict)| *verdict != Verdict::Contradicts)
-        .map(|(held, _)| held.start.id)
-        .collect();
-    let candidates = if allowed.is_empty() {
-        before.iter().map(|(held, _)| held.start.id).collect()
-    } else {
-        allowed
-    };
-    match candidates.last() {
-        Some(parent) => Link {
-            segment: id,
-            parent: Some(*parent),
-            evidence: Evidence::Unrecorded,
-            candidates,
-        },
-        None => none,
-    }
-}
 
 fn join(extents: &[Extent], links: Vec<Link>) -> io::Result<Timelines> {
     let mut list: Vec<Timeline> = Vec::new();
@@ -582,8 +368,12 @@ const UNRECORDED: &str = "Not recorded: this play happened while the recorder wa
 impl Replay {
     pub fn open_timelines(path: &Path) -> io::Result<Self> {
         let replay = Self::open_path(path)?;
-        let choices = read_choices(&replay.campaign_id);
+        let choices = read_choices(&replay.campaign_id)?;
         replay.into_timelines(&choices)
+    }
+
+    pub fn open_timelines_choosing(path: &Path, choices: &Choices) -> io::Result<Self> {
+        Self::open_path(path)?.into_timelines(choices)
     }
 
     pub fn into_timelines(mut self, choices: &Choices) -> io::Result<Self> {
@@ -764,26 +554,92 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use replay_frame::branches::BranchReason;
 
-    fn clock(count: u32, random: i32) -> Counters {
-        let mut held = [Some(count); 13];
-        held[12] = Some(random as u32);
-        held
+    #[test]
+    fn history_choices_live_in_a_located_folder_and_leave_other_writers_stages_alone() {
+        let root = std::env::temp_dir().join(format!("battleplan-histories-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folders = platform::Folders::under(&root, &root);
+        let path = choices_path_in(&folders, b"campaign").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path.with_extension("json.new"), b"another writer's").unwrap();
+        assert_eq!(write_choice_in(&folders, b"campaign", 7, Some(3)).unwrap(), None);
+        assert_eq!(read_choices_in(&folders, b"campaign").unwrap().get(&7), Some(&3));
+        assert_eq!(std::fs::read(path.with_extension("json.new")).unwrap(), b"another writer's");
+        let unplaced = platform::Folders::locate(platform::Layout::CURRENT, |_| None);
+        assert!(read_choices_in(&unplaced, b"campaign").is_err());
+        assert!(write_choice_in(&unplaced, b"campaign", 7, None).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn session_records(id: BranchId, hours: std::ops::RangeInclusive<Hour>) -> Vec<replay_capture_spool::spool::Record> {
+        use replay_capture_spool::spool::Record;
+        use replay_data::identity::{CaptureMode, Identity, SampleBoundary, SessionStart, Verification};
+        use replay_data::rows::CampaignRow;
+        use replay_frame::frame::{Frame, Metrics, TableUpdate};
+        let session = SessionStart {
+            id,
+            process_id: u32::try_from(id).unwrap(),
+            process_start_time: id,
+            qpc_frequency: 100,
+            sample_boundary: SampleBoundary::EndOfHour,
+            capture_mode: CaptureMode::Full,
+            identity: Identity {
+                game_version: "synthetic".into(),
+                exe_hash: [1; 32],
+                exe_size: 1,
+                vanilla_hash: [2; 32],
+                dlc: Vec::new(),
+                mods: Vec::new(),
+                coverage_policy: 1,
+                language: "english".into(),
+                recorder_version: "test".into(),
+                collector_hash: [3; 32],
+                verification: Verification::Unchecked,
+            },
+        };
+        let branch = BranchStart { id, session: id, loaded_hour: None, first_hour: *hours.start(), parent: Parentage::Unknown, reason: BranchReason::SessionStart };
+        let frame = |hour: Hour| Frame {
+            branch: id,
+            hour,
+            keyframe: true,
+            metrics: Metrics::default(),
+            tables: std::array::from_fn(|index| {
+                let rows = match TableId::ALL[index] {
+                    TableId::Campaign => TableRows::Campaign(vec![CampaignRow { id: b"choices".to_vec() }]),
+                    table => TableRows::empty(table),
+                };
+                match replay_frame::frame::current_absence(rows.table()) {
+                    Some(TableView::NotRecorded { mode }) => TableUpdate::NotRecorded { mode },
+                    Some(TableView::Unavailable { reason }) => TableUpdate::Unavailable { reason },
+                    _ => TableUpdate::Snapshot(rows),
+                }
+            }),
+        };
+        let mut records = vec![Record::SessionStart(session), Record::BranchStart(branch)];
+        records.extend(hours.map(|hour| Record::Frame(frame(hour))));
+        records
     }
 
     #[test]
-    fn counters_only_ever_rule_a_history_out() {
-        let before = clock(100, -5);
-        assert_eq!(verdict(&before, &clock(110, 61)), Verdict::Allows);
-        assert_eq!(verdict(&before, &clock(99, 61)), Verdict::Contradicts);
-        assert_eq!(
-            verdict(&clock(100, i32::MAX - 3), &clock(101, i32::MIN + 4)),
-            Verdict::Allows
-        );
-        let mut unread = [None; 13];
-        assert_eq!(verdict(&unread, &clock(1, 1)), Verdict::Unknown);
-        unread[3] = Some(5);
-        assert_eq!(verdict(&unread, &clock(4, 1)), Verdict::Contradicts);
+    fn a_recording_opens_with_the_join_choices_it_is_given() {
+        let segments = [session_records(1, 0..=10), session_records(2, 5..=15), session_records(3, 8..=12)];
+        let written = Replay::from_records(recorder_derive::writers(), b"choices".to_vec(), &segments).unwrap();
+        let root = std::env::temp_dir().join(format!("battleplan-given-choices-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("campaign.battleplan");
+        std::fs::write(&path, written.bytes()).unwrap();
+        let joined = |choices: Choices| {
+            let replay = Replay::open_timelines_choosing(&path, &choices).unwrap();
+            let timelines = replay.timelines().unwrap();
+            let home = timelines.home(3).unwrap();
+            timelines.get(home).unwrap().pieces.iter().map(|piece| (piece.segment, piece.first_hour, piece.last_hour)).collect::<Vec<_>>()
+        };
+        assert_eq!(joined(Choices::new()), [(1, 0, 4), (2, 5, 7), (3, 8, 12)]);
+        assert_eq!(joined(Choices::from([(3, 1)])), [(1, 0, 7), (3, 8, 12)]);
+        assert_eq!(joined(Choices::from([(3, 2)])), [(1, 0, 4), (2, 5, 7), (3, 8, 12)]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn extent(id: BranchId, session: u64, reason: BranchReason, hours: (Hour, Hour)) -> Extent {

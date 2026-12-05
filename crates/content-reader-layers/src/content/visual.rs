@@ -109,7 +109,7 @@ fn describe(
     candidate.document = Some(document);
 }
 
-fn local(user_dir: &Path, path: PathBuf) -> Candidate {
+fn local(user_dir: &Path, workshop: Option<&Path>, path: PathBuf) -> Candidate {
     let file = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -133,15 +133,17 @@ fn local(user_dir: &Path, path: PathBuf) -> Candidate {
     match read_document(&path) {
         Ok(document) => describe(&mut candidate, document, |document| {
             let declared = |key: &[u8]| scalar(document, key);
+            let remote = declared(b"remote_file_id")?.filter(|id| !id.is_empty());
+            let remote = remote.as_deref();
             match (declared(b"path")?, declared(b"archive")?) {
                 (Some(folder), None) => {
-                    source_path(user_dir, folder.trim_end_matches(['/', '\\']), true)
+                    source_path(user_dir, folder.trim_end_matches(['/', '\\']), true, workshop, remote, Location::Folder)
                         .map(LayerSource::Folder)
                         .map_err(|error| {
                             invalid(format!("its folder {folder} cannot be read: {error}"))
                         })
                 }
-                (None, Some(archive)) => source_path(user_dir, &archive, true)
+                (None, Some(archive)) => source_path(user_dir, &archive, true, workshop, remote, Location::Archive)
                     .map(LayerSource::Archive)
                     .map_err(|error| {
                         invalid(format!("its archive {archive} cannot be read: {error}"))
@@ -157,8 +159,10 @@ fn local(user_dir: &Path, path: PathBuf) -> Candidate {
 }
 
 fn workshop(folder: PathBuf, item: String) -> Candidate {
-    let descriptor = folder.join("descriptor.mod");
+    let found = folded_path(&folder, "descriptor.mod");
+    let descriptor = found.as_ref().ok().cloned().flatten().unwrap_or_else(|| folder.join("descriptor.mod"));
     let request = workshop_request(&item);
+    let own = item.clone();
     let mut candidate = Candidate {
         item: InstalledMod {
             id: format!("workshop/{item}"),
@@ -174,14 +178,25 @@ fn workshop(folder: PathBuf, item: String) -> Candidate {
         replace_paths: Vec::new(),
         workshop_item: Some(item),
     };
+    if let Err(error) = found {
+        candidate.item.problem = Some(error.to_string());
+        return candidate;
+    }
     match read_document(&descriptor) {
         Ok(document) => describe(&mut candidate, document, |document| {
+            if let Some(claimed) = scalar(document, b"remote_file_id")?.filter(|id| !id.is_empty() && !same_mod_id(id, &own)) {
+                return Err(invalid(format!(
+                    "it is installed in Workshop folder {own}, but its descriptor names mod {claimed}"
+                )));
+            }
             match scalar(document, b"archive")? {
                 Some(archive) => {
-                    let name = Path::new(&archive).file_name().ok_or_else(|| {
-                        invalid(format!("its archive {archive} has no file name"))
-                    })?;
-                    fs::canonicalize(folder.join(name))
+                    let name = windows_parts(&archive)
+                        .last()
+                        .copied()
+                        .filter(|name| normalize_relative(name).is_ok_and(|normal| normal == *name))
+                        .ok_or_else(|| invalid(format!("its archive {archive} has no file name")))?;
+                    located(&folder, name, Location::Archive)
                         .map(LayerSource::Archive)
                         .map_err(|error| {
                             invalid(format!("its archive {archive} cannot be read: {error}"))
@@ -259,6 +274,7 @@ pub(super) fn discover_installed(
 ) -> io::Result<Vec<Candidate>> {
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut problems = Vec::new();
+    let root = game_dir.and_then(workshop_root);
     if let Some(user_dir) = user_dir {
         for entry in entries(&user_dir.join("mod"), &mut problems) {
             cancelled(cancel)?;
@@ -267,7 +283,7 @@ pub(super) fn discover_installed(
                 continue;
             }
             match entry.file_type() {
-                Ok(kind) if kind.is_file() => candidates.push(local(user_dir, path)),
+                Ok(kind) if kind.is_file() => candidates.push(local(user_dir, root.as_deref(), path)),
                 Ok(_) => {}
                 Err(error) => {
                     let file = entry.file_name().to_string_lossy().into_owned();
@@ -280,7 +296,6 @@ pub(super) fn discover_installed(
             }
         }
     }
-    let root = game_dir.and_then(workshop_root);
     if let Some(root) = &root {
         for candidate in &mut candidates {
             let folder = match &candidate.source {
@@ -294,6 +309,10 @@ pub(super) fn discover_installed(
             {
                 candidate.item.id = format!("workshop/{item}");
                 candidate.workshop_item = Some(item.to_owned());
+                let claimed = candidate.document.as_ref().and_then(|document| scalar(document, b"remote_file_id").ok().flatten());
+                if let Some(claimed) = claimed.filter(|id| !id.is_empty() && !same_mod_id(id, item)) {
+                    candidate.item.problem = Some(format!("its descriptor names mod {claimed}, but its folder is Workshop item {item}"));
+                }
             }
         }
     }
@@ -397,7 +416,7 @@ fn ordered(
             continue;
         }
         if recorded.iter().any(|recorded| {
-            recorded.name == candidate.item.name && recorded.id != candidate.item.recorded_id
+            recorded.name == candidate.item.name && !same_mod_id(&recorded.id, &candidate.item.recorded_id)
         }) {
             warnings.push(format!(
                 "Visual mod {} is not shown: the recording's mod of that name is mounted instead, as the game mounts one mod of a name.",

@@ -2,7 +2,6 @@
 pub(crate) use viewer_playback::presentation::MAP_LINES_LOADING;
 use crate::map_views::CounterView;
 use dashboard_core::protocol::CameraMode;
-use job_priority::SpawnCarried as _;
 use std::path::Path;
 use std::sync::OnceLock;
 use viewer_combat as combat;
@@ -19,7 +18,6 @@ use viewer_gpu::gpu_contract::device_requirements;
 use viewer_gpu::gpu_contract::is_software;
 use viewer_foundation::perspective::Choice;
 use viewer_runtime::presentation::Continuity;
-use viewer_runtime::presentation::Target;
 use viewer_gpu::province_pick::{motion_ground_point, pick, terrain_height};
 use viewer_gpu::ui_scale::PRESENTATION_FILTER;
 use viewer_gpu::ui_scale::Raster;
@@ -39,6 +37,7 @@ use viewer_runtime::retirement::Dropper;
 use viewer_foundation::tooltip_text::Tooltip;
 use viewer_runtime::unit_handle::Unit;
 use viewer_world::scene::Scene;
+use viewer_world::scene::parts::Part;
 use crate::{Config, Options, document::{Document, InitialHour}, render};
 use viewer_gpu::{camera::{Camera, MapSize}, frame::{DayNight, GameSpeeds}};
 use eframe::{egui, wgpu};
@@ -59,10 +58,11 @@ use viewer_map_text::name_pass::{LayerFade, StrategicNames};
 use viewer_world::scene::{Overlay, Request};
 
 mod air_orders;
+mod content_load;
+mod early;
 mod residency;
 pub(crate) mod combat_rows;
 mod drop;
-mod embedded;
 pub(crate) mod faction_highlight;
 mod ground_click;
 mod held_clicks;
@@ -79,6 +79,7 @@ pub(crate) mod hover_rows;
 pub(crate) mod fly;
 mod fly_aircraft;
 pub(crate) mod picker;
+mod visual_mods;
 pub(crate) mod find_view;
 mod minimap;
 pub(crate) mod playback_cost;
@@ -103,7 +104,7 @@ fn escape_reaches_only_the_map_owning_its_keys() {
     assert!(!takes_map_keys(true, None, a, false));
     assert!(takes_map_keys(false, Some(a), b, false));
     let source = include_str!("app.rs");
-    let body = source.split("\n    pub(crate) fn map_ui(").nth(1).unwrap();
+    let body = source.split("\n    fn draw_map(").nth(1).unwrap();
     assert!(
         body.contains("let escape = takes_keys && ui.input("),
         "Escape is read for every map"
@@ -113,17 +114,7 @@ fn escape_reaches_only_the_map_owning_its_keys() {
 #[cfg(test)]
 mod camera_mode_tests;
 #[cfg(test)]
-mod fly_render_tests;
-#[cfg(test)]
-mod initial_source_tests;
-#[cfg(test)]
-mod map_mode_fixture_tests;
-#[cfg(test)]
-mod map_state_tests;
-#[cfg(test)]
 mod warning_lines_tests;
-#[cfg(test)]
-mod render_failure_tests;
 #[cfg(test)]
 mod spine_tests;
 
@@ -147,6 +138,25 @@ struct Presented {
     texture: Option<egui::TextureId>,
     generation: u64,
     request: Option<DrawnMapRequest>,
+    stamp: Option<Stamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) branch: replay_data::BranchId,
+    pub(crate) hour: i32,
+    pub(crate) generation: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Hosted {
+    asked: Option<playback_clock::Sample>,
+    followed: Option<playback_clock::Sample>,
+    refused: Option<String>,
+    opening: Option<u64>,
+    reader: Option<u64>,
+    last_hour: Option<(replay_data::BranchId, i32)>,
+    generations: Vec<(u64, u64)>,
 }
 
 #[derive(Debug)]
@@ -170,6 +180,7 @@ impl Presented {
     fn take(&mut self) -> Option<egui::TextureId> {
         self.generation = 0;
         self.request = None;
+        self.stamp = None;
         self.texture.take()
     }
 }
@@ -322,10 +333,10 @@ enum OverlayPlaced {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Playhead {
-    branch: replay_data::BranchId,
-    hour: i32,
-    fraction: f64,
+pub(crate) struct Playhead {
+    pub(crate) branch: replay_data::BranchId,
+    pub(crate) hour: i32,
+    pub(crate) fraction: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -347,14 +358,6 @@ struct MapPresented {
     last: Option<(replay_data::BranchId, i32, Option<String>)>,
     seek: Option<u64>,
     reopened: bool,
-}
-
-struct SeekPicture {
-    target: Playhead,
-    id: Option<u64>,
-    resume: Option<(Playhead, dashboard_core::protocol::MapPlayback)>,
-    since: Instant,
-    expired: bool,
 }
 
 fn overlay_matches_continuity(
@@ -413,6 +416,7 @@ pub(crate) fn map_overlay(
     clip: egui::Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
     points: f32,
+    style: &hud::OverlayStyle,
     add: impl FnOnce(&mut egui::Ui, f32),
 ) {
     let rect = overlay_rect(clip, points);
@@ -424,8 +428,15 @@ pub(crate) fn map_overlay(
     );
     overlay.set_clip_rect(clip);
     scale_style(overlay.style_mut(), points);
+    let visuals = overlay.visuals_mut();
+    visuals.override_text_color = Some(style.ink);
+    visuals.weak_text_color = Some(style.quiet_ink);
+    visuals.warn_fg_color = style.warning_ink;
+    visuals.error_fg_color = style.error_ink;
     egui::Frame::new()
-        .fill(egui::Color32::from_black_alpha(220))
+        .fill(style.plate)
+        .stroke(egui::Stroke::new(1.0 * points, style.border))
+        .corner_radius(egui::CornerRadius::same((6.0 * points).round() as u8))
         .inner_margin(egui::Margin::same(6) * points)
         .show(&mut overlay, |ui| {
             add(ui, (rect.height() - 50.0 * points).max(24.0 * points))
@@ -489,15 +500,12 @@ impl CameraKeyFilter {
     }
 }
 
-pub(crate) fn capture_mode_notice(ui: &mut egui::Ui, replay: &replay::campaign::Replay) {
-    let mode = replay.capture_mode;
+pub(crate) fn capture_mode_notice(ui: &mut egui::Ui, mode: replay_data::scope::CaptureMode) {
     if let Some(omits) = replay_data::scope::omits(mode) {
+        let warning = ui.visuals().warn_fg_color;
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                egui::Color32::YELLOW,
-                format!("{} recording:", mode_name(mode)),
-            );
-            ui.colored_label(egui::Color32::YELLOW, format!("not recorded: {omits}."));
+            ui.colored_label(warning, format!("{} recording:", mode_name(mode)));
+            ui.colored_label(warning, format!("not recorded: {omits}."));
         });
     }
 }
@@ -509,11 +517,12 @@ fn mode_name(mode: replay_data::scope::CaptureMode) -> &'static str {
     }
 }
 
-pub(crate) fn partial_notice(ui: &mut egui::Ui, replay: &replay::campaign::Replay) {
-    if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = replay.partial() {
+pub(crate) fn partial_notice(ui: &mut egui::Ui, partial: Option<&replay_recording::control::ControlRecord>) {
+    if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = partial {
+        let warning = ui.visuals().warn_fg_color;
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(egui::Color32::YELLOW, "Partial recording:");
-            ui.colored_label(egui::Color32::YELLOW, reason);
+            ui.colored_label(warning, "Partial recording:");
+            ui.colored_label(warning, reason);
         });
     }
 }
@@ -546,7 +555,7 @@ const DIAGNOSTICS_KEY: egui::Key = egui::Key::F3;
 
 const CAMERA_MODE_KEY: egui::Key = egui::Key::F12;
 
-fn is_diagnostics_shortcut(event: &egui::Event) -> bool {
+pub(crate) fn is_diagnostics_shortcut(event: &egui::Event) -> bool {
     matches!(
         event,
         egui::Event::Key {
@@ -569,15 +578,7 @@ struct Capture {
     frames: u32,
     index: u32,
     paced: bool,
-    export: Option<crate::host::ExportJob>,
     video: Option<Box<crate::video_export::VideoSession>>,
-}
-
-pub(crate) struct VisualStale {
-    campaign: Option<String>,
-    maps: Vec<(crate::dashboard_maps::MapSourceKey, String)>,
-    checked: usize,
-    failures: Vec<String>,
 }
 
 struct LoadedReplay {
@@ -585,17 +586,6 @@ struct LoadedReplay {
     revision: Option<String>,
     source: Option<Arc<dashboard_base::Source>>,
     config: Config,
-}
-
-fn seek_open_target(
-    seek: &crate::embedded::Seek,
-    accepted: Option<(&Path, Option<&str>)>,
-    pending_load: Option<(&Path, Option<&str>)>,
-) -> Option<crate::embedded::OpenRequest> {
-    let matches = pending_load
-        .or(accepted)
-        .is_some_and(|(path, revision)| seek.matches(path, revision));
-    (!matches).then(|| seek.open_request())
 }
 
 type MatchGame = ((u64, usize), (Raster, Option<String>));
@@ -686,16 +676,12 @@ fn unit_family(
 }
 
 pub struct Viewer {
-    dashboard: Option<Box<crate::dashboard_maps::DashboardMaps>>,
-    dashboard_active: bool,
-    popout_open: bool,
     dashboard_map: bool,
     host_graphics: bool,
     shared_pool: Option<Arc<crate::worker_pool::WorkerPool>>,
     source: Option<Arc<dashboard_base::Source>>,
     loaded_config: Option<Config>,
     rendered: Option<Playhead>,
-    rendered_sequence: u64,
     drawn_at: Option<f64>,
     drawn_frame: u64,
     applying_options: Option<dashboard_core::protocol::MapOptions>,
@@ -703,10 +689,10 @@ pub struct Viewer {
     hover: Option<String>,
     tooltip: Option<String>,
     tooltip_delay_ms: Option<f32>,
-    perf_view: Option<String>,
     map_warnings: Vec<String>,
     pub(crate) diagnostics: bool,
     diagnostics_open: bool,
+    host_diagnostics: bool,
     audio: Option<viewer_audio::Owner>,
     pub(crate) audio_focus: bool,
     pub(crate) campaign_tab: bool,
@@ -716,27 +702,25 @@ pub struct Viewer {
     pub(crate) battles: Option<Arc<viewer_audio::Battles>>,
     pub(crate) interacted: bool,
     pub(crate) interface_points: f32,
-    embedded: Option<crate::embedded::Controller>,
-    harness_service: Option<Arc<dashboard::Service>>,
-    embedded_open: Option<crate::embedded::OpenRequest>,
-    embedded_seek: Option<crate::embedded::Seek>,
-    embedded_seek_picture: Option<SeekPicture>,
+    harness_map: Option<Arc<playback_cost::harness_map::HarnessMap>>,
+    changes: Vec<picker::ViewEvent>,
+    hosted: Option<Hosted>,
+    extents: BTreeMap<replay_data::BranchId, Option<playback_clock::Extent>>,
+    placed: Option<Stamp>,
     revision: Option<String>,
-    expected_revision: Option<String>,
-    expected_open_id: Option<u64>,
-    installed_open_id: Option<u64>,
-    hidden_since: Option<Instant>,
     combat: combat::Window,
     config: Config,
     options: Options,
-    awaiting_folders: bool,
     document: Option<Document>,
-    loading: Option<mpsc::Receiver<Result<LoadedReplay, String>>>,
+    loading: Option<content_load::Load<LoadedReplay>>,
+    early: early::EarlyState,
     startup_content: Option<content_reader_layers::content::Loading>,
     error: Option<String>,
     scene: Option<Scene>,
     window_layout: Option<viewer_native_gui::native_windows::NativeWindows>,
     scene_build: Option<residency::SceneBuild>,
+    scene_parts: Option<residency::LateParts>,
+    scene_part_refusals: Vec<String>,
     scene_error: Option<String>,
     scene_target: Presented,
     map_error: Option<String>,
@@ -763,6 +747,7 @@ pub struct Viewer {
     last_fly_eye: Option<([f32; 3], f32, f32)>,
     mode_handover: Option<([f32; 3], f32, f32)>,
     hud: hud::Hud,
+    overlay_style: hud::OverlayStyle,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
     fly_footprints: crate::controls::flight::Footprints,
@@ -770,7 +755,6 @@ pub struct Viewer {
     playing: bool,
     speed: f64,
     clock_anchor: Option<(Playhead, bool, f64)>,
-    page_clock: crate::page_clock::PageClock,
     day_night: viewer_gpu::frame::DayNightPlayback,
     last_step: Instant,
     profile_playback: profile_playback::Clock,
@@ -789,9 +773,9 @@ pub struct Viewer {
     fly_aircraft: fly_aircraft::FlyAircraft,
     match_game: Option<MatchGame>,
     monitor_seen: Option<(Option<egui::Vec2>, Option<f32>)>,
-    visual_check: Option<std::sync::mpsc::Receiver<VisualStale>>,
+    visual_check: Option<std::sync::mpsc::Receiver<visual_mods::VisualStale>>,
     visual_check_note: Option<String>,
-    visual_check_after_load: embedded::DeferredCheck,
+    visual_check_after_load: visual_mods::DeferredCheck,
     stale_visual_revision: Option<String>,
     pub(crate) visual_fallbacks: crate::visual_fallback::Shared,
     visual_report: Option<crate::visual_fallback::Report>,
@@ -807,14 +791,15 @@ pub struct Viewer {
     playhead: Option<Playhead>,
     frame_head: viewer_native_gui::frame_head::FrameHead,
     animation_seek: bool,
-    map_animation_target: Option<Target>,
     playhead_map: Option<viewer_playback::side::SideThread>,
     playhead_refused: Option<String>,
+    playhead_for: Option<replay_data::BranchId>,
     playhead_opened: bool,
     seek_owed: bool,
     overlay_hour: Option<replay_data::Hour>,
 
     shown_whole: bool,
+    scrubbing: bool,
     switch_trace: switch_trace::SwitchTrace,
     observing: observe::Observing,
     playhead_opening: Option<crate::playhead_host::Opening>,
@@ -831,7 +816,7 @@ pub struct Viewer {
     hovered_name_region: Option<u32>,
     last_frame: Instant,
     camera_step: Option<f32>,
-    label_report: LabelReport,
+    label_report: Arc<LabelReport>,
     faction_highlight: faction_highlight::Lane<faction_highlight::Prepared>,
     hover_rows: hover_rows::HoverRows,
     head_rows: head_rows::HeadRows,
@@ -865,7 +850,7 @@ pub struct Viewer {
     overlay_missed: Vec<replay_data::rows::TableId>,
     combat_rows: combat_rows::CombatRows,
     tooltip_refused: BTreeMap<String, usize>,
-    counter_report: CounterReport,
+    counter_report: Arc<CounterReport>,
     combat_painted: combat::Footprint,
     overlay_hits: crate::document::OverlayHits,
     map_hits: std::cell::RefCell<map_hits::Resolved>,
@@ -904,9 +889,9 @@ pub struct Viewer {
     capture: Option<Capture>,
     capture_note: Option<String>,
     private_playhead: bool,
-    video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
+    pub(crate) video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
     video_preload: Option<(
-        Arc<replay::campaign::Replay>,
+        viewer_playback::on_reader::Held,
         String,
         Option<dashboard_core::protocol::ResolvedMapSettings>,
     )>,
@@ -925,7 +910,13 @@ pub(crate) fn load_scene(
 ) -> std::io::Result<Scene> {
     let _startup = crate::perf_log::StartupSpan::new("scene");
     let scene = engine_executable::executable_tables::scope(document.tables, || {
-        load_scene_scoped(device, queue, document, graphics, workers)
+        let mut scene = first_scene(device, queue, document, graphics, workers)?;
+        let maker = scene.maker();
+        for part in Part::AFTER_FIRST_PICTURE {
+            let _stage = viewer_runtime::load_record::stage(part.name());
+            scene.install(maker.prepare(device, queue, late_input(document, part))?);
+        }
+        Ok(scene)
     });
     if scene.is_err() {
         document.release_loading();
@@ -933,7 +924,55 @@ pub(crate) fn load_scene(
     scene
 }
 
-fn load_scene_scoped(
+pub(crate) type ShownPart = (Part, Result<viewer_world::scene::parts::Prepared, String>);
+
+pub(crate) fn load_scene_in_order(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    document: &crate::document::Content,
+    graphics: dashboard_core::protocol::MapGraphics,
+    workers: &viewer_runtime::parallel::Workers,
+    (show_first, show): (impl FnOnce(Scene) -> bool, impl FnMut(ShownPart) -> bool),
+    parts_stop: &content_reader_layers::stop::Stop,
+) -> std::io::Result<()> {
+    let _startup = crate::perf_log::StartupSpan::new("scene");
+    let maker = std::cell::OnceCell::new();
+    let built = engine_executable::executable_tables::scope(document.tables, || {
+        viewer_world::scene::parts::build_in_order(
+            || {
+                let mut scene = first_scene(device, queue, document, graphics, workers)?;
+                scene.expect_parts(&Part::AFTER_FIRST_PICTURE);
+                let _ = maker.set(scene.maker());
+                Ok(scene)
+            },
+            show_first,
+            &Part::AFTER_FIRST_PICTURE,
+            |part| {
+                let _entered = parts_stop.enter();
+                content_reader_layers::stop::check()?;
+                let _stage = viewer_runtime::load_record::stage(part.name());
+                let maker = maker.get().expect("the first scene made the maker");
+                Ok((part, maker.prepare(device, queue, late_input(document, part)).map_err(|error| error.to_string())))
+            },
+            show,
+        )
+    });
+    if built.is_err() {
+        document.release_loading();
+    }
+    built
+}
+
+fn late_input(document: &crate::document::Content, part: Part) -> viewer_world::scene::parts::Late<'_> {
+    use viewer_world::scene::parts::Late;
+    match part {
+        Part::Rivers => Late::Rivers { assets: &document.river_assets, mesh: &document.river_mesh },
+        Part::Orders => Late::Orders(&document.orders),
+        Part::Trees => Late::Trees { assets: &document.tree_assets, geometry: document.tree_geometry.clone(), field: &document.tree_field },
+    }
+}
+
+fn first_scene(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     document: &crate::document::Content,
@@ -947,6 +986,7 @@ fn load_scene_scoped(
             .scene_textures
             .warm(device, queue, &document.assets)?
     };
+    content_reader_layers::stop::check()?;
     let mut scene = {
         let _stage = stage("scene.passes");
         Scene::with_textures(
@@ -960,6 +1000,7 @@ fn load_scene_scoped(
         )?
     };
     let mut apply = |name: &'static str, input: SceneInput<'_>| {
+        content_reader_layers::stop::check()?;
         let _stage = stage(name);
         scene.apply(device, queue, input)
     };
@@ -978,21 +1019,6 @@ fn load_scene_scoped(
             straits: &document.straits,
         },
     )?;
-    apply(
-        "scene.rivers",
-        SceneInput::SetRivers {
-            assets: &document.river_assets,
-            mesh: &document.river_mesh,
-        },
-    )?;
-    apply(
-        "scene.trees",
-        SceneInput::SetTrees {
-            assets: &document.tree_assets,
-            geometry: document.tree_geometry.clone(),
-            field: &document.tree_field,
-        },
-    )?;
     apply("scene.sprawl", SceneInput::SetSprawl(&document.sprawl))?;
     apply("scene.map_frame", SceneInput::SetMapFrame(&document.frame_assets))?;
     apply("scene.trains", SceneInput::WarmTrains(&document.trains))?;
@@ -1001,7 +1027,6 @@ fn load_scene_scoped(
     apply("scene.map_buildings", SceneInput::WarmMapBuildings(&document.map_buildings))?;
     apply("scene.bridges", SceneInput::WarmBridges(&document.bridges))?;
     apply("scene.railways", SceneInput::WarmRailways(&document.rail_assets))?;
-    apply("scene.orders", SceneInput::WarmOrders(&document.orders))?;
     apply("scene.weather", SceneInput::WarmWeather(document.weather_effects.clone()))?;
     apply(
         "scene.political",
@@ -1085,10 +1110,10 @@ impl Viewer {
             lay_ins.lay(&mut full, now, camera, pixels, ui_scale, tables.ours());
         }
         let draw = |prepared: &mut crate::document::PreparedOverlay| {
-            let (mut batch, mut report) = (Batch::default(), CounterReport::default());
+            let (mut batch, mut report) = (Batch::default(), Arc::new(CounterReport::default()));
             prepared
                 .draw_into(now, camera, pixels, ui_scale, &layers, time, &mut batch, &mut report, &mut Default::default())
-                .map(|()| (batch, report, prepared.label_report().clone(), prepared.raid_report().clone()))
+                .map(|()| (batch, (*report).clone(), prepared.label_report().clone(), prepared.raid_report().clone()))
         };
         let settle = |prepared: &mut crate::document::PreparedOverlay| {
             let mut rounds = viewer_native_gui::icon_windows::DumpFrames::default();
@@ -1152,23 +1177,8 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn service(&self) -> Option<Arc<dashboard::Service>> {
-        self.embedded
-            .as_ref()
-            .map(crate::embedded::Controller::service)
-            .or_else(|| self.harness_service.clone())
-    }
-
-    pub fn new(
-        ctx: &egui::Context,
-        render_state: Option<&eframe::egui_wgpu::RenderState>,
-        config: Config,
-        options: Options,
-        error: Option<String>,
-        failure: Arc<Mutex<Option<String>>>,
-        embedded: Option<crate::embedded::Controller>,
-    ) -> Self {
-        Self::new_with_video_source(ctx, render_state, config, options, error, failure, embedded, None)
+    pub(crate) fn harness_map(&self) -> Option<Arc<playback_cost::harness_map::HarnessMap>> {
+        self.harness_map.clone()
     }
 
     #[expect(clippy::too_many_arguments, reason = "extends Viewer::new with verified video export replay and settings before initial load")]
@@ -1189,22 +1199,19 @@ impl Viewer {
             options,
             None,
             failure,
-            None,
-            Some((replay, revision, settings)),
+            Some((viewer_playback::on_reader::Held::Replay(replay), revision, settings)),
         )
     }
 
-    #[expect(clippy::too_many_arguments, reason = "shared Viewer constructor installing optional video preload prior to initial open")]
-    fn new_with_video_source(
+    pub(crate) fn new_with_video_source(
         ctx: &egui::Context,
         render_state: Option<&eframe::egui_wgpu::RenderState>,
         config: Config,
         options: Options,
         error: Option<String>,
         failure: Arc<Mutex<Option<String>>>,
-        embedded: Option<crate::embedded::Controller>,
         video_source: Option<(
-            Arc<replay::campaign::Replay>,
+            viewer_playback::on_reader::Held,
             String,
             Option<dashboard_core::protocol::ResolvedMapSettings>,
         )>,
@@ -1215,27 +1222,13 @@ impl Viewer {
             options,
             error,
             failure,
-            embedded,
             render_state.map(|state| (state.device.clone(), state.queue.clone())),
         );
         if let Some((replay, revision, settings)) = video_source {
             viewer.configure_video_source(replay, revision, settings);
         }
-        if viewer.embedded.is_some() {
-            match crate::worker_pool::WorkerPool::new() {
-                Ok(pool) => {
-                    viewer.dropper = Some(Arc::clone(pool.dropper()));
-                    viewer.worker_pool = Some(Arc::clone(&pool));
-                    viewer.shared_pool = Some(pool);
-                }
-                Err(error) => {
-                    viewer.error = Some(format!("Native map workers: {error}"));
-                    return viewer;
-                }
-            }
-        }
         if let Some(path) = viewer.options.replay.clone() {
-            viewer.open(path, ctx, None, None);
+            viewer.open(path, ctx, None);
         }
         viewer
     }
@@ -1243,20 +1236,12 @@ impl Viewer {
     fn create(
         config: Config,
         options: Options,
-        mut error: Option<String>,
+        error: Option<String>,
         failure: Arc<Mutex<Option<String>>>,
-        embedded: Option<crate::embedded::Controller>,
         gpu: Option<(wgpu::Device, wgpu::Queue)>,
     ) -> Self {
         if let Some((device, _)) = &gpu {
             crate::perf_log::gpu_timer(viewer_gpu::gpu_frame_time::support(device));
-        }
-        if let Some(embedded) = &embedded
-            && let Err(tables_error) = embedded
-                .service()
-                .configure_content(&config, options.allow_unverified)
-        {
-            error = Some(format!("Game tables: {tables_error}"));
         }
         let capture = options.window_dump.then(|| Capture {
             path: options.out.clone().unwrap_or_default(),
@@ -1276,7 +1261,6 @@ impl Viewer {
             frames: options.window_frames.max(1),
             index: 0,
             paced: false,
-            export: None,
             video: None,
         });
         let perspective = options.perspective.clone();
@@ -1284,21 +1268,16 @@ impl Viewer {
         let counter_view = CounterView::new(
             options.counter_settings(&content_reader_settings::settings::MapOptions::DEFAULT),
         );
-        let hidden_since = embedded.as_ref().map(|_| Instant::now());
         if options.playback_cost_end.is_none() {
             refresh_monitors(|| ());
         }
         Self {
-            dashboard: None,
-            dashboard_active: false,
-            popout_open: false,
             dashboard_map: false,
             host_graphics: false,
             shared_pool: None,
             source: None,
             loaded_config: None,
             rendered: None,
-            rendered_sequence: 0,
             drawn_at: None,
             drawn_frame: 0,
             applying_options: None,
@@ -1306,10 +1285,10 @@ impl Viewer {
             hover: None,
             tooltip: None,
             tooltip_delay_ms: None,
-            perf_view: None,
             map_warnings: Vec::new(),
             diagnostics: options.diagnostics,
             diagnostics_open: false,
+            host_diagnostics: false,
             audio: None,
             audio_focus: true,
             campaign_tab: false,
@@ -1319,18 +1298,13 @@ impl Viewer {
             battles: None,
             interacted: false,
             interface_points: 1.0,
-            embedded,
-            harness_service: None,
-            embedded_open: None,
-            embedded_seek: None,
-            embedded_seek_picture: None,
+            harness_map: None,
+            changes: Vec::new(),
+            hosted: None,
+            extents: BTreeMap::new(),
+            placed: None,
             revision: None,
-            expected_revision: None,
-            expected_open_id: None,
-            installed_open_id: None,
-            hidden_since,
             combat: combat::Window::default(),
-            awaiting_folders: config.resolve_options().is_err(),
             camera: options.camera,
             camera_manual: options.camera.is_some(),
             settled_capture: false,
@@ -1360,6 +1334,7 @@ impl Viewer {
             last_fly_eye: None,
             mode_handover: None,
             hud: hud::Hud::default(),
+            overlay_style: hud::OverlayStyle::default(),
             flying: None,
             fly_clock: None,
             fly_footprints: Default::default(),
@@ -1382,8 +1357,8 @@ impl Viewer {
             monitor_seen: None,
             map_preferences_seen: None,
             visual_check: None,
-            visual_check_after_load: Default::default(),
             visual_check_note: None,
+            visual_check_after_load: Default::default(),
             stale_visual_revision: None,
             visual_fallbacks: Default::default(),
             visual_report: None,
@@ -1394,18 +1369,20 @@ impl Viewer {
             options,
             document: None,
             loading: None,
+            early: early::EarlyState::default(),
             startup_content: content_reader_layers::content::Generation::loading(),
             error,
             scene: None,
             window_layout: None,
             scene_build: None,
+            scene_parts: None,
+            scene_part_refusals: Vec::new(),
             scene_error: None,
             scene_target: Presented::default(),
             map_error: None,
             playing: false,
             speed: 24.0,
             clock_anchor: None,
-            page_clock: Default::default(),
             day_night: Default::default(),
             last_step: Instant::now(),
             profile_playback: Default::default(),
@@ -1415,7 +1392,6 @@ impl Viewer {
             playhead: None,
             frame_head: Default::default(),
             animation_seek: false,
-            map_animation_target: None,
             playhead_map: None,
             playhead_opened: false,
             seek_owed: false,
@@ -1424,7 +1400,9 @@ impl Viewer {
             switch_trace: Default::default(),
             observing: Default::default(),
             playhead_opening: None,
+            scrubbing: false,
             playhead_refused: None,
+            playhead_for: None,
             presented: MapPresented::default(),
             last_view: None,
             uploaded: Uploaded::default(),
@@ -1438,7 +1416,7 @@ impl Viewer {
             hovered_name_region: None,
             last_frame: Instant::now(),
             camera_step: None,
-            label_report: LabelReport::default(),
+            label_report: Arc::default(),
             faction_highlight: Default::default(),
             hover_rows: Default::default(),
             head_rows: Default::default(),
@@ -1474,7 +1452,7 @@ impl Viewer {
             overlay_missed: Vec::new(),
             combat_rows: Default::default(),
             tooltip_refused: Default::default(),
-            counter_report: CounterReport::default(),
+            counter_report: Arc::default(),
             combat_painted: Default::default(),
             overlay_hits: Default::default(),
             map_hits: Default::default(),
@@ -1522,26 +1500,6 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn map_view(
-        config: Config,
-        mut options: Options,
-        gpu: Option<(wgpu::Device, wgpu::Queue)>,
-        pool: Arc<crate::worker_pool::WorkerPool>,
-    ) -> Self {
-        options.replay = None;
-        options.window_dump = false;
-        options.headless_dump = false;
-        options.combat = None;
-        let mut viewer = Self::create(config, options, None, Arc::new(Mutex::new(None)), None, gpu);
-        viewer.dashboard_map = true;
-        viewer.diagnostics = false;
-        viewer.audio_focus = false;
-        viewer.dropper = Some(Arc::clone(pool.dropper()));
-        viewer.worker_pool = Some(Arc::clone(&pool));
-        viewer.shared_pool = Some(pool);
-        viewer
-    }
-
     fn orders_policy(&self) -> crate::playhead_host::OrdersPolicy {
         if self.dashboard_map {
             crate::playhead_host::OrdersPolicy::Bounded
@@ -1566,36 +1524,6 @@ impl Viewer {
             self.graphics.day_night = self.options.day_night.unwrap_or(game.day_night);
             self.graphics.show_allied_plans = self.options.allied_plans.unwrap_or(game.allied_plans);
         }
-    }
-
-    pub(crate) fn install_map(&mut self, document: Document, scene: Scene, revision: String) {
-        self.clock_anchor = None;
-        self.playhead = None;
-        self.day_night = Default::default();
-        self.ambient_clock = Default::default();
-        self.take_game_options(&document.game_options);
-        self.unit_selection = Default::default();
-        self.air_selection = Default::default();
-        self.fleet_selection = Default::default();
-        self.head_rows = Default::default();
-        self.held_clicks.clear();
-        self.forget_overlay_builds();
-        self.combat.content_replaced();
-        self.close_playhead();
-        self.presented = MapPresented::default();
-        self.shown_whole = false;
-        drop(self.replace_document(Some(document)));
-        if !self.dashboard_map
-            && let Some(scene) = &mut self.scene
-        {
-            crate::perf_log::gpu_times(scene.retire_gpu_frame_times());
-        }
-        self.scene = Some(scene);
-        self.revision = Some(revision);
-        self.error = None;
-        self.map_error = None;
-        self.rendered = None;
-        self.uploaded = Uploaded::default();
     }
 
     fn after_frame_with_visual_mods(&mut self, document: &Document, error: Option<&String>) {
@@ -1638,10 +1566,6 @@ impl Viewer {
         self.visual_report.take()
     }
 
-    pub(crate) fn has_map(&self) -> bool {
-        self.document.is_some() && self.scene.is_some()
-    }
-
     pub(crate) fn release_audio(&mut self) {
         if let Some(audio) = &mut self.audio {
             audio.release();
@@ -1661,14 +1585,12 @@ impl Viewer {
 
     pub(crate) fn follow_map_settings(
         &mut self,
-        service: &dashboard::Service,
+        store: &dashboard_core::map_settings::Store,
         scope: String,
     ) -> std::sync::Arc<dashboard_core::protocol::ResolvedMapSettings> {
-        let settings =
-            self.resolved_settings
-                .get(service.map_settings_generation(), scope, |scope| {
-                    service.scoped_map_settings(scope)
-                });
+        let settings = self
+            .resolved_settings
+            .get(store.generation(), scope, |scope| store.get(scope));
         self.set_embedded_graphics(&settings);
         settings
     }
@@ -1724,7 +1646,6 @@ impl Viewer {
             frames: 1,
             index: 0,
             paced: false,
-            export: None,
             video: Some(Box::new(session)),
         });
     }
@@ -1747,82 +1668,6 @@ impl Viewer {
 
     pub(crate) fn video_export_idle(&self) -> bool {
         self.capture.is_none()
-    }
-
-    pub(crate) fn build_export_snapshot(&self) -> Result<crate::video_export::MapExportSnapshot, String> {
-        let document = self
-            .document
-            .as_ref()
-            .ok_or_else(|| "Open a map before exporting".to_owned())?;
-        let replay = document.playback.replay();
-        let branch = self
-            .playhead
-            .map_or_else(|| document.playback.branch(), |head| head.branch);
-        let current_hour = self
-            .playhead
-            .map_or_else(|| document.playback.hour(), |head| head.hour);
-        let timeline = dashboard_query::timeline::resolve(replay, branch)
-            .map_err(|e| format!("Couldn’t read branch timeline: {e}"))?;
-        let (stretches, unheld) = crate::video_export::timeline_to_schedule_inputs(&timeline);
-        let first_hour = stretches.first().map_or(current_hour, |s| s.first);
-        let last_hour = stretches.last().map_or(current_hour, |s| s.last);
-        let (placement, viewport, ui_scale) = if let Some(view) = &self.last_view {
-            (view.camera.placement(), view.viewport, view.ui_scale)
-        } else {
-            let map_size = MapSize::of(&document.map);
-            let fallback_vp = [1920, 1080];
-            let cam = self.camera.unwrap_or_else(|| {
-                Camera::fit(map_size, document.map_defines, fallback_vp).placement()
-            });
-            (cam, fallback_vp, 1.0)
-        };
-        let (perspective, perspective_slot) = match &self.perspective.country {
-            viewer_foundation::perspective::Country::Tag(tag) => (Some(tag.clone()), None),
-            viewer_foundation::perspective::Country::Slot { slot, tag } => {
-                (Some(tag.clone()), Some(*slot))
-            }
-            viewer_foundation::perspective::Country::Recorded => (None, None),
-        };
-        let mut graphics = self.graphics;
-        graphics.texture_quality = document.texture_quality;
-        if let Some(scene) = &self.scene {
-            graphics.samples = scene.samples();
-        }
-        let map_settings = Some(dashboard_core::protocol::ResolvedMapSettings {
-            graphics,
-            audio: self.volumes,
-            counters: self.counter_filter.clone(),
-            visual_mods: document.visual_mods.clone(),
-        });
-        let max_texture_dimension = self
-            .gpu
-            .as_ref()
-            .map_or(8192, |(device, _)| device.limits().max_texture_dimension_2d);
-        Ok(crate::video_export::MapExportSnapshot {
-            path: document.source_path.to_string_lossy().into_owned(),
-            revision: self.revision.clone(),
-            branch,
-            current_hour,
-            placement: crate::video_export::SavedPlacement::from(placement),
-            viewport,
-            ui_scale,
-            map_mode: self.shown_mode().token(),
-            perspective,
-            perspective_slot,
-            fog: self.perspective.fog,
-            day_night: self.graphics.day_night,
-            allied_plans: self.graphics.show_allied_plans,
-            counter_colors_country: self.counter_view.settings.color_mode
-                == viewer_counter_kit::CounterColorMode::Country,
-            nato_counters: self.counter_view.settings.nato,
-            audio_muted: self.muted,
-            map_settings,
-            max_texture_dimension,
-            stretches,
-            unheld,
-            first_hour,
-            last_hour,
-        })
     }
 
     pub(crate) fn set_embedded_graphics(
@@ -1851,7 +1696,7 @@ impl Viewer {
 
     pub(crate) fn configure_video_source(
         &mut self,
-        replay: Arc<replay::campaign::Replay>,
+        replay: viewer_playback::on_reader::Held,
         revision: String,
         settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
     ) {
@@ -1872,55 +1717,10 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn release_viewport(&mut self, frame: &eframe::Frame) {
-        let Some(scene) = &mut self.scene else {
-            return;
-        };
-        if scene.view().is_none() {
-            return;
-        }
-        scene.release_viewport();
-        self.free_scene_target(frame);
-        self.rendered = None;
-    }
-
-    pub(crate) fn retire_map<T: Send + 'static>(&mut self, frame: &eframe::Frame, permit: T) {
-        self.cancel_scene_build();
-        self.scene_error = None;
-        self.free_scene_target(frame);
-        if !self.dashboard_map
-            && let Some(scene) = &mut self.scene
-        {
-            crate::perf_log::gpu_times(scene.retire_gpu_frame_times());
-        }
-        let retired = (
-            self.replace_document(None),
-            self.scene.take(),
-            self.overlay_tables.take(),
-            self.prepared_overlay.take(),
-            std::mem::take(&mut self.faction_highlight),
-            permit,
-        );
-        if let Some(dropper) = &self.dropper {
-            dropper.drop_later(retired);
-        }
-        self.overlay_hour = None;
-        self.close_playhead();
-        self.rendered = None;
-    }
-
-    pub(crate) fn holds_export(&self) -> bool {
-        self.capture.as_ref().is_some_and(|capture| capture.export.is_some()) || self.dashboard.as_ref().is_some_and(|dashboard| dashboard.holds_export())
-    }
-
     fn not_drawn(&mut self) {
         self.export_closed("its map was hidden before its picture was saved");
         self.release_audio();
         self.close_playhead();
-        if let Some(dashboard) = &mut self.dashboard {
-            dashboard.release_audio();
-            dashboard.not_drawn();
-        }
     }
 
     pub(crate) fn close_playhead(&mut self) {
@@ -1945,9 +1745,14 @@ impl Viewer {
             self.drop_later(side);
         }
         self.frame_head.forget();
+        if let Some(hosted) = &mut self.hosted {
+            hosted.reader = None;
+            hosted.generations.clear();
+        }
         self.playhead_opening = None;
         self.playhead_refused = None;
         self.playhead_opened = false;
+        self.playhead_for = None;
     }
 
     fn drop_later(&self, side: viewer_playback::side::SideThread) {
@@ -1957,157 +1762,9 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn retry_map(&mut self) {
-        self.error = None;
-        self.scene_error = None;
-        self.map_error = None;
-    }
-
-    fn unload_recording(&mut self, path: &Path) -> bool {
-        if self
-            .embedded_open
-            .as_ref()
-            .is_some_and(|pending| pending.path == path)
-        {
-            self.embedded_open = None;
-        }
-        if self
-            .embedded_seek
-            .as_ref()
-            .is_some_and(|pending| pending.path == path)
-        {
-            self.embedded_seek = None;
-        }
-        if self.options.replay.as_deref() != Some(path) {
-            return false;
-        }
-        self.options.replay = None;
-        self.cancel_scene_build();
-        self.scene_error = None;
-        self.close_playhead();
-        self.hover_rows = Default::default();
-        self.combat_rows = Default::default();
-        self.tooltip_refused.clear();
-        self.source = None;
-        self.loaded_config = None;
-        self.revision = None;
-        self.expected_revision = None;
-        self.expected_open_id = None;
-        self.installed_open_id = None;
-        self.map_preferences_seen = None;
-        self.playhead = None;
-        self.seek_owed = false;
-        self.embedded_seek_picture = None;
-        self.held_view = None;
-        self.opened = None;
-        self.playing = false;
-        self.export_closed("its recording closed");
-        self.combat.close();
-        self.retire_combat_inputs();
-        self.error = None;
-        self.map_error = None;
-        true
-    }
-
-    pub(crate) fn map_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        frame: &eframe::Frame,
-        target: &dashboard_core::protocol::DashboardMapView,
-    ) {
-        self.host_perspective(&target.options);
-        self.applying_options = Some(target.options.clone());
-        if crate::perf_log::enabled() && self.perf_view.as_deref() != Some(target.id.as_str()) {
-            self.perf_view = Some(target.id.clone());
-        }
-        self.apply_host_options(&target.options);
-        self.picker.find.focus(target.focus_province);
-        let branch = target
-            .branch_id
-            .parse::<u64>()
-            .expect("validated map command");
-        let retired = self.page_clock.is_retired(&target.clock_id);
-        let head = Playhead {
-            branch,
-            hour: target.hour,
-            fraction: f64::from(target.fraction),
-        };
-        let valid = self
-            .document
-            .as_ref()
-            .and_then(|document| document.playback.range(branch));
-        if !retired {
-            let animation_target = Target {
-                branch,
-                hour: target.hour,
-                seek_sequence: target.seek_sequence,
-            };
-            let sought = self
-                .map_animation_target
-                .is_some_and(|old| animation_target.seeks_from(old));
-            self.animation_seek |= sought;
-            self.map_animation_target = Some(animation_target);
-            if let Some((_, last)) = valid {
-                self.anchor_playback(
-                    head,
-                    target.playing,
-                    target.hours_per_second,
-                    sought,
-                    Some(crate::page_clock::ClockSample {
-                        origin: &target.clock_id,
-                        composed_at: target.composed_at,
-                    }),
-                    Instant::now(),
-                    last,
-                );
-            }
-        }
-        self.error = match valid {
-            Some((first, last)) if (first..=last).contains(&target.hour) => None,
-            Some((first, last)) => Some(format!(
-                "Requested hour is outside this branch ({first}..{last})"
-            )),
-            None => Some("The requested branch is not present in this recording".into()),
-        };
-        if let Some(error) = self.error.clone() {
-            self.refuse_capture(&error, ui.ctx());
-            self.rendered = None;
-            self.silence_unshown();
-            ui.centered_and_justified(|ui| {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
-            });
-            return;
-        }
-        if let Some(mut document) = self.document.take() {
-            let result = self.map(ui, frame, &mut document, Some(target.id.as_str()));
-            self.after_frame_with_visual_mods(&document, result.as_ref().err());
-            if let Err(error) = result {
-                self.refuse_capture(&error, ui.ctx());
-                self.error = Some(error);
-                self.rendered = None;
-            }
-            self.document = Some(document);
-        }
-        if !retired
-            && self.presentation_ready(self.playhead.unwrap_or(head), target.playing)
-            && self.error.is_none()
-            && self.map_error.is_none()
-        {
-            self.rendered_sequence = target.sequence;
-        }
-    }
-
-    pub(crate) fn reset_drawn_frame(&mut self) {
-        self.drew_frame = false;
-    }
-
-    pub(crate) fn drew_frame(&self) -> bool {
-        self.drew_frame
-    }
-
     fn tick_playhead(&mut self, seconds: f64, last: i32) {
         if let Some(side) = &self.playhead_map {
-            side.entry().follow_rate();
+            side.clock().follow_rate();
         }
         if self.playing
             && let Some(head) = &mut self.playhead
@@ -2123,29 +1780,16 @@ impl Viewer {
         self.last_step = now;
     }
 
-    fn host_seeks(&self, target: Target, origin: Option<&str>) -> bool {
-        self.map_animation_target.is_some_and(|old| target.seeks_from(old))
-            || (self.playhead.is_some() && origin.is_some_and(|origin| self.page_clock.new_origin(origin)))
-    }
-
     fn anchor_playback(
         &mut self,
         target: Playhead,
         playing: bool,
         speed: f64,
         sought: bool,
-        composed: Option<crate::page_clock::ClockSample<'_>>,
+        age: Duration,
         now: Instant,
         last: i32,
     ) {
-        let Some(observed) = self.page_clock.observe(composed, now) else {
-            return;
-        };
-        let discontinuity = observed.new_origin && self.playhead.is_some();
-        if observed.new_origin {
-            self.clock_anchor = None;
-        }
-        let sought = sought || discontinuity;
         let anchor = (target, playing, speed);
         self.seek_owed |= sought;
         if sought {
@@ -2159,10 +1803,9 @@ impl Viewer {
         }
         self.last_step = now;
         let moving = playing && !sought;
-        let current = (!observed.new_origin).then_some(self.playhead).flatten();
         self.playhead = Some(forward_only(
-            current,
-            placed_anchor(target, moving, speed, observed.age, last),
+            self.playhead,
+            placed_anchor(target, moving, speed, age, last),
             moving,
         ));
         self.speed = speed;
@@ -2182,22 +1825,190 @@ impl Viewer {
         side.anchor(hour, playing, speed, sought);
     }
 
-    fn resume_after_seek(&mut self, target: Playhead, speed: f64, composed: crate::page_clock::ClockSample<'_>, now: Instant, last: i32) {
-        let Some(observed) = self.page_clock.observe(Some(composed), now) else { return };
-        let placed = placed_anchor(target, true, speed, observed.age, last);
-        let moving = placed.hour < last;
-        let (hour, fraction) = self.playhead_map.as_ref()
-            .map_or((placed.hour, placed.fraction), |side| side.entry().resume_after_seek(placed.hour, placed.fraction, moving, speed, now));
-        self.playhead = Some(Playhead { hour, fraction, ..target });
-        self.clock_anchor = Some((target, true, speed));
-        self.last_step = now;
-        self.speed = speed;
-        self.playing = hour < last;
+    pub(crate) fn set_scrubbing(&mut self, scrubbing: bool) {
+        self.scrubbing = scrubbing;
+    }
+
+    pub(crate) fn follow_sample(&mut self, sample: playback_clock::Sample) {
+        self.hosted.get_or_insert_with(Hosted::default).asked = Some(sample);
+        let Some(extent) = self.extent_of(sample.branch) else { return };
+        let refused = match extent {
+            None => Some(format!("Branch {} is not in this recording", sample.branch)),
+            Some(extent) => playback_clock::outside(sample.branch, extent, sample.position).map(|refused| refused.0).or_else(|| {
+                (!sample.hours_per_second.is_finite() || (sample.playing && sample.hours_per_second <= 0.0))
+                    .then(|| format!("Speed {} hours a second cannot be followed", sample.hours_per_second))
+            }).or_else(|| {
+                (sample.playing && sample.position >= f64::from(extent.last))
+                    .then(|| format!("Position {} is the end of branch {} ({}..{}) and cannot play", sample.position, sample.branch, extent.first, extent.last))
+            }),
+        };
+        let hosted = self.hosted.get_or_insert_with(Hosted::default);
+        if refused.is_none() {
+            hosted.followed = Some(sample);
+        }
+        hosted.refused = refused;
+        match self.head_sample() {
+            Some(head) => {
+                let hour = head.hour();
+                self.playhead = Some(Playhead { branch: head.branch, hour, fraction: head.position - f64::from(hour) });
+                self.playing = head.playing;
+                self.speed = head.hours_per_second;
+            }
+            None => (self.playhead, self.playing) = (None, false),
+        }
+        self.follow_branch();
+        self.give_reader();
+    }
+
+    fn installed(&mut self) {
+        if let Some(sample) = self.hosted.as_ref().and_then(|hosted| hosted.asked) {
+            self.follow_sample(sample);
+        }
+    }
+
+    fn extent_of(&mut self, branch: replay_data::BranchId) -> Option<Option<playback_clock::Extent>> {
+        if let Some(extent) = self.extents.get(&branch) {
+            return Some(*extent);
+        }
+        let extent = self.document.as_ref()?.playback.range(branch).map(|(first, last)| playback_clock::Extent { first, last });
+        self.extents.insert(branch, extent);
+        Some(extent)
+    }
+
+    pub(crate) fn extent(&mut self) -> Option<playback_clock::Extent> {
+        self.extent_of(self.playhead?.branch).flatten()
+    }
+
+    fn head_sample(&self) -> Option<playback_clock::Sample> {
+        let hosted = self.hosted.as_ref()?;
+        hosted.followed.map(|sample| playback_clock::Sample { playing: sample.playing && hosted.refused.is_none(), ..sample })
+    }
+
+    fn give_reader(&mut self) {
+        let Some(sample) = self.head_sample() else { return };
+        let (Some(hosted), Some(side)) = (self.hosted.as_mut(), self.playhead_map.as_ref()) else { return };
+        let hour = sample.hour();
+        let forward_scrub = self.scrubbing && hosted.last_hour.is_some_and(|(branch, prev)| branch == sample.branch && hour >= prev && hour - prev <= 240);
+        let sought = hosted.reader != Some(sample.generation) && !forward_scrub;
+        let playing = sample.playing || self.scrubbing;
+        let speed = if self.scrubbing { 1.0 } else { sample.hours_per_second };
+        let epoch = side.clock().follow(sample.position, playing, speed, Instant::now(), sought);
+        if sought {
+            hosted.generations.push((epoch, sample.generation));
+            hosted.reader = Some(sample.generation);
+            self.animation_seek = true;
+            self.frame_head.forget();
+            self.scene_target.request = None;
+            self.presented.seek = side.on_screen().map(|on| on.resets);
+        } else if hosted.reader != Some(sample.generation) {
+            match hosted.generations.last_mut() {
+                Some((first, generation)) if *first == epoch => *generation = sample.generation,
+                _ => hosted.generations.push((epoch, sample.generation)),
+            }
+            hosted.reader = Some(sample.generation);
+        }
+        hosted.last_hour = Some((sample.branch, hour));
+    }
+
+    fn stamp_picture(&mut self) {
+        let stamp = self.layers_on_screen().zip(self.playhead_map.as_ref().and_then(|side| side.on_screen())).map(|((branch, hour), on)| (branch, hour, on.drawn_epoch));
+        self.scene_target.stamp = stamp.map(|(branch, hour, epoch)| {
+            let generation = self.hosted.as_mut().and_then(|hosted| {
+                let made = hosted.generations.iter().rposition(|&(first, _)| first <= epoch)?;
+                hosted.generations.drain(..made);
+                hosted.generations.first().map(|&(_, generation)| generation)
+            });
+            Stamp { branch, hour, generation }
+        });
+    }
+
+    fn place_picture(&mut self) {
+        self.placed = self.scene_target.stamp;
+    }
+
+    pub(crate) fn shown(&self) -> Option<(replay_data::BranchId, i32, bool)> {
+        let stamp = self.placed?;
+        let stale = self.head_sample().is_some_and(|head| {
+            stamp.branch != head.branch || stamp.generation != Some(head.generation) || (!head.playing && stamp.hour != head.hour())
+        });
+        Some((stamp.branch, stamp.hour, stale))
+    }
+
+    pub(crate) fn clock_refused(&self) -> Option<&str> {
+        self.hosted.as_ref().and_then(|hosted| hosted.refused.as_deref())
+    }
+
+    pub(crate) fn layers_refused(&self) -> Option<&str> {
+        self.playhead_refused.as_deref()
+    }
+
+    pub(crate) fn drive_privately(&mut self) {
+        self.private_playhead = true;
+    }
+
+    pub(crate) fn head(&self) -> Option<Playhead> {
+        self.playhead
+    }
+
+    pub(crate) fn playing(&self) -> bool {
+        self.playing
+    }
+
+    pub(crate) fn take_changes(&mut self) -> Vec<picker::ViewEvent> {
+        std::mem::take(&mut self.changes)
+    }
+
+    pub(crate) fn choose_aircraft(&mut self, aircraft: Option<String>) {
+        self.fly_aircraft.choose(aircraft);
+    }
+
+    pub(crate) fn poll_fly_aircraft(&mut self, ctx: &egui::Context) -> Option<dashboard_core::protocol::FlyAircraftStatus> {
+        let repaint = ctx.clone();
+        let assets = self.document.as_ref().map(|document| &document.content.aircraft);
+        self.fly_aircraft.poll(assets, move || repaint.request_repaint())
+    }
+
+    pub(crate) fn gamepad(&mut self, message: dashboard_core::protocol::GamepadMessage) {
+        self.input.gamepad(message);
+    }
+
+    pub(crate) fn focus_province(&mut self, province: Option<u32>) {
+        self.picker.find.focus(province);
+    }
+
+    pub(crate) fn host_diagnostics(&mut self, shown: bool) {
+        self.host_diagnostics = shown;
+    }
+
+    fn diagnostics_shown(&self) -> bool {
+        if self.dashboard_map { self.host_diagnostics } else { self.diagnostics }
+    }
+
+    pub(crate) fn focus_missed(&self) -> Option<String> {
+        self.picker.find.missed()
+    }
+
+    pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
+        self.host_perspective(options);
+        self.apply_host_options(options);
+    }
+
+    pub(crate) fn restyle(
+        &mut self,
+        tokens: &scene_style::Tokens,
+        styles: &scene_style::FamilyStyles,
+    ) {
+        self.overlay_style = hud::OverlayStyle::from_theme(tokens, styles);
     }
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
         self.playhead_map = Some(side);
-        if let Some(clock) = self.playhead {
+        if let Some(hosted) = &mut self.hosted {
+            let epoch = self.playhead_map.as_ref().map(|side| side.clock().epoch());
+            hosted.reader = hosted.opening.filter(|_| self.private_playhead);
+            hosted.generations = hosted.reader.zip(epoch).map(|(generation, epoch)| (epoch, generation)).into_iter().collect();
+            self.give_reader();
+        } else if let Some(clock) = self.playhead {
             self.give_anchor(clock.hour, self.playing, self.speed);
         }
     }
@@ -2207,7 +2018,7 @@ impl Viewer {
     }
 
     fn settles_windows(&self) -> bool {
-        self.saves_a_frame() && self.embedded.is_none() && !self.dashboard_map
+        self.saves_a_frame() && !self.dashboard_map
     }
 
     fn saved_combat(&mut self, picture: bool, left_out: Option<&str>) -> Result<bool, String> {
@@ -2609,6 +2420,7 @@ impl Viewer {
 
     fn replace_document(&mut self, document: Option<Document>) -> Option<Document> {
         self.retire_combat_inputs();
+        self.extents.clear();
         std::mem::replace(&mut self.document, document)
     }
 
@@ -2652,7 +2464,7 @@ impl Viewer {
         self.overlay_written += 1;
         self.overlay_clock_unavailable = false;
         self.overlay_shifts.clear();
-        self.counter_report = CounterReport::default();
+        self.counter_report = Arc::default();
         self.overlay_hits = Default::default();
         self.hits_stamp += 1;
         true
@@ -2701,7 +2513,7 @@ impl Viewer {
         let side = self.live_map()?;
         let view = self.layer_view();
         (self.playhead.is_some_and(|head| head.branch == request.branch)
-            && request.epoch == side.entry().playhead().epoch()
+            && request.epoch == side.clock().epoch()
             && request.country == side.products().ours
             && side.same_buildings_request(&request.view, &view)
             && (!side.has_lagging_scripts() || (side.scripts_view_matches(&view)
@@ -2731,7 +2543,7 @@ impl Viewer {
     }
 
     fn orders_owed(&self) -> bool {
-        !self.dashboard_map && !self.playing && self.playhead.is_some_and(|head| {
+        !self.dashboard_map && !self.playing && !self.scrubbing && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.names().contains(&"orders")
                 && !(self.orders_view_matches(side.view()) && side.on_screen().is_some_and(|on| {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
@@ -2740,7 +2552,7 @@ impl Viewer {
     }
 
     fn buildings_owed(&self) -> bool {
-        (!self.playing || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
+        (!(self.playing || self.scrubbing) || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.has_lagging_buildings()
                 && !(side.buildings_view_matches(&self.layer_view()) && side.on_screen().is_some_and(|on| {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
@@ -2750,7 +2562,7 @@ impl Viewer {
 
     fn scripts_owed(&self) -> bool {
         self.playhead.is_some_and(|head| self.live_map().is_some_and(|side| {
-            side.has_campaign_scripts() && (!self.playing || self.saves_a_frame() || side.scripts_still())
+            side.has_campaign_scripts() && (!(self.playing || self.scrubbing) || self.saves_a_frame() || side.scripts_still())
                 && !self.scripts_picture_matches(side, head.hour)
         }))
     }
@@ -2762,7 +2574,7 @@ impl Viewer {
     }
 
     fn uses_map_seed(&self) -> bool {
-        (self.embedded.is_some() || self.dashboard_map)
+        self.dashboard_map
             && self.capture.is_none()
             && !self.options.window_dump
     }
@@ -2824,6 +2636,30 @@ impl Viewer {
         self.overlay_hour.filter(|_| self.overlay_missed.is_empty())
     }
 
+    pub(crate) fn map_loading(&self) -> bool {
+        self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+    }
+
+    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<Option<(recording::Revision, Option<recording::LineId>)>> {
+        let document = self.document.as_ref()?;
+        Some(document.playback.recording().reading().map(|on| (on.reader().revision(), on.line(branch).map(|line| line.id))))
+    }
+
+    pub(crate) fn export_side(&self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
+        Some(self.live_map()?.export(ask))
+    }
+
+    pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
+        let target = Playhead { branch, hour, fraction };
+        let overlay = self.live_map().is_none_or(|side| !side.products().overlay_coming()) || self.overlay_drawn_fraction == Some(fraction as f32);
+        self.placed == Some(Stamp { branch, hour, generation: Some(generation) })
+            && self.scene.as_ref().is_some_and(|scene| scene.pending_parts().next().is_none())
+            && self.rendered.is_some_and(|rendered| rendered == target)
+            && !self.playing
+            && overlay
+            && self.picture_whole(target, false)
+    }
+
     fn live_map(&self) -> Option<&viewer_playback::side::SideThread> {
         self.playhead_map.as_ref().filter(|side| side.failure().is_none())
     }
@@ -2845,6 +2681,8 @@ impl Viewer {
         };
         if self.playhead_map.as_ref().and_then(|side| side.branch()).is_some_and(|branch| branch != clock.branch) {
             self.close_playhead();
+        } else if self.playhead_map.is_none() && self.playhead_for != Some(clock.branch) && (self.playhead_opened || self.playhead_refused.is_some()) {
+            (self.playhead_opening, self.playhead_refused, self.playhead_opened, self.playhead_for) = (None, None, false, None);
         }
     }
 
@@ -2862,8 +2700,7 @@ impl Viewer {
             return Some(failure.to_owned());
         }
         let clock = self.playhead?;
-        let replay = document.playback.replay();
-        replay.block_at(clock.branch, clock.hour).is_none().then(|| viewer_playback::map_source::gap_reason(replay, clock.branch, clock.hour))
+        document.playback.recording().gap_reason(clock.branch, clock.hour)
     }
 
     fn follow_continuity(&mut self, gaps: &[replay_frame::branches::Gap]) -> Option<(Continuity, viewer_runtime::presentation::UnitRestart)> {
@@ -2924,87 +2761,19 @@ impl Viewer {
         Some((continuity, restart))
     }
 
-    pub(super) fn reported_error(&self) -> Option<&str> {
+    pub(crate) fn battle_source(&self) -> Option<(Arc<crate::document::Content>, viewer_playback::on_reader::Held)> {
+        self.document.as_ref().map(|document| (Arc::clone(&document.content), document.playback.recording().clone()))
+    }
+
+    pub(crate) fn battle_frames(&self) -> Option<viewer_playback::reader_frames::Frames> {
+        self.document.as_ref().and_then(|document| document.playback.frames())
+    }
+
+    pub(crate) fn reported_error(&self) -> Option<&str> {
         self.error
             .as_deref()
             .or(self.scene_error.as_deref())
             .or(self.map_error.as_deref())
-    }
-
-    pub(crate) fn map_state(
-        &self,
-        target: &dashboard_core::protocol::DashboardMapView,
-    ) -> dashboard_core::protocol::DashboardMapState {
-        let error = self.reported_error().map(str::to_owned);
-        let clock = target.branch_id.parse().ok().map(|branch| {
-            let requested = Playhead {
-                branch,
-                hour: target.hour,
-                fraction: f64::from(target.fraction),
-            };
-            if target.playing {
-                self.playhead.unwrap_or(requested)
-            } else {
-                requested
-            }
-        });
-        let ready = clock.is_some_and(|clock| self.presentation_ready(clock, target.playing))
-            && self.rendered_sequence == target.sequence;
-        let layers = self.playhead_map.as_ref().and_then(|side| side.on_screen());
-        let lag = |hour: i32| {
-            clock
-                .zip(self.rendered)
-                .filter(|(clock, rendered)| target.playing && clock.branch == rendered.branch)
-                .and_then(|(clock, _)| u32::try_from(i64::from(clock.hour) - i64::from(hour)).ok())
-        };
-        let behind = layers.and_then(|on| on.drawn).and_then(lag);
-        let behind_reason = behind.filter(|behind| *behind > 0).and(layers.as_ref().map(layers_behind_reason));
-        let (hour, fraction) = match (self.rendered, layers.and_then(|on| on.drawn)) {
-            (Some(_), Some(drawn)) => (Some(drawn), Some(0.0)),
-            _ => (None, None),
-        };
-        dashboard_core::protocol::DashboardMapState {
-            id: target.id.clone(),
-            clock_id: target.clock_id.clone(),
-            source_id: Some(target.source_id.clone()),
-            revision: Some(target.revision.clone()),
-            branch_id: self.rendered.map(|shown| shown.branch.to_string()),
-            hour,
-            fraction,
-            sequence: self.rendered_sequence,
-            requested_sequence: target.sequence,
-            loading: error.is_none() && !ready,
-            behind,
-            behind_reason,
-            error,
-            map_mode: self.rendered.map(|_| self.shown_mode().token()),
-            drawn_at: self.rendered.and(self.drawn_at),
-            hover: self.rendered.and(self.hover.clone()),
-            tooltip: self.rendered.and(self.tooltip.clone()),
-            tooltip_delay_ms: self.rendered.and(self.tooltip_delay_ms),
-            zoom: self.rendered.and(self.last_view.as_ref().map(|view| view.camera.height)),
-            center: self.rendered.and(self.last_view.as_ref().map(|view| view.camera.center)),
-            options: self.rendered.and(self.drawn_options.clone()),
-            applied: self.rendered.and_then(|_| self.applied_settings()),
-            notes: self.picker.find.missed().into_iter().collect(),
-            close_requests: None,
-            keys: Vec::new(),
-        }
-    }
-
-    fn applied_settings(&self) -> Option<dashboard_core::protocol::AppliedMapSettings> {
-        let document = self.document.as_ref()?;
-        let mut graphics = self.graphics;
-        graphics.texture_quality = document.texture_quality;
-        if let Some(scene) = &self.scene {
-            graphics.samples = scene.samples();
-        }
-        Some(dashboard_core::protocol::AppliedMapSettings {
-            graphics,
-            audio: self.volumes,
-            counters: self.counter_filter.clone(),
-            visual_mods: document.visual_mods.iter().flatten().map(|choice| choice.id.clone()).collect(),
-        })
     }
 
     fn hour_lines(&self) -> Option<[Vec<String>; 2]> {
@@ -3159,84 +2928,31 @@ impl Viewer {
         }
     }
 
-    fn toggle_diagnostics(&self) {
-        if let Some(embedded) = &self.embedded {
-            embedded.toggle_diagnostics();
-        }
-    }
-
     fn open(
         &mut self,
-        mut path: PathBuf,
+        path: PathBuf,
         ctx: &egui::Context,
         expected_revision: Option<String>,
-        open_id: Option<u64>,
     ) {
         let _stage = viewer_runtime::load_record::stage("open.ui");
         self.export_closed("its map was replaced before its picture was saved");
-        if self.embedded.is_some() {
-            match path.canonicalize() {
-                Ok(canonical) => path = canonical,
-                Err(error) => {
-                    self.embedded_seek_picture = None;
-                    self.held_view = None;
-                    self.error = Some(format!("{}: {error}", path.display()));
-                    return;
-                }
-            }
-        }
         let same_reload = self.held_view.as_ref().is_some_and(|held| {
             held.path == path && expected_revision.as_deref() == Some(held.revision.as_str())
         });
         if !same_reload {
-            self.embedded_seek_picture = None;
             self.held_view = None;
         }
-        if self.embedded.is_some() {
-            if self.loading.is_some() {
-                self.embedded_open = Some(crate::embedded::OpenRequest {
-                    path,
-                    revision: expected_revision,
-                    open_id,
-                });
-                self.embedded_seek = None;
-                return;
-            }
-            self.embedded_open = None;
-            if self
-                .embedded_seek
-                .as_ref()
-                .is_some_and(|pending| !pending.matches(&path, expected_revision.as_deref()))
-            {
-                self.embedded_seek = None;
-            }
-            self.options.replay = Some(path.clone());
-            self.expected_revision = expected_revision.clone();
-            self.expected_open_id = open_id;
-        }
-        let resolve = match self.config.resolve_options() {
-            Ok(resolve) => resolve,
-            Err(error) => {
-                self.failed_load(error.to_string(), ctx);
-                self.awaiting_folders = true;
-                return;
-            }
-        };
         if self.gpu.is_none() {
             self.failed_load("WGPU renderer is unavailable".to_owned(), ctx);
             return;
         }
         self.options.replay = Some(path.clone());
         let options = self.options.clone();
-        let service = self.service();
+        let harness_map = self.harness_map();
         let map_seed = self.uses_map_seed();
-        let verify_revision = service.is_some();
+        let verify_revision = harness_map.is_some();
         let config = self.config.clone();
-        let mut content = self
-            .dashboard
-            .as_ref()
-            .map(|dashboard| dashboard.content_snapshot(&config))
-            .unwrap_or_default();
+        let mut content = Vec::new();
         if let (Some(source), Some(document), Some(loaded)) =
             (&self.source, &self.document, &self.loaded_config)
             && loaded.game_dir == config.game_dir
@@ -3248,13 +2964,17 @@ impl Viewer {
             content.retain(|(_, content)| content.visual_revision != stale);
         }
         let fallbacks = Arc::clone(&self.visual_fallbacks);
-        let (sender, receiver) = mpsc::channel();
         let wake = ctx.clone();
+        let early_wake = ctx.clone();
+        let (early_tx, early_rx) = (!self.saves_a_frame())
+            .then(|| mpsc::sync_channel::<viewer_playback::document::EarlyMap>(1))
+            .unzip();
         let startup_content = self.startup_content.take();
         let video_preload = self.video_preload.take();
-        let spawned = std::thread::Builder::new()
-            .name("native map content".into())
-            .spawn_carried(move || {
+        let spawned = content_load::start(
+            &content_load::LANE,
+            move || viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint()),
+            move || {
                 viewer_runtime::worker_priority::background_priority();
                 let _stage = viewer_runtime::load_record::stage("load");
                 let _generation = startup_content.as_ref().map_or_else(
@@ -3269,6 +2989,7 @@ impl Viewer {
                     hour_fraction: options.hour_fraction,
                 };
                 let load = std::panic::AssertUnwindSafe(|| -> Result<LoadedReplay, String> {
+                    let resolve = config.resolve_options().map_err(|error| error.to_string())?;
                     let revision = if verify_revision {
                         let _stage = viewer_runtime::load_record::stage("load.replay_revision");
                         let revision = dashboard_core::protocol::replay_revision(&path)
@@ -3283,19 +3004,22 @@ impl Viewer {
                     } else {
                         None
                     };
+                    content_reader_layers::stop::check().map_err(|error| error.to_string())?;
                     let source = {
                         let _stage = viewer_runtime::load_record::stage("load.open_map");
-                        service
+                        harness_map
                             .as_ref()
-                            .map(|service| service.open_map(&path, revision.as_deref()))
-                            .transpose()?
+                            .zip(revision.as_deref())
+                            .map(|(map, revision)| map.open_map(&path, revision))
+                            .transpose()
+                            .map_err(|error| error.to_string())?
                     };
                     let preferences = source
                         .as_ref()
                         .and_then(|source| {
-                            service
+                            harness_map
                                 .as_ref()
-                                .map(|service| service.map_settings(&source.replay()))
+                                .map(|map| map.campaign_settings(&source.replay()))
                         })
                         .or_else(|| {
                             video_preload
@@ -3312,6 +3036,7 @@ impl Viewer {
                     let decisions = recording.as_ref().map(|recording| {
                         crate::visual_fallback::lock(&fallbacks).decisions(recording)
                     });
+                    content_reader_layers::stop::check().map_err(|error| error.to_string())?;
                     let mut document = match &source {
                         Some(source) => match content.iter().find(|(key, content)| {
                             key == source.key()
@@ -3326,7 +3051,7 @@ impl Viewer {
                                 viewer_runtime::load_record::count("content reused", 1, 0);
                                 Document::from_shared_content(
                                     Arc::clone(content),
-                                    source.replay(),
+                                    viewer_playback::on_reader::Held::Replay(source.replay()),
                                     &initial,
                                 )
                             }
@@ -3343,22 +3068,50 @@ impl Viewer {
                             ),
                         },
                         None => match &video_preload {
-                            Some((pre_replay, pre_rev, pre_settings)) => {
+                            Some((pre_held, pre_rev, pre_settings)) => {
                                 let mods = match pre_settings {
                                     Some(resolved) => resolved.visual_mods.as_deref(),
                                     None => (!options.visual_mods.is_empty())
                                         .then_some(options.visual_mods.as_slice()),
                                 };
-                                Document::load_replay(
-                                    &path,
-                                    Arc::clone(pre_replay),
-                                    pre_rev.clone(),
-                                    &resolve,
-                                    options.allow_unverified,
-                                    &initial,
-                                    mods,
-                                    preferences.graphics.texture_quality,
-                                )
+                                match pre_held {
+                                    viewer_playback::on_reader::Held::Replay(pre_replay) => Document::load_replay(
+                                        &path,
+                                        Arc::clone(pre_replay),
+                                        pre_rev.clone(),
+                                        &resolve,
+                                        options.allow_unverified,
+                                        &initial,
+                                        mods,
+                                        preferences.graphics.texture_quality,
+                                    ),
+                                    viewer_playback::on_reader::Held::Reader(on) => match early_tx {
+                                        Some(sender) => Document::load_reading_progressive(
+                                            &path,
+                                            on,
+                                            &resolve,
+                                            options.allow_unverified,
+                                            &initial,
+                                            mods,
+                                            preferences.graphics.texture_quality,
+                                            None,
+                                            move |early| {
+                                                let _ = sender.try_send(early);
+                                                viewer_runtime::worker_priority::at_least(Some(0), || early_wake.request_repaint());
+                                            },
+                                        ),
+                                        None => Document::load_reading(
+                                            &path,
+                                            on,
+                                            &resolve,
+                                            options.allow_unverified,
+                                            &initial,
+                                            mods,
+                                            preferences.graphics.texture_quality,
+                                            None,
+                                        ),
+                                    },
+                                }
                             }
                             None => Document::load(
                                 &path,
@@ -3382,28 +3135,32 @@ impl Viewer {
                         config,
                     })
                 });
-                let result = std::panic::catch_unwind(load).unwrap_or_else(|stopped| {
+                std::panic::catch_unwind(load).unwrap_or_else(|stopped| {
                     Err(stopped
                         .downcast_ref::<String>()
                         .cloned()
                         .or_else(|| stopped.downcast_ref::<&str>().map(|said| (*said).to_owned()))
                         .unwrap_or_else(|| "Replay loader stopped before returning a result".into()))
-                });
-                let _ = sender.send(result);
-                viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint());
-            });
+                })
+            },
+        );
         match spawned {
-            Ok(_) => self.begin_open(receiver),
+            Ok(loading) => {
+                self.begin_open(loading);
+                if let Some(receiver) = early_rx {
+                    self.early.expect(receiver, self.dropper.as_deref());
+                }
+            }
             Err(error) => self.failed_load(error.to_string(), ctx),
         }
     }
 
-    fn begin_open(&mut self, loading: mpsc::Receiver<Result<LoadedReplay, String>>) {
+    fn begin_open(&mut self, loading: content_load::Load<LoadedReplay>) {
+        self.early.clear(self.dropper.as_deref());
         self.loading = Some(loading);
         self.opened = Some(Instant::now());
         self.combat.close();
         drop(self.replace_document(None));
-        self.installed_open_id = None;
         self.diplomatic_selected = None;
         self.ground_selection = None;
         self.hover_rows = Default::default();
@@ -3429,9 +3186,7 @@ impl Viewer {
         self.last_view = None;
         self.profile_frame = 0;
         self.scene_target.generation = 0;
-        if self.embedded.is_none() {
-            self.error = None;
-        }
+        self.error = None;
         self.map_error = None;
         self.playing = false;
         if self.held_view.is_some() {
@@ -3459,7 +3214,7 @@ impl Viewer {
         self.overlay = None;
         self.overlay_shifts.clear();
         self.overlay_written += 1;
-        self.counter_report = CounterReport::default();
+        self.counter_report = Arc::default();
         self.combat_painted = Default::default();
         self.overlay_hits = Default::default();
         self.hits_stamp += 1;
@@ -3522,22 +3277,8 @@ impl Viewer {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some(message.clone());
         }
-        Self::answer_export(&mut capture, Err(message.clone()));
         self.capture_note = Some(message);
         Some(capture.exit)
-    }
-
-    fn answer_export(capture: &mut Capture, answer: crate::host::Answer) {
-        if let Some(job) = capture.export.take() {
-            job.answer(answer);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn arm_export(&mut self, path: &str) -> crate::host::tests::Answers {
-        let (job, answers) = crate::host::tests::job(path);
-        self.capture = Some(Capture { path: path.into(), remaining: 0, pinned: None, exit: false, time: None, step: 0.0, frames: 1, index: 0, paced: false, export: Some(job), video: None });
-        answers
     }
 
     fn end_capture(&mut self) -> Option<Capture> {
@@ -3546,13 +3287,20 @@ impl Viewer {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        let result = self.loading.as_ref().map(|receiver| receiver.try_recv());
-        if (self.embedded_open.is_some() || self.options.replay.is_none())
+        let workers = self
+            .shared_pool
+            .as_ref()
+            .map_or_else(Default::default, |pool| pool.workers());
+        let sample = self.head_sample();
+        self.early.poll(ctx, self.gpu.as_ref(), self.graphics, workers, sample);
+        let result = self.loading.as_ref().map(content_load::Load::try_recv);
+        if self.options.replay.is_none()
             && result
                 .as_ref()
                 .is_some_and(|result| !matches!(result, Err(mpsc::TryRecvError::Empty)))
         {
             self.loading = None;
+            self.early.clear(self.dropper.as_deref());
             if let Some(Ok(Ok(loaded))) = result {
                 self.retire(loaded);
             }
@@ -3569,9 +3317,6 @@ impl Viewer {
                 self.revision = revision;
                 self.source = source;
                 self.loaded_config = Some(config);
-                if self.embedded.is_some() {
-                    self.error = None;
-                }
                 self.combat_rows.pending = self.options.combat;
                 self.combat_rows.selector_refused = None;
                 self.combat_rows.selector_waits = 0;
@@ -3588,7 +3333,7 @@ impl Viewer {
                     self.restore_reloaded_clock(held, head, last, Instant::now());
                 }
                 self.take_game_options(&document.game_options);
-                if self.embedded.is_none() && !self.host_graphics {
+                if !self.host_graphics {
                     self.graphics.full_resolution = document.game_full_resolution;
                     self.volumes = document.game_audio;
                 }
@@ -3617,20 +3362,22 @@ impl Viewer {
                 self.close_playhead();
                 self.scene_error = None;
                 drop(self.replace_document(Some(document)));
-                self.installed_open_id = self.expected_open_id;
+                self.installed();
                 self.uploaded = Uploaded::default();
                 self.loading = None;
-                if let (Some(service), Some(source)) = (self.service(), &self.source) {
-                    let settings = service.map_settings(&source.replay());
+                if let (Some(map), Some(source)) = (self.harness_map(), &self.source) {
+                    let settings = map.campaign_settings(&source.replay());
                     self.set_embedded_graphics(&settings);
                 }
             }
             Some(Ok(Err(error))) => {
                 self.loading = None;
+                self.early.clear(self.dropper.as_deref());
                 self.failed_load(error, ctx);
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 self.loading = None;
+                self.early.clear(self.dropper.as_deref());
                 self.failed_load(
                     "Replay loader stopped before returning a result".into(),
                     ctx,
@@ -3814,14 +3561,11 @@ impl Viewer {
             .cloned()
             .collect::<Vec<_>>()
             .join("; ");
-        let written = (|| -> std::io::Result<Option<String>> {
+        let written = (|| -> std::io::Result<()> {
             if !unverified.is_empty() {
                 render::render_banner(scene, &state.device, &state.queue, &unverified)?;
             }
-            match &capture.export {
-                Some(job) => render::write_png_under(&job.receipt, scene, &state.device, &state.queue, &output),
-                None => render::write_png(scene, &state.device, &state.queue, &output).map(|()| None),
-            }
+            render::write_png(scene, &state.device, &state.queue, &output)
         })();
         if written.is_ok() {
             for warning in warnings {
@@ -3860,9 +3604,9 @@ impl Viewer {
         self.capture_written(capture, &output, shown, written.map_err(|error| error.to_string()), ctx);
     }
 
-    fn capture_written(&mut self, mut capture: Capture, output: &Path, shown: (replay_data::BranchId, replay_data::Hour), written: Result<Option<String>, String>, ctx: &egui::Context) {
-        let answer = match written {
-            Ok(warning) => Ok(crate::host::Saved { message: format!("Saved {}: branch {}, hour {}", output.display(), shown.0, shown.1), warning }),
+    fn capture_written(&mut self, mut capture: Capture, output: &Path, shown: (replay_data::BranchId, replay_data::Hour), written: Result<(), String>, ctx: &egui::Context) {
+        self.capture_note = Some(match written {
+            Ok(()) => format!("Saved {}: branch {}, hour {}", output.display(), shown.0, shown.1),
             Err(error) => {
                 let message = format!("{}: {error}", capture.path.display());
                 if capture.exit
@@ -3871,16 +3615,9 @@ impl Viewer {
                     *failure = Some(message.clone());
                 }
                 eprintln!("{message}");
-                Err(message)
+                message
             }
-        };
-        self.capture_note = Some(answer.clone().map_or_else(|why| why, |saved| match saved.warning {
-            Some(warning) => format!("{}, but {warning}", saved.message),
-            None => saved.message,
-        }));
-        if capture.frames <= 1 {
-            Self::answer_export(&mut capture, answer);
-        }
+        });
         if capture.frames > 1 {
             capture.frames -= 1;
             capture.index += 1;
@@ -4162,7 +3899,7 @@ impl Viewer {
                     let inputs = self.hover_inputs(document, &vision, ctx);
                     let (mode, selected, rosters) = (viewer_counter_products::map::province_tooltips::ModeHover::OccupationMarker, self.unit_selection.ordered_units(), document.playback.roster_sampler());
                     let key = inputs.key(hover_rows::What::Province { province, mode: mode.clone(), routes: Vec::new() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-                    self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode, Vec::new(), Arc::clone(selected), rosters))?
+                    self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode, None, Vec::new(), Arc::clone(selected), rosters))?
                 }
             };
             return Some((text, rect, None));
@@ -4416,33 +4153,23 @@ impl Viewer {
         {
             *selected = Arc::clone(self.air_selection.wings());
         }
-        let dominance_sources = || match &self.overlay_tables {
-            Some(tables) => tables.naval_dominance_sources(),
-            None => Arc::new(Err("naval dominance sources: the overlay's tables at the head are loading".into())),
-        };
+        let mut dominance_on_demand = None;
         if let viewer_counter_products::map::province_tooltips::ModeHover::StrategicNavy(sources)
         | viewer_counter_products::map::province_tooltips::ModeHover::SeaRegion(sources) = &mut mode_hover
         {
-            *sources = dominance_sources();
+            match self.overlay_tables.as_ref() {
+                Some(tables) => match tables.prepared_naval_dominance_sources() {
+                    Some(prepared) => *sources = prepared,
+                    None => dominance_on_demand = Some(Arc::clone(&document.content)),
+                },
+                None => *sources = Arc::new(Err("naval dominance sources: the overlay's tables at the head are loading".into())),
+            }
         }
         let inputs = self.hover_inputs(document, &vision, ctx);
         let (selected, rosters) = (self.unit_selection.ordered_units(), document.playback.roster_sampler());
         let key = inputs.key(hover_rows::What::Province { province, mode: mode_hover.clone(), routes: route_lines.clone() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-        let text = self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, route_lines, Arc::clone(selected), rosters))?;
+        let text = self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?;
         Some((text, [0.0, 0.0, extent[0], extent[1]], Some(province)))
-    }
-
-    fn map(
-        &mut self,
-        ui: &mut egui::Ui,
-        frame: &eframe::Frame,
-        document: &mut Document,
-        view_id: Option<&str>,
-    ) -> Result<(), String> {
-        let state = frame
-            .wgpu_render_state()
-            .ok_or("WGPU renderer is unavailable")?;
-        self.map_with_state(ui, state, document, view_id)
     }
 
     pub(crate) fn window_frame(
@@ -4525,13 +4252,7 @@ impl Viewer {
         Option<viewer_combat::Asking>,
     ) {
         let drawing = self.last_view.is_some() && self.picture_ready();
-        let at = head_wanted(
-            self.capture.as_ref().map(|capture| capture.paced),
-            self.playhead.map(|head| head.hour),
-            self.options.window_dump,
-            drawing,
-        );
-        let at = self.hold_seek_head(at);
+        let at = self.wanted_head(drawing);
         let view = self.layer_view();
         let shown_mode = match at {
             crate::playhead_host::Head::Stepped(_) => self.map_mode.clone(),
@@ -4568,6 +4289,11 @@ impl Viewer {
         (view, at, overlay_ask, combat_ask)
     }
 
+    fn wanted_head(&self, drawing: bool) -> crate::playhead_host::Head {
+        let sample = self.head_sample().map(|sample| (sample.hour(), sample.playing || self.scrubbing));
+        head_wanted(self.capture.as_ref().map(|capture| capture.paced), self.playhead.map(|head| head.hour), self.options.window_dump, drawing, sample)
+    }
+
     fn ask_live(&mut self, document: &Document) {
         if self.playhead_map.is_none() {
             return;
@@ -4577,15 +4303,6 @@ impl Viewer {
             && let Some(side) = self.playhead_map.as_ref()
         {
             side.ask(view, at, overlay_ask, combat_ask);
-        }
-    }
-
-    fn hold_seek_head(&self, at: crate::playhead_host::Head) -> crate::playhead_host::Head {
-        use crate::playhead_host::Head;
-        if at == Head::Clock && let Some(seek) = &self.embedded_seek_picture {
-            Head::Still(seek.target.hour)
-        } else {
-            at
         }
     }
 
@@ -4629,7 +4346,11 @@ impl Viewer {
                 |clock| (clock.now, clock.seconds),
             );
             self.last_step = now;
-            if let Some(head) = self.playhead
+            if self.hosted.is_some() {
+                if let Some(side) = &self.playhead_map {
+                    side.clock().follow_rate();
+                }
+            } else if let Some(head) = self.playhead
                 && let Some((_, last)) = document.playback.range(head.branch)
             {
                 self.tick_playhead(elapsed, last);
@@ -4644,7 +4365,11 @@ impl Viewer {
             && let Some(clock) = self.playhead
         {
             self.playhead_opened = true;
-            let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, playing: self.playing, speed: self.speed };
+            self.playhead_for = Some(clock.branch);
+            let at = crate::playhead_host::At { branch: clock.branch, hour: clock.hour, fraction: clock.fraction, playing: self.playing, speed: self.speed };
+            if let Some(hosted) = &mut self.hosted {
+                hosted.opening = hosted.followed.map(|sample| sample.generation);
+            }
             let ctx = ui.ctx().clone();
             let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.orders_policy(), move || ctx.request_repaint());
             match opened {
@@ -4665,13 +4390,16 @@ impl Viewer {
                 }
                 Ok(side) => {
                     self.head_rows.open_clicks(side.views());
-                    document.playback.read_rosters_of(side.entry());
+                    if let Some(entry) = side.playhead_entry() {
+                        document.playback.read_rosters_of(entry);
+                    }
                     let released = document.playback.release_source();
                     self.retire(released);
                     self.presented.reopened = true;
                     self.playhead_refused = None;
                     self.side_opened(side);
                 }
+                Err(_) if self.playhead.is_some_and(|clock| Some(clock.branch) != self.playhead_for) => self.playhead_opened = false,
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
             }
         }
@@ -4683,14 +4411,11 @@ impl Viewer {
         self.hover_rows.playing = self.playing && !self.saves_a_frame();
         if self.playhead_map.is_some() {
             let drawing = self.last_view.is_some() && self.picture_ready();
-            let at = head_wanted(
-                self.capture.as_ref().map(|capture| capture.paced),
-                self.playhead.map(|head| head.hour),
-                self.options.window_dump,
-                drawing,
-            );
+            let at = self.wanted_head(drawing);
             let stepped = matches!(at, crate::playhead_host::Head::Stepped(_)).then(|| self.side_ask(document));
-            let wanted = builds_warnings(self.diagnostics, self.capture.as_ref());
+            let live_ask = (stepped.is_none() && self.hosted.is_some() && !self.dashboard_map && matches!(at, crate::playhead_host::Head::Sample(..)))
+                .then(|| self.side_ask(document));
+            let wanted = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
             let saved = self.saves_a_frame();
             let through = shown_head.map(|head| head.hour).filter(|_| !saved && self.playing);
             let mut installed = None;
@@ -4700,10 +4425,24 @@ impl Viewer {
                 let presentation = Arc::clone(&self.counter_view.presentation);
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let settle_saved = saved && (stepped.is_some() || !(side.has_lagging_buildings() || side.has_lagging_scripts()));
-                let window = match stepped {
-                    Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)) => {
+                let window = match (stepped, live_ask) {
+                    (Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)), _) => {
                         side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
                         side.stepped_window(hour)
+                    }
+                    (_, Some((view, at @ crate::playhead_host::Head::Sample(hour, playing), overlay_ask, combat_ask))) => {
+                        let serial = side.ask_serial(view, at, overlay_ask, combat_ask);
+                        let settled = side.on_screen().is_some_and(|on| {
+                            !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
+                        });
+                        let wait = if settled {
+                            Duration::ZERO
+                        } else if playing && !self.scrubbing {
+                            Duration::from_millis(10)
+                        } else {
+                            Duration::from_millis(12)
+                        };
+                        side.window_for(serial, wait)
                     }
                     _ => side.window(),
                 };
@@ -4743,7 +4482,7 @@ impl Viewer {
                 self.forget_overlay();
             }
             if let Some(made) = installed {
-                self.install_overlay(made, &document.playback.replay().gaps);
+                self.install_overlay(made, &document.playback.recording().gaps());
             }
             if let Some(side) = live_of(&self.playhead_map) {
                 self.overlay_hour = side.products().overlay_hour;
@@ -4762,15 +4501,15 @@ impl Viewer {
             }
             if let Some(scene) = self.scene.as_mut() {
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
-                let written = shown_head.map(|head| head.hour).filter(|_| !saved);
+                let written = self.playhead.map(|head| head.hour).filter(|_| !saved);
                 let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: through.is_none() };
                 side.install(&mut gpu, written);
                 if let Some(installed) = side.installed_through()
-                    && shown_head.is_some_and(|head| head.hour != installed)
+                    && shown_head.is_some_and(|head| head.hour > installed)
                 {
                     shown_head = Some(viewer_gpu::icon_tracks::Head { hour: installed, fraction: 0.0 });
                 }
-                side.views().show_through(taken.zip(shown_head).map(|(taken, head)| taken.min(head.hour)));
+                side.views().show_through(written.or(taken));
             }
             if let Some(retired) = self.combat.take_retired() {
                 self.retire(retired);
@@ -4780,19 +4519,6 @@ impl Viewer {
             }
         }
         let pinned = self.capture.as_ref().and_then(|capture| capture.pinned);
-        if self.last_view.is_none() && let Some(embedded) = &self.embedded {
-            let frame = ui.ctx().input(|input| input.viewport().inner_rect).map(|rect| [
-                (rect.width() * ui.ctx().pixels_per_point()).round() as u32,
-                (rect.height() * ui.ctx().pixels_per_point()).round() as u32,
-            ]);
-            let placed = embedded.frame_size();
-            if frame.is_none() || frame != placed {
-                self.rendered = None;
-                ui.ctx().request_repaint();
-                self.wait_to_draw(document.playback.hour(), || format!("its window measured {frame:?} pixels while its host placed it at {placed:?}"), ui.ctx())?;
-                return Ok(());
-            }
-        }
         let raster = match pinned {
             Some(_) => Raster::direct(self.options.ui_scale.unwrap_or(1.0)),
             None => {
@@ -4837,8 +4563,9 @@ impl Viewer {
         self.hour_error(map_error, ui.ctx());
         if let Some(error) = self.map_error.clone() {
             self.rendered = None;
+            let error_ink = self.overlay_style.error_ink;
             ui.centered_and_justified(|ui| {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                ui.colored_label(error_ink, error);
             });
             return Ok(());
         }
@@ -4860,12 +4587,26 @@ impl Viewer {
             }, ui.ctx())?;
             self.rendered = None;
             ui.ctx().request_repaint();
-            ui.centered_and_justified(|ui| {
-                ui.spinner();
-            });
+            let sample = self.head_sample();
+            let painted_early = self.early.paint(
+                ui,
+                state,
+                self.camera,
+                sample,
+                self.graphics,
+                self.postfx,
+                &mut self.scene_target,
+                &mut self.placed,
+                &self.overlay_style,
+            );
+            if !painted_early {
+                ui.centered_and_justified(|ui| {
+                    ui.spinner();
+                });
+            }
             return Ok(());
         }
-        self.follow_continuity(&document.playback.replay().gaps);
+        self.follow_continuity(&document.playback.recording().gaps());
         if self.warming {
             self.rendered = None;
             return Ok(());
@@ -4882,7 +4623,7 @@ impl Viewer {
         laps.lap("hour_misc");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.camera", Some("other"));
-        let build_warnings = builds_warnings(self.diagnostics, self.capture.as_ref());
+        let build_warnings = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         let map_size = MapSize::of(&document.map);
         if !self.camera_manual {
@@ -5831,6 +5572,7 @@ impl Viewer {
             if live_of(&self.playhead_map).is_none_or(|side| side.products().overlay_coming()) {
                 if let Some(texture) = self.kept_map_texture(self.scene.as_ref().map(|scene| scene.generation())) {
                     ui.painter().image(texture, rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    self.place_picture();
                 }
                 return Ok(());
             }
@@ -6078,6 +5820,7 @@ impl Viewer {
                             art_place_failed = true;
                             break;
                         }
+                        let prev_report = Arc::clone(&self.counter_report);
                         let prepared = self.prepared_overlay.as_mut().expect("held above");
                         prepared
                             .draw_into(
@@ -6092,12 +5835,16 @@ impl Viewer {
                                 &mut self.overlay_hits,
                             )
                             .map_err(|error| error.to_string())?;
-                        if self.label_report != *prepared.label_report() {
-                            self.label_report.clone_from(prepared.label_report());
+                        if !Arc::ptr_eq(&self.label_report, prepared.label_report_arc()) {
+                            self.label_report = Arc::clone(prepared.label_report_arc());
+                        }
+                        if !Arc::ptr_eq(&prev_report, &self.counter_report) {
+                            self.retire(prev_report);
                         }
                         if self.rendered.is_some() && !art_moved {
                             break;
                         }
+                        let prepared = self.prepared_overlay.as_ref().expect("held above");
                         let pending = prepared.retries();
                         if rounds.next(&pending) {
                             continue;
@@ -6137,7 +5884,7 @@ impl Viewer {
                             }
                             Err(_) => break,
                         };
-                        self.install_overlay(made.into_inner(), &document.playback.replay().gaps);
+                        self.install_overlay(made.into_inner(), &document.playback.recording().gaps());
                         installed = true;
                         rounds = viewer_native_gui::icon_windows::DumpFrames::default();
                     }
@@ -6162,6 +5909,7 @@ impl Viewer {
                                 ) {
                                     return Ok(false);
                                 }
+                                let prev_report = Arc::clone(&viewer.counter_report);
                                 let prepared = viewer.prepared_overlay.as_mut().expect("held above");
                                 prepared.set_pressed(viewer.counter_view.pressed, viewer.counter_view.plate_hovered);
                                 prepared
@@ -6177,8 +5925,11 @@ impl Viewer {
                                         &mut viewer.overlay_hits,
                                     )
                                     .map_err(|error| error.to_string())?;
-                                if viewer.label_report != *prepared.label_report() {
-                                    viewer.label_report.clone_from(prepared.label_report());
+                                if !Arc::ptr_eq(&viewer.label_report, prepared.label_report_arc()) {
+                                    viewer.label_report = Arc::clone(prepared.label_report_arc());
+                                }
+                                if !Arc::ptr_eq(&prev_report, &viewer.counter_report) {
+                                    viewer.retire(prev_report);
                                 }
                                 viewer.overlay_written += 1;
                                 Ok(true)
@@ -7157,6 +6908,7 @@ impl Viewer {
             self.scene_target.generation = scene.generation();
         }
         render_cpu.finish();
+        self.stamp_picture();
         laps.lap("render");
         if profiling() {
             if let Some(cpu) = laps.frame_cpu.take() {
@@ -7285,6 +7037,7 @@ impl Viewer {
                 ));
             }
         }
+        warnings.extend(self.scene_part_refusals.iter().cloned());
         self.map_warnings = warnings;
         self.profile_frame += 1;
         let texture = self
@@ -7293,8 +7046,12 @@ impl Viewer {
             .ok_or("Map target was not registered")?;
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
         let first_picture_slot = if self.shown_whole || self.dashboard_map {
+            if self.early.has_ready() {
+                self.early.clear(self.dropper.as_deref());
+            }
             self.remember_map_request();
             ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
+            self.place_picture();
             None
         } else {
             Some(ui.painter().add(egui::Shape::Noop))
@@ -7303,45 +7060,31 @@ impl Viewer {
             ui.painter().with_clip_rect(rect).rect_stroke(drag, 0.0, stroke, egui::StrokeKind::Middle);
         }
         if self.combat.loading_title() { ui.ctx().request_repaint_after(Duration::from_millis(50)); }
-        let loading_art = if self.combat.loading_art() {
-            Some("Loading combat window art...")
-        } else if self.combat.is_loading() {
-            Some("Reading the combat window...")
-        } else if document.icons.counters.gui.loading_window_art() {
-            Some("Loading map counter art...")
-        } else if window_misses != document.icons.combat.gui.window_art_misses() {
-            Some("Loading map window art...")
-        } else {
-            None
-        };
-        let software = is_software(&state.adapter);
-        let diagnostics = self.diagnostics && self.embedded.is_some() && !self.dashboard_map;
-        let partial = document.playback.replay().is_partial()
-            && self.embedded.is_some()
-            && !self.dashboard_map;
-        let scoped = replay_data::scope::omits(document.capture_mode()).is_some();
-        let vision_refused = self.vision_refusal_line();
-        if loading_art.is_some() || software || diagnostics || partial || scoped || vision_refused.is_some() {
+        let loading_art = self.combat.loading_art()
+            || self.combat.is_loading()
+            || document.icons.counters.gui.loading_window_art()
+            || window_misses != document.icons.combat.gui.window_art_misses();
+        let diagnostics = self.diagnostics_shown();
+        if loading_art || diagnostics {
+            let software = is_software(&state.adapter);
+            let overlay_style = self.overlay_style;
             map_overlay(
                 ui,
                 rect.intersect(ui.clip_rect()),
                 "diagnostics",
                 self.interface_points,
+                &overlay_style,
                 |ui, height| {
-                    if let Some(loading) = loading_art { ui.label(loading); }
-                    if let Some(refused) = &vision_refused {
-                        ui.colored_label(egui::Color32::YELLOW, refused);
-                    }
-                    if partial {
-                        partial_notice(ui, document.playback.replay());
-                    }
-                    if scoped {
-                        capture_mode_notice(ui, document.playback.replay());
-                    }
-                    if software {
-                        ui.colored_label(egui::Color32::YELLOW, SOFTWARE_RENDERER_NOTICE);
+                    if loading_art {
+                        ui.spinner();
                     }
                     if diagnostics {
+                        let warning = ui.visuals().warn_fg_color;
+                        partial_notice(ui, document.playback.recording().partial());
+                        capture_mode_notice(ui, document.playback.recording().capture_mode());
+                        if software {
+                            ui.colored_label(warning, SOFTWARE_RENDERER_NOTICE);
+                        }
                         self.diagnostics_ui(ui, height);
                     }
                 },
@@ -7360,6 +7103,7 @@ impl Viewer {
                         pad_connected: controls.pad_connected,
                     },
                     hud_now,
+                    &self.overlay_style,
                 );
             } else if free_mode {
                 let active = match self.camera_mode {
@@ -7426,6 +7170,7 @@ impl Viewer {
                             device: controls.device,
                         },
                         hud_now,
+                        &self.overlay_style,
                     );
                 }
             }
@@ -7459,6 +7204,7 @@ impl Viewer {
         }
         if let Some(slot) = first_picture_slot {
             ui.painter().set(slot, egui::Shape::image(texture, rect, uv, egui::Color32::WHITE));
+            self.place_picture();
             self.remember_map_request();
         }
         self.drew_frame = true;
@@ -7493,6 +7239,27 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn camera_mode(&self) -> (CameraMode, bool) {
+        (self.camera_mode, self.free_overlays)
+    }
+
+    pub(crate) fn placed(&self) -> Option<Placement> {
+        self.camera.filter(|_| self.camera_manual)
+    }
+
+    pub(crate) fn pointer_grabbed(&self) -> bool {
+        self.pointer_grabbed
+    }
+
+    pub(crate) fn release_input(&mut self, ctx: &egui::Context) {
+        let active = self.input.active() || self.pointer_grabbed;
+        self.input.release();
+        self.grab_pointer(ctx);
+        if active {
+            ctx.request_repaint();
+        }
+    }
+
     pub(crate) fn set_camera_mode(
         &mut self,
         mode: CameraMode,
@@ -7502,11 +7269,6 @@ impl Viewer {
         if mode != CameraMode::Map && !overlays {
             self.combat.close();
             self.picker.find.field.focused = false;
-        }
-        if (mode, overlays) != (self.camera_mode, self.free_overlays)
-            && let Some(embedded) = &self.embedded
-        {
-            embedded.report_camera_mode(mode, overlays);
         }
         self.free_overlays = overlays;
         if mode == self.camera_mode {
@@ -7860,22 +7622,19 @@ impl eframe::App for Viewer {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         crate::perf_log::frame_start();
         let _other_cost = replay_frame::cpu::scope("frame.logic", Some("other"));
-        if (ctx.input(|input| input.viewport().visible()) == Some(false) || self.embedded.as_ref().is_some_and(|embedded| !embedded.visible())) && !self.holds_export() {
+        if ctx.input(|input| input.viewport().visible()) == Some(false) {
             self.not_drawn();
         }
-        engine_executable::executable_tables::scope(self.tables(), || {
-            self.embedded_logic(ctx, frame)
-        });
-        if self.embedded.is_none() {
+        {
             let _other_cost = replay_frame::cpu::scope("frame.load", Some("other"));
             self.poll(ctx);
         }
         self.follow_shown_maps(ctx, Some(frame));
-        self.retire_hidden_cursor();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::perf_log::frame_ui();
+        self.placed = None;
         let tables = self.tables();
         let pass = replay_frame::cpu::scope("frame.ui", Some("other"));
         engine_executable::executable_tables::scope(tables, || self.campaign_ui(ui, frame));
@@ -7894,96 +7653,28 @@ impl Viewer {
 
     fn campaign_ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some(recorder) = viewer_runtime::frame_writer::recorder() {
-            let mut recording = Some(recorder.pass());
-            let drawn = self.update(ui, frame, &mut recording);
-            if let Some(recording) = recording {
-                recording.record(
-                    self.document
-                        .as_ref()
-                        .map(|document| (document.playback.hour(), document.hour_fraction)),
-                    drawn,
-                    "campaign",
-                );
-            }
+            let recording = recorder.pass();
+            let drawn = self.update(ui, frame);
+            recording.record(
+                self.document
+                    .as_ref()
+                    .map(|document| (document.playback.hour(), document.hour_fraction)),
+                drawn,
+                "campaign",
+            );
         } else {
-            self.update(ui, frame, &mut None);
+            self.update(ui, frame);
         }
     }
 }
 
 impl Viewer {
-    fn update(
-        &mut self,
-        ui: &mut egui::Ui,
-        frame: &mut eframe::Frame,
-        recording: &mut Option<viewer_runtime::frame_writer::Pass<'_>>,
-    ) -> bool {
-        if self
-            .embedded
-            .as_ref()
-            .is_some_and(|embedded| !embedded.visible())
-            && !self.holds_export()
-        {
-            self.not_drawn();
-            if self.dashboard_active
-                && let Some(recording) = recording.take()
-            {
-                recording.record(None, false, "-");
-            }
-            return false;
-        }
+    fn update(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> bool {
         if ui.input(|input| input.events.iter().any(is_diagnostics_shortcut)) {
-            self.toggle_diagnostics();
+            self.diagnostics = !self.diagnostics;
         }
-        if self.dashboard_active {
-            self.export_closed("its map was hidden before its picture was saved");
-            self.release_audio();
-            self.close_playhead();
-            self.retire_hidden_cursor();
-        } else if let Some(dashboard) = &mut self.dashboard {
-            dashboard.release_audio();
-            dashboard.not_drawn();
-        }
-        if self.dashboard_active
-            && let Some(dashboard) = &mut self.dashboard
-        {
-            dashboard.ui_scale = self.ui_scale;
-            dashboard.ui(ui, frame, recording.take());
-            if let Some(embedded) = &mut self.embedded {
-                embedded.report_maps(dashboard.states(), ui.ctx());
-                for (view, event) in dashboard.take_view_events() {
-                    match event {
-                        picker::ViewEvent::Options(options) => {
-                            embedded.report_view_options(&view, options)
-                        }
-                        picker::ViewEvent::Toggle(toggle) => {
-                            embedded.report_view_toggle(&view, toggle)
-                        }
-                        picker::ViewEvent::Modes(modes) => embedded.report_view_modes(&view, modes),
-                        picker::ViewEvent::Observe(country) => embedded.report_view_observe(&view, country),
-                    }
-                }
-            }
-            return false;
-        }
-        let events = self.take_view_events();
-        if let Some(embedded) = &self.embedded {
-            for event in events {
-                match event {
-                    picker::ViewEvent::Options(options) => embedded
-                        .report_view_options(dashboard_core::protocol::CAMPAIGN_MAP_VIEW, options),
-                    picker::ViewEvent::Toggle(toggle) => {
-                        embedded.report_view_toggle(dashboard_core::protocol::CAMPAIGN_MAP_VIEW, toggle)
-                    }
-                    picker::ViewEvent::Modes(modes) => {
-                        embedded.report_view_modes(dashboard_core::protocol::CAMPAIGN_MAP_VIEW, modes)
-                    }
-                    picker::ViewEvent::Observe(country) => {
-                        embedded.report_view_observe(dashboard_core::protocol::CAMPAIGN_MAP_VIEW, country)
-                    }
-                }
-            }
-        }
+        let changes = self.take_view_events();
+        self.changes.extend(changes);
         let waited = if profiling() && self.capture.is_some() {
             pace_profiled_frame()
         } else {
@@ -8103,66 +7794,58 @@ impl Viewer {
             drawn
         } else {
             self.release_audio();
-            central_panel.show(ui, |ui| {
-                if self.loading.is_some() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(100.0);
-                        ui.spinner();
-                        ui.heading("Opening replay");
-                        ui.label("Verifying content and loading the map...");
-                    });
-                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                } else if self.building_scene() || !self.document_fallback_current() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(100.0);
-                        ui.spinner();
-                        ui.heading("Loading map");
-                        ui.label("Building the map scene...");
-                    });
-                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                }
-            });
-            false
+            let sample = self.head_sample();
+            let render_state = frame.wgpu_render_state();
+            central_panel
+                .show(ui, |ui| {
+                    if (self.loading.is_some() || self.building_scene())
+                        && let Some(state) = render_state
+                        && self.early.paint(
+                            ui,
+                            state,
+                            self.camera,
+                            sample,
+                            self.graphics,
+                            self.postfx,
+                            &mut self.scene_target,
+                            &mut self.placed,
+                            &self.overlay_style,
+                        )
+                    {
+                        return true;
+                    }
+                    if self.loading.is_some() {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(100.0);
+                            ui.spinner();
+                        });
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    } else if self.building_scene() || !self.document_fallback_current() {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(100.0);
+                            ui.spinner();
+                        });
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    } else if let Some(error) = self.reported_error() {
+                        let error_ink = self.overlay_style.error_ink;
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(100.0);
+                            ui.heading("The map could not open");
+                            ui.colored_label(error_ink, error);
+                        });
+                    }
+                    false
+                })
+                .inner
         };
-        {
-            let _other_cost = replay_frame::cpu::scope("frame.report", Some("other"));
-            self.report_embedded(ui.ctx(), drawn);
-        }
         mark_frame_end();
         drawn
-    }
-
-    fn drawn_stamp(&self) -> Option<(replay_data::BranchId, replay_data::Hour, f64)> {
-        self.presented_stamp().filter(|_| self.rendered.is_some_and(|head| self.presentation_ready(head, false)))
     }
 
     fn presented_stamp(&self) -> Option<(replay_data::BranchId, replay_data::Hour, f64)> {
         let head = self.rendered.filter(|head| crate::playhead_host::whole_picture_drawn(self.shown_whole, Some(head.hour), ..))?;
         Some((head.branch, head.hour, self.drawn_at?))
     }
-}
-
-pub(crate) fn date(hour: i32) -> String {
-    let value = i64::from(hour) - 43_800_000;
-    if value < 0 {
-        return format!("Hour {hour}");
-    }
-    let days = value / 24;
-    let year = days / 365;
-    let mut day = days % 365;
-    let mut month = 1;
-    for length in [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
-        if day < length {
-            break;
-        }
-        day -= length;
-        month += 1;
-    }
-    format!(
-        "{year:04}-{month:02}-{:02}  {:02}:00",
-        day + 1,
-        value % 24 + 1
-    )
 }
 
 fn check_overlay() -> bool {
@@ -8250,15 +7933,6 @@ fn refusal(error: &std::io::Error) -> String {
     format!("The map's playhead is refused: {error}")
 }
 
-fn layers_behind_reason(on: &crate::playhead_host::OnScreen) -> String {
-    let holding = match on.furthest {
-        Some(layer) => layer,
-        None if on.composing => "composing a reset",
-        None => "no layer drawn yet",
-    };
-    format!("the playhead's layers: {holding}")
-}
-
 pub(super) fn read_click<T>(lines: &mut Vec<String>, what: &str, read: Option<std::io::Result<T>>) -> Option<T> {
     match read.transpose() {
         Ok(value) => value,
@@ -8328,13 +8002,13 @@ fn live_of(map: &Option<viewer_playback::side::SideThread>) -> Option<&viewer_pl
     map.as_ref().filter(|side| side.failure().is_none())
 }
 
-fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_dump: bool, drawing: bool) -> crate::playhead_host::Head {
+fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_dump: bool, drawing: bool, sample: Option<(replay_data::Hour, bool)>) -> crate::playhead_host::Head {
     use crate::playhead_host::Head;
     match (capture, hour) {
         (Some(paced), Some(hour)) if paced || !drawing => Head::Paced(hour),
         (Some(_), Some(hour)) => Head::Stepped(hour),
         (None, Some(hour)) if window_dump && drawing => Head::Stepped(hour),
-        _ => Head::Clock,
+        _ => sample.map_or(Head::Clock, |(hour, playing)| Head::Sample(hour, playing)),
     }
 }
 
@@ -8342,13 +8016,14 @@ fn head_wanted(capture: Option<bool>, hour: Option<replay_data::Hour>, window_du
 #[test]
 fn a_frame_that_draws_no_map_waits_for_no_whole_picture() {
     use crate::playhead_host::Head;
-    assert_eq!(head_wanted(Some(false), Some(7), false, true), Head::Stepped(7));
-    assert_eq!(head_wanted(Some(false), Some(7), false, false), Head::Paced(7));
-    assert_eq!(head_wanted(Some(true), Some(7), false, true), Head::Paced(7), "a paced capture waits for no picture");
-    assert_eq!(head_wanted(None, Some(7), true, true), Head::Stepped(7));
-    assert_eq!(head_wanted(None, Some(7), true, false), Head::Clock);
-    assert_eq!(head_wanted(None, Some(7), false, true), Head::Clock, "a live window follows its clock");
-    assert_eq!(head_wanted(None, None, true, true), Head::Clock);
+    assert_eq!(head_wanted(Some(false), Some(7), false, true, None), Head::Stepped(7));
+    assert_eq!(head_wanted(Some(false), Some(7), false, false, None), Head::Paced(7));
+    assert_eq!(head_wanted(Some(true), Some(7), false, true, None), Head::Paced(7), "a paced capture waits for no picture");
+    assert_eq!(head_wanted(None, Some(7), true, true, None), Head::Stepped(7));
+    assert_eq!(head_wanted(None, Some(7), true, false, None), Head::Clock);
+    assert_eq!(head_wanted(None, Some(7), false, true, None), Head::Clock, "a live window follows its clock");
+    assert_eq!(head_wanted(None, None, true, true, None), Head::Clock);
+    assert_eq!(head_wanted(None, Some(7), false, true, Some((7, true))), Head::Sample(7, true), "a hosted window shows the sample's hour");
 }
 
 fn builds_warnings(diagnostics: bool, capture: Option<&Capture>) -> bool {
@@ -8357,11 +8032,16 @@ fn builds_warnings(diagnostics: bool, capture: Option<&Capture>) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    pub(crate) fn origin() -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
     #[test]
     fn playing_the_layers_are_the_pictures_hour_and_stopped_the_overlay_is_too() {
         let on = |drawn: Option<i32>, sought: Option<i32>| crate::playhead_host::OnScreen {
             head: 10,
             drawn,
+            drawn_epoch: 0,
             sought,
             composing: false,
             settled: true,
@@ -8369,6 +8049,7 @@ pub(crate) mod tests {
             lagging_layers_at: drawn,
             furthest: None,
             resets: 0,
+            late_frames: 0,
         };
         let whole = |overlay: Option<i32>, hour: i32, playing: bool| super::whole_picture(&on(Some(8), None), overlay, hour, playing);
         assert!(whole(Some(8), 8, true), "the overlay of the layers' own hour");
@@ -8397,7 +8078,6 @@ pub(crate) mod tests {
                 },
                 None,
                 std::sync::Arc::new(std::sync::Mutex::new(None)),
-                None,
                 None,
             );
             let ctx = egui::Context::default();
@@ -8503,7 +8183,6 @@ pub(crate) mod tests {
             frames,
             index: 0,
             paced: false,
-            export: None,
             video: None,
         };
         assert!(!builds_warnings(false, None));
@@ -9284,64 +8963,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_map_without_a_picture_stops_sounding() {
-        viewer_audio::System::silent();
-        let mut viewer = Viewer::create(
-            Config::default(),
-            Options::default(),
-            None,
-            Arc::new(Mutex::new(None)),
-            None,
-            None,
-        );
-        viewer.dashboard_map = true;
-        viewer.drew_frame = true;
-        let mut owner = viewer_audio::System::shared().owner();
-        owner.claim();
-        viewer.audio = Some(owner);
-        let bounds = dashboard_core::protocol::ViewBounds {
-            x: 0,
-            y: 0,
-            width: 64,
-            height: 64,
-        };
-        let target = dashboard_core::protocol::DashboardMapView {
-            options: Default::default(),
-            id: "widget".into(),
-            source_id: "source".into(),
-            path: "fixture".into(),
-            revision: "revision".into(),
-            branch_id: "1".into(),
-            playing: false,
-            hours_per_second: 1.0,
-            hour: 0,
-            fraction: 0.,
-            sequence: 1,
-            seek_sequence: None,
-            composed_at: 0.0,
-            clock_id: "page-1".into(),
-            bounds,
-            clip: bounds,
-            visible: true,
-            focus_province: None,
-            battle: None,
-        };
-        let frame = eframe::Frame::_new_kittest();
-        let mut output = egui::Context::default()
-            .run_ui(Default::default(), |ui| viewer.map_ui(ui, &frame, &target));
-        output.textures_delta.clear();
-        assert!(viewer.error.is_some());
-        assert!(viewer.drew_frame());
-        assert!(!viewer.audio.as_ref().unwrap().owns());
-        assert!(viewer.audio_reset);
-        viewer.reset_drawn_frame();
-        let mut output = egui::Context::default()
-            .run_ui(Default::default(), |ui| viewer.map_ui(ui, &frame, &target));
-        output.textures_delta.clear();
-        assert!(!viewer.drew_frame());
-    }
-
-    #[test]
     fn host_reanchors_keep_playback_forward_but_seeks_and_pauses_exact() {
         let current = Playhead {
             branch: 1,
@@ -9405,13 +9026,12 @@ pub(crate) mod tests {
 
     #[test]
     fn late_anchors_do_not_freeze_frames_and_controls_remain_exact() {
-        let now = Instant::now();
+        let now = origin();
         let mut viewer = Viewer::create(
             Config::default(),
             Options::default(),
             None,
             Arc::new(Mutex::new(None)),
-            None,
             None,
         );
         let host = Playhead {
@@ -9420,7 +9040,7 @@ pub(crate) mod tests {
             fraction: 0.0,
         };
         viewer.last_step = now;
-        viewer.anchor_playback(host, true, 4.0, true, None, now, 1_000);
+        viewer.anchor_playback(host, true, 4.0, true, Duration::ZERO, now, 1_000);
         for frame in 1..=60 {
             let at = now + Duration::from_secs_f64(f64::from(frame) / 60.0);
             if frame % 3 == 0 {
@@ -9429,7 +9049,7 @@ pub(crate) mod tests {
                     hour: 100 + (frame - 3) / 15,
                     ..host
                 };
-                viewer.anchor_playback(delayed, true, 4.0, false, None, at, 1_000);
+                viewer.anchor_playback(delayed, true, 4.0, false, Duration::ZERO, at, 1_000);
             }
             viewer.tick_playhead(at.duration_since(viewer.last_step).as_secs_f64(), 1_000);
             viewer.last_step = at;
@@ -9437,14 +9057,14 @@ pub(crate) mod tests {
             let position = f64::from(head.hour) + head.fraction;
             assert!((position - (100.0 + f64::from(frame) / 15.0)).abs() < 1e-7);
         }
-        viewer.anchor_playback(host, false, 4.0, false, None, now + Duration::from_secs(1), 1_000);
+        viewer.anchor_playback(host, false, 4.0, false, Duration::ZERO, now + Duration::from_secs(1), 1_000);
         assert_eq!(viewer.playhead, Some(host));
         assert!(!viewer.playing);
-        viewer.anchor_playback(host, true, 0.25, false, None, now + Duration::from_secs(1), 1_000);
+        viewer.anchor_playback(host, true, 0.25, false, Duration::ZERO, now + Duration::from_secs(1), 1_000);
         assert_eq!(viewer.playhead, Some(host));
         viewer.tick_playhead(0.5, 1_000);
         assert_eq!(viewer.playhead.unwrap().fraction, 0.125);
-        viewer.anchor_playback(host, true, 0.25, true, None, now + Duration::from_secs(1), 1_000);
+        viewer.anchor_playback(host, true, 0.25, true, Duration::ZERO, now + Duration::from_secs(1), 1_000);
         assert_eq!(viewer.playhead, Some(host));
         assert!(!tick_clock(
             viewer.playhead.as_mut().unwrap(),
@@ -9464,7 +9084,6 @@ pub(crate) mod tests {
             None,
             Arc::new(Mutex::new(None)),
             None,
-            None,
         );
         viewer.last_step = now;
         let head = Playhead {
@@ -9472,7 +9091,7 @@ pub(crate) mod tests {
             hour: 99,
             fraction: 0.0,
         };
-        viewer.anchor_playback(head, true, 4.0, true, None, now, 100);
+        viewer.anchor_playback(head, true, 4.0, true, Duration::ZERO, now, 100);
         viewer.tick_playhead(0.5, 100);
         assert!(!viewer.playing);
         let delayed = Playhead {
@@ -9484,7 +9103,7 @@ pub(crate) mod tests {
             true,
             4.0,
             false,
-            None,
+            Duration::ZERO,
             now + Duration::from_millis(500),
             100,
         );
@@ -9501,7 +9120,6 @@ pub(crate) mod tests {
             Options::default(),
             None,
             Arc::new(Mutex::new(None)),
-            None,
             None,
         );
         viewer.last_step = now;
@@ -9525,10 +9143,7 @@ pub(crate) mod tests {
                 playing,
                 speed,
                 sought,
-                Some(crate::page_clock::ClockSample {
-                    origin: "page-1",
-                    composed_at: 5_000.0 + composed as f64,
-                }),
+                Duration::from_millis(arrived - composed),
                 now + Duration::from_millis(arrived),
                 LAST,
             );
@@ -9593,92 +9208,6 @@ pub(crate) mod tests {
         assert_eq!((head.hour, head.fraction), (852_516_352, 0.25));
     }
 
-    #[test]
-    fn unload_releases_campaign_map_admission_and_discards_a_late_loader() {
-        use replay::campaign::Replay;
-        use replay_capture_spool::spool::Record;
-        use replay_data::{
-            identity::CaptureMode, identity::Identity, identity::Roster, identity::SampleBoundary,
-            identity::SessionStart, identity::Verification,
-        };
-        let path = PathBuf::from("memory.battleplan");
-        let session = SessionStart {
-            id: 1,
-            process_id: 1,
-            process_start_time: 1,
-            qpc_frequency: 10_000_000,
-            sample_boundary: SampleBoundary::EndOfHour,
-            capture_mode: CaptureMode::Full,
-            identity: Identity {
-                game_version: "synthetic".into(),
-                exe_hash: [1; 32],
-                exe_size: 1,
-                vanilla_hash: [2; 32],
-                dlc: vec![],
-                mods: vec![],
-                coverage_policy: 1,
-                language: "l_english".into(),
-                recorder_version: "test".into(),
-                collector_hash: [3; 32],
-                verification: Verification::Verified {
-                    launcher: Roster::default(),
-                    memory: Roster::default(),
-                },
-            },
-        };
-        let replay = Arc::new(
-            Replay::from_records(
-                recorder_derive::writers(),
-                b"unload-test".to_vec(),
-                &[vec![Record::SessionStart(session)]],
-            )
-            .unwrap(),
-        );
-        let source = Arc::new(
-            dashboard_base::Source::from_replay(
-                dashboard_base::SourceKey {
-                    source_id: "source-test".into(),
-                    revision: "revision-test".into(),
-                },
-                path.clone(),
-                replay,
-                &std::sync::atomic::AtomicBool::new(false),
-            )
-            .unwrap(),
-        );
-        let witness = Arc::downgrade(&source);
-        let mut viewer = Viewer::create(
-            Config::default(),
-            Options {
-                replay: Some(path.clone()),
-                ..Default::default()
-            },
-            None,
-            Arc::new(Mutex::new(None)),
-            None,
-            None,
-        );
-        viewer.source = Some(source);
-        assert!(!viewer.unload_recording(Path::new("another.battleplan")));
-        assert_eq!(witness.strong_count(), 1);
-        assert!(viewer.unload_recording(&path));
-        assert_eq!(witness.strong_count(), 0);
-        let (send, receive) = mpsc::channel();
-        viewer.loading = Some(receive);
-        send.send(Err("obsolete load failure".into())).unwrap();
-        viewer.poll(&egui::Context::default());
-        assert!(viewer.loading.is_none());
-        assert!(viewer.error.is_none());
-        assert!(viewer.options.replay.is_none());
-    }
-
-    fn export(path: &str) -> (Capture, crate::host::tests::Answers) {
-        let (job, answers) = crate::host::tests::job(path);
-        (Capture { path: path.into(), remaining: 0, pinned: None, exit: false, time: None, step: 0.0, frames: 1, index: 0, paced: false, export: Some(job), video: None }, answers)
-    }
-
-    use crate::host::tests::taken;
-
     fn closes(output: &egui::FullOutput) -> bool {
         output.viewport_output.values().any(|viewport| viewport.commands.iter().any(|command| matches!(command, egui::ViewportCommand::Close)))
     }
@@ -9694,14 +9223,9 @@ pub(crate) mod tests {
                     None,
                     Arc::clone(&failure),
                     None,
-                    None,
                 );
-                let (capture, answers) = export("campaign-map.png");
-                if !window_dump {
-                    viewer.capture = Some(capture);
-                }
                 let (send, receive) = mpsc::channel();
-                viewer.loading = Some(receive);
+                viewer.loading = Some(content_load::Load::of(receive));
                 let expected = if disconnected {
                     "Replay loader stopped before returning a result"
                 } else {
@@ -9717,14 +9241,11 @@ pub(crate) mod tests {
                 assert_eq!(viewer.error.as_deref(), Some(expected));
                 assert_eq!(closes(&output), window_dump);
                 let reported = failure.lock().unwrap().clone();
-                let answered = taken(&answers);
                 if window_dump {
                     let message = reported.unwrap();
                     assert!(message.contains("capture.png") && message.contains("replay could not be loaded") && message.contains(expected), "{message}");
-                    assert!(answered.is_empty());
                 } else {
-                    assert!(reported.is_none(), "an export fails no process");
-                    assert!(matches!(answered.as_slice(), [Err(why)] if why.starts_with("Capture campaign-map.png failed: replay could not be loaded") && why.contains(expected)), "{answered:?}");
+                    assert!(reported.is_none(), "a map without a capture fails no process");
                 }
             }
         }
@@ -9740,12 +9261,7 @@ pub(crate) mod tests {
                 None,
                 Arc::clone(&failure),
                 None,
-                None,
             );
-            let (capture, answers) = export("export.png");
-            if !window_dump {
-                viewer.capture = Some(capture);
-            }
             let ctx = egui::Context::default();
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 viewer.hour_error(Some("hour 12 was not recorded".into()), ui.ctx());
@@ -9755,76 +9271,13 @@ pub(crate) mod tests {
             assert!(viewer.capture.is_none(), "no capture stays armed in the gap");
             assert_eq!(viewer.map_error.as_deref(), Some("hour 12 was not recorded"));
             let reported = failure.lock().unwrap().clone();
-            let answered = taken(&answers);
             if window_dump {
                 assert_eq!(reported.as_deref(), Some("Capture unavailable.png failed: hour 12 was not recorded"));
-                assert!(answered.is_empty());
             } else {
-                assert!(reported.is_none(), "an export fails no process");
-                assert_eq!(answered, [Err("Capture export.png failed: hour 12 was not recorded".to_owned())]);
+                assert!(reported.is_none(), "a map without a capture fails no process");
                 assert!(viewer.error.is_none(), "nor becomes the map's error");
             }
         }
-    }
-
-    #[test]
-    fn an_export_whose_recording_closes_answers_its_requester() {
-        let mut viewer = Viewer::create(Config::default(), Options { replay: Some("campaign.battleplan".into()), ..Default::default() }, None, Arc::default(), None, None);
-        let (capture, answers) = export("map.png");
-        viewer.capture = Some(capture);
-        assert!(viewer.unload_recording(Path::new("campaign.battleplan")));
-        assert!(viewer.capture.is_none());
-        assert_eq!(taken(&answers), [Err("Capture map.png failed: its recording closed".to_owned())]);
-    }
-
-    #[test]
-    fn an_export_the_map_cannot_start_answers_its_requester() {
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None, None);
-        let ctx = egui::Context::default();
-        let mut frame = eframe::Frame::_new_kittest();
-        let (job, answers) = crate::host::tests::job("map.png");
-        viewer.host_export(job, &ctx, &mut frame);
-        assert_eq!(taken(&answers), [Err("Open a map and wait for any active export to finish".to_owned())]);
-        assert!(viewer.error.is_none() && viewer.capture.is_none());
-    }
-
-    #[test]
-    fn an_admitted_export_still_renders_once_battleplan_hides_its_window_and_the_exit_waits_for_its_picture() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-        let (parent, _) = crate::host::Window::create(None, [64, 64], "BattlePlan (test host)").unwrap();
-        // SAFETY: the window was created on this thread and is still alive.
-        unsafe { ShowWindow(parent.hwnd() as _, SW_HIDE) };
-        let (window, _inputs) = crate::host::Window::create(Some(parent.hwnd()), [1, 1], crate::host::MAP_WINDOW_TITLE).unwrap();
-        let (_commands, received) = mpsc::channel();
-        let ctx = egui::Context::default();
-        let service = dashboard::Service::new(Arc::new(|_| true)).unwrap();
-        let controller = crate::embedded::Parent::new(window.clone(), received, Arc::new(|_| {}), service).attach(&ctx).unwrap();
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), Some(controller), None);
-        assert!(!viewer.embedded.as_ref().unwrap().visible(), "the map’s window reports itself hidden, as it does once BattlePlan hides its own");
-        let exit: &'static replay_settings::exit::Exit = Box::leak(Box::new(replay_settings::exit::Exit::new()));
-        let (job, answers) = crate::host::tests::job_under(exit, "map.png");
-        viewer.capture = Some(Capture { path: "map.png".into(), remaining: 0, pinned: None, exit: false, time: None, step: 0.0, frames: 1, index: 0, paced: false, export: Some(job), video: None });
-        let mut frame = eframe::Frame::_new_kittest();
-        let mut output = ctx.run_ui(Default::default(), |ui| eframe::App::logic(&mut viewer, ui.ctx(), &mut frame));
-        output.textures_delta.clear();
-        assert!(taken(&answers).is_empty(), "the export the host accepted isn’t refused because its window hid");
-        assert!(viewer.capture.as_ref().is_some_and(|capture| capture.export.is_some()), "it stays armed to render");
-        exit.seal();
-        assert!(!exit.empty_within(std::time::Duration::ZERO), "and the exit waits for its picture");
-        viewer.refused("the test ends");
-        assert_eq!(taken(&answers).len(), 1, "the job is answered");
-        assert!(exit.empty_within(std::time::Duration::ZERO), "and lets the exit go once it is");
-        let (job, answers) = crate::host::tests::job("map.png");
-        viewer.capture = Some(Capture { path: "map.png".into(), remaining: 0, pinned: None, exit: false, time: None, step: 0.0, frames: 1, index: 0, paced: false, export: Some(job), video: None });
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            eframe::App::logic(&mut viewer, ui.ctx(), &mut frame);
-            eframe::App::ui(&mut viewer, ui, &mut frame);
-        });
-        output.textures_delta.clear();
-        let answered = taken(&answers);
-        assert!(answered.iter().all(|answer| answer.as_ref().err().is_none_or(|error| !error.contains("hidden"))), "the frame’s drawing pass doesn’t refuse it for the hidden window either: {answered:?}");
-        window.destroy();
-        parent.destroy();
     }
 
     fn window_dump_viewer() -> Viewer {
@@ -9833,7 +9286,6 @@ pub(crate) mod tests {
             Options { out: Some("frame.png".into()), window_dump: true, ..Default::default() },
             None,
             Arc::default(),
-            None,
             None,
         )
     }
@@ -9883,34 +9335,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_refused_export_answers_its_requester_and_the_next_one_starts() {
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None, None);
-        let (capture, answers) = export("first.png");
-        viewer.capture = Some(capture);
-        viewer.error = Some("an independent map error".into());
-        let ctx = egui::Context::default();
-        let mut frames = Vec::new();
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            frames = (0..=SETTLES).map(|_| viewer.hold_saved_frame(10, Some(true), None, ui.ctx())).collect();
-        });
-        output.textures_delta.clear();
-        assert!(frames.iter().all(Result::is_ok), "an export's refusal is no error of the map's frame");
-        assert!(viewer.capture.is_none(), "the refused export is no longer armed");
-        assert_eq!((viewer.overlay_art_retries, viewer.overlay_art_moved), (0, false), "nor its retries");
-        let answered = taken(&answers);
-        assert!(matches!(answered.as_slice(), [Err(why)] if why.starts_with("Capture first.png failed: ") && why.contains("hour 10")), "{answered:?}");
-        assert_eq!(viewer.error.as_deref(), Some("an independent map error"), "the map's own error stays as it was");
-        assert!(viewer.failure.lock().unwrap().is_none(), "an export fails no process");
-        assert!(!closes(&output), "and closes no window");
-
-        viewer.capture = Some(export("second.png").0);
-        viewer.overlay_fraction = Some(0.0);
-        viewer.hold_saved_frame(10, Some(true), None, &ctx).unwrap();
-        assert!(viewer.capture.is_some(), "the next export starts");
-        assert_eq!(viewer.overlay_art_retries, 1, "with retries of its own");
-    }
-
-    #[test]
     fn a_saved_frame_held_past_its_bound_is_refused_naming_what_it_waited_for() {
         let waiting = || Some("its raid offers had evaluated 100 of 616 targets".to_owned());
         let ctx = egui::Context::default();
@@ -9921,14 +9345,6 @@ pub(crate) mod tests {
         assert!(refused.contains("hour 10") && refused.contains("100 of 616 targets"), "{refused}");
         assert!(viewer.capture.is_none(), "the dump ends unsaved");
         assert!(viewer.failure.lock().unwrap().as_deref().is_some_and(|failure| failure.contains("100 of 616 targets")));
-
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None, None);
-        let (capture, answers) = export("map.png");
-        viewer.capture = Some(capture);
-        viewer.hold_saved_frame_within(10, Some(false), waiting(), Duration::ZERO, &ctx).unwrap();
-        assert!(viewer.capture.is_none());
-        let answered = taken(&answers);
-        assert!(matches!(answered.as_slice(), [Err(why)] if why.contains("100 of 616 targets")), "{answered:?}");
 
         let mut viewer = window_dump_viewer();
         viewer.capture.as_mut().expect("a window dump captures").remaining = 1000;
@@ -9946,51 +9362,6 @@ pub(crate) mod tests {
         let refused = viewer.wait_to_draw_within(10, no_picture, Duration::ZERO, &ctx).unwrap_err();
         assert!(refused.contains("hour 10") && refused.contains("no picture"), "{refused}");
         assert!(viewer.failure.lock().unwrap().as_deref().is_some_and(|failure| failure.contains("no picture")));
-
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None, None);
-        let (capture, answers) = export("map.png");
-        viewer.capture = Some(capture);
-        let no_area = || "its map had no area to draw in (0 by 0 points)".to_owned();
-        viewer.wait_to_draw_within(10, no_area, Duration::ZERO, &ctx).unwrap();
-        assert!(viewer.capture.is_none());
-        assert!(matches!(taken(&answers).as_slice(), [Err(why)] if why.contains("no area to draw in")));
-    }
-
-    #[test]
-    fn an_export_answers_with_the_hour_its_frame_drew() {
-        let ctx = egui::Context::default();
-        let now = Instant::now();
-        let mut viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None, None);
-        viewer.last_step = now;
-        viewer.anchor_playback(Playhead { branch: 1, hour: 10, fraction: 0.0 }, false, 4.0, true, None, now, 1_000);
-        let (capture, answers) = export("map.png");
-        viewer.capture = Some(capture);
-        viewer.anchor_playback(Playhead { branch: 1, hour: 40, fraction: 0.0 }, true, 4.0, true, None, now + Duration::from_secs(1), 1_000);
-        assert!(viewer.capture.is_some() && taken(&answers).is_empty(), "a seek refuses no export");
-        let capture = viewer.end_capture().expect("still armed");
-        viewer.capture_written(capture, Path::new("map.png"), (1, 41), Ok(None), &ctx);
-        assert_eq!(taken(&answers), [Ok("Saved map.png: branch 1, hour 41".to_owned())]);
-
-        let (capture, answers) = export("unconfirmed.png");
-        viewer.capture = Some(capture);
-        let capture = viewer.end_capture().unwrap();
-        viewer.capture_written(capture, Path::new("unconfirmed.png"), (1, 41), Ok(Some("Windows didn’t confirm it reached the disk".to_owned())), &ctx);
-        assert_eq!(
-            crate::host::tests::taken_saved(&answers),
-            [Ok(crate::host::Saved { message: "Saved unconfirmed.png: branch 1, hour 41".to_owned(), warning: Some("Windows didn’t confirm it reached the disk".to_owned()) })],
-            "a picture Windows replaced is reported saved, with why it may not last as a field of its own"
-        );
-        assert_eq!(
-            viewer.capture_note.as_deref(),
-            Some("Saved unconfirmed.png: branch 1, hour 41, but Windows didn’t confirm it reached the disk"),
-            "and Map Diagnostics says so too"
-        );
-
-        let (capture, answers) = export("full.png");
-        viewer.capture = Some(capture);
-        let capture = viewer.end_capture().unwrap();
-        viewer.capture_written(capture, Path::new("full.png"), (1, 41), Err("disk full".to_owned()), &ctx);
-        assert_eq!(taken(&answers), [Err("full.png: disk full".to_owned())]);
     }
 
     #[test]
@@ -9999,7 +9370,7 @@ pub(crate) mod tests {
         let failure = Arc::clone(&viewer.failure);
         drop(viewer);
         assert!(failure.lock().unwrap().as_deref().is_some_and(|failure| failure.contains("frame.png") && failure.contains("window closed")));
-        let viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None, None);
+        let viewer = Viewer::create(Config::default(), Options::default(), None, Arc::default(), None);
         let failure = Arc::clone(&viewer.failure);
         drop(viewer);
         assert!(failure.lock().unwrap().is_none(), "no capture, no failure");
@@ -10049,21 +9420,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unloading_a_recording_retires_what_the_combat_window_took_from_its_content() {
-        let mut viewer = Viewer::create(Config::default(), Options { replay: Some("campaign.battleplan".into()), ..Default::default() }, None, Arc::default(), None, None);
-        viewer.combat.set_navy_sources_of(Arc::new(|_: &replay_frame::frame::DecodedFrame, _, _| Ok(std::collections::BTreeMap::new())));
-        viewer.combat_inputs = Some(1);
-        assert!(viewer.unload_recording(Path::new("campaign.battleplan")));
-        assert!(!viewer.combat.holds_inputs(), "the provider went with the recording");
-        assert_eq!(viewer.combat_inputs, None, "and is given again for the next content");
-        viewer.combat.set_navy_sources_of(Arc::new(|_: &replay_frame::frame::DecodedFrame, _, _| Ok(std::collections::BTreeMap::new())));
-        viewer.combat_inputs = Some(2);
-        drop(viewer.replace_document(None));
-        assert!(!viewer.combat.holds_inputs(), "a reload lets go of the content before");
-        assert_eq!(viewer.combat_inputs, None);
-    }
-
-    #[test]
     fn a_combat_named_at_load_that_is_not_drawn_is_refused() {
         let mut viewer = window_dump_viewer();
         viewer.combat.open(viewer_engagements::combat_selection::Selection::Naval(2));
@@ -10083,78 +9439,6 @@ pub(crate) mod tests {
         assert_eq!(viewer.overlay_fraction, Some(0.0), "nothing painted again");
         assert!(!viewer.overlay_art_moved, "nor laid out again");
         assert_eq!(viewer.overlay_art_retries, 0);
-    }
-
-    #[test]
-    fn seek_from_stale_host_state_reopens_its_explicit_snapshot() {
-        let seek = crate::embedded::Seek {
-            path: PathBuf::from("A.battleplan"),
-            revision: "100:20:0".into(),
-            branch: 1,
-            hour: 12,
-            id: None,
-            resume_hour: None,
-            playback: None,
-        };
-        let target = seek.open_request();
-        let a = Path::new("A.battleplan");
-        let b = Path::new("B.battleplan");
-
-        assert_eq!(
-            seek_open_target(&seek, Some((b, Some("100:20:0"))), None),
-            Some(target.clone())
-        );
-        assert_eq!(
-            seek_open_target(&seek, None, Some((b, None))),
-            Some(target.clone())
-        );
-        assert_eq!(
-            seek_open_target(
-                &seek,
-                Some((a, Some("100:20:0"))),
-                Some((b, Some("120:30:0"))),
-            ),
-            Some(target.clone())
-        );
-        assert_eq!(seek_open_target(&seek, None, None), Some(target));
-        assert_eq!(
-            seek_open_target(&seek, Some((a, Some("100:20:0"))), None),
-            None
-        );
-    }
-
-    #[test]
-    fn seek_reuses_only_the_exact_accepted_or_pending_revision() {
-        let seek = crate::embedded::Seek {
-            path: PathBuf::from("A.battleplan"),
-            revision: "120:30:0".into(),
-            branch: u64::MAX,
-            hour: 12,
-            id: None,
-            resume_hour: None,
-            playback: None,
-        };
-        let path = seek.path.as_path();
-        for revision in [None, Some("100:20:0")] {
-            assert_eq!(
-                seek_open_target(&seek, Some((path, revision)), None),
-                Some(seek.open_request())
-            );
-            assert_eq!(
-                seek_open_target(
-                    &seek,
-                    Some((path, Some("120:30:0"))),
-                    Some((path, revision)),
-                ),
-                Some(seek.open_request())
-            );
-            assert!(!seek.matches(path, revision));
-        }
-        assert_eq!(
-            seek_open_target(&seek, None, Some((path, Some("120:30:0")))),
-            None
-        );
-        assert!(seek.matches(path, Some("120:30:0")));
     }
 
     #[test]
@@ -10194,93 +9478,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn display_uses_the_save_calendar_at_midnight() {
-        assert_eq!(date(60_765_882), "1936-09-29  19:00");
-        assert_eq!(date(60_765_887), "1936-09-29  24:00");
-        assert_eq!(date(60_765_888), "1936-09-30  01:00");
-    }
-
-    #[test]
-    fn a_subsecond_reload_resets_anchor_age_and_ignores_delayed_old_anchors() {
-        const LAST: i32 = 100_000;
-        let mut viewer = Viewer::create(
-            Config::default(),
-            Options::default(),
-            None,
-            Arc::new(Mutex::new(None)),
-            None,
-            None,
-        );
-        let now = viewer.last_step;
-        let head = |position: f64| Playhead {
-            branch: 1,
-            hour: position.floor() as i32,
-            fraction: position - position.floor(),
-        };
-        let sample = |origin, composed_at| {
-            Some(crate::page_clock::ClockSample {
-                origin,
-                composed_at,
-            })
-        };
-        viewer.anchor_playback(
-            head(100.0),
-            true,
-            1_440.0,
-            true,
-            sample("page-1", 10_000.0),
-            now + Duration::from_millis(4),
-            LAST,
-        );
-        assert_eq!(viewer.playhead, Some(head(100.0)));
-        viewer.anchor_playback(
-            head(900.0),
-            true,
-            1_440.0,
-            false,
-            sample("page-2", 9_500.0),
-            now + Duration::from_millis(504),
-            LAST,
-        );
-        let after_reload = viewer.playhead.expect("reloaded anchor placed");
-        assert_eq!(
-            after_reload,
-            head(900.0),
-            "subsecond reload must not advance the playing anchor by the old page's offset"
-        );
-        viewer.anchor_playback(
-            head(999.0),
-            false,
-            24.0,
-            true,
-            sample("page-1", 10_400.0),
-            now + Duration::from_millis(520),
-            LAST,
-        );
-        assert_eq!(
-            viewer.playhead,
-            Some(after_reload),
-            "delayed anchor from retired origin must be ignored"
-        );
-        assert!(viewer.playing);
-        assert_eq!(viewer.speed, 1_440.0);
-        viewer.anchor_playback(
-            head(200.0),
-            true,
-            1_440.0,
-            false,
-            sample("page-3", 9_100.0),
-            now + Duration::from_millis(904),
-            LAST,
-        );
-        assert_eq!(
-            viewer.playhead,
-            Some(head(200.0)),
-            "a new page origin resets the playhead instead of pinning to the previous page's ticked head"
-        );
-    }
-
-    #[test]
     fn place_painting_does_not_keep_prior_camera_placement_when_leaving_the_pad() {
         use viewer_gpu::{
             icon_tracks::{Head, IconAnchor, IconFamily},
@@ -10316,7 +9513,6 @@ pub(crate) mod tests {
             Options::default(),
             None,
             Arc::default(),
-            None,
             None,
         );
         viewer.overlay_placed = Some(placed);
@@ -10427,7 +9623,6 @@ pub(crate) mod tests {
             Options::default(),
             None,
             Arc::default(),
-            None,
             None,
         );
         let original_view = ([1600, 900], 1.0f32.to_bits());
@@ -10597,7 +9792,6 @@ pub(crate) mod tests {
                     Options::default(),
                     None,
                     Arc::default(),
-                    None,
                     None,
                 );
                 viewer.dashboard_map = dashboard_map;
@@ -10839,7 +10033,7 @@ pub(crate) mod tests {
             false,
             24.0,
             true,
-            None,
+            Duration::ZERO,
             seek_at,
             100,
         );
@@ -10859,7 +10053,6 @@ pub(crate) mod tests {
             frames: 1,
             index: 0,
             paced: false,
-            export: None,
             video: None,
         };
         widget.viewer.capture = Some(untimed_capture());

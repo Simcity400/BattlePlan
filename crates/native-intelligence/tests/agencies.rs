@@ -1,0 +1,502 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{Arg, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NameSource, Names, Registration, State};
+use native_intelligence::agencies::{AGENCIES, DATASET};
+use native_intelligence::agency_comparison;
+use replay_data::rows::{AgencyUpgradeLevelRow, IntelligenceAgencyRow, TableId, TagHolderRow, TagNameRow};
+use timeline::Span;
+use views::{Beside, OptionValue, Population, Program};
+use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+use widget_core::{Direction, Fixed, Format, Reason, Text, TextValue, Value};
+
+type Captured = Arc<Mutex<Vec<(i32, State)>>>;
+
+thread_local! {
+    static CAPTURE: RefCell<Option<Captured>> = const { RefCell::new(None) };
+}
+
+struct SpyFold {
+    inner: Box<dyn Fold>,
+    captured: Captured,
+    last_hour: Option<i32>,
+}
+
+impl Fold for SpyFold {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.inner.hour(at);
+        self.last_hour = Some(at.hour);
+    }
+
+    fn gap(&mut self, reason: &str) {
+        self.inner.gap(reason);
+    }
+
+    fn gap_at(&mut self, hour: i32, reason: &str) {
+        self.inner.gap_at(hour, reason);
+        self.last_hour = Some(hour);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let changed = self.inner.take(out);
+        if let Some(hour) = self.last_hour.take() {
+            self.captured.lock().unwrap().push((hour, self.inner.shown().clone()));
+        }
+        changed
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.inner.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.inner.shown()
+    }
+}
+
+fn open_spy(instance: &Instance, facts: &Facts) -> Box<dyn Fold> {
+    let captured = CAPTURE.with(|slot| slot.borrow().clone()).expect("capture slot installed");
+    Box::new(SpyFold { inner: (DATASET.open)(instance, facts), captured, last_hour: None })
+}
+
+static SPY: Dataset = Dataset {
+    descriptor: DATASET.descriptor,
+    inputs: DATASET.inputs,
+    stored: DATASET.stored,
+    seed: DATASET.seed,
+    series: DATASET.series,
+    open: open_spy,
+};
+
+fn capture(campaign: &Campaign) -> BTreeMap<i32, State> {
+    let held: Captured = Arc::new(Mutex::new(Vec::new()));
+    CAPTURE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&held)));
+    let instance = AGENCIES.instance(AGENCIES.defaults());
+    let _ = bake::testing::stored_digest(campaign, Registration::Chain(&SPY), &instance, &[]);
+    CAPTURE.with(|slot| *slot.borrow_mut() = None);
+    let rows = held.lock().unwrap().clone();
+    rows.into_iter().collect()
+}
+
+struct AgencyNames;
+
+impl NameSource for AgencyNames {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(match key {
+            "AGENCY_DEFENSE_LEVEL" => Some("Spy Shield: $LEVEL$".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        if key != "AGENCY_DEFENSE_LEVEL" {
+            return self.lookup(key);
+        }
+        let level = args.iter().find_map(|(k, v)| (*k == "LEVEL").then_some(*v));
+        Ok(match level {
+            Some(Arg::Text(marker)) => Some(format!("Spy Shield: {marker}")),
+            Some(Arg::Fixed5(raw)) => {
+                let sign = if raw < 0 { "-" } else { "" };
+                let abs = raw.unsigned_abs();
+                let tenths = (abs + 5_000) / 10_000;
+                Some(format!("Spy Shield: {sign}{}.{}", tenths / 10, tenths % 10))
+            }
+            _ => None,
+        })
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-intelligence-agencies-names-v2");
+    }
+}
+
+fn synthetic_identities() -> Identities {
+    let mut identities = Identities::default();
+    identities.known(0, 1_000);
+    for (tag, name, index) in [
+        ("KRR", "Korr Republic", 0),
+        ("QRR", "Qorr Commonwealth", 1),
+        ("MNN", "Menn Directorate", 2),
+        ("PQQ", "Peqq Freeholds", 3),
+        ("VXX", "Vexx League", 4),
+        ("ZYY", "Zeyy Federation", 5),
+    ] {
+        identities.push(
+            tag,
+            0,
+            Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) },
+        );
+    }
+    identities
+}
+
+fn synthetic_agencies_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        let names = vec![
+            TagNameRow { number: 0, tag: b"KRR".to_vec() },
+            TagNameRow { number: 1, tag: b"MNN".to_vec() },
+            TagNameRow { number: 2, tag: b"PQQ".to_vec() },
+            TagNameRow { number: 3, tag: b"VXX".to_vec() },
+            TagNameRow { number: 4, tag: b"ZYY".to_vec() },
+            TagNameRow { number: 5, tag: b"QRR".to_vec() },
+        ];
+        snapshot(synthetic, TableId::TagNames, &names);
+        if hour != 12 {
+            let slot0 = if hour >= 15 { holder("QRR", 5, 0, 100) } else { holder("KRR", 0, 0, 100) };
+            let holders: Vec<TagHolderRow> = vec![
+                slot0,
+                holder("MNN", 1, 1, 101),
+                holder("PQQ", 2, 2, 102),
+                holder("VXX", 3, 3, 103),
+                holder("ZYY", 4, 4, 104),
+            ];
+            snapshot(synthetic, TableId::TagHolders, &holders);
+        }
+        if hour != 10 {
+            let agencies = vec![
+                IntelligenceAgencyRow {
+                    country: 100,
+                    created: 1,
+                    name: b"\x11YSilver Bureau\x11!\0trailing".to_vec(),
+                    defense_raw: 250_000,
+                    active_count: 3,
+                    unknown_f0: 5,
+                    ..Default::default()
+                },
+                IntelligenceAgencyRow {
+                    country: 101,
+                    created: 0,
+                    name: b"Uncreated Office".to_vec(),
+                    defense_raw: 100_000,
+                    active_count: 0,
+                    unknown_f0: 1,
+                    ..Default::default()
+                },
+                IntelligenceAgencyRow {
+                    country: 102,
+                    created: 1,
+                    name: vec![0xff, 0xfe],
+                    defense_raw: 300_000,
+                    active_count: 1,
+                    unknown_f0: 2,
+                    ..Default::default()
+                },
+                IntelligenceAgencyRow {
+                    country: 103,
+                    created: 1,
+                    name: b"Glass Watch".to_vec(),
+                    defense_raw: 150_000,
+                    active_count: 2,
+                    unknown_f0: 4,
+                    ..Default::default()
+                },
+                IntelligenceAgencyRow {
+                    country: 104,
+                    created: 1,
+                    name: b"Cinder Desk".to_vec(),
+                    defense_raw: 50_000,
+                    active_count: 0,
+                    unknown_f0: 2,
+                    ..Default::default()
+                },
+                IntelligenceAgencyRow {
+                    country: 777,
+                    created: 1,
+                    name: b"Orphan Desk".to_vec(),
+                    defense_raw: 100_000,
+                    active_count: 1,
+                    unknown_f0: 1,
+                    ..Default::default()
+                },
+                IntelligenceAgencyRow {
+                    country: 778,
+                    created: 0,
+                    name: b"Orphan Uncreated".to_vec(),
+                    defense_raw: 0,
+                    active_count: 0,
+                    unknown_f0: 0,
+                    ..Default::default()
+                },
+            ];
+            snapshot(synthetic, TableId::IntelligenceAgencies, &agencies);
+        }
+        if hour != 5 {
+            let upgrades = vec![
+                AgencyUpgradeLevelRow { country: 100, ordinal: 0, level: 2, identity_status: 0, ..Default::default() },
+                AgencyUpgradeLevelRow { country: 100, ordinal: 1, level: 3, identity_status: 0, ..Default::default() },
+                AgencyUpgradeLevelRow { country: 100, ordinal: 2, level: -1, identity_status: 0, ..Default::default() },
+                AgencyUpgradeLevelRow { country: 102, ordinal: 0, level: 2, identity_status: 1, ..Default::default() },
+                AgencyUpgradeLevelRow { country: 103, ordinal: 0, level: 1, identity_status: 0, ..Default::default() },
+                AgencyUpgradeLevelRow { country: 103, ordinal: 2, level: 1, identity_status: 0, ..Default::default() },
+            ];
+            snapshot(synthetic, TableId::AgencyUpgradeLevels, &upgrades);
+        }
+    });
+    let facts = Facts { identities: Arc::new(synthetic_identities()), names: Arc::new(Names::with_source(Arc::new(AgencyNames))), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
+    let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key}"));
+    state.table.cell(row, state.table.column(col).unwrap())
+}
+
+#[test]
+fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals_and_rekey() {
+    let campaign = synthetic_agencies_campaign();
+    let states = capture(&campaign);
+
+    let h0 = &states[&0];
+    assert_eq!(h0.missing, None);
+    assert_eq!(h0.population.unplaced, 1, "only created unplaced agency 777 is counted");
+    assert_eq!(cell(h0, "MNN#1", "status"), &Cell::Text(TextValue::Known(Text::new("Not created").unwrap())), "an agency not created has a row that says so");
+    assert_eq!(cell(h0, "MNN#1", "maximum"), &Cell::Value(Value::known(Fixed::from(1i64))), "with its recorded figures");
+    assert_eq!(cell(h0, "KRR#0", "status"), &Cell::Empty, "a created agency says nothing");
+
+    assert_eq!(&*h0.table.columns()[h0.table.column("defense").unwrap()].label, "Spy Shield");
+    assert_eq!(cell(h0, "KRR#0", "agency"), &Cell::Text(TextValue::Known(Text::new("Silver Bureau").unwrap())));
+    assert_eq!(cell(h0, "KRR#0", "upgrades"), &Cell::Value(Value::known(Fixed::from(5i64))));
+    assert_eq!(cell(h0, "KRR#0", "defense"), &Cell::Text(TextValue::Known(Text::new("2.5").unwrap())));
+    assert_eq!(cell(h0, "KRR#0", "active"), &Cell::Value(Value::known(Fixed::from(3i64))));
+    assert_eq!(cell(h0, "KRR#0", "maximum"), &Cell::Value(Value::known(Fixed::from(5i64))));
+    assert_eq!(cell(h0, "KRR#0", "defense-level"), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())));
+
+    assert!(matches!(cell(h0, "PQQ#2", "agency"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not text")));
+    assert!(matches!(cell(h0, "PQQ#2", "upgrades"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("unauthenticated")));
+    assert!(matches!(cell(h0, "VXX#3", "upgrades"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("ordinals")));
+    assert_eq!(cell(h0, "ZYY#4", "upgrades"), &Cell::Value(Value::Zero));
+
+    let h5 = &states[&5];
+    assert_eq!(h5.missing, None, "missing upgrade levels does not refuse the hour");
+    assert!(matches!(cell(h5, "KRR#0", "upgrades"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("not recorded")));
+    assert_eq!(cell(h5, "KRR#0", "active"), &Cell::Value(Value::known(Fixed::from(3i64))));
+
+    let h10 = &states[&10];
+    assert!(h10.missing.as_deref().is_some_and(|why| why.contains("Intelligence agencies")), "missing agencies refuses hour: {:?}", h10.missing);
+    assert_eq!(h10.table.len(), 0);
+
+    let h12 = &states[&12];
+    assert!(h12.missing.as_deref().is_some_and(|why| why.contains("Who holds each tag")), "missing holders refuses hour: {:?}", h12.missing);
+
+    let h15 = &states[&15];
+    assert_eq!(h15.missing, None);
+    assert!(h15.table.position(&RowKey::from("KRR#0")).is_none());
+    assert_eq!(cell(h15, "QRR#0", "agency"), &Cell::Text(TextValue::Known(Text::new("Silver Bureau").unwrap())));
+
+    let h21 = &states[&21];
+    assert!(h21.missing.is_some());
+    assert_eq!(h21.table.len(), 0);
+
+    let h23 = &states[&23];
+    assert_eq!(h23.missing, None);
+    assert_eq!(cell(h23, "QRR#0", "maximum"), &Cell::Value(Value::known(Fixed::from(5i64))));
+
+    let mut bare = synthetic_agencies_campaign();
+    bare.facts.names = Arc::new(Names::default());
+    let bare_states = capture(&bare);
+    let bare_h0 = &bare_states[&0];
+    assert_eq!(&*bare_h0.table.columns()[bare_h0.table.column("defense").unwrap()].label, "Counter-intelligence");
+    assert!(matches!(cell(bare_h0, "KRR#0", "defense"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("AGENCY_DEFENSE_LEVEL")));
+    assert_eq!(cell(bare_h0, "KRR#0", "defense-level"), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())), "the recorded level stays when its text cannot be formatted");
+}
+
+#[test]
+fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
+    let view = &agency_comparison::DEFAULT;
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("agency comparison is a table view") };
+    let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let defense_why = Reason::new("Counter-intelligence requires the recorded AGENCY_DEFENSE_LEVEL format template").unwrap();
+    let mut table = Table::new(vec![
+        Column::new("name", "name"),
+        Column::new("paint", "paint"),
+        Column::new("art", "art"),
+        Column::new("tag", "tag"),
+        Column::new("agency", "Agency"),
+        Column::new("upgrades", "Upgrades").format(Format::Integer),
+        Column::new("defense", "Spy Shield"),
+        Column::new("active", "Active operatives").format(Format::Integer),
+        Column::new("maximum", "Maximum operatives").format(Format::Integer),
+        Column::new("defense-level", "Counter-intelligence level").format(Format::Amount),
+        Column::new("status", "Agency"),
+    ]);
+    table
+        .push(
+            RowKey::from("KRR#0"),
+            vec![
+                text("Korr Republic"),
+                Cell::Paint(Paint::Series(0)),
+                Cell::Art(dataset::art::flag(["KRR"], "KRR")),
+                text("KRR"),
+                text("Silver Bureau"),
+                Cell::Value(Value::known(Fixed::from(5i64))),
+                text("0.3"),
+                Cell::Value(Value::known(Fixed::from(3i64))),
+                Cell::Value(Value::known(Fixed::from(5i64))),
+                Cell::Value(Value::known(Fixed::new(30_000, 5).unwrap())),
+                Cell::Empty,
+            ],
+        )
+        .unwrap();
+    table
+        .push(
+            RowKey::from("VXX#3"),
+            vec![
+                text("Vexx League"),
+                Cell::Paint(Paint::Series(1)),
+                Cell::Empty,
+                text("VXX"),
+                text("Glass Watch"),
+                Cell::Value(Value::known(Fixed::from(2i64))),
+                Cell::Text(TextValue::NotRecorded(defense_why.clone())),
+                Cell::Value(Value::known(Fixed::from(2i64))),
+                Cell::Value(Value::known(Fixed::from(4i64))),
+                Cell::Value(Value::NotRecorded(Reason::new("Counter-intelligence level was not recorded at this hour").unwrap())),
+                Cell::Empty,
+            ],
+        )
+        .unwrap();
+    table
+        .push(
+            RowKey::from("ZYY#4"),
+            vec![
+                text("Zyyan Union"),
+                Cell::Paint(Paint::Series(2)),
+                Cell::Empty,
+                text("ZYY"),
+                text("Cinder Desk"),
+                Cell::Value(Value::Zero),
+                text("0.25"),
+                Cell::Value(Value::Zero),
+                Cell::Value(Value::known(Fixed::from(2i64))),
+                Cell::Value(Value::known(Fixed::new(25_000, 5).unwrap())),
+                Cell::Empty,
+            ],
+        )
+        .unwrap();
+    table
+        .push(
+            RowKey::from("MNN#1"),
+            vec![
+                text("Menn Directorate"),
+                Cell::Paint(Paint::Series(3)),
+                Cell::Empty,
+                text("MNN"),
+                text("Agency"),
+                Cell::Value(Value::Zero),
+                text("0.1"),
+                Cell::Value(Value::Zero),
+                Cell::Value(Value::known(Fixed::from(1i64))),
+                Cell::Value(Value::known(Fixed::new(10_000, 5).unwrap())),
+                text("Not created"),
+            ],
+        )
+        .unwrap();
+    let state = State::new(table);
+    let options = view.options(Vec::new()).unwrap();
+    let model = program(&options, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["country", "agency", "upgrades", "sort:defense-level", "defense", "active"], "active and maximum operatives share one column");
+    let def_col = model.column("defense").unwrap();
+    let ops_col = model.column("active").unwrap();
+    assert_eq!(&*model.columns()[ops_col].label, "Operatives");
+    assert!(model.rows().position(&RowKey::from("MNN#1")).is_none(), "agencies not created are left out by default");
+    assert!(!view.options(Vec::new()).unwrap().toggle("uncreated"));
+    assert_eq!(&*model.columns()[def_col].label, "Spy Shield");
+    assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
+    assert_eq!(model.spec().top, None, "the comparison opens on every agency, as the old one did");
+    let by_active = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("active"))), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let ranked = program(&by_active, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    let active_col = ranked.column("active").unwrap();
+    assert_eq!((ranked.spec().sort, ranked.spec().top), (Some((u16::try_from(active_col).unwrap(), Direction::Descending)), Some(2)), "the top countries by the chosen measure");
+    assert_eq!(view.options(Vec::new()).unwrap().choice("rank"), "defense", "counter-intelligence by default");
+
+    let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
+    assert!(matches!(model.rows().cell(row_k, def_col), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
+    let order: Vec<String> = widget_table::sorted_keys(&model, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(order, ["KRR#0", "ZYY#4", "VXX#3"], "counter-intelligence sorts by the recorded level, not its text, and an unrecorded level sorts last");
+    assert!(
+        matches!(model.rows().cell(row_k, ops_col), widget_table::TableCell::Figure(f) if f.value.measured() == Some(Fixed::integer(3)) && f.of.as_ref().and_then(Value::measured) == Some(Fixed::integer(5))),
+        "active out of maximum: {:?}",
+        model.rows().cell(row_k, ops_col)
+    );
+    let by_maximum = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("maximum")))]).unwrap();
+    let by_max = program(&by_maximum, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    let order: Vec<String> = widget_table::sorted_keys(&by_max, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(order, ["KRR#0", "VXX#3", "ZYY#4"], "ranked by maximum operatives, drawn in the paired column");
+    let with_uncreated = view.options([("uncreated".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let all = program(&with_uncreated, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    let row_m = all.rows().position(&RowKey::from("MNN#1")).expect("an agency not created is shown when asked");
+    let tips: Vec<String> = all.rows().info(row_m).tips.iter().map(|tip| format!("{}: {:?}", tip.label, tip.figure)).collect();
+    assert!(tips.len() == 1 && tips[0].starts_with("Agency: ") && tips[0].contains("Not created"), "its hover says it is not created: {tips:?}");
+    assert!(all.rows().info(all.rows().position(&RowKey::from("KRR#0")).unwrap()).tips.is_empty(), "a created agency's hover adds nothing");
+    let row_v = model.rows().position(&RowKey::from("VXX#3")).unwrap();
+    assert!(matches!(model.rows().cell(row_v, def_col), widget_table::TableCell::Text(TextValue::NotRecorded(why), _) if why == &defense_why));
+
+    let followed = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("VXX"))))]).unwrap();
+    let model_f = program(&followed, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    assert_eq!(model_f.spec().followed, Some(RowKey::from("VXX")));
+
+    let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("VXX")]))]).unwrap();
+    let filtered = program(&only, &state, &Population::default(), &Beside::NONE, 10).unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered.rows().key(0).as_str(), "VXX#3");
+
+    let bare = State::new(Table::new(vec![Column::new("name", "name")]));
+    assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().contains("intelligence agency"));
+}
+
+#[test]
+fn intelligence_agencies_stored_bytes_and_version_pin() {
+    let campaign = synthetic_agencies_campaign();
+    let registration = Registration::Chain(&DATASET);
+    let instance = AGENCIES.instance(AGENCIES.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
+    bake::testing::assert_pin(
+        &campaign,
+        registration,
+        &instance,
+        &[8, 17],
+        4,
+        "8654 bytes 4bad5659834c44f6e62583a6e477514fd70c6a15528a0857a08580120f27eb3b",
+    );
+}
+
+#[test]
+fn an_agency_row_links_the_agency_window_of_the_country_its_holder_holds_at_the_hour_when_a_tag_moves_to_another_slot() {
+    let recording = recording(1, |synthetic, hour| {
+        let names = [(0, "KRR"), (1, "MNN"), (3, "VXX")].map(|(number, tag)| TagNameRow { number, tag: tag.as_bytes().to_vec() });
+        snapshot(synthetic, TableId::TagNames, &names);
+        let holders = if hour < 4 {
+            vec![holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("VXX", 3, 3, 103)]
+        } else {
+            vec![holder("KRR", 0, 0, 100), holder("MNN", 1, 3, 103), holder("VXX", 3, 5, 105)]
+        };
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        let agency = |country: u32, name: &str| IntelligenceAgencyRow { country, created: 1, name: name.as_bytes().to_vec(), defense_raw: 100_000, active_count: 1, unknown_f0: 1, ..Default::default() };
+        snapshot(synthetic, TableId::IntelligenceAgencies, &[agency(100, "Silver Bureau"), agency(101, "Paper Office"), agency(103, "Glass Watch"), agency(105, "Cinder Desk")]);
+        snapshot(synthetic, TableId::AgencyUpgradeLevels, &Vec::<AgencyUpgradeLevelRow>::new());
+    });
+    let facts = Facts { identities: Arc::new(synthetic_identities()), names: Arc::new(Names::with_source(Arc::new(AgencyNames))), ..Facts::default() };
+    let campaign = Campaign { facts, recording, stretches: vec![(0, 0, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
+    let states = capture(&campaign);
+    let view = &agency_comparison::DEFAULT;
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("agency comparison is a table view") };
+    let options = view.options(Vec::new()).unwrap();
+    let links = |hour: i32| -> Vec<(String, String, String)> {
+        let model = program(&options, &states[&hour], &Population::default(), &Beside::NONE, hour).unwrap();
+        let mut out: Vec<(String, String, String)> = (0..model.rows().len())
+            .filter_map(|row| model.rows().info(row).detail.as_ref().map(|link| (model.rows().key(row).as_str().to_owned(), link.detail.to_string(), link.subject.to_string())))
+            .collect();
+        out.sort();
+        out
+    };
+    let link = |key: &str, country: u32| (key.to_owned(), agency_comparison::DETAIL.to_owned(), format!("{}{country}", agency_comparison::SUBJECT));
+    assert_eq!(links(2), [link("KRR#0", 100), link("MNN#1", 101), link("VXX#3", 103)], "each row opens the agency of the country its holder holds");
+    assert_eq!(links(6), [link("KRR#0", 100), link("MNN#3", 103), link("VXX#5", 105)], "after VXX moves to slot 5 its row opens country 105's agency, and slot 3's new holder opens 103's, never by the tag's earlier slot");
+}

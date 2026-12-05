@@ -25,6 +25,7 @@ fn fixture(name: &str) -> Stack {
     );
     stack.write(&base, "map/adjacencies.csv", "From;To;Type;Through;start_x;start_y;stop_x;stop_y;adjacency_rule_name;Comment\n-1;-1;;-1;-1;-1;-1;-1;;\n");
     stack.write(&base, "map/continents.txt", "continents = { synthetic }");
+    stack.write(&base, "common/country_tags/synthetic.txt", "ZZD = \"countries/ZZD.txt\"");
     stack.write(&base, "map/unitstacks.txt", "1;0;7;2;3;0;1\n");
     stack.write(
         &base,
@@ -218,6 +219,8 @@ fn previous_inputs(
         continents,
         character_traits: Some((traits, country_traits)),
         tag_aliases,
+        country_tags: content_reader_key_names::country_tags::country_tag_index(layers)
+            .map_err(|error| format!("common/country_tags is unreadable: {error}")),
         buildings: buildings.clone(),
         dlcs,
         state_provinces,
@@ -286,6 +289,8 @@ fn standalone_content_loads_without_a_device_and_matches_previous_bootstrap_oper
     assert_eq!(actual.triggers.continents.as_ref().unwrap(), &["synthetic"]);
     assert_eq!(actual.triggers.invasion_prepare_days, Ok(7));
     assert_eq!(actual.triggers.tag_aliases, old.triggers.tag_aliases);
+    assert_eq!(actual.triggers.country_tags, old.triggers.country_tags);
+    assert!(actual.triggers.country_tags.as_ref().unwrap().files.contains_key("ZZD"));
     assert_eq!(actual.triggers.buildings, old.triggers.buildings);
     assert_eq!(
         actual.triggers.state_provinces,
@@ -633,6 +638,7 @@ fn previous_audio_source(
 }
 
 #[test]
+#[cfg(windows)]
 fn artwork_localisation_keeps_the_previous_named_fallback_and_renderer_isolation() {
     let stack = fixture("product_loader_artwork");
     let root = stack.base().parent().unwrap().to_path_buf();
@@ -713,6 +719,7 @@ fn artwork_localisation_keeps_the_previous_named_fallback_and_renderer_isolation
 }
 
 #[test]
+#[cfg(windows)]
 fn audio_fallback_matches_the_old_policy_and_sample_playback_is_unobserved() {
     let stack = fixture("product_loader_audio");
     stack.write(

@@ -2,7 +2,7 @@
 use super::engaged;
 use viewer_foundation::{perspective::{SharingUnknown, Vision}, tables::rows};
 use replay_data::{rows::LandCombatSideRow, rows::TableId, rows::tables};
-use replay_frame::frame::{DecodedFrame, Tables};
+use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeMap, io};
 
 pub const FIXED: i64 = 100_000;
@@ -112,51 +112,7 @@ impl engaged::Sides for LandSides {
     }
 }
 
-pub fn land_sides<F: Tables + ?Sized>(frame: &F) -> io::Result<engaged::HourSides> {
-    let sides = sides(frame)?;
-    let combats = viewer_foundation::fold_tables::available::<tables::LandCombats, F>(frame)?;
-    let mut out = engaged::HourSides {
-        sides: BTreeMap::new(),
-        complete: combats.is_complete(),
-        removal: engaged::Removal::BothSidesUnlessRoundRetreat,
-    };
-    for combat in combats.rows() {
-        let sets = sides.get(&combat.id);
-        for (side, units, lists) in [
-            (
-                0,
-                &combat.attackers,
-                sets.map(|s| (s.attacker_primary.clone(), s.attacker_secondary.clone())),
-            ),
-            (
-                1,
-                &combat.defenders,
-                sets.map(|s| (s.defender_primary.clone(), s.defender_secondary.clone())),
-            ),
-        ] {
-            let mut units = units.clone();
-            units.sort_unstable();
-            out.sides.insert(
-                (combat.id, side),
-                engaged::Side {
-                    units: Some(units),
-                    added: engaged::Added::NoTrigger,
-                    unit_lists: lists.clone(),
-                    lists,
-                },
-            );
-        }
-    }
-    Ok(out)
-}
-
-pub fn sides<F: Tables + ?Sized>(frame: &F) -> io::Result<BTreeMap<u64, &LandCombatSideRow>> {
-    Ok(viewer_foundation::fold_tables::available::<tables::LandCombatSides, F>(frame)?
-        .rows()
-        .iter()
-        .map(|row| (row.combat, row))
-        .collect())
-}
+pub use engagement_fold::sides::{land_side_rows as sides, land_sides};
 
 #[cfg(test)]
 mod tests {

@@ -306,6 +306,27 @@ fn dirty_hash_cache_write_errors_leave_resolution_intact() {
 }
 
 #[test]
+fn a_native_installation_plays_with_its_unproven_executable_named() {
+    let fixture = Fixture::new("native_executable");
+    fs::remove_file(fixture.options.game_dir.join(WINDOWS_EXECUTABLE)).unwrap();
+    fs::write(fixture.options.game_dir.join(NATIVE_EXECUTABLE), b"another build").unwrap();
+    if cfg!(windows) {
+        assert_eq!(GameExecutable::find(&fixture.options.game_dir), None, "Windows plays only hoi4.exe");
+        let error = resolve(&fixture.identity, &fixture.options).unwrap_err();
+        assert!(error.to_string().starts_with("Game hoi4.exe: "), "{error}");
+        return;
+    }
+    let resolved = resolve(&fixture.identity, &fixture.options).unwrap();
+    assert!(resolved.changed.is_empty());
+    assert_eq!(resolved.notes, [NATIVE_EXECUTABLE_UNPROVEN]);
+    let mut warnings = Vec::new();
+    resolved.append_changed_to(&mut warnings);
+    assert_eq!(warnings, [NATIVE_EXECUTABLE_UNPROVEN]);
+    let played = super::playback(&fixture.identity, Err("no pack in this test".into()), &fixture.options).unwrap();
+    assert!(played.notes.iter().any(|note| note == NATIVE_EXECUTABLE_UNPROVEN), "{:?}", played.notes);
+}
+
+#[test]
 fn warm_resolution_stamps_listed_files_from_the_walk() {
     let fixture = Fixture::with_files("walk_stamps", 20);
     let listed = |path: &PathBuf| {

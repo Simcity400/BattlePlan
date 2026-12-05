@@ -46,12 +46,7 @@ impl<'a> Snapshot<'a> {
 }
 
 pub fn share(friendly: i64, enemy: i64) -> Fact<i64> {
-    let denominator = friendly.wrapping_add(enemy);
-    if denominator == 0 {
-        Ok(0)
-    } else {
-        quotient(friendly, denominator)
-    }
+    game_base::naval_supremacy::share(friendly, enemy).map_err(str::to_owned)
 }
 
 pub fn regional_rows(frame: &DecodedFrame, region: u32) -> Fact<Vec<&NavalSupremacyRow>> {
@@ -343,31 +338,11 @@ pub fn raw_roster(frame: &DecodedFrame, viewer: u32, kind: u8) -> Fact<Vec<u32>>
 }
 
 pub fn quotient(numerator: i64, denominator: i64) -> Fact<i64> {
-    if denominator == 0 {
-        return Ok(100_000);
-    }
-    if (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd {
-        return Ok(0xffff_ffff);
-    }
-    numerator
-        .wrapping_mul(100_000)
-        .checked_div(denominator)
-        .ok_or_else(|| "native regional dominance division overflows".into())
+    game_base::naval_supremacy::quotient(numerator, denominator).map_err(str::to_owned)
 }
 
 pub fn control(friendly: i64, enemy: i64, minimum: i64, ratio: i64) -> Fact<u8> {
-    let threshold = crate::naval_math::dominance_value(minimum, ratio);
-    Ok(
-        if (quotient(friendly, enemy)? < ratio && quotient(enemy, friendly)? < ratio)
-            || (friendly < threshold && enemy < threshold)
-        {
-            0
-        } else if friendly >= enemy {
-            1
-        } else {
-            2
-        },
-    )
+    game_base::naval_supremacy::control(friendly, enemy, minimum, ratio).map_err(str::to_owned)
 }
 
 fn family(

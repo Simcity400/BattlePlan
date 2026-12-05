@@ -1,11 +1,15 @@
 
 use crate::{changes::Changes, playhead::Reader, state::PendingState};
 use replay_data::Hour;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-#[derive(Debug, Default)]
+static NEXT_DELIVERY_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug)]
 pub struct Step {
     pub(crate) charge: Mutex<Option<crate::Charge>>,
+    pub(crate) delivery_id: u64,
     pub(crate) epoch: u64,
     pub(crate) seq: u64,
     pub(crate) restep: u64,
@@ -19,6 +23,26 @@ pub struct Step {
     pub(crate) built: Built,
 }
 
+impl Default for Step {
+    fn default() -> Self {
+        Self {
+            charge: Mutex::new(None),
+            delivery_id: Self::next_delivery_id(),
+            epoch: 0,
+            seq: 0,
+            restep: 0,
+            first: 0,
+            last: 0,
+            piece: None,
+            reset: false,
+            tables: Vec::new(),
+            hours: Vec::new(),
+            states: Mutex::new(Vec::new()),
+            built: Built::default(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Rebuilt {
     pub(crate) reader: Reader,
@@ -27,6 +51,22 @@ pub(crate) struct Rebuilt {
 }
 
 impl Step {
+    pub(crate) fn next_delivery_id() -> u64 {
+        NEXT_DELIVERY_ID.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn delivery_id(&self) -> u64 {
+        self.delivery_id
+    }
+
+    pub fn made(epoch: u64, first: Hour, last: Hour, tables: Vec<Changes>, hours: Vec<Changes>) -> Self {
+        Self { epoch, first, last, piece: Some(0), tables, hours, ..Self::default() }
+    }
+
+    pub fn reset_at(epoch: u64, hour: Hour) -> Self {
+        Self { epoch, first: hour, last: hour, piece: Some(0), reset: true, ..Self::default() }
+    }
+
     pub fn first(&self) -> Hour {
         self.first
     }
@@ -75,7 +115,7 @@ impl Step {
 
     pub(crate) fn copied(&self) -> Self {
         let states = std::mem::take(&mut *self.states.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        Self { charge: Mutex::default(), epoch: self.epoch, seq: self.seq, restep: self.restep, first: self.first, last: self.last, piece: self.piece, reset: self.reset, tables: self.tables.clone(), hours: self.hours.clone(), states: Mutex::new(states), built: self.built }
+        Self { charge: Mutex::default(), delivery_id: self.delivery_id, epoch: self.epoch, seq: self.seq, restep: self.restep, first: self.first, last: self.last, piece: self.piece, reset: self.reset, tables: self.tables.clone(), hours: self.hours.clone(), states: Mutex::new(states), built: self.built }
     }
 
     pub fn built(&self) -> &Built {

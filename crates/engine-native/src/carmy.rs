@@ -3753,6 +3753,6 @@ mod border_tests;
 #[cfg(test)]
 mod tests;
 
-pub use game_model::movement::army::{MovementSpeedInputs, NormalEdgeOperands, NormalSpeedOperands, PreparedNormalSpeed};
+pub use game_base::movement::army::{MovementSpeedInputs, NormalEdgeOperands, NormalSpeedOperands, PreparedNormalSpeed};
 
-use game_model::movement::army::MOVEMENT_ONE;
+use game_base::movement::army::MOVEMENT_ONE;

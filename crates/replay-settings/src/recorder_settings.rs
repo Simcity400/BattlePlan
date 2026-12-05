@@ -92,6 +92,8 @@ pub struct RecorderSettings {
     pub campaigns: BTreeMap<String, CampaignChoice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chosen_names: Vec<RecordingId>,
+    #[serde(skip)]
+    pub default_save_folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -116,7 +118,7 @@ fn path_key(path: &Path) -> String {
 }
 
 pub fn same_path(first: &Path, second: &Path) -> bool {
-    path_key(first) == path_key(second)
+    if cfg!(windows) { path_key(first) == path_key(second) } else { first == second }
 }
 
 impl Default for RecorderSettings {
@@ -133,16 +135,17 @@ impl Default for RecorderSettings {
             capture_mode: CaptureMode::Full,
             campaigns: BTreeMap::new(),
             chosen_names: Vec::new(),
+            default_save_folder: None,
         }
     }
 }
 
 fn local_data() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("BattlePlan")
+    platform::data_dir().unwrap_or_else(|_| unplaced())
+}
+
+fn unplaced() -> PathBuf {
+    std::env::temp_dir().join(platform::Layout::CURRENT.app_folder())
 }
 
 pub fn directory() -> PathBuf {
@@ -156,12 +159,23 @@ pub fn cache_directory() -> PathBuf {
         .unwrap_or_else(directory)
 }
 
-pub fn histories_folder() -> PathBuf {
-    local_data().join("histories")
+pub fn histories_folder() -> io::Result<PathBuf> {
+    histories_folder_in(platform::process())
+}
+
+pub fn histories_folder_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+    Ok(folders.data()?.join("histories"))
+}
+
+pub fn full_save_folder(folder: &Path) -> io::Result<()> {
+    if folder.is_absolute() {
+        return Ok(());
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the save folder {} is not a full path; choose the folder again", folder.display())))
 }
 
 pub fn default_save_folder() -> PathBuf {
-    local_data().join("captures")
+    platform::captures_dir().unwrap_or_else(|_| unplaced().join("captures"))
 }
 
 impl RecorderSettings {
@@ -172,22 +186,40 @@ impl RecorderSettings {
     pub fn path() -> PathBuf {
         directory().join("settings.json")
     }
+    pub fn path_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+        Ok(folders.data()?.join("recorder").join("settings.json"))
+    }
     pub fn load() -> io::Result<Self> {
-        Self::load_from(&Self::path())
+        Self::load_in(platform::process())
+    }
+    pub fn load_in(folders: &platform::Folders) -> io::Result<Self> {
+        let loaded = Self::load_from(&Self::path_in(folders)?)?;
+        Ok(Self { default_save_folder: folders.captures().ok(), ..loaded })
     }
     pub fn load_from(path: &Path) -> io::Result<Self> {
-        match fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error),
+        let settings: Self = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        settings.validated(path)
+    }
+    fn validated(self, path: &Path) -> io::Result<Self> {
+        for folder in self.save_folder.iter().chain(&self.earlier_save_folders) {
+            full_save_folder(folder).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
         }
+        Ok(self)
     }
     fn write_under(&self, receipt: &crate::exit::Receipt<'_>, path: &Path) -> io::Result<crate::exit::Applied> {
         receipt.replace(path, |out| serde_json::to_writer_pretty(out, self).map_err(io::Error::from))
     }
 
     pub fn update<T>(change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
-        Self::update_at(&Self::path(), change)
+        Self::update_in(platform::process(), change)
+    }
+    pub fn update_in<T>(folders: &platform::Folders, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
+        let default = folders.captures().ok();
+        Self::hold_at(&Self::path_in(folders)?, |held| held.update_from(default, change))
     }
     pub fn update_at<T>(path: &Path, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
         Self::hold_at(path, |held| held.update(change))
@@ -202,10 +234,11 @@ impl RecorderSettings {
     }
 
     pub fn effective_save_folder(&self) -> PathBuf {
-        self.save_folder.clone().unwrap_or_else(default_save_folder)
+        self.save_folder.clone().or_else(|| self.default_save_folder.clone()).unwrap_or_else(default_save_folder)
     }
 
-    pub fn choose_save_folder(&mut self, folder: PathBuf) {
+    pub fn choose_save_folder(&mut self, folder: PathBuf) -> io::Result<()> {
+        full_save_folder(&folder)?;
         let before = self.effective_save_folder();
         if !same_path(&before, &folder)
             && !self
@@ -218,6 +251,7 @@ impl RecorderSettings {
         self.earlier_save_folders
             .retain(|earlier| !same_path(earlier, &folder));
         self.save_folder = Some(folder);
+        Ok(())
     }
 
     pub fn session_roots(&self) -> Vec<PathBuf> {
@@ -282,9 +316,13 @@ pub struct Held<'a> {
 
 impl Held<'_> {
     pub fn update<T>(&self, change: impl FnOnce(&mut RecorderSettings) -> T) -> io::Result<crate::exit::Applied<RecorderSettings, T>> {
-        let mut settings = RecorderSettings::load_from(self.path)?;
+        self.update_from(None, change)
+    }
+    fn update_from<T>(&self, default: Option<PathBuf>, change: impl FnOnce(&mut RecorderSettings) -> T) -> io::Result<crate::exit::Applied<RecorderSettings, T>> {
+        let mut settings = RecorderSettings { default_save_folder: default, ..RecorderSettings::load_from(self.path)? };
         let result = change(&mut settings);
         settings.campaigns.retain(|_, choice| !choice.is_empty());
+        let settings = settings.validated(self.path)?;
         let applied = settings.write_under(self.receipt, self.path)?;
         Ok(applied.with(settings, result))
     }
@@ -332,6 +370,73 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_unix_folder_is_its_own_path_with_its_own_case() {
+        assert!(same_path(Path::new("/data/r"), Path::new("/data/r/")));
+        assert!(!same_path(Path::new("/data/R"), Path::new("/data/r")));
+        assert!(!same_path(Path::new("/data/a\\b"), Path::new("/data/a/b")));
+        let campaign = "00000000-0000-4000-8000-000000000000";
+        let mut settings = RecorderSettings::default();
+        assert!(settings.choose_name(Path::new("/data/r"), campaign, true));
+        assert!(settings.name_chosen(Path::new("/data/r"), campaign.to_uppercase().as_bytes()));
+        assert!(!settings.name_chosen(Path::new("/data/R"), campaign.as_bytes()));
+    }
+
+    #[test]
+    fn a_relative_save_folder_is_refused_when_loaded_and_when_chosen() {
+        let folder = scratch("relative");
+        for text in [r#"{"saveFolder":"captures"}"#, r#"{"earlierSaveFolders":["captures"]}"#] {
+            let path = folder.join("settings.json");
+            fs::write(&path, text).unwrap();
+            let refused = RecorderSettings::load_from(&path).expect_err(text).to_string();
+            assert!(refused.contains("captures") && refused.contains("full path"), "{refused}");
+        }
+        let mut settings = RecorderSettings::default();
+        let refused = settings.choose_save_folder(PathBuf::from("captures")).expect_err("a relative choice is refused").to_string();
+        assert!(refused.contains("captures") && refused.contains("full path"), "{refused}");
+        assert_eq!((&settings.save_folder, &settings.earlier_save_folders), (&None, &Vec::new()));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_update_publishes_only_valid_settings_and_takes_its_default_from_its_layout() {
+        let folder = scratch("validated");
+        let path = folder.join("settings.json");
+        let refused = RecorderSettings::update_at(&path, |settings| settings.keep_session_root("relative".into()))
+            .expect_err("an update that makes a relative folder is refused")
+            .to_string();
+        assert!(refused.contains("relative") && refused.contains("full path"), "{refused}");
+        assert!(RecorderSettings::load_from(&path).is_ok());
+        let folders = platform::Folders::under(&folder, &folder);
+        let chosen = folder.join("chosen");
+        RecorderSettings::update_in(&folders, |settings| settings.choose_save_folder(chosen.clone())).unwrap().result.unwrap();
+        let saved = RecorderSettings::load_in(&folders).unwrap();
+        assert_eq!(saved.earlier_save_folders, [folders.captures().unwrap()]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn settings_are_read_where_their_folder_was_located() {
+        let root = scratch("located");
+        let folder = root.join(platform::Layout::CURRENT.app_folder()).join("recorder");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("settings.json"), r#"{"autoSave":false}"#).unwrap();
+        let loaded = RecorderSettings::load_in(&platform::Folders::under(&root, &root));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!loaded.unwrap().auto_save, "the settings in the located folder were read");
+    }
+
+    #[test]
+    fn an_unplaced_data_folder_is_an_error_not_a_temporary_one() {
+        let unplaced = platform::Folders::locate(platform::Layout::CURRENT, |_| Some("relative".into()));
+        let variable = if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" };
+        let loaded = RecorderSettings::load_in(&unplaced).expect_err("a load without a data folder is refused").to_string();
+        let updated = RecorderSettings::update_in(&unplaced, |_| ()).expect_err("an update without a data folder is refused").to_string();
+        assert!(loaded.contains(variable) && updated.contains(variable), "{loaded} / {updated}");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn a_chosen_name_belongs_to_a_recording_by_folder_and_campaign() {
         let campaign = "00000000-0000-4000-8000-000000000000";
         let mut settings = RecorderSettings::default();
@@ -355,54 +460,55 @@ mod tests {
         let root = scratch("save-folders");
         let path = root.join("settings.json");
         let default = default_save_folder();
+        let folder = |windows: &str, unix: &str| PathBuf::from(if cfg!(windows) { windows } else { unix });
         let settings = RecorderSettings::update_at(&path, |settings| {
-            settings.choose_save_folder(PathBuf::from(r"C:\first"));
+            settings.choose_save_folder(folder(r"C:\first", "/first")).unwrap();
         })
         .unwrap()
         .value;
         assert_eq!(
             settings.session_roots(),
-            [PathBuf::from(r"C:\first"), default.clone()]
+            [folder(r"C:\first", "/first"), default.clone()]
         );
         let settings = RecorderSettings::update_at(&path, |settings| {
-            settings.choose_save_folder(PathBuf::from(r"C:\second"));
-            settings.choose_save_folder(PathBuf::from(r"c:/SECOND"));
+            settings.choose_save_folder(folder(r"C:\second", "/second")).unwrap();
+            settings.choose_save_folder(folder(r"c:/SECOND", "/second/")).unwrap();
         })
         .unwrap()
         .value;
         assert_eq!(
             settings.session_roots(),
             [
-                PathBuf::from("c:/SECOND"),
+                folder("c:/SECOND", "/second/"),
                 default.clone(),
-                PathBuf::from(r"C:\first")
+                folder(r"C:\first", "/first")
             ]
         );
         let mut chosen = settings;
-        chosen.choose_save_folder(PathBuf::from(r"C:\FIRST"));
+        chosen.choose_save_folder(folder(r"C:\FIRST", "/first/")).unwrap();
         assert_eq!(
             chosen.session_roots(),
             [
-                PathBuf::from(r"C:\FIRST"),
+                folder(r"C:\FIRST", "/first/"),
                 default.clone(),
-                PathBuf::from("c:/SECOND")
+                folder("c:/SECOND", "/second/")
             ]
         );
         let settings = RecorderSettings::update_at(&path, |settings| {
-            settings.forget_save_folder(Path::new(r"c:\First"));
+            settings.forget_save_folder(&folder(r"c:\First", "/first"));
             settings.forget_save_folder(&default);
         })
         .unwrap()
         .value;
-        assert_eq!(settings.session_roots(), [PathBuf::from("c:/SECOND")]);
+        assert_eq!(settings.session_roots(), [folder("c:/SECOND", "/second/")]);
         assert_eq!(RecorderSettings::load_from(&path).unwrap(), settings);
         let mut kept = settings;
-        assert!(!kept.keep_session_root(PathBuf::from(r"\\?\C:\Second")));
-        assert!(kept.keep_session_root(PathBuf::from(r"C:\first")));
-        assert!(!kept.keep_session_root(PathBuf::from("c:/first")));
+        assert!(!kept.keep_session_root(folder(r"\\?\C:\Second", "/second")));
+        assert!(kept.keep_session_root(folder(r"C:\first", "/first")));
+        assert!(!kept.keep_session_root(folder("c:/first", "/first/")));
         assert_eq!(
             kept.session_roots(),
-            [PathBuf::from("c:/SECOND"), PathBuf::from(r"C:\first")]
+            [folder("c:/SECOND", "/second/"), folder(r"C:\first", "/first")]
         );
         fs::remove_dir_all(root).unwrap();
     }

@@ -1,3 +1,6 @@
 [target.x86_64-pc-windows-msvc]
 linker = "lld-link"
 rustflags = ["-C", "link-arg=/Brepro"]
+
+[env]
+RUST_MIN_STACK = "33554432"

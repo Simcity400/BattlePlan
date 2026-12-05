@@ -1,7 +1,7 @@
 
 use content_reader_layers::ResolvedLayers;
 use content_reader_map::map::{MapData, ProvinceKind};
-use content_reader_save::naval_history::RailwayAdjacency;
+use content_reader_save_core::RailwayAdjacency;
 use replay_data::rows::tables;
 #[cfg(test)]
 use replay_data::rows::{

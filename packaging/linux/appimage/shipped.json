@@ -1,0 +1,27 @@
+{
+  "package": "battleplan",
+  "architecture": "x86_64",
+  "runtime": {
+    "name": "AppImage type2-runtime, runtime-x86_64",
+    "source": "https://github.com/AppImage/type2-runtime/releases",
+    "release": "20251108",
+    "size": 944632,
+    "sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+    "notices": [
+      {"files": ["packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt"]}
+    ]
+  },
+  "squashfs": {"compression": "zstd", "block_size": 131072},
+  "entries": [
+    {"id": "A1", "path": "AppRun", "type": "symlink", "target": "usr/lib/battleplan/battleplan"},
+    {"id": "A2", "path": "battleplan.desktop", "type": "file", "mode": "0644", "from": "desktop"},
+    {"id": "A3", "path": ".DirIcon", "type": "symlink", "target": "battleplan.png"},
+    {"id": "A4", "path": "usr/lib/battleplan/battleplan", "type": "file", "mode": "0755", "from": "app"},
+    {"id": "A5", "path": "usr/lib/battleplan/libdxcompiler.so", "type": "file", "mode": "0644", "from": "dxc",
+     "size": 315184552, "sha256": "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62"},
+    {"id": "A6", "path": "battleplan.png", "type": "file", "mode": "0644", "from": "icon",
+     "size": 258492, "sha256": "951699bea84897eba4b1f47df6495044a5fc4c03b3450c5b3c471fc6a15b1243"},
+    {"id": "A7", "path": "usr/share/doc/battleplan/LICENSE", "type": "file", "mode": "0644", "from": "licence"},
+    {"id": "A8", "path": "usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt", "type": "file", "mode": "0644", "from": "notices"}
+  ]
+}

@@ -1,0 +1,470 @@
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Arc;
+
+use scene_marks::{Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+
+use crate::body::Action;
+use crate::frame::FrameControl;
+use crate::project::{Domain, Projection, Stack};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Target<T> {
+    Frame(FrameControl),
+    Action(Action),
+    Body(T),
+}
+
+pub(crate) fn hit_key<T: Hash>(target: &Target<T>) -> Key {
+    Key::of(("hit", target))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AxisKey(pub Key);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Axis {
+    pub key: AxisKey,
+    pub span: f32,
+    pub target: f32,
+    pub data: Tween<f32>,
+}
+
+impl Axis {
+    pub fn scale_at(&self, shown: f32) -> f32 {
+        if shown > 0.0 { self.span / shown } else { 0.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moving {
+    pub key: Key,
+    pub x: f32,
+    pub y: f32,
+    pub offset: f32,
+    pub glide: bool,
+    pub axis: Option<(AxisKey, f32)>,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pulse {
+    pub key: Key,
+    pub low: f32,
+    pub high: f32,
+    pub period: f32,
+    pub phase: f32,
+    pub only_playing: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wants {
+    pub art: Vec<Arc<str>>,
+    pub wake_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Picture<T> {
+    pub targets: HashMap<Key, Target<T>>,
+    pub moving: Vec<Moving>,
+    pub axes: Vec<Axis>,
+    pub pulses: Vec<Pulse>,
+    pub domains: Vec<Domain>,
+    pub projections: Vec<Projection>,
+    pub stacks: Vec<Stack>,
+    pub wants: Wants,
+}
+
+impl<T> Default for Picture<T> {
+    fn default() -> Self {
+        Self {
+            targets: HashMap::new(),
+            moving: Vec::new(),
+            axes: Vec::new(),
+            pulses: Vec::new(),
+            domains: Vec::new(),
+            projections: Vec::new(),
+            stacks: Vec::new(),
+            wants: Wants::default(),
+        }
+    }
+}
+
+impl<T: Clone> Picture<T> {
+    pub fn target(&self, key: Key) -> Option<Target<T>> {
+        self.targets.get(&key).cloned()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Declaration {
+    Moving(Moving),
+    Pulse(Pulse),
+    Axis(Axis),
+    Domain(Domain),
+    Projection(Projection),
+    Stack(Stack),
+    Art(Arc<str>),
+    Wake(u32),
+    Clock(i32),
+}
+
+impl<T> Picture<T> {
+    fn land(&mut self, dim: f32, d: Declaration) {
+        match d {
+            Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
+            Declaration::Pulse(p) => self.pulses.push(Pulse { low: p.low * dim, high: p.high * dim, ..p }),
+            Declaration::Axis(a) => {
+                self.axes.retain(|x| x.key != a.key);
+                self.axes.push(a);
+            }
+            Declaration::Domain(d) => {
+                self.domains.retain(|x| x.key != d.key);
+                self.domains.push(d);
+            }
+            Declaration::Projection(p) => self.projections.push(Projection { opacity: p.opacity * dim, ..p }),
+            Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
+            Declaration::Art(h) => {
+                if !self.wants.art.contains(&h) {
+                    self.wants.art.push(h);
+                }
+            }
+            Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
+            Declaration::Clock(_) => {}
+        }
+    }
+
+    fn mark(&self) -> Mark {
+        Mark { moving: self.moving.len(), pulses: self.pulses.len(), projections: self.projections.len(), stacks: self.stacks.len(), art: self.wants.art.len(), wake_ms: self.wants.wake_ms }
+    }
+
+    fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced<T>>) {
+        self.moving.truncate(mark.moving);
+        self.pulses.truncate(mark.pulses);
+        self.projections.truncate(mark.projections);
+        self.stacks.truncate(mark.stacks);
+        self.wants.art.truncate(mark.art);
+        self.wants.wake_ms = mark.wake_ms;
+        for r in replaced {
+            match r {
+                Replaced::Axis(key, before) => {
+                    self.axes.retain(|a| a.key != key);
+                    if let Some((i, a)) = before {
+                        self.axes.insert(i.min(self.axes.len()), a);
+                    }
+                }
+                Replaced::Domain(key, before) => {
+                    self.domains.retain(|d| d.key != key);
+                    if let Some((i, d)) = before {
+                        self.domains.insert(i.min(self.domains.len()), d);
+                    }
+                }
+                Replaced::Target(key, before) => match before {
+                    Some(t) => {
+                        self.targets.insert(key, t);
+                    }
+                    None => {
+                        self.targets.remove(&key);
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Mark {
+    moving: usize,
+    pulses: usize,
+    projections: usize,
+    stacks: usize,
+    art: usize,
+    wake_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+enum Replaced<T> {
+    Axis(AxisKey, Option<(usize, Axis)>),
+    Domain(AxisKey, Option<(usize, Domain)>),
+    Target(Key, Option<Target<T>>),
+}
+
+#[derive(Clone, Debug, Default)]
+struct Replay {
+    declared: Vec<Declaration>,
+    seen: u32,
+}
+
+pub struct Out<T> {
+    pub b: SceneBuilder,
+    picture: Picture<T>,
+    root: Option<Key>,
+    body: Option<Key>,
+    dim: f32,
+    groups: KeyMap<Replay>,
+    capture: Option<Replay>,
+    mark: Mark,
+    root_mark: Option<Key>,
+    replaced: Vec<Replaced<T>>,
+    step: u32,
+    touched: usize,
+}
+
+impl<T: Hash + Clone> Default for Out<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Hash + Clone> Out<T> {
+    pub fn new() -> Self {
+        Self {
+            b: SceneBuilder::new(),
+            picture: Picture::default(),
+            root: None,
+            body: None,
+            dim: 1.0,
+            groups: KeyMap::default(),
+            capture: None,
+            mark: Mark::default(),
+            root_mark: None,
+            replaced: Vec::new(),
+            step: 0,
+            touched: 0,
+        }
+    }
+
+    pub fn begin(&mut self) {
+        self.b.clear();
+        let p = &mut self.picture;
+        p.moving.clear();
+        p.axes.clear();
+        p.pulses.clear();
+        p.domains.clear();
+        p.projections.clear();
+        p.stacks.clear();
+        p.wants.art.clear();
+        p.wants.wake_ms = None;
+        self.body = None;
+        self.dim = 1.0;
+        self.capture = None;
+        if self.groups.len() > self.touched + self.touched {
+            let step = self.step;
+            self.groups.retain(|_, r| r.seen == step);
+        }
+        self.step = self.step.wrapping_add(1);
+        self.touched = 0;
+    }
+
+    pub fn forget(&mut self) {
+        self.b.forget();
+        self.groups.clear();
+        self.root = None;
+    }
+
+    pub fn group(&mut self, key: Key, stamp: Stamp, draw: impl FnOnce(&mut Self)) {
+        self.touched += 1;
+        if self.b.group(key, stamp) {
+            let mut replay = self.groups.remove(&key).expect("a kept group was drawn through Out::group last step");
+            for d in &replay.declared {
+                if let Declaration::Clock(hour) = d {
+                    self.b.clock(*hour);
+                }
+                self.picture.land(self.dim, d.clone());
+            }
+            replay.seen = self.step;
+            self.groups.insert(key, replay);
+            return;
+        }
+        let again = self.groups.get(&key).is_some_and(|r| r.seen == self.step);
+        let mut replay = if again { Replay::default() } else { self.groups.remove(&key).unwrap_or_default() };
+        replay.declared.clear();
+        self.capture = Some(replay);
+        self.mark = self.picture.mark();
+        self.root_mark = self.root;
+        self.replaced.clear();
+        draw(self);
+        let end = self.b.end_group();
+        let mut replay = self.capture.take().expect("group capture");
+        match end {
+            GroupEnd::Built => {
+                replay.seen = self.step;
+                self.groups.insert(key, replay);
+            }
+            GroupEnd::Dropped => {
+                let mark = self.mark;
+                self.picture.undo(&mark, self.replaced.drain(..).rev());
+                self.root = self.root_mark;
+            }
+        }
+    }
+
+    pub fn picture(&self) -> &Picture<T> {
+        &self.picture
+    }
+
+    pub fn retain_targets(&mut self, live: impl Fn(&Key) -> bool) {
+        self.picture.targets.retain(|k, _| live(k));
+    }
+
+    pub fn target_count(&self) -> usize {
+        self.picture.targets.len()
+    }
+
+    pub fn root(&self) -> Option<Key> {
+        self.root
+    }
+
+    pub(crate) fn set_root(&mut self, root: Key) {
+        self.root = Some(root);
+    }
+
+    pub fn clock(&mut self, hour: i32) {
+        self.record(Declaration::Clock(hour));
+        self.b.clock(hour);
+    }
+
+    pub fn node(&mut self, node: Node) -> NodeId {
+        match (node.parent, self.root) {
+            (None, Some(root)) => self.b.node_in(node, root),
+            _ => self.b.node(node),
+        }
+    }
+
+    fn hit_any(&mut self, target: Target<T>, rect: impl Into<Tween<Rect>>) -> Key {
+        let key = hit_key(&target);
+        self.b.hit_area(key, rect);
+        self.claim(key, target)
+    }
+
+    fn claim(&mut self, key: Key, target: Target<T>) -> Key {
+        let before = self.picture.targets.insert(key, target);
+        if self.capture.is_some() {
+            self.replaced.push(Replaced::Target(key, before));
+        }
+        key
+    }
+
+    pub fn owned(&mut self, target: T, reach: Reach, draw: impl FnOnce(&mut Self)) -> Key {
+        let target = Target::Body(target);
+        let key = hit_key(&target);
+        let before = self.b.own(Some((key, reach)));
+        draw(self);
+        self.b.own(before);
+        self.claim(key, target)
+    }
+
+    pub fn area(&mut self, target: T, rect: impl Into<Tween<Rect>>) -> Key {
+        self.hit_any(Target::Body(target), rect)
+    }
+
+    pub(crate) fn hit_frame(&mut self, control: FrameControl, rect: Rect) -> Key {
+        self.hit_any(Target::Frame(control), rect)
+    }
+
+    pub(crate) fn hit_action(&mut self, action: Action, rect: Rect) -> Key {
+        self.hit_any(Target::Action(action), rect)
+    }
+
+    fn record(&mut self, d: Declaration) {
+        if let Some(c) = &mut self.capture {
+            c.declared.push(d.clone());
+            let p = &self.picture;
+            match &d {
+                Declaration::Axis(a) => self.replaced.push(Replaced::Axis(a.key, p.axes.iter().position(|x| x.key == a.key).map(|i| (i, p.axes[i])))),
+                Declaration::Domain(n) => self.replaced.push(Replaced::Domain(n.key, p.domains.iter().position(|x| x.key == n.key).map(|i| (i, p.domains[i].clone())))),
+                _ => {}
+            }
+        }
+        self.picture.land(self.dim, d);
+    }
+
+    pub fn axis(&mut self, axis: Axis) {
+        self.record(Declaration::Axis(axis));
+    }
+
+    pub(crate) fn begin_body(&mut self, dim: f32) {
+        self.dim = dim;
+        let key = Key::of("body");
+        self.moving(Moving { key, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+        self.body = Some(key);
+    }
+
+    pub fn moving(&mut self, moving: Moving) -> SlotId {
+        self.record(Declaration::Moving(moving));
+        let moving = Moving { opacity: moving.opacity * self.dim, ..moving };
+        let scale = match moving.axis {
+            Some((key, sign)) => {
+                let axis = self.picture.axes.iter().find(|a| a.key == key).copied();
+                axis.map_or(0.0, |a| sign * a.scale_at(a.target.max(a.data.from).max(a.data.to)))
+            }
+            None => 1.0,
+        };
+        let transform = Transform {
+            translate: Point::new(moving.x, moving.offset + moving.y),
+            scale: Point::new(scale, 1.0),
+            opacity: moving.opacity,
+        };
+        let slot = self.b.slot(moving.key, transform);
+        self.b.set_slot(slot);
+        slot
+    }
+
+    pub fn domain(&mut self, domain: Domain) {
+        self.record(Declaration::Domain(domain));
+    }
+
+    fn rest(&self, key: AxisKey) -> Option<(f32, f32)> {
+        self.picture.domains.iter().find(|d| d.key == key).map(Domain::shown_at_rest)
+    }
+
+    pub fn project(&mut self, p: Projection) -> SlotId {
+        self.record(Declaration::Projection(p));
+        let p = Projection { opacity: p.opacity * self.dim, ..p };
+        let domain = p.y.and_then(|(k, _)| self.rest(k));
+        let slot = self.b.slot(p.key, p.transform(0.0, domain));
+        self.b.set_slot(slot);
+        slot
+    }
+
+    pub fn stack(&mut self, stack: Stack) -> Vec<SlotId> {
+        self.record(Declaration::Stack(stack.clone()));
+        let stack = Stack { opacity: stack.opacity * self.dim, ..stack };
+        let ys = self.rest(stack.axis).map_or_else(|| stack.items.iter().map(|i| i.anchor.from).collect(), |d| stack.place(0.0, d));
+        let slots = stack
+            .items
+            .iter()
+            .zip(ys)
+            .map(|(i, y)| self.b.slot(i.key, Transform { translate: Point::new(i.x, y), scale: Point::new(1.0, 1.0), opacity: stack.opacity }))
+            .collect();
+        slots
+    }
+
+    pub fn pulse(&mut self, pulse: Pulse) -> SlotId {
+        self.record(Declaration::Pulse(pulse));
+        let slot = self.b.slot(pulse.key, Transform::IDENTITY.with_opacity(pulse.high * self.dim));
+        self.b.set_slot(slot);
+        slot
+    }
+
+    pub fn still(&mut self) {
+        match self.body {
+            Some(key) => {
+                self.b.select_slot(key);
+            }
+            None => self.b.set_slot(SlotId::NONE),
+        }
+    }
+
+    pub fn want_art(&mut self, handle: &Arc<str>) {
+        self.record(Declaration::Art(handle.clone()));
+    }
+
+    pub fn wake_after(&mut self, ms: u32) {
+        self.record(Declaration::Wake(ms));
+    }
+
+    pub fn finish(self) -> (Build, Picture<T>) {
+        (self.b.finish(), self.picture)
+    }
+}

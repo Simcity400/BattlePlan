@@ -1,9 +1,7 @@
 use crate::flags::{FlagImage, flag_keys};
-use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
     #[default]
     Waiting,
@@ -15,8 +13,7 @@ pub enum Phase {
     Unsaved,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OmissionReason {
     Off,
     Elsewhere,
@@ -24,13 +21,13 @@ pub enum OmissionReason {
     NotAdmitted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OmittedLoads {
     pub loads: usize,
     pub reason: Option<OmissionReason>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     pub text: String,
     pub detail: String,
@@ -55,8 +52,7 @@ impl Problem {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub phase: Phase,
     pub campaign: Option<String>,

@@ -1,6 +1,11 @@
+mod ahead;
+pub mod at_hour;
 pub mod combat;
 pub(crate) mod shown_vision;
 pub mod details;
+pub mod engaged_form;
+pub mod feed;
+pub mod fixed_turn;
 pub mod mirror;
 pub mod piece;
 pub mod standing;
@@ -69,71 +74,227 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+pub trait Clocks {
+    fn step_hours(&self) -> Hour;
+    fn holding(&self) -> Option<u64>;
+    fn head(&self, now: Instant) -> Hour;
+    fn play(&self, speed: f64);
+    fn pace(&self, speed: f64);
+    fn pause(&self);
+    fn seek(&self, hour: Hour);
+    fn place(&self, hour: Hour);
+    fn clamp(&self, hour: Hour) -> Hour;
+    fn anchor(&self, position: f64, playing: bool, speed: f64, at: Instant, sought: bool);
+    fn epoch(&self) -> u64;
+    fn frame_rate(&self, rate: f64);
+    fn clock_position_at(&self, now: Instant) -> (f64, Option<f64>);
+}
+
+impl Clocks for Playhead {
+    fn step_hours(&self) -> Hour {
+        Playhead::step_hours(self)
+    }
+
+    fn holding(&self) -> Option<u64> {
+        Playhead::holding(self)
+    }
+
+    fn head(&self, now: Instant) -> Hour {
+        Playhead::head(self, now)
+    }
+
+    fn play(&self, speed: f64) {
+        Playhead::play(self, speed);
+    }
+
+    fn pace(&self, speed: f64) {
+        Playhead::pace(self, speed);
+    }
+
+    fn pause(&self) {
+        Playhead::pause(self);
+    }
+
+    fn seek(&self, hour: Hour) {
+        Playhead::seek(self, hour);
+    }
+
+    fn place(&self, hour: Hour) {
+        Playhead::place(self, hour);
+    }
+
+    fn clamp(&self, hour: Hour) -> Hour {
+        self.timeline().clamp(hour)
+    }
+
+    fn anchor(&self, position: f64, playing: bool, speed: f64, at: Instant, sought: bool) {
+        Playhead::anchor(self, position, playing, speed, at, sought);
+    }
+
+    fn epoch(&self) -> u64 {
+        Playhead::epoch(self)
+    }
+
+    fn frame_rate(&self, rate: f64) {
+        Playhead::frame_rate(self, rate);
+    }
+
+    fn clock_position_at(&self, now: Instant) -> (f64, Option<f64>) {
+        Playhead::clock_position_at(self, now)
+    }
+}
+
+#[derive(Default)]
+pub struct Anchors(Mutex<(Option<Hour>, Option<(bool, u64)>)>);
+
+impl Anchors {
+    pub fn anchor(&self, clock: &impl Clocks, hour: Hour, playing: bool, speed: f64, sought: bool) {
+        clock.frame_rate(step_rate());
+        let mut held = lock(&self.0);
+        let pace = (playing && speed > 0.0, speed.to_bits());
+        let old_step = clock.step_hours();
+        let at = held.0 == Some(hour) && (clock.holding().is_some() || (clock.head(Instant::now()) == hour && held.1.is_none_or(|(moving, _)| !moving)));
+        if held.1 != Some(pace) {
+            if pace.0 {
+                clock.play(speed);
+            } else {
+                clock.pace(speed);
+                clock.pause();
+            }
+            held.1 = Some(pace);
+        }
+        if (sought && !at) || clock.step_hours() < old_step {
+            clock.seek(hour);
+            held.0 = Some(hour);
+        } else if !pace.0 && clock.head(Instant::now()) != clock.clamp(hour) {
+            clock.place(hour);
+            held.0 = Some(hour);
+        }
+    }
+
+    pub fn follow(&self, clock: &impl Clocks, position: f64, playing: bool, speed: f64, at: Instant, sought: bool) -> u64 {
+        clock.frame_rate(step_rate());
+        let mut held = lock(&self.0);
+        let pace = (playing && speed > 0.0, speed.to_bits());
+        let previous_step = clock.step_hours();
+        if held.1.is_none_or(|(_, previous)| previous != pace.1) {
+            clock.pace(speed);
+        }
+        let seek = sought || clock.step_hours() < previous_step;
+        held.1 = Some(pace);
+        if seek {
+            held.0 = Some(position.floor() as Hour);
+        }
+        clock.anchor(position, pace.0, speed, at, seek);
+        clock.epoch()
+    }
+
+    pub fn resume_after_seek(&self, clock: &impl Clocks, hour: Hour, fraction: f64, join_running: bool, speed: f64, now: Instant) -> (Hour, f64) {
+        clock.frame_rate(step_rate());
+        let mut held = lock(&self.0);
+        let (position, moving) = clock.clock_position_at(now);
+        if join_running && moving == Some(speed) {
+            let hour = position.floor();
+            return (hour as Hour, position - hour);
+        }
+        if held.1.is_none_or(|(_, previous)| previous != speed.to_bits()) {
+            clock.pace(speed);
+        }
+        clock.anchor(f64::from(hour) + fraction, true, speed, now, false);
+        held.1 = Some((true, speed.to_bits()));
+        (hour, fraction)
+    }
+
+    pub fn paused(&self) -> bool {
+        matches!(lock(&self.0).1, Some((false, _)))
+    }
+
+    fn exact(&self, clock: &impl Clocks, hour: Hour, decided: u64) -> bool {
+        let mut held = lock(&self.0);
+        if clock.epoch() != decided {
+            return false;
+        }
+        clock.seek(hour);
+        held.0 = Some(hour);
+        true
+    }
+
+    pub fn anchored(&self) -> bool {
+        lock(&self.0).0.is_some()
+    }
+
+    pub fn sought(&self) -> Option<Hour> {
+        lock(&self.0).0
+    }
+}
+
+pub trait MapClock: Send + Sync {
+    fn head(&self, now: Instant) -> Hour;
+    fn head_from(&self, at: Hour, ahead: std::time::Duration) -> Option<Hour>;
+    fn epoch(&self) -> u64;
+    fn playing(&self) -> bool;
+    fn error(&self) -> Option<String>;
+    fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool);
+    fn follow(&self, position: f64, playing: bool, speed: f64, at: Instant, sought: bool) -> u64;
+    fn follow_rate(&self);
+}
+
+impl MapClock for Entry {
+    fn head(&self, now: Instant) -> Hour {
+        self.playhead.head(now)
+    }
+
+    fn head_from(&self, at: Hour, ahead: std::time::Duration) -> Option<Hour> {
+        self.playhead.head_from(at, ahead)
+    }
+
+    fn epoch(&self) -> u64 {
+        self.playhead.epoch()
+    }
+
+    fn playing(&self) -> bool {
+        self.playhead.playing()
+    }
+
+    fn error(&self) -> Option<String> {
+        self.playhead.error()
+    }
+
+    fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool) {
+        Entry::anchor(self, hour, playing, speed, sought);
+    }
+
+    fn follow(&self, position: f64, playing: bool, speed: f64, at: Instant, sought: bool) -> u64 {
+        Entry::follow(self, position, playing, speed, at, sought)
+    }
+
+    fn follow_rate(&self) {
+        Entry::follow_rate(self);
+    }
+}
+
 pub struct Entry {
-    page_time: Mutex<playhead::PageTime>,
     playhead: Playhead,
     pages: Arc<dyn Pages>,
     kinds: Arc<Vec<Vec<Kind>>>,
     hooks: Arc<Hooks>,
-    anchors: Mutex<(Option<Hour>, Option<(bool, u64)>)>,
+    anchors: Anchors,
     capture: std::sync::OnceLock<replay_data::scope::CaptureMode>,
     maps: std::sync::atomic::AtomicUsize,
     rosters: std::sync::OnceLock<Option<Arc<viewer_counter_products::map::province_tooltips::air_region::Sampler>>>,
 }
 
 impl Entry {
-    pub fn follow_anchor(&self, anchor: dashboard_follow::registry::Anchor) {
-        let at = lock(&self.page_time).composed(anchor.timestamps, Instant::now());
-        let mut held = lock(&self.anchors);
-        let pace = (anchor.playing && anchor.speed > 0.0, anchor.speed.to_bits());
-        let previous_step = self.playhead.step_hours();
-        self.playhead.frame_rate(anchor.frame_rate);
-        if held.1.is_none_or(|(_, speed)| speed != pace.1) { self.playhead.pace(anchor.speed); }
-        let seek = anchor.sought || self.playhead.step_hours() < previous_step || (!pace.0 && held.1.is_some_and(|(moving, _)| moving));
-        held.1 = Some(pace);
-        if seek { held.0 = Some(anchor.hour); }
-        self.playhead.anchor(anchor.position, pace.0, anchor.speed, at, seek);
+    pub fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool) {
+        self.anchors.anchor(&self.playhead, hour, playing, speed, sought);
     }
 
-    pub fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool) {
-        self.follow_rate();
-        let mut held = lock(&self.anchors);
-        let playhead = &self.playhead;
-        let pace = (playing && speed > 0.0, speed.to_bits());
-        let old_step = playhead.step_hours();
-        let at = held.0 == Some(hour) && (playhead.holding().is_some() || (playhead.head(Instant::now()) == hour && held.1.is_none_or(|(moving, _)| !moving)));
-        if held.1 != Some(pace) {
-            if pace.0 {
-                playhead.play(speed);
-            } else {
-                playhead.pace(speed);
-                playhead.pause();
-            }
-            held.1 = Some(pace);
-        }
-        if (sought && !at) || playhead.step_hours() < old_step {
-            playhead.seek(hour);
-            held.0 = Some(hour);
-        } else if !pace.0 && playhead.head(Instant::now()) != playhead.timeline().clamp(hour) {
-            playhead.place(hour);
-            held.0 = Some(hour);
-        }
+    pub fn follow(&self, position: f64, playing: bool, speed: f64, at: Instant, sought: bool) -> u64 {
+        self.anchors.follow(&self.playhead, position, playing, speed, at, sought)
     }
 
     pub fn resume_after_seek(&self, hour: Hour, fraction: f64, join_running: bool, speed: f64, now: Instant) -> (Hour, f64) {
-        self.follow_rate();
-        let mut held = lock(&self.anchors);
-        let (position, moving) = self.playhead.clock_position_at(now);
-        if join_running && moving == Some(speed) {
-            let hour = position.floor();
-            return (hour as Hour, position - hour);
-        }
-        if held.1.is_none_or(|(_, previous)| previous != speed.to_bits()) {
-            self.playhead.pace(speed);
-        }
-        self.playhead.anchor(f64::from(hour) + fraction, true, speed, now, false);
-        held.1 = Some((true, speed.to_bits()));
-        (hour, fraction)
+        self.anchors.resume_after_seek(&self.playhead, hour, fraction, join_running, speed, now)
     }
 
     pub fn follow_rate(&self) {
@@ -141,17 +302,15 @@ impl Entry {
     }
 
     pub fn paused(&self) -> bool {
-        matches!(lock(&self.anchors).1, Some((false, _)))
+        self.anchors.paused()
     }
 
-    fn exact(&self, hour: Hour) {
-        let mut held = lock(&self.anchors);
-        self.playhead.seek(hour);
-        held.0 = Some(hour);
+    fn exact(&self, hour: Hour, decided: u64) -> bool {
+        self.anchors.exact(&self.playhead, hour, decided)
     }
 
     pub fn anchored(&self) -> bool {
-        lock(&self.anchors).0.is_some()
+        self.anchors.anchored()
     }
 
     pub fn set_capture(&self, capture: replay_data::scope::CaptureMode) {
@@ -182,7 +341,7 @@ impl Entry {
     pub fn rosters(&self, replay: &Arc<replay::campaign::Replay>) -> Option<Arc<viewer_counter_products::map::province_tooltips::air_region::Sampler>> {
         use viewer_counter_products::map::province_tooltips::air_region::Sampler;
         self.rosters
-            .get_or_init(|| crate::lane_rows::rosters::Lanes::of(self, replay).map(|lanes| Arc::new(Sampler::new(Arc::clone(replay), Box::new(lanes)))))
+            .get_or_init(|| crate::lane_rows::rosters::Lanes::of(self, replay).map(|lanes| Arc::new(Sampler::new(Some(Arc::clone(replay)), Box::new(lanes)))))
             .clone()
     }
 
@@ -208,7 +367,7 @@ pub fn open_private(units: Units, settings: Settings, side: Side) -> io::Result<
     let stepper_hooks = Arc::clone(&hooks);
     let hook: playhead::Hook = Box::new(move |step: &Step, lanes: &Lanes<'_>| stepper_hooks.run(step, lanes));
     let playhead = Playhead::new(Arc::clone(&units.pages), units.timeline, settings, Some(hook))?;
-    Ok(Arc::new(Entry { page_time: Default::default(), playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Mutex::new((None, None)), capture: Default::default(), maps: Default::default(), rosters: Default::default() }))
+    Ok(Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Anchors::default(), capture: Default::default(), maps: Default::default(), rosters: Default::default() }))
 }
 
 pub fn open_clocked(units: Units, settings: Settings, clock: Hour, side: Side) -> io::Result<Arc<Entry>> {
@@ -223,7 +382,7 @@ pub fn open_clocked(units: Units, settings: Settings, clock: Hour, side: Side) -
     let stepper_hooks = Arc::clone(&hooks);
     let hook: playhead::Hook = Box::new(move |step: &Step, lanes: &Lanes<'_>| stepper_hooks.run(step, lanes));
     let playhead = Playhead::new(Arc::clone(&units.pages), units.timeline, settings, Some(hook))?;
-    let entry = Arc::new(Entry { page_time: Default::default(), playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Mutex::new((None, None)), capture: Default::default(), maps: Default::default(), rosters: Default::default() });
+    let entry = Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Anchors::default(), capture: Default::default(), maps: Default::default(), rosters: Default::default() });
     entries.push((key, Arc::downgrade(&entry)));
     Ok(entry)
 }
@@ -275,6 +434,7 @@ pub fn keep_registered(layers: &mut Vec<Box<dyn Layer>>) {
 pub struct At {
     pub branch: replay_data::BranchId,
     pub hour: Hour,
+    pub fraction: f64,
     pub playing: bool,
     pub speed: f64,
 }
@@ -289,7 +449,7 @@ impl<P: PlaybackProducts> Opening<P> {
         std::thread::Builder::new()
             .name(OPENING.into())
             .spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 let _ = send.send(make());
             })
             .map_err(|error| io::Error::other(format!("no thread to open it: {error}")))?;
@@ -323,6 +483,7 @@ impl OrdersPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Head {
     Clock,
+    Sample(Hour, bool),
     Paced(Hour),
     Still(Hour),
     Stepped(Hour),
@@ -545,7 +706,7 @@ impl Default for Doing {
 
 struct Watch<'a> {
     at: Instant,
-    cycles: u64,
+    cycles: Option<u64>,
     doing: &'a Doing,
 }
 
@@ -558,7 +719,7 @@ impl<'a> Watch<'a> {
     fn lap(&mut self, stages: &mut Stages, stage: usize) {
         let (at, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
         stages.ns[stage] = at.saturating_duration_since(self.at).as_nanos() as u64;
-        stages.cycles[stage] = cycles.saturating_sub(self.cycles);
+        stages.cycles[stage] = replay_frame::cpu::cycles_between(self.cycles, cycles);
         (self.at, self.cycles) = (at, cycles);
         self.doing.set(stage as u8 + 2);
     }
@@ -690,6 +851,9 @@ pub trait Overlaying<P: PlaybackProducts>: Send {
     fn needs_reask(&self) -> bool;
     fn offered_stale(&self, layers: LayerParts<'_>, branch: Option<replay_data::BranchId>) -> bool;
     fn exact_products_match(&self, _layers: LayerParts<'_>, _branch: Option<replay_data::BranchId>) -> bool { true }
+    fn fixed_turn_step(&mut self, _step: OverlayStep<'_>, _build_allowance: u32, _install_allowance: u32) -> fixed_turn::OverlayTurnOutcome {
+        fixed_turn::OverlayTurnOutcome::not_supported()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -764,17 +928,106 @@ impl OverlayStep<'_> {
     }
 }
 
+enum Feed {
+    Playhead { entry: Arc<Entry>, reader: Reader, consumer: Consumer },
+    Reader(Box<feed::ReaderFeed>),
+}
+
+pub const NO_PLAYHEAD: &str = "this measure runs only over the older recording format's playhead";
+
+pub const NO_FIXED_TURN: &str = "The fixed-turn measure runs only over the older recording format's playhead";
+
+impl Feed {
+    fn entry(&self) -> Option<&Arc<Entry>> {
+        match self {
+            Self::Playhead { entry, .. } => Some(entry),
+            Self::Reader(_) => None,
+        }
+    }
+
+    fn kinds(&self) -> &[Vec<Kind>] {
+        match self {
+            Self::Playhead { entry, .. } => entry.kinds(),
+            Self::Reader(feed) => feed.tables().kinds(),
+        }
+    }
+
+    fn holding(&self) -> Option<u64> {
+        match self {
+            Self::Playhead { entry, .. } => entry.playhead.holding(),
+            Self::Reader(feed) => Clocks::holding(&**feed.clock()),
+        }
+    }
+
+    fn sought(&self) -> Option<Hour> {
+        match self {
+            Self::Playhead { entry, .. } => entry.anchors.sought(),
+            Self::Reader(feed) => feed.clock().sought(),
+        }
+    }
+
+    fn late_run(&self) -> u32 {
+        match self {
+            Self::Playhead { .. } => 0,
+            Self::Reader(feed) => feed.late_run(),
+        }
+    }
+
+    fn set_blocking(&mut self, blocking: bool) -> bool {
+        match self {
+            Self::Playhead { consumer, .. } => consumer.set_blocking(blocking),
+            Self::Reader(feed) => feed.set_blocking(blocking),
+        }
+    }
+
+    fn reaches(&self, head: Hour) -> Option<bool> {
+        match self {
+            Self::Playhead { consumer, .. } => consumer.reaches(head),
+            Self::Reader(_) => None,
+        }
+    }
+
+    fn next_hour(&self) -> Option<Hour> {
+        match self {
+            Self::Playhead { consumer, .. } => consumer.next_hour(),
+            Self::Reader(_) => None,
+        }
+    }
+
+    fn newest(&self) -> Option<Hour> {
+        match self {
+            Self::Playhead { entry, .. } => entry.playhead.newest(),
+            Self::Reader(feed) => feed.tables().hour(),
+        }
+    }
+
+    fn waits_on_its_source(&self) -> bool {
+        match self {
+            Self::Playhead { entry, .. } => entry.playhead.published().is_none(),
+            Self::Reader(_) => false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Parked {
+    steps: Vec<Arc<Step>>,
+    compose: bool,
+}
+
 pub struct MapSide<P: PlaybackProducts = NoProducts> {
-    entry: Arc<Entry>,
+    feed: Feed,
+    clock: Arc<dyn MapClock>,
     orders_policy: OrdersPolicy,
-    reader: Reader,
-    consumer: Consumer,
     view: View,
     declared: BTreeMap<usize, Read>,
     reads: Vec<Result<BTreeSet<usize>, String>>,
     ready: Vec<bool>,
     upstream: Vec<Vec<usize>>,
     recompose: Vec<bool>,
+    parked: Vec<Option<Parked>>,
+    unparked: Vec<Vec<Arc<Step>>>,
+    layer_hours: Vec<Option<Hour>>,
     names: Vec<&'static str>,
     counter_at: Option<usize>,
     mirrors: Option<Arc<Mirrors>>,
@@ -783,7 +1036,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     layers_awake: Vec<bool>,
     layers: Vec<Box<dyn Layer>>,
     worker: Worker,
-    progress: Option<(Receiver<()>, playhead::Watcher)>,
+    progress: Option<(Receiver<()>, Option<playhead::Watcher>)>,
     retired: Arc<AtomicBool>,
     #[cfg(test)]
     pub(crate) before_whole_wait: Option<Box<dyn FnOnce() + Send>>,
@@ -796,6 +1049,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     shown: Vec<Option<Hour>>,
     applied: Option<Hour>,
     drawn: Option<Hour>,
+    drawn_epoch: u64,
     oldest: Option<Hour>,
     untimed: (Option<Hour>, Option<Hour>),
     last: Frame,
@@ -839,6 +1093,8 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     waited: Waited,
     doing: Arc<Doing>,
     composed: Arc<AtomicU64>,
+    fixed_turn: fixed_turn::FixedTurnState,
+    export: fixed_turn::Exporting,
 }
 
 fn offer(applied: &[Arc<Step>], later: &[Arc<Step>], epoch: u64, reads: &BTreeSet<usize>, offered: &mut Option<Hour>, out: &mut Vec<Arc<Step>>) {
@@ -875,10 +1131,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         loop {
             let _ = self.whole_progress().try_recv();
             self.continuing().map_err(|error| error.to_string())?;
-            if self.entry.playhead.epoch() != epoch {
+            if self.clock.epoch() != epoch {
                 return Err("The overlay request was superseded by a seek".into());
             }
-            if let Some(error) = self.entry.playhead.error() {
+            if let Some(error) = self.clock.error() {
                 return Err(format!("The playhead stopped: {error}"));
             }
             self.step_makers(false).map_err(|error| error.to_string())?;
@@ -929,6 +1185,12 @@ impl<P: PlaybackProducts> MapSide<P> {
         Self::with_policy_and_readers(entry, layers, view, policy, |_| ()).map(|(side, ())| side)
     }
 
+    pub fn enable_ahead(&mut self) {
+        if let Feed::Reader(reader) = &mut self.feed {
+            reader.enable_ahead();
+        }
+    }
+
     pub fn orders_policy(&self) -> OrdersPolicy {
         self.orders_policy
     }
@@ -938,25 +1200,53 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn with_policy_and_readers<R>(entry: Arc<Entry>, mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy, readers: impl FnOnce(&views::Store) -> R) -> io::Result<(Self, R)> {
-        let names: Vec<_> = layers.iter().map(|layer| layer.name()).collect();
-        let counter_at = counters_at(&names);
         let views = views::Store::new(&entry);
         for layer in &mut layers {
             layer.views(&views)?;
         }
         let readers = readers(&views);
-        let Declaring { union: declared, reads, upstream, each } = declare(&entry, &mut layers, &view);
+        let kinds = Arc::clone(&entry.kinds);
+        let clock: Arc<dyn MapClock> = Arc::clone(&entry) as Arc<dyn MapClock>;
+        let side = Self::assembled(views, &kinds, layers, view, orders_policy, clock, |declared| {
+            let (tables, projections) = to_declared(declared);
+            let reader = entry.playhead.declare_projected(tables, Some(mirror::rebuild(Arc::clone(&entry.pages))), projections)?;
+            let consumer = entry.playhead.consumer(reader);
+            entry.maps.fetch_add(1, Ordering::AcqRel);
+            Ok((Feed::Playhead { entry, reader, consumer }, Arc::default()))
+        })?;
+        Ok((side, readers))
+    }
+
+    pub fn on_reader(clock: Arc<feed::ReaderClock>, tables: at_hour::HourTables, branch: replay_data::BranchId, engaged: Option<engaged_form::EngagedForm>, mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy) -> io::Result<Self> {
+        let views = views::Store::reading(tables.reading());
+        for layer in &mut layers {
+            let before = views.reader_count();
+            layer.views(&views)?;
+            if layer.lags_while_playing() {
+                views.mark_lagging_since(before);
+            }
+        }
+        let kinds: Arc<Vec<Vec<Kind>>> = Arc::new(tables.kinds().to_vec());
+        let shared: Arc<dyn MapClock> = Arc::clone(&clock) as Arc<dyn MapClock>;
+        let mut side = Self::assembled(views, &kinds, layers, view, orders_policy, shared, |declared| {
+            let mut feed = feed::ReaderFeed::new(clock, tables, branch, engaged);
+            let mut mirrors = Arc::default();
+            feed.declare(&mut mirrors, declared);
+            Ok((Feed::Reader(Box::new(feed)), mirrors))
+        })?;
+        side.set_branch(branch);
+        Ok(side)
+    }
+
+    fn assembled(views: views::Store, kinds: &[Vec<Kind>], mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy, clock: Arc<dyn MapClock>, feed: impl FnOnce(&BTreeMap<usize, Read>) -> io::Result<(Feed, Arc<Mirrors>)>) -> io::Result<Self> {
+        let names: Vec<_> = layers.iter().map(|layer| layer.name()).collect();
+        let counter_at = counters_at(&names);
+        let Declaring { union: declared, reads, upstream, each } = declare(kinds, &mut layers, &view);
         let placed = layers.iter_mut().map(|layer| layer.placed(&view)).collect();
         let declared_layers = declared;
         let demand = views.demand();
         views.accept_asks();
         let declared = merged(&declared_layers, views.declarations());
-        let (tables, projections) = to_declared(&declared);
-        let reader = entry.playhead.declare_projected(tables, Some(mirror::rebuild(Arc::clone(&entry.pages))), projections)?;
-        let consumer = entry.playhead.consumer(reader);
-        let progress = views.handle().progress_notifier();
-        let worker = Worker::new(Arc::clone(&progress))?;
-        let vision = shown_vision::ShownVision::with_progress(progress);
         let reads_len = reads.len();
         let timed = layers.iter().any(|layer| layer.timed());
         if timed {
@@ -967,23 +1257,28 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
             }
         }
-        entry.maps.fetch_add(1, Ordering::AcqRel);
+        let (feed, mirrors) = feed(&declared)?;
+        let progress = views.handle().progress_notifier();
+        let worker = Worker::new(Arc::clone(&progress))?;
+        let vision = shown_vision::ShownVision::with_progress(progress);
         let side = Self {
-            entry,
+            feed,
+            clock,
             orders_policy,
-            reader,
-            consumer,
             view,
             declared,
             declared_each: each,
             placed,
             ready: vec![false; reads.len()],
             recompose: vec![false; reads.len()],
+            parked: (0..reads.len()).map(|_| None).collect(),
+            unparked: vec![Vec::new(); reads.len()],
+            layer_hours: vec![None; reads.len()],
             upstream,
             reads,
             names,
             counter_at,
-            mirrors: Some(Arc::default()),
+            mirrors: Some(mirrors),
             views,
             layers_awake: awake_mask(&declared_layers),
             declared_layers,
@@ -1002,6 +1297,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             shown: Vec::new(),
             applied: None,
             drawn: None,
+            drawn_epoch: 0,
             oldest: None,
             untimed: (None, None),
             last: Frame::default(),
@@ -1043,8 +1339,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             waited: Waited::default(),
             doing: Arc::default(),
             composed: Arc::default(),
+            fixed_turn: fixed_turn::FixedTurnState::default(),
+            export: fixed_turn::Exporting::default(),
         };
-        Ok((side, readers))
+        Ok(side)
     }
 
     pub fn take_installs(&mut self) -> Vec<Box<dyn Installs>> {
@@ -1063,8 +1361,36 @@ impl<P: PlaybackProducts> MapSide<P> {
         &self.names
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn entry(&self) -> &Arc<Entry> {
-        &self.entry
+        self.feed.entry().expect("a map side over the older format's playhead")
+    }
+
+    pub fn playhead_entry(&self) -> Option<&Arc<Entry>> {
+        self.feed.entry()
+    }
+
+    pub fn older_playhead(&self) -> io::Result<&Arc<Entry>> {
+        self.feed.entry().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, NO_PLAYHEAD))
+    }
+
+    pub fn clock(&self) -> &Arc<dyn MapClock> {
+        &self.clock
+    }
+
+    pub fn reader_feed(&self) -> Option<&feed::ReaderFeed> {
+        match &self.feed {
+            Feed::Reader(feed) => Some(feed),
+            Feed::Playhead { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn reader_feed_mut(&mut self) -> Option<&mut feed::ReaderFeed> {
+        match &mut self.feed {
+            Feed::Reader(feed) => Some(feed),
+            Feed::Playhead { .. } => None,
+        }
     }
 
     pub fn set_sight(&mut self, content: Arc<P::Sight>) {
@@ -1112,7 +1438,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     pub fn take_overlay(&mut self) -> Option<viewer_runtime::landed::Landed<P::OverlayMade>> {
         let made = self.overlay.as_deref_mut().and_then(Overlaying::take);
         let made = made.filter(|made| self.vision_refused().is_none()
-            && (!self.orders_policy.may_lag() || P::overlay_matches(made, self.layer_parts(), self.branch, self.entry.playhead.epoch())));
+            && (!self.orders_policy.may_lag() || P::overlay_matches(made, self.layer_parts(), self.branch, self.clock.epoch())));
         if let Some(made) = &made {
             self.handed_viewer = Some((self.view_shown.perspective.clone(), P::overlay_viewer(made)));
         }
@@ -1189,19 +1515,19 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool) {
-        self.entry.anchor(hour, playing, speed, sought);
+        self.clock.anchor(hour, playing, speed, sought);
     }
 
     pub fn head(&self, now: Instant) -> Hour {
-        self.entry.playhead.head(now)
+        self.clock.head(now)
     }
 
     pub fn head_from(&self, at: Hour, ahead: std::time::Duration) -> Option<Hour> {
-        self.entry.playhead.head_from(at, ahead)
+        self.clock.head_from(at, ahead)
     }
 
     pub fn reaches(&self, head: Hour) -> bool {
-        self.pending.iter().any(|step| step.last() <= head) || self.consumer.reaches(head) != Some(false)
+        self.pending.iter().any(|step| step.last() <= head) || self.feed.reaches(head) != Some(false)
     }
 
     pub fn readers(&self) -> Vec<(TableId, usize, bool, Vec<&'static str>)> {
@@ -1233,7 +1559,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Ok(());
         }
         let _lap = replay_frame::cpu::scope("side.declare", Some("other"));
-        let Declaring { union: declared, reads, upstream, each } = declare(&self.entry, &mut self.layers, &view);
+        let Declaring { union: declared, reads, upstream, each } = declare(self.feed.kinds(), &mut self.layers, &view);
         if view.map_mode != self.view.map_mode {
             self.mode_settled.clear();
         }
@@ -1277,14 +1603,23 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.demand = demand;
             return Ok(());
         }
-        let (tables, projections) = to_declared(&declared);
-        self.entry.playhead.redeclare_projected(self.reader, tables, projections, false)?;
-        self.views.settled();
-        if let Some(mirrors) = self.mirrors.as_mut().and_then(Arc::get_mut) {
-            for table in self.declared.keys().filter(|table| !declared.contains_key(table)) {
-                if let Some(old) = mirrors.remove(*table) {
-                    self.worker.drop_later(old);
+        match &mut self.feed {
+            Feed::Playhead { entry, reader, .. } => {
+                let (tables, projections) = to_declared(&declared);
+                entry.playhead.redeclare_projected(*reader, tables, projections, false)?;
+                self.views.settled();
+                if let Some(mirrors) = self.mirrors.as_mut().and_then(Arc::get_mut) {
+                    for table in self.declared.keys().filter(|table| !declared.contains_key(table)) {
+                        if let Some(old) = mirrors.remove(*table) {
+                            self.worker.drop_later(old);
+                        }
+                    }
                 }
+            }
+            Feed::Reader(feed) => {
+                self.views.settled();
+                let mirrors = self.mirrors.as_mut().expect("the mirrors are home while not composing");
+                feed.declare(mirrors, &declared);
             }
         }
         self.declared = declared;
@@ -1293,7 +1628,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn place(&mut self, view: &View) -> bool {
-        let kinds = self.entry.kinds();
+        let kinds = self.feed.kinds();
         for (at, layer) in self.layers.iter_mut().enumerate() {
             match layer.placed(view) {
                 Some(key) => {
@@ -1326,23 +1661,28 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn frame(&mut self, head: Hour) -> io::Result<Frame> {
         self.stepped &= !self.orders_policy.may_lag();
-        self.frame_step(head, Settling::step(), true, false, self.entry.playhead.playing())
+        self.frame_step(head, Settling::step(), true, false, self.clock.playing())
+    }
+
+    pub fn frame_playing(&mut self, head: Hour) -> io::Result<Frame> {
+        self.stepped &= !self.orders_policy.may_lag();
+        self.frame_step(head, Settling::step(), true, false, true)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn frame_waiting(&mut self, head: Hour) -> io::Result<Frame> {
         self.stepped &= !self.orders_policy.may_lag();
-        let was = self.consumer.set_blocking(true);
-        let result = self.frame_step(head, Settling::step(), true, true, self.entry.playhead.playing());
-        self.consumer.set_blocking(was);
+        let was = self.feed.set_blocking(true);
+        let result = self.frame_step(head, Settling::step(), true, true, self.clock.playing());
+        self.feed.set_blocking(was);
         result
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn frame_synced(&mut self, head: Hour) -> io::Result<Frame> {
-        let was = self.consumer.set_blocking(true);
+        let was = self.feed.set_blocking(true);
         let result = self.frame(head);
-        self.consumer.set_blocking(was);
+        self.feed.set_blocking(was);
         result
     }
 
@@ -1351,7 +1691,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         if self.pending.iter().any(|step| step.last() <= cap) {
             return Ok(true);
         }
-        self.consumer.wait_step_after(before, cap)
+        match &self.feed {
+            Feed::Playhead { consumer, .. } => consumer.wait_step_after(before, cap),
+            Feed::Reader(_) => Ok(true),
+        }
     }
 
     pub fn frame_still(&mut self, head: Hour) -> io::Result<Frame> {
@@ -1361,7 +1704,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn frame_at_playing_end(&mut self, head: Hour) -> io::Result<Frame> {
         self.stepped &= !self.orders_policy.may_lag();
-        self.frame_step(head, Settling::still(), true, false, self.entry.playhead.holding().is_none())
+        self.frame_step(head, Settling::still(), true, false, self.feed.holding().is_none())
     }
 
     fn frame_step(&mut self, head: Hour, settling: Settling, lay: bool, wait_compose: bool, allow_lag: bool) -> io::Result<Frame> {
@@ -1379,10 +1722,15 @@ impl<P: PlaybackProducts> MapSide<P> {
         let mut frame = Frame { made: self.frame, head, waited: self.waited, layers: vec![LayerFrame::default(); self.names.len()], ..Frame::default() };
         watch.lap(&mut frame.stages, 0);
         let take_lap = replay_frame::cpu::scope("side.take", Some("other"));
-        let playhead = &self.entry.playhead;
-        self.consumer.advance(head);
+        if let Feed::Playhead { consumer, .. } = &self.feed {
+            consumer.advance(head);
+        }
         if self.composing {
-            if playhead.epoch() != self.epoch {
+            let superseded = match &self.feed {
+                Feed::Playhead { .. } => self.clock.epoch() != self.epoch,
+                Feed::Reader(reader) => reader.composing_superseded(self.applied, self.epoch),
+            };
+            if superseded {
                 self.cancel.store(true, Ordering::Release);
             }
             let received = if wait_compose {
@@ -1407,18 +1755,65 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.remirror()?;
         }
         let swapped = frame.swapped.is_some();
-        if !swapped && (!self.composing || self.entry.maps.load(Ordering::Acquire) > 1) {
+        if let Feed::Playhead { entry, consumer, .. } = &mut self.feed
+            && !swapped
+            && (!self.composing || entry.maps.load(Ordering::Acquire) > 1)
+        {
             let (started, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
-            self.consumer.take(head, &mut self.taken);
+            consumer.take(head, &mut self.taken);
             frame.take_ns += started.elapsed().as_nanos() as u64;
-            frame.take_cycles += replay_frame::cpu::thread_cycles().saturating_sub(cycles);
+            frame.take_cycles += replay_frame::cpu::cycles_since(cycles);
         }
         let mut steps: VecDeque<Arc<Step>> = VecDeque::new();
-        if !swapped {
-            let epoch = self.entry.playhead.epoch();
+        if !swapped && matches!(self.feed, Feed::Playhead { .. }) {
+            let epoch = self.clock.epoch();
             self.pending.retain(|step| step.epoch() == epoch);
             steps = std::mem::take(&mut self.pending);
             steps.extend(self.taken.drain(..));
+        }
+        let mut fed = feed::Fed::Nothing;
+        let play_scope = if matches!(self.feed, Feed::Reader(_)) && !swapped && !self.composing && allow_lag && !self.at_playing_end && self.applied.is_some() {
+            let mut essential_layer = vec![false; self.layers.len()];
+            for at in (0..self.layers.len()).rev() {
+                if self.reads[at].is_ok() && !(self.layers[at].lags_while_playing() && self.can_lag(self.layers[at].as_ref())) {
+                    essential_layer[at] = true;
+                }
+                if essential_layer[at] {
+                    for &upper in &self.upstream[at] {
+                        essential_layer[upper] = true;
+                    }
+                }
+            }
+            let (mut essential, mut deferred) = self.views.tables_by_urgency(Instant::now(), self.epoch, false);
+            for (at, read) in self.reads.iter().enumerate() {
+                let Ok(tables) = read else { continue };
+                if essential_layer[at] {
+                    essential.extend(tables.iter().copied());
+                } else {
+                    deferred.extend(tables.iter().copied());
+                }
+            }
+            for table in &essential {
+                deferred.remove(table);
+            }
+            Some((essential, deferred))
+        } else {
+            None
+        };
+        if let Feed::Reader(reader) = &mut self.feed
+            && !swapped
+            && !self.composing
+        {
+            let (started, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
+            let mirrors = self.mirrors.as_mut().expect("the mirrors are home while not composing");
+            let moving = self.overlay.is_some().then_some((&self.layers[..], &self.reads[..], &self.ready[..]));
+            let scope = play_scope.as_ref().map(|(essential, deferred)| feed::Scope { essential, deferred });
+            fed = reader.read(head, (self.applied, self.epoch), mirrors, &mut self.views.noting(&self.layers_awake), moving, scope).map_err(io::Error::other)?;
+            frame.take_ns += started.elapsed().as_nanos() as u64;
+            frame.take_cycles += replay_frame::cpu::cycles_since(cycles);
+            if matches!(fed, feed::Fed::Late) {
+                viewer_runtime::view_record::add("map reads", "late", 1);
+            }
         }
         drop(take_lap);
         watch.lap(&mut frame.stages, 1);
@@ -1441,6 +1836,14 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.take_step(&step, &mut frame, &mut compose);
             applied.push(step);
             (waiting, after_reset) = (waiting || reset, after_reset || reset);
+        }
+        let mut sought_now = false;
+        if let feed::Fed::Took { steps: taken_steps, epoch, reset, moved: glide, behind, essential_behind, sought } = fed {
+            moved = glide;
+            sought_now = sought;
+            after_reset |= taken_steps.iter().any(|step| step.reset());
+            self.took_read(&taken_steps, epoch, reset.as_deref(), &behind, essential_behind, sought, &mut frame, &mut compose);
+            applied.extend(taken_steps);
         }
         if self.superseded && self.resets_taken == resets_before {
             compose.fill(false);
@@ -1468,15 +1871,27 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         home(&mut compose[..], self.mirrors.as_deref());
+        for ((wanted, parked), unparked) in compose.iter_mut().zip(&mut self.parked).zip(&mut self.unparked) {
+            if let Some(parked) = parked.as_mut().filter(|_| *wanted) {
+                parked.compose = true;
+                *wanted = false;
+            }
+            if *wanted {
+                unparked.clear();
+            }
+        }
         for (wanted, again) in compose.iter().zip(&mut self.recompose) {
             if *wanted {
                 *again = false;
             }
         }
         let composed_here = !after_reset && self.drawn.is_some() && !self.composing && !self.superseded && compose.contains(&true);
-        if composed_here {
+        let skipped_apply = if composed_here {
             self.compose_here(&compose, &mut frame);
-        }
+            std::mem::replace(&mut compose, vec![false; self.layers.len()])
+        } else {
+            vec![false; self.layers.len()]
+        };
         drop(apply_lap);
         watch.lap(&mut frame.stages, 2);
         timeline::applied();
@@ -1505,7 +1920,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 let _views = replay_frame::cpu::scope("side.views", Some("other"));
                 let (store, held) = (&mut self.views, self.mirrors.as_ref().expect("the mirrors are home"));
-                store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, false);
+                store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, sought_now);
             }
             let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
             self.clear.resize(self.layers.len(), false);
@@ -1525,56 +1940,77 @@ impl<P: PlaybackProducts> MapSide<P> {
             let mut joins = vec![false; self.layers.len()];
             let mut dated = vec![false; self.layers.len()];
             for at in 0..self.layers.len() {
-                if overlay_at == Some(at) {
-                    if let Some(overlay) = self.overlay.as_deref_mut() {
-                        overlay.join(&self.layers[at..], &self.view.perspective, self.branch, settling);
-                    }
+            if overlay_at == Some(at) {
+                if let Some(overlay) = self.overlay.as_deref_mut() {
+                    overlay.join(&self.layers[at..], &self.view.perspective, self.branch, settling);
                 }
-                if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded {
-                    if self.reads[at].is_ok() && (!self.ready[at] || compose[at]) {
-                        viewer_runtime::view_record::add("layers", "frames_not_ready", 1);
-                    }
-                    continue;
+            }
+            if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded || self.parked[at].is_some() {
+                if self.reads[at].is_ok() && (!self.ready[at] || compose[at]) {
+                    viewer_runtime::view_record::add("layers", "frames_not_ready", 1);
                 }
-                let (settling, bound) = self.layer_settling(at, settling);
-                let (before, rest) = self.layers.split_at_mut(at);
-                let (layer, upstream) = (&mut rest[0], Upstream::new(before));
-                let part = &mut frame.layers[at];
-                let timed = layer.timed();
-                let started = Instant::now();
-                for step in applied.iter() {
+                continue;
+            }
+            let (settling, bound) = self.layer_settling(at, settling);
+            let (before, rest) = self.layers.split_at_mut(at);
+            let (layer, upstream) = (&mut rest[0], Upstream::new(before));
+            let part = &mut frame.layers[at];
+            let timed = layer.timed();
+            let started = Instant::now();
+            let unparked: Vec<Arc<Step>> = self.unparked[at].drain(..).collect();
+            if !skipped_apply[at] {
+                for step in unparked.iter().chain(applied.iter()) {
                     layer.apply_with(step, mirrors, &upstream);
                 }
-                part.apply_ns += started.elapsed().as_nanos() as u64;
-                if !applied.is_empty() {
-                    let now = replay_frame::cpu::thread_cycles();
-                    part.apply_cycles += now.saturating_sub(std::mem::replace(&mut mark, now));
+            }
+            part.apply_ns += started.elapsed().as_nanos() as u64;
+            if !applied.is_empty() {
+                let now = replay_frame::cpu::thread_cycles();
+                part.apply_cycles += replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
+            }
+            let fed = !skipped_apply[at] && layer.wants_ahead();
+            if skipped_apply[at] {
+                self.offered[at] = self.applied;
+            }
+            if fed && (self.applied.is_some() || !unparked.is_empty() || !applied.is_empty()) {
+                let started = Instant::now();
+                let lent = lent.get_or_insert_with(|| {
+                    let mut steps: Vec<Arc<Step>> = self.pending.iter().cloned().collect();
+                    if let Feed::Playhead { consumer, .. } = &self.feed {
+                        consumer.ahead(&mut steps);
+                    }
+                    steps
+                });
+                let restep = unparked.iter().chain(applied.iter()).chain(lent.iter()).map(|step| step.restep()).max().unwrap_or(0);
+                if restep > self.resteps[at] {
+                    if self.offered[at].is_some_and(|offered| self.applied.is_none_or(|applied| offered > applied)) {
+                        layer.void_ahead(mirrors, applied_before);
+                        frame.voided += 1;
+                        self.offered[at] = applied_before;
+                    }
+                    self.resteps[at] = restep;
                 }
-                let fed = layer.wants_ahead();
-                if fed && self.applied.is_some() {
-                    let started = Instant::now();
-                    let lent = lent.get_or_insert_with(|| {
-                        let mut steps: Vec<Arc<Step>> = self.pending.iter().cloned().collect();
-                        self.consumer.ahead(&mut steps);
-                        steps
-                    });
-                    let restep = applied.iter().chain(lent.iter()).map(|step| step.restep()).max().unwrap_or(0);
-                    if restep > self.resteps[at] {
-                        if self.offered[at].is_some_and(|offered| self.applied.is_none_or(|applied| offered > applied)) {
-                            layer.void_ahead(mirrors, applied_before);
-                            frame.voided += 1;
-                            self.offered[at] = applied_before;
+                let reads = self.reads[at].as_ref().expect("a drawn layer reads its tables");
+                if matches!(self.feed, Feed::Reader(_)) {
+                    handed.clear();
+                    for step in unparked.iter().chain(applied.iter()) {
+                        if step.first() <= step.last() {
+                            self.offered[at] = self.offered[at].max(Some(step.last()));
                         }
-                        self.resteps[at] = restep;
+                        handed.push(Arc::clone(step));
                     }
-                    let reads = self.reads[at].as_ref().expect("a drawn layer reads its tables");
+                } else if unparked.is_empty() {
                     offer(&applied, lent, self.epoch, reads, &mut self.offered[at], &mut handed);
-                    if !handed.is_empty() {
-                        layer.ahead(&handed);
-                        handed.clear();
-                    }
-                    part.ahead_ns = started.elapsed().as_nanos() as u64;
+                } else {
+                    let combined: Vec<Arc<Step>> = unparked.iter().chain(applied.iter()).cloned().collect();
+                    offer(&combined, lent, self.epoch, reads, &mut self.offered[at], &mut handed);
                 }
+                if !handed.is_empty() {
+                    layer.ahead(&handed);
+                    handed.clear();
+                }
+                part.ahead_ns = started.elapsed().as_nanos() as u64;
+            }
                 let held = self.upstream[at].iter().any(|&upper| !self.ready[upper]);
                 part.dirty = layer.carried().entities;
                 #[cfg(any(test, feature = "test-support"))]
@@ -1586,7 +2022,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     dated[at] = applied_now.is_some();
                     part.settle_ns += started.elapsed().as_nanos() as u64;
                     let now = replay_frame::cpu::thread_cycles();
-                    part.settle_cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+                    part.settle_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 } else if !composing && !held {
                     joins[at] = layer.ask(mirrors, &upstream)? || self.upstream[at].iter().any(|&upper| joins[upper]);
                     if !joins[at] {
@@ -1595,7 +2031,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         layer.settle_with(mirrors, &upstream, settling)?;
                         part.settle_ns = started.elapsed().as_nanos() as u64;
                         let now = replay_frame::cpu::thread_cycles();
-                        part.settle_cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+                        part.settle_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                     }
                 }
                 if self.names[at] == "vision" {
@@ -1635,7 +2071,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 layer.join(mirrors, &upstream, settling)?;
                 part.settle_ns = started.elapsed().as_nanos() as u64;
                 let now = replay_frame::cpu::thread_cycles();
-                part.settle_cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+                part.settle_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 counted.push((at, layer.carried().entities));
                 if layer.wants_ahead() && !applied.is_empty() {
                     part.ready_at_hour = Some(layer.published() == crate::layers::Published::Current);
@@ -1663,14 +2099,14 @@ impl<P: PlaybackProducts> MapSide<P> {
             {
                 let _staging = replay_frame::cpu::scope("side.stage", Some("other"));
                 for at in 0..self.layers.len() {
-                    if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded {
+                    if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded || self.parked[at].is_some() {
                         continue;
                     }
                     let started = Instant::now();
                     self.layers[at].stage()?;
                     frame.layers[at].stage_ns = started.elapsed().as_nanos() as u64;
                     let now = replay_frame::cpu::thread_cycles();
-                    frame.layers[at].stage_cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+                    frame.layers[at].stage_cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                 }
             }
             watch.lap(&mut frame.stages, 6);
@@ -1685,20 +2121,20 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         drop(settles_lap);
         let _shown_lap = replay_frame::cpu::scope("side.shown", Some("other"));
-        let playhead = &self.entry.playhead;
-        if !self.composing
+        if let Feed::Playhead { entry, consumer, .. } = &self.feed
+            && !self.composing
             && !self.superseded
             && !swapped
             && !self.pending.iter().any(|step| step.last() <= head)
-            && ((self.stepped && self.applied.is_some()) || self.entry.paused())
-            && playhead.holding().is_none()
+            && ((self.stepped && self.applied.is_some()) || entry.paused())
+            && entry.playhead.holding().is_none()
         {
-            let passed = || playhead.newest().is_some_and(|newest| newest > head) && self.consumer.reaches(head) == Some(false);
+            let (playhead, decided) = (&entry.playhead, entry.playhead.epoch());
+            let passed = || playhead.newest().is_some_and(|newest| newest > head) && consumer.reaches(head) == Some(false);
             if self.applied.is_some_and(|applied| applied > head)
                 || (self.applied.is_none_or(|applied| applied < head) && passed())
             {
-                self.entry.exact(head);
-                frame.exact = true;
+                frame.exact = entry.exact(head, decided);
             } else if self.applied == Some(head) && !self.allow_lag && self.orders_policy.may_lag()
                 && passed() && let Some(layer) = self.mirrors.as_deref().and_then(|mirrors| {
                     self.layers.iter().enumerate().find(|&(at, layer)| self.reads[at].is_ok() && self.ready[at] && !layer.rows_reach(head, mirrors))
@@ -1708,9 +2144,10 @@ impl<P: PlaybackProducts> MapSide<P> {
                 if self.rebuilt_rows == Some((head, self.epoch)) {
                     return Err(io::Error::other(format!("The map's {layer} tables could not be rebuilt at hour {head}")));
                 }
-                self.entry.exact(head);
-                self.rebuilt_rows = Some((head, playhead.epoch()));
-                frame.exact = true;
+                frame.exact = entry.exact(head, decided);
+                if frame.exact {
+                    self.rebuilt_rows = Some((head, playhead.epoch()));
+                }
             }
         }
         frame.composing = self.composing || self.superseded;
@@ -1776,7 +2213,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             let published = layer.published();
             if layer.uploaded() {
                 (self.shown[at], self.fresh[at]) = match published {
-                    Published::Current => (layer.shown_through().or(self.applied), true),
+                    Published::Current => (layer.shown_through().or(self.layer_hours[at]).or(self.applied), true),
                     Published::At(hour) | Published::Cadence(hour) => (Some(hour), true),
                     Published::Nothing => (None, false),
                 };
@@ -1814,6 +2251,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.whole = whole;
         if whole {
             self.drawn = if drawn == 0 { self.applied } else { oldest };
+            self.drawn_epoch = self.epoch;
             self.oldest = match (self.drawn, every) {
                 (Some(drawn), Some(every)) => Some(drawn.min(every)),
                 (drawn, every) => drawn.or(every),
@@ -1898,15 +2336,15 @@ impl<P: PlaybackProducts> MapSide<P> {
             let (send, ready) = mpsc::sync_channel(1);
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { let _ = send.try_send(()); });
             self.views.set_whole_wake(Arc::clone(&wake));
-            (ready, self.entry.playhead.watch(wake))
+            (ready, self.feed.entry().map(|entry| entry.playhead.watch(wake)))
         });
         ready
     }
 
     fn frame_whole_step(&mut self, head: Hour, lay: bool) -> io::Result<Frame> {
-        let was = self.consumer.set_blocking(true);
+        let was = self.feed.set_blocking(true);
         let result = self.frame_step(head, Settling::step(), lay, false, false);
-        self.consumer.set_blocking(was);
+        self.feed.set_blocking(was);
         result
     }
 
@@ -1929,8 +2367,8 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn next_step(&self) -> Option<Hour> {
-        let epoch = self.entry.playhead.epoch();
-        self.pending.iter().find(|step| step.epoch() == epoch).map(|step| step.last()).or_else(|| self.consumer.next_hour())
+        let epoch = self.clock.epoch();
+        self.pending.iter().find(|step| step.epoch() == epoch).map(|step| step.last()).or_else(|| self.feed.next_hour())
     }
 
     fn makers_can_step(&self, hour: Hour) -> bool {
@@ -1960,7 +2398,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     }
                 }
             }
-            if let Some(error) = self.entry.playhead.error() {
+            if let Some(error) = self.clock.error() {
                 return Err(io::Error::other(format!("The playhead stopped: {error}")));
             }
             let local = !self.composing && (frame.steps > 0 || frame.swapped.is_some() || frame.exact || self.next_step().is_some_and(|next| next <= head));
@@ -1996,17 +2434,19 @@ impl<P: PlaybackProducts> MapSide<P> {
                 (layer.name(), layer.published(), self.mirrors.as_deref().is_some_and(|mirrors| layer.rows_reach(head, mirrors)))
             })
         }).collect();
-        let (report, _, counters) = self.entry.playhead.held();
+        let held = match &self.feed {
+            Feed::Playhead { entry, .. } => {
+                let (report, _, counters) = entry.playhead.held();
+                format!("ring steps {}, fetches queued {}, jobs running {}, preparing {}, {counters:?}", report.ring_steps, report.fetches_queued, report.jobs_running, report.preparing)
+            }
+            Feed::Reader(feed) => feed.waiting(),
+        };
         format!(
-            "Hour {head} was not reached by the map's layers in a minute: {overlay}applied {:?}, newest decoded {:?}, composing {}, not composed {waiting:?}, outstanding products (layer, publication, rows reach) {products:?}, steps held here {}, ring steps {}, fetches queued {}, jobs running {}, preparing {}, {counters:?}",
+            "Hour {head} was not reached by the map's layers in a minute: {overlay}applied {:?}, newest decoded {:?}, composing {}, not composed {waiting:?}, outstanding products (layer, publication, rows reach) {products:?}, steps held here {}, {held}",
             self.applied,
-            self.entry.playhead.newest(),
+            self.feed.newest(),
             self.composing,
             self.pending.len() + self.taken.len(),
-            report.ring_steps,
-            report.fetches_queued,
-            report.jobs_running,
-            report.preparing,
         )
     }
 
@@ -2019,7 +2459,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                 return Ok(true);
             }
             self.post_makers();
-            let asked = self.ask_overlay_step(true, lay, Arc::default());
+            let moved = self.export.moved().unwrap_or_default();
+            let asked = self.ask_overlay_step(true, lay, moved);
             self.post_makers();
             if !self.makers_home() || !asked || !self.join_overlay(Settling::Whole) || !self.settle_makers()? {
                 return Ok(false);
@@ -2059,7 +2500,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn exact_for_request(&self, head: Hour) -> bool {
         self.applied == Some(head) && !self.composing && !self.superseded && self.makers_home()
-            && self.epoch == self.entry.playhead.epoch()
+            && self.epoch == self.clock.epoch()
             && self.ready.iter().zip(&self.reads).all(|(&ready, reads)| ready || reads.is_err()) && self.head_products_reached(head)
     }
 
@@ -2077,7 +2518,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn step_makers(&mut self, lay: bool) -> io::Result<()> {
-        self.applied.filter(|_| self.epoch == self.entry.playhead.epoch() && !self.makers_home())
+        self.applied.filter(|_| self.epoch == self.clock.epoch() && !self.makers_home())
             .map_or(Ok(()), |hour| self.frame_whole_step(hour, lay).map(|_| ()))
     }
 
@@ -2132,13 +2573,13 @@ impl<P: PlaybackProducts> MapSide<P> {
         loop {
             let _ = self.whole_progress().try_recv();
             self.continuing()?;
-            if epoch != self.entry.playhead.epoch() {
+            if epoch != self.clock.epoch() {
                 return Ok(());
             }
-            if self.settle_makers()? || epoch != self.entry.playhead.epoch() {
+            if self.settle_makers()? || epoch != self.clock.epoch() {
                 return Ok(());
             }
-            if let Some(error) = self.entry.playhead.error() {
+            if let Some(error) = self.clock.error() {
                 return Err(io::Error::other(format!("The playhead stopped: {error}")));
             }
             let Some(hour) = self.applied else { return Ok(()) };
@@ -2202,7 +2643,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             each(&mut **layer)?;
             let spent = started.elapsed();
             let now = replay_frame::cpu::thread_cycles();
-            let cycles = now.saturating_sub(std::mem::replace(&mut mark, now));
+            let cycles = replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
             let written = |count: shader_pipeline::gpu::stats::Count| shader_pipeline::gpu::stats::peek()[count as usize].saturating_sub(counted[count as usize]);
             if let Some(part) = self.last.layers.get_mut(at) {
                 part.upload_ns = spent.as_nanos() as u64;
@@ -2269,7 +2710,8 @@ impl<P: PlaybackProducts> MapSide<P> {
         let mut judged: Vec<(usize, Box<Mirror>)> = Vec::new();
         if piece::on() && !step.reset() {
             for changes in step.tables().iter().filter(|changes| !changes.reset()) {
-                if let Some(state) = self.consumer.state(step, changes.table())
+                if let Feed::Playhead { consumer, .. } = &self.feed
+                    && let Some(state) = consumer.state(step, changes.table())
                     && let Ok(rebuilt) = state.downcast::<Mirror>()
                 {
                     judged.push((changes.table(), rebuilt));
@@ -2280,10 +2722,11 @@ impl<P: PlaybackProducts> MapSide<P> {
         for changes in step.tables() {
             if changes.reset()
                 && self.declared.contains_key(&changes.table())
-                && let Some(state) = self.consumer.state(step, changes.table())
+                && let Feed::Playhead { entry, consumer, .. } = &self.feed
+                && let Some(state) = consumer.state(step, changes.table())
                 && let Ok(mut rebuilt) = state.downcast::<Mirror>()
             {
-                rebuilt.set_capture(self.entry.capture.get().copied());
+                rebuilt.set_capture(entry.capture.get().copied());
                 if let Some(old) = mirrors.insert(rebuilt) {
                     self.worker.drop_later(old);
                 }
@@ -2302,18 +2745,18 @@ impl<P: PlaybackProducts> MapSide<P> {
         frame.mirror_ns += started.elapsed().as_nanos() as u64;
         for (table, mut rebuilt) in judged {
             piece::judged();
-            rebuilt.set_capture(self.entry.capture.get().copied());
+            rebuilt.set_capture(self.feed.entry().and_then(|entry| entry.capture.get().copied()));
             let id = TableId::ALL[table];
             match mirrors.get(id) {
                 None => piece::found(id, step.last(), "the crossing left no mirror of it"),
                 Some(mirror) => {
-                    if let Some(why) = mirror.differs(&rebuilt, self.entry.kinds().get(table).map_or(&[][..], |kinds| &kinds[..])) {
+                    if let Some(why) = mirror.differs(&rebuilt, self.feed.kinds().get(table).map_or(&[][..], |kinds| &kinds[..])) {
                         piece::found(id, step.last(), &why);
                     }
                 }
             }
         }
-        frame.mirror_cycles += replay_frame::cpu::thread_cycles().saturating_sub(cycles);
+        frame.mirror_cycles += replay_frame::cpu::cycles_since(cycles);
         frame.steps += 1;
         frame.step_ns += step.built().ns;
         frame.step_most_ns = frame.step_most_ns.max(step.built().ns);
@@ -2336,25 +2779,115 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the read's steps, epoch, reset and behind sets, urgency and seek flags, frame metrics and compose mask are one read handoff")]
+    fn took_read(&mut self, steps: &[Arc<Step>], epoch: u64, reset: Option<&[usize]>, behind: &[usize], essential_behind: bool, sought: bool, frame: &mut Frame, compose: &mut [bool]) {
+        let Some(last_step) = steps.last() else { return };
+        let any_reset = steps.iter().any(|step| step.reset());
+        match reset {
+            None => self.views.read_anew(),
+            Some(tables) => {
+                self.views.read_anew_of(&tables.iter().copied().collect());
+                frame.reset_tables.extend_from_slice(tables);
+            }
+        }
+        frame.reset_step |= any_reset;
+        frame.steps += steps.len() as u32;
+        for step in steps {
+            if step.first() <= step.last() {
+                frame.first = frame.first.filter(|first| *first <= step.first()).or_else(|| Some(step.first()));
+            }
+        }
+        let backward = self.applied.is_some_and(|prev| last_step.last() < prev);
+        if !essential_behind {
+            frame.applied = Some(last_step.last());
+            self.applied = Some(last_step.last());
+        }
+        self.epoch = epoch;
+        if any_reset || sought || backward {
+            self.resets_taken += 1;
+            self.vision.forget();
+            if let Some(overlay) = self.overlay.as_deref_mut() {
+                overlay.reset();
+            }
+            self.combat.reset();
+        }
+        let mut held = vec![false; self.layers.len()];
+        for at in 0..self.layers.len() {
+            held[at] = self.reads[at].as_ref().is_ok_and(|tables| tables.iter().any(|table| behind.contains(table))) || self.upstream[at].iter().any(|&upper| held[upper]);
+        }
+        for (at, wanted) in compose.iter_mut().enumerate() {
+            let resets = self.reads[at].as_ref().is_ok_and(|tables| {
+                any_reset
+                    || backward
+                    || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table)))
+            });
+            if held[at] {
+                let parked = self.parked[at].get_or_insert_with(Parked::default);
+                parked.compose |= resets;
+                if !parked.compose {
+                    parked.steps.extend(steps.iter().cloned());
+                }
+                continue;
+            }
+            self.layer_hours[at] = Some(last_step.last());
+            match self.parked[at].take() {
+                Some(parked) if parked.compose => *wanted = true,
+                Some(parked) => {
+                    self.unparked[at] = parked.steps;
+                    *wanted |= resets;
+                }
+                None => *wanted |= resets,
+            }
+        }
+    }
+
     fn compose_here(&mut self, compose: &[bool], frame: &mut Frame) {
+        self.composed.fetch_add(1, Ordering::AcqRel);
         self.compose_ns.resize(self.layers.len(), 0);
         self.fresh.resize(self.layers.len(), false);
         self.offered.resize(self.layers.len(), None);
         let mut spent = vec![0; self.layers.len()];
-        for at in 0..self.layers.len() {
-            if !compose[at] {
-                continue;
+        let count = compose.iter().filter(|&&wanted| wanted).count();
+        if count >= 2 {
+            let mirrors = Arc::clone(self.mirrors.as_ref().expect("the mirrors are home while not composing"));
+            let mut away = Away {
+                mirrors,
+                layers: std::mem::take(&mut self.layers),
+                compose: compose.to_vec(),
+                upstream: self.upstream.clone(),
+                cost: self.compose_ns.clone(),
+                cancel: Arc::default(),
+                results: Vec::new(),
+            };
+            compose_away(&mut away);
+            self.layers = away.layers;
+            for (at, (result, ns, did)) in away.results.into_iter().enumerate() {
+                if !did {
+                    continue;
+                }
+                (self.compose_ns[at], spent[at]) = (ns, ns);
+                (self.fresh[at], self.offered[at]) = (false, None);
+                match result {
+                    Err(error) => self.reads[at] = Err(error.to_string()),
+                    Ok(()) => self.ready[at] = true,
+                }
             }
-            let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
-            let (before, rest) = self.layers.split_at_mut(at);
-            let started = Instant::now();
-            let result = rest[0].compose_with(mirrors, &Upstream::new(before));
-            let ns = started.elapsed().as_nanos() as u64;
-            (self.compose_ns[at], spent[at]) = (ns, ns);
-            (self.fresh[at], self.offered[at]) = (false, None);
-            match result {
-                Err(error) => self.reads[at] = Err(error.to_string()),
-                Ok(()) => self.ready[at] = true,
+        } else {
+            for at in 0..self.layers.len() {
+                if !compose[at] {
+                    continue;
+                }
+                let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
+                let (before, rest) = self.layers.split_at_mut(at);
+                let started = Instant::now();
+                let result = rest[0].compose_with(mirrors, &Upstream::new(before));
+                let ns = started.elapsed().as_nanos() as u64;
+                (self.compose_ns[at], spent[at]) = (ns, ns);
+                (self.fresh[at], self.offered[at]) = (false, None);
+                match result {
+                    Err(error) => self.reads[at] = Err(error.to_string()),
+                    Ok(()) => self.ready[at] = true,
+                }
             }
         }
         frame.resets += 1;
@@ -2472,12 +3005,18 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn held(&self) -> Held {
-        let (report, _, _) = self.entry.playhead.held();
+        let (states, playhead) = match &self.feed {
+            Feed::Playhead { entry, .. } => {
+                let (report, _, _) = entry.playhead.held();
+                ((report.states, report.state_bytes), report.total)
+            }
+            Feed::Reader(feed) => ((0, 0), feed.bytes()),
+        };
         let (mirrors, layers) = match &self.mirrors {
             Some(mirrors) => (mirrors.iter().map(|mirror| (mirror.table(), mirror.bytes())).collect(), self.layers.iter().map(|layer| (layer.name(), layer.held())).collect()),
             None => self.sizes.clone(),
         };
-        Held { mirrors, views: self.views.held(), layers, pending: self.pending.len(), states: (report.states, report.state_bytes), playhead: report.total }
+        Held { mirrors, views: self.views.held(), layers, pending: self.pending.len(), states, playhead }
     }
 
     pub fn on_screen(&self) -> Option<OnScreen> {
@@ -2492,7 +3031,8 @@ impl<P: PlaybackProducts> MapSide<P> {
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,
-            sought: lock(&self.entry.anchors).0,
+            drawn_epoch: self.drawn_epoch,
+            sought: self.feed.sought(),
             composing: self.composing(),
             settled: !self.composing() && (lagging().next().is_none() || lagging_layers_at == self.drawn) && drawn.clone().all(whole),
             epoch: self.epoch,
@@ -2500,6 +3040,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             furthest: drawn.filter(|&at| !self.layers[at].lags_while_playing() || !self.can_lag(self.layers[at].as_ref()))
                 .min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
+            late_frames: self.feed.late_run(),
         })
     }
 
@@ -2539,10 +3080,22 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     pub fn answers_waiting(&self) -> bool {
+        self.epoch != self.clock.epoch() || self.answers_beside_seek()
+    }
+
+    pub fn waits_only_for_seek(&self) -> bool {
+        self.epoch != self.clock.epoch() && self.feed.waits_on_its_source() && !self.answers_beside_seek()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn landed_seen(&self) -> u64 {
+        self.landed
+    }
+
+    fn answers_beside_seek(&self) -> bool {
         self.views.demand() != self.demand
-            || self.epoch != self.entry.playhead.epoch()
             || viewer_runtime::landed::count() != self.landed
-            || (self.failure.is_none() && self.entry.playhead.error().is_some())
+            || (self.failure.is_none() && self.clock.error().is_some())
             || self.overlay.as_deref().is_some_and(Overlaying::needs_reask)
     }
 }
@@ -2551,6 +3104,7 @@ impl<P: PlaybackProducts> MapSide<P> {
 pub struct OnScreen {
     pub head: Hour,
     pub drawn: Option<Hour>,
+    pub drawn_epoch: u64,
     pub sought: Option<Hour>,
     pub composing: bool,
     pub settled: bool,
@@ -2558,13 +3112,20 @@ pub struct OnScreen {
     pub lagging_layers_at: Option<Hour>,
     pub furthest: Option<&'static str>,
     pub resets: u64,
+    pub late_frames: u32,
 }
+
+pub const LATE_FRAMES_KEPT: u32 = 3;
 
 pub fn whole_picture_drawn(whole: bool, drawn: Option<Hour>, hours: impl RangeBounds<Hour>) -> bool {
     whole && drawn.is_some_and(|hour| hours.contains(&hour))
 }
 
 impl OnScreen {
+    pub fn loading(&self) -> bool {
+        self.late_frames > LATE_FRAMES_KEPT
+    }
+
     pub fn layers_show_at(&self, hour: Hour, playing: bool) -> bool {
         if playing {
             let first = self.sought.unwrap_or(Hour::MIN);
@@ -2577,8 +3138,10 @@ impl OnScreen {
 
 impl<P: PlaybackProducts> Drop for MapSide<P> {
     fn drop(&mut self) {
-        self.entry.maps.fetch_sub(1, Ordering::AcqRel);
-        self.entry.playhead.retire(self.reader);
+        if let Feed::Playhead { entry, reader, .. } = &self.feed {
+            entry.maps.fetch_sub(1, Ordering::AcqRel);
+            entry.playhead.retire(*reader);
+        }
     }
 }
 
@@ -2601,14 +3164,14 @@ pub struct CaughtUp {
     pub viewer: Option<u32>,
 }
 
-fn declare(entry: &Entry, layers: &mut [Box<dyn Layer>], view: &View) -> Declaring {
+fn declare(kinds: &[Vec<Kind>], layers: &mut [Box<dyn Layer>], view: &View) -> Declaring {
     let mut union: BTreeMap<usize, Read> = BTreeMap::new();
     let mut reads: Vec<Result<BTreeSet<usize>, String>> = Vec::with_capacity(layers.len());
     let mut upstream = Vec::with_capacity(layers.len());
     let mut each = Vec::with_capacity(layers.len());
     let names: Vec<&'static str> = layers.iter().map(|layer| layer.name()).collect();
     for (at, layer) in layers.iter_mut().enumerate() {
-        let mut inputs = Inputs::new(entry.kinds(), layer.name());
+        let mut inputs = Inputs::new(kinds, layer.name());
         let declared = layer.inputs(view, &mut inputs).and_then(|()| {
             inputs
                 .upstream()

@@ -1,4 +1,4 @@
-use super::super::sinking_details::{BattleIndex, ShipSinkingAttribution, ShipSinkingBattle, battle_not_recorded};
+use super::super::sinking_details::{BattleIndex, ShipSinkingAttribution, ShipSinkingBattle, gate_battle_at_hour};
 use super::{Content, Named, ShipClassInfo, stored, text};
 use dashboard_base::{
     Source,
@@ -341,17 +341,8 @@ pub fn reply(prepared: &Prepared, holders: &Holders, params: &ShipsSunkTailParam
         .iter()
         .map(|shown| {
             let mut row = tail.index.get(shown.at).payload.clone();
-            if let ShipSinkingBattle::Linked { live_id, result_id, result_hour, .. } = &mut row.battle
-                && let Some(at) = *result_hour
-                && at > hour
-            {
+            if let Some(at) = gate_battle_at_hour(&mut row.battle, hour) {
                 next_change = Some(next_change.map_or(at, |next| next.min(at)));
-                if live_id.is_some() {
-                    *result_id = None;
-                    *result_hour = None;
-                } else {
-                    row.battle = battle_not_recorded();
-                }
             }
             row
         })

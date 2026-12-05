@@ -190,7 +190,7 @@ impl Line {
     }
 
     pub(crate) fn compare(&mut self, document: &Document, hour: Hour, why: &str, out: &mut impl Write) -> io::Result<()> {
-        let today: Arc<DecodedFrame> = match document.playback.replay().seek_selected(document.playback.branch(), hour, None)? {
+        let today: Arc<DecodedFrame> = match document.playback.older_format()?.seek_selected(document.playback.branch(), hour, None)? {
             SeekResult::Frame(frame) => Arc::new(*frame),
             SeekResult::Gap { reason, .. } => return Err(io::Error::other(format!("Today's reader finds a gap at {hour}: {reason}"))),
         };
@@ -306,7 +306,7 @@ impl Line {
                 }
                 let (began, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
                 work();
-                timing.each[at].push((began.elapsed().as_nanos() as u64, replay_frame::cpu::thread_cycles().saturating_sub(cycles)));
+                timing.each[at].push((began.elapsed().as_nanos() as u64, replay_frame::cpu::cycles_since(cycles)));
             };
             each(1, &mut || {
                 rows.land_marker(at, document, ours, combat, None, false, || {});
@@ -331,7 +331,7 @@ impl Line {
         }
         timing.rows.end_frame();
         timing.window_rows.end_frame();
-        timing.frames.push((started.elapsed().as_nanos() as u64, replay_frame::cpu::thread_cycles().saturating_sub(cycles)));
+        timing.frames.push((started.elapsed().as_nanos() as u64, replay_frame::cpu::cycles_since(cycles)));
         match timing.window.model() {
             Some((hour, _)) => timing.behind.push(f64::from(head - hour)),
             None if timing.window.selection.is_some() => timing.loading += 1,

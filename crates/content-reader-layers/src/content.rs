@@ -141,6 +141,27 @@ impl ResolvedContent {
 
 const CHANGED_LAYER: &str = "changed since the recording (content hash mismatch)";
 
+pub const WINDOWS_EXECUTABLE: &str = "hoi4.exe";
+pub const NATIVE_EXECUTABLE: &str = "hoi4";
+pub const NATIVE_EXECUTABLE_UNPROVEN: &str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GameExecutable {
+    Windows(PathBuf),
+    Native(PathBuf),
+}
+
+impl GameExecutable {
+    pub fn find(game_dir: &Path) -> Option<Self> {
+        let windows = game_dir.join(WINDOWS_EXECUTABLE);
+        if windows.is_file() {
+            return Some(Self::Windows(windows));
+        }
+        let native = game_dir.join(NATIVE_EXECUTABLE);
+        (!cfg!(windows) && native.is_file()).then_some(Self::Native(native))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangedLayer {
     pub kind: &'static str,
@@ -876,6 +897,7 @@ pub struct GatheredContent {
     pub expected_mounts: Vec<String>,
     pub mod_descriptors: Vec<String>,
     pub changed: Vec<ChangedLayer>,
+    pub notes: Vec<String>,
 }
 
 impl GatheredContent {
@@ -1129,7 +1151,16 @@ fn required(document: &Document, key: &[u8]) -> io::Result<String> {
         .ok_or_else(|| crate::content_error(format!("descriptor lacks {}", String::from_utf8_lossy(key))))
 }
 
-fn source_path(base: &Path, value: &str, absolute_allowed: bool) -> io::Result<PathBuf> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Location {
+    Folder,
+    Archive,
+}
+
+fn source_path(base: &Path, value: &str, absolute_allowed: bool, workshop: Option<&Path>, remote: Option<&str>, location: Location) -> io::Result<PathBuf> {
+    if absolute_allowed && !cfg!(windows) && windows_absolute(value) {
+        return same_mod_here(value, base, workshop, remote, location);
+    }
     let path = Path::new(value);
     if path.is_absolute() {
         if !absolute_allowed {
@@ -1137,15 +1168,103 @@ fn source_path(base: &Path, value: &str, absolute_allowed: bool) -> io::Result<P
         }
         return fs::canonicalize(path);
     }
-    let relative = normalize_relative(value)?;
-    fs::canonicalize(base.join(relative))
+    located(base, &normalize_relative(value)?, location)
 }
+
+pub(super) fn located(base: &Path, relative: &str, location: Location) -> io::Result<PathBuf> {
+    let exact = base.join(relative);
+    let wanted = |path: &Path| fs::metadata(path).is_ok_and(|kind| if location == Location::Folder { kind.is_dir() } else { kind.is_file() });
+    if wanted(&exact) {
+        return fs::canonicalize(exact);
+    }
+    match folded_candidates(base, relative, location == Location::Folder)?.into_iter().next() {
+        Some(found) => fs::canonicalize(found),
+        None => Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not installed", exact.display()))),
+    }
+}
+
+fn windows_absolute(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\');
+    drive || value.starts_with("\\\\") || value.starts_with("//")
+}
+
+pub(super) fn windows_parts(value: &str) -> Vec<&str> {
+    value.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect()
+}
+
+fn same_mod_here(value: &str, user_dir: &Path, workshop: Option<&Path>, remote: Option<&str>, location: Location) -> io::Result<PathBuf> {
+    let parts = windows_parts(value);
+    let same = |part: &str, name: &str| part.eq_ignore_ascii_case(name);
+    let refused = |why: String| invalid(format!("its descriptor names the Windows path {value}, {why}"));
+    let missing = || refused("and no mod of the same id is installed in this system's mod or Workshop folder".to_owned());
+    let find = |root: &Path, from: usize| -> io::Result<PathBuf> {
+        let rest = &parts[from..];
+        if rest.is_empty() || rest.contains(&"..") {
+            return Err(missing());
+        }
+        located(root, &rest.join("/"), location).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => missing(),
+            _ => refused(format!("and {error}")),
+        })
+    };
+    let claimed = |folder: &Path, own: &str| -> io::Result<()> {
+        match installed_mod_id(folder).map_err(|error| refused(format!("and {error}")))? {
+            Some(installed) if !same_mod_id(&installed, own) => {
+                Err(refused(format!("whose installed descriptor names mod {installed}, not {own}")))
+            }
+            _ => Ok(()),
+        }
+    };
+    if let Some(at) = parts.windows(2).position(|window| same(window[0], "workshop") && same(window[1], "content")) {
+        let (Some(app), Some(item)) = (parts.get(at + 2), parts.get(at + 3)) else {
+            return Err(missing());
+        };
+        let Some(root) = workshop else {
+            return Err(refused(format!("Workshop app {app} item {item}, and no Workshop folder is installed here")));
+        };
+        let here = root.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        if !same(app, here) {
+            return Err(refused(format!("in Workshop app {app}, but this system's Workshop folder is for app {here}")));
+        }
+        if let Some(remote) = remote.filter(|remote| !same_mod_id(remote, item)) {
+            return Err(refused(format!("in Workshop item {item}, but its own id is {remote}")));
+        }
+        let path = find(root, at + 3)?;
+        claimed(&root.join(item), item)?;
+        return Ok(path);
+    }
+    let roots: Vec<usize> = (0..parts.len()).filter(|&at| same(parts[at], "mod")).collect();
+    let at = match roots.as_slice() {
+        [] => return Err(missing()),
+        [at] => *at,
+        _ => return Err(refused(format!("whose mod folder is ambiguous: {} of its folders are named mod", roots.len()))),
+    };
+    let mods = user_dir.join("mod");
+    let path = find(&mods, at + 1)?;
+    if let (Some(remote), Location::Folder) = (remote, location) {
+        claimed(&path, remote)?;
+    }
+    Ok(path)
+}
+
+pub(super) fn installed_mod_id(folder: &Path) -> io::Result<Option<String>> {
+    let Some(descriptor) = folded_path(folder, "descriptor.mod")? else {
+        return Ok(None);
+    };
+    let unreadable = |error: io::Error| invalid(format!("the installed descriptor {} cannot be read: {error}", descriptor.display()));
+    let document = parser::parse(&fs::read(&descriptor).map_err(unreadable)?).map_err(unreadable)?;
+    Ok(scalar(&document, b"remote_file_id").map_err(unreadable)?.filter(|id| !id.is_empty()))
+}
+
+pub(super) use replay_identity::{exact_id, mod_id_key, same_mod_id};
 
 fn descriptor_layer(
     id: String,
     path: PathBuf,
     base: &Path,
     is_mod: bool,
+    workshop: Option<&Path>,
     coverage: CoveragePolicy,
 ) -> io::Result<(ResolvedLayer, Document)> {
     let descriptor_bytes = generation::metadata(&path)?;
@@ -1153,13 +1272,18 @@ fn descriptor_layer(
     let descriptor_hash = descriptor_bytes.digest();
     let folder = scalar(&document, b"path")?;
     let archive = scalar(&document, b"archive")?;
+    let remote = scalar(&document, b"remote_file_id")?.filter(|id| !id.is_empty());
+    let remote = remote.as_deref();
     let source = match (folder, archive) {
         (Some(folder), None) => LayerSource::Folder(source_path(
             base,
             folder.trim_end_matches(['/', '\\']),
             is_mod,
+            workshop,
+            remote,
+            Location::Folder,
         )?),
-        (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod)?),
+        (None, Some(archive)) => LayerSource::Archive(source_path(base, &archive, is_mod, workshop, remote, Location::Archive)?),
         _ => {
             return Err(invalid(format!(
                 "{} must declare exactly one of path or archive",
@@ -1715,7 +1839,7 @@ impl ResolvedLayer {
                     .chain(std::iter::once(DESCRIPTOR_ROOT));
                 let mut paths = BTreeSet::new();
                 for directory in walked {
-                    if let Some(path) = folded_path(root, directory)? {
+                    for path in folded_paths(root, directory)? {
                         collect_folder(
                             root,
                             &path,
@@ -2885,11 +3009,13 @@ impl ResolvedLayers {
     fn finish(&mut self) -> io::Result<()> {
         for layer in &self.layers {
             self.generation.inventory(&layer.inventory_witnesses);
-            match &layer.source {
-                LayerSource::Folder(root) => self.generation.watch_root(root, true),
-                LayerSource::Archive(path) => {
-                    if let Some(parent) = path.parent() {
-                        self.generation.watch_root(parent, true);
+            if layer.art_unmounted.is_none() {
+                match &layer.source {
+                    LayerSource::Folder(root) => self.generation.watch_root(root, true),
+                    LayerSource::Archive(path) => {
+                        if let Some(parent) = path.parent() {
+                            self.generation.watch_root(parent, true);
+                        }
                     }
                 }
             }
@@ -4609,14 +4735,19 @@ fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
 #[cfg(not(windows))]
 fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
     let path = root.join(relative);
-    let (file, path) = match File::open(&path) {
-        Ok(file) => (file, path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let path =
-                folded_path(root, relative)?.ok_or_else(|| not_found(relative.as_bytes()))?;
-            (File::open(&path)?, path)
-        }
+    let exact = match File::open(&path) {
+        Ok(file) if file.metadata()?.is_file() => Some(file),
+        Ok(_) => None,
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => None,
         Err(error) => return Err(error),
+    };
+    let (file, path) = match exact {
+        Some(file) => (file, path),
+        None => {
+            let path = folded_path(root, relative)?.ok_or_else(|| not_found(relative.as_bytes()))?;
+            let file = File::open(&path).map_err(|error| io::Error::other(format!("{} cannot be read: {error}", path.display())))?;
+            (file, path)
+        }
     };
     if !file.metadata()?.is_file() {
         return Err(not_found(relative.as_bytes()));
@@ -4625,31 +4756,54 @@ fn folder_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
 }
 
 fn folded_path(root: &Path, relative: &str) -> io::Result<Option<PathBuf>> {
-    let mut path = root.to_path_buf();
-    for part in relative.split('/') {
-        let entries = match fs::read_dir(&path) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let mut found = None;
-        for entry in entries {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(part)
-            {
-                found = Some(entry.file_name());
-                break;
+    Ok(folded_candidates(root, relative, false)?.into_iter().next())
+}
+
+fn folded_paths(root: &Path, relative: &str) -> io::Result<Vec<PathBuf>> {
+    folded_candidates(root, relative, true)
+}
+
+fn folded_candidates(root: &Path, relative: &str, folder: bool) -> io::Result<Vec<PathBuf>> {
+    let mut paths = vec![root.to_path_buf()];
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let wanted_folder = folder || parts.peek().is_some();
+        let mut next = Vec::new();
+        for path in &paths {
+            let entries = match fs::read_dir(path) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let (mut found, mut unfolded) = (Vec::new(), None);
+            for entry in entries {
+                let name = entry?.file_name();
+                let text = name.to_string_lossy();
+                let candidate = path.join(&name);
+                if !text.eq_ignore_ascii_case(part) {
+                    if text.to_lowercase() == part.to_lowercase() {
+                        unfolded.get_or_insert(candidate);
+                    }
+                    continue;
+                }
+                let kind = fs::metadata(&candidate)
+                    .map_err(|error| io::Error::other(format!("{} cannot be read: {error}", candidate.display())))?;
+                if if wanted_folder { kind.is_dir() } else { kind.is_file() } {
+                    found.push(name);
+                }
             }
+            if let (true, Some(candidate)) = (found.is_empty(), unfolded) {
+                return Err(invalid(format!(
+                    "{} matches {part} only by a case change outside ASCII, which is not folded",
+                    candidate.display()
+                )));
+            }
+            found.sort_unstable_by_key(|name| (name.as_os_str() != std::ffi::OsStr::new(part), name.clone()));
+            next.extend(found.into_iter().map(|name| path.join(name)));
         }
-        match found {
-            Some(name) => path.push(name),
-            None => return Ok(None),
-        }
+        paths = next;
     }
-    Ok(Some(path))
+    Ok(paths)
 }
 
 fn listed_files(
@@ -4685,10 +4839,9 @@ fn listed_files(
     }
     match &layer.source {
         LayerSource::Folder(root) => {
-            let Some(directory) = folded_path(root, folder_text(prefix)?)? else {
-                return Ok(paths);
-            };
-            if !directory.is_dir() {
+            let directories: Vec<PathBuf> =
+                folded_paths(root, folder_text(prefix)?)?.into_iter().filter(|directory| directory.is_dir()).collect();
+            if directories.is_empty() {
                 return Ok(paths);
             }
             let covered_inventory = layer
@@ -4705,18 +4858,20 @@ fn listed_files(
                     }
                 }
             } else {
-                walk_folder(
-                    root,
-                    &directory,
-                    overlay,
-                    &entry_kind,
-                    &mut |relative, _| {
-                        if layer.fact_path(&relative) {
-                            return Ok(());
-                        }
-                        admit(relative)
-                    },
-                )?;
+                for directory in &directories {
+                    walk_folder(
+                        root,
+                        directory,
+                        overlay,
+                        &entry_kind,
+                        &mut |relative, _| {
+                            if layer.fact_path(&relative) {
+                                return Ok(());
+                            }
+                            admit(relative)
+                        },
+                    )?;
+                }
             }
         }
         LayerSource::Archive(_) => {
@@ -5144,12 +5299,13 @@ fn select_recorded_paths<'a>(
     kind: &str,
     ids: impl Iterator<Item = &'a str>,
     candidates: Vec<(String, PathBuf)>,
+    key: fn(&str) -> &str,
 ) -> io::Result<Vec<PathBuf>> {
     let mut available: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for (id, path) in candidates {
-        available.entry(id).or_default().push(path);
+        available.entry(key(&id).to_owned()).or_default().push(path);
     }
-    ids.map(|id| match available.remove(id).as_deref() {
+    ids.map(|id| match available.remove(key(id)).as_deref() {
         Some([path]) => Ok(path.clone()),
         Some(_) => Err(invalid(format!(
             "{kind} {id}: multiple installed descriptors match the recorded id"
@@ -5179,6 +5335,7 @@ fn recorded_dlc_paths(game_dir: &Path, recorded: &[Dlc]) -> io::Result<Vec<PathB
         "DLC",
         recorded.iter().map(|dlc| dlc.id.as_str()),
         candidates,
+        exact_id,
     )
 }
 
@@ -5211,6 +5368,7 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Strin
         "Mod",
         recorded.iter().map(|layer| layer.id.as_str()),
         candidates,
+        mod_id_key,
     )?
     .into_iter()
     .map(|path| {
@@ -5340,7 +5498,7 @@ pub fn resolve_cancellable(
         layers: content.layers,
         stats: content.stats,
         changed: content.changed,
-        notes: Vec::new(),
+        notes: content.notes,
     })
 }
 
@@ -5353,8 +5511,12 @@ pub fn playback(
     identity.validate()?;
     let coverage = CoveragePolicy::recorded(identity.coverage_policy)?;
     let graph = generation::current().expect("playback generation in scope");
-    graph.watch_root(&options.game_dir, true);
-    graph.watch_root(&options.user_dir, false);
+    if !options.game_dir.as_os_str().is_empty() {
+        graph.watch_root(&options.game_dir, true);
+    }
+    if !options.user_dir.as_os_str().is_empty() {
+        graph.watch_root(&options.user_dir, false);
+    }
     let game_dir = graph.witnesses.root(&options.game_dir);
     let user_dir = graph.witnesses.root(&options.user_dir);
     if let Some(root) = game_dir.as_deref().and_then(visual::workshop_root) {
@@ -5374,6 +5536,9 @@ pub fn playback(
             ))
         });
     let mut notes = Vec::new();
+    if let Some(GameExecutable::Native(_)) = game_dir.as_deref().and_then(GameExecutable::find) {
+        notes.push(NATIVE_EXECUTABLE_UNPROVEN.to_owned());
+    }
     let mut unshown = Vec::new();
     let mut layers = ResolvedLayers {
         coverage,
@@ -5470,6 +5635,115 @@ pub fn playback(
     })
 }
 
+pub fn playback_shared(
+    identity: &Identity,
+    facts: Result<Arc<facts::Pack>, String>,
+    options: &ResolveOptions,
+) -> io::Result<Arc<ResolvedContent>> {
+    use std::collections::HashMap;
+    use std::sync::{Condvar, Mutex, OnceLock, Weak};
+    enum Entry {
+        Building(Arc<(Mutex<bool>, Condvar)>),
+        Ready(Weak<ResolvedContent>),
+    }
+    struct Guard<'a> {
+        cache: &'a Mutex<HashMap<[u8; 32], Entry>>,
+        key: [u8; 32],
+        wait: Arc<(Mutex<bool>, Condvar)>,
+        armed: bool,
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                let mut map = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+                if matches!(map.get(&self.key), Some(Entry::Building(held)) if Arc::ptr_eq(held, &self.wait)) {
+                    map.remove(&self.key);
+                }
+            }
+            let (done, signal) = &*self.wait;
+            *done.lock().unwrap_or_else(|error| error.into_inner()) = true;
+            signal.notify_all();
+        }
+    }
+    static SHARED: OnceLock<Mutex<HashMap<[u8; 32], Entry>>> = OnceLock::new();
+    let key = {
+        let mut hasher = Sha256::new();
+        let identity_text = format!("{identity:?}");
+        hasher.update((identity_text.len() as u64).to_le_bytes());
+        hasher.update(identity_text.as_bytes());
+        match &facts {
+            Ok(pack) => {
+                hasher.update([1]);
+                hasher.update(pack.fingerprint());
+            }
+            Err(reason) => {
+                hasher.update([0]);
+                hasher.update((reason.len() as u64).to_le_bytes());
+                hasher.update(reason.as_bytes());
+            }
+        }
+        for path in [&options.game_dir, &options.user_dir, &options.cache_dir] {
+            let bytes = path.as_os_str().as_encoded_bytes();
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        let digest: [u8; 32] = hasher.finalize().into();
+        digest
+    };
+    let cache = SHARED.get_or_init(Mutex::default);
+    let wait = loop {
+        let existing = {
+            let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+            map.retain(|_, entry| match entry {
+                Entry::Building(_) => true,
+                Entry::Ready(weak) => weak.strong_count() > 0,
+            });
+            match map.get(&key) {
+                Some(Entry::Ready(weak)) => match weak.upgrade() {
+                    Some(shared) => Ok(shared),
+                    None => {
+                        let wait = Arc::new((Mutex::new(false), Condvar::new()));
+                        map.insert(key, Entry::Building(Arc::clone(&wait)));
+                        break wait;
+                    }
+                },
+                Some(Entry::Building(wait)) => Err(Arc::clone(wait)),
+                None => {
+                    let wait = Arc::new((Mutex::new(false), Condvar::new()));
+                    map.insert(key, Entry::Building(Arc::clone(&wait)));
+                    break wait;
+                }
+            }
+        };
+        match existing {
+            Ok(shared) => {
+                if shared.layers.generation_is_current() && shared.layers.validate_generation().is_ok() {
+                    return Ok(shared);
+                }
+                let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+                if matches!(map.get(&key), Some(Entry::Ready(weak)) if weak.upgrade().is_some_and(|held| Arc::ptr_eq(&held, &shared))) {
+                    map.remove(&key);
+                }
+            }
+            Err(wait) => {
+                let (done, signal) = &*wait;
+                let mut finished = done.lock().unwrap_or_else(|error| error.into_inner());
+                while !*finished {
+                    finished = signal.wait(finished).unwrap_or_else(|error| error.into_inner());
+                }
+            }
+        }
+    };
+    let mut guard = Guard { cache, key, wait, armed: true };
+    let built = Arc::new(playback(identity, facts, options)?);
+    {
+        let mut map = cache.lock().unwrap_or_else(|error| error.into_inner());
+        map.insert(key, Entry::Ready(Arc::downgrade(&built)));
+        guard.armed = false;
+    }
+    Ok(built)
+}
+
 fn layer_display_name(layer: &facts::PackLayer, identity: &Identity) -> String {
     match layer.role {
         LayerRole::Vanilla => "base game".to_owned(),
@@ -5480,7 +5754,7 @@ fn layer_display_name(layer: &facts::PackLayer, identity: &Identity) -> String {
         LayerRole::Mod => identity
             .mods
             .iter()
-            .find(|recorded| recorded.id == layer.id)
+            .find(|recorded| same_mod_id(&recorded.id, &layer.id))
             .map_or_else(|| layer.id.clone(), |recorded| recorded.display_name.clone()),
         _ => layer.id.clone(),
     }
@@ -5493,7 +5767,7 @@ fn layer_name(layer: &facts::PackLayer, identity: &Identity) -> String {
         LayerRole::Mod => identity
             .mods
             .iter()
-            .find(|recorded| recorded.id == layer.id)
+            .find(|recorded| same_mod_id(&recorded.id, &layer.id))
             .map_or_else(
                 || format!("mod {}", layer.id),
                 |recorded| format!("mod {}", recorded.display_name),
@@ -5561,8 +5835,8 @@ impl Descriptors {
             .mods
             .iter()
             .filter(|candidate| {
-                candidate.item.recorded_id == id
-                    || candidate.workshop_item.as_deref() == Some(id)
+                same_mod_id(&candidate.item.recorded_id, id)
+                    || candidate.workshop_item.as_deref().is_some_and(|item| same_mod_id(item, id))
             })
             .collect();
         match matched.as_slice() {
@@ -5609,7 +5883,7 @@ fn installed_source(
         }
         LayerRole::Dlc => {
             let path = one(descriptors.dlc.get(&layer.id))?;
-            descriptor_layer(layer.id.clone(), path, game_dir, false, coverage)
+            descriptor_layer(layer.id.clone(), path, game_dir, false, None, coverage)
         }
         LayerRole::Mod => return descriptors.find_mod(&layer.id),
         LayerRole::UserDirectory | LayerRole::Visual => {
@@ -5635,6 +5909,7 @@ fn gather_selected(
         .unwrap_or_default();
     let started = Instant::now();
     let game_dir = fs::canonicalize(&options.game_dir)?;
+    let workshop = visual::workshop_root(&game_dir);
     let user_dir = fs::canonicalize(&options.user_dir)?;
     let (launcher, language) = if let Some(identity) = recorded {
         (
@@ -5663,16 +5938,22 @@ fn gather_selected(
     let result = (|| {
         let mut stats = HashStats::default();
         let mut changed = Vec::new();
+        let mut notes = Vec::new();
         if let Some(identity) = recorded {
-            let executable = game_dir.join("hoi4.exe");
-            fs::metadata(&executable).map_err(|error| named_error("Game", "hoi4.exe", error))?;
-            check_hash(
-                &mut changed,
-                "Game",
-                "hoi4.exe",
-                cache.file(&executable, &mut stats)?,
-                identity.exe_hash,
-            );
+            match GameExecutable::find(&game_dir) {
+                Some(GameExecutable::Windows(executable)) => check_hash(
+                    &mut changed,
+                    "Game",
+                    WINDOWS_EXECUTABLE,
+                    cache.file(&executable, &mut stats)?,
+                    identity.exe_hash,
+                ),
+                Some(GameExecutable::Native(_)) => notes.push(NATIVE_EXECUTABLE_UNPROVEN.to_owned()),
+                None => {
+                    let missing = fs::metadata(game_dir.join(WINDOWS_EXECUTABLE)).err().unwrap_or_else(|| io::ErrorKind::NotFound.into());
+                    return Err(named_error("Game", WINDOWS_EXECUTABLE, missing));
+                }
+            }
         }
         let mut vanilla = ResolvedLayer {
             content_digest: [0; 32],
@@ -5792,7 +6073,7 @@ fn gather_selected(
                 .ok_or_else(|| invalid("DLC descriptor lacks a folder id"))?
                 .to_owned();
             let (mut layer, document) =
-                descriptor_layer(id.clone(), path, &game_dir, false, coverage)
+                descriptor_layer(id.clone(), path, &game_dir, false, None, coverage)
                     .map_err(|error| named_error("DLC", &id, error))?;
             has_dependencies |= document
                 .get(b"dependencies")
@@ -5864,7 +6145,7 @@ fn gather_selected(
                 .map(|identity| identity.mods[index].id.as_str())
                 .unwrap_or(&descriptor);
             let (layer, document) =
-                descriptor_layer(String::new(), path, &user_dir, true, coverage)
+                descriptor_layer(String::new(), path, &user_dir, true, workshop.as_deref(), coverage)
                     .map_err(|error| named_error("Mod", requested_id, error))?;
             selected.push((descriptor, layer, document));
         }
@@ -5881,7 +6162,7 @@ fn gather_selected(
                 .file_name()
                 .ok_or_else(|| invalid(format!("Mod {id}: descriptor has no file name")))?;
             mod_descriptors.push(text_path(Path::new(file))?.to_owned());
-            if !mod_ids.insert(id.clone()) {
+            if !mod_ids.insert(mod_id_key(&id).to_owned()) {
                 return Err(invalid(format!("duplicate enabled mod id: {id}")));
             }
             let display_name = required(&document, b"name")?;
@@ -5895,7 +6176,7 @@ fn gather_selected(
                 .map_err(|error| named_error("Mod", &id, error))?;
             if let Some(identity) = recorded {
                 let expected = &identity.mods[index];
-                if id != expected.id {
+                if !same_mod_id(&id, &expected.id) {
                     return Err(invalid(format!(
                         "Mod {}: descriptor id changed during resolution to {id}",
                         expected.id
@@ -5968,6 +6249,7 @@ fn gather_selected(
             expected_mounts,
             mod_descriptors,
             changed,
+            notes,
         })
     })();
     let unsaved = if cache.dirty {

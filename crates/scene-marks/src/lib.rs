@@ -1,0 +1,55 @@
+mod builder;
+mod fault;
+mod geom;
+mod key;
+pub mod motion;
+mod pick;
+pub mod record;
+mod scene;
+mod semantics;
+mod text;
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        pub static CLIP_COMPARES: Cell<usize> = const { Cell::new(0) };
+        pub static ORDER_PUTS: Cell<usize> = const { Cell::new(0) };
+        pub static SLOT_SCANS: Cell<usize> = const { Cell::new(0) };
+        pub static PLACES: Cell<usize> = const { Cell::new(0) };
+        pub static COMPACTIONS: Cell<usize> = const { Cell::new(0) };
+        pub static ANCESTORS: Cell<usize> = const { Cell::new(0) };
+        pub static ITEM_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static CLIP_REMAP: Cell<usize> = const { Cell::new(0) };
+        pub static MOTION_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static HIT_TESTS: Cell<usize> = const { Cell::new(0) };
+        pub static OWNED_PICK_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static OWNED_EXTENT_VISITS: Cell<usize> = const { Cell::new(0) };
+        pub static OWNED_GRID_BUILDS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn add(counter: &'static LocalKey<Cell<usize>>, n: usize) {
+        counter.with(|c| c.set(c.get() + n));
+    }
+
+    pub fn take(counter: &'static LocalKey<Cell<usize>>) -> usize {
+        counter.with(|c| c.replace(0))
+    }
+}
+
+pub use builder::{
+    ArtId, Area, AreaPaint, BAND_EASE_STEPS, BandEdges, BandPaint, BandStyle, Build, HATCH_STEPS_PER_PX, band_ease, pack_hatch, ClipId, Corners, Glass, GradientStyle, GlassSource, GroupEnd, Hatch, Paint, RectStyle, SceneBuilder, Shadow,
+    SlotId, Stamp, Stroke, RampId,
+};
+pub use fault::{Fault, FaultKind, Faults};
+pub use geom::{Color, Point, Rect, Transform, Tween, Wave};
+pub use key::{Key, KeyMap, StableHasher};
+pub use pick::Reach;
+pub use scene::{Fades, Hit, Patch, Presented, ReconcileStats, Run, Scene, WidgetState};
+pub use semantics::{Grid, Node, NodeId, Role, SpokenValue};
+pub use text::{GlyphId, PlacedGlyph, ShapedText, TextMeasure};

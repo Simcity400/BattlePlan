@@ -252,16 +252,16 @@ pub(crate) fn group_rows(reply: Option<&groups::CountryGroupReply>, group_err: O
 
 pub(crate) fn subject_rows(source: &Source, query: &Query<'_>, from: i32, to: i32, cancelled: &AtomicBool) -> io::Result<Vec<EventFeedRow>> {
     let (runs, _) = subjects::history(source, query, cancelled)?;
-    let mut seen = BTreeSet::new();
-    let mut rows = Vec::new();
-    for run in runs {
-        let start = run.start_hour;
-        if start < query.timeline.first || start < from || start > to || !seen.insert((run.overlord.clone(), run.subject.clone(), start)) {
-            continue;
-        }
-        rows.push(family_row(EventFeedKind::BecameSubject, start, run.first_hour.max(start), start, vec![run.subject, run.overlord], None, None));
-    }
-    Ok(rows)
+    let starts = game_model::subjects::first_starts(
+        runs.into_iter().map(|run| (run.overlord, run.subject, run.start_hour, run.first_hour)),
+        query.timeline.first,
+        from,
+        to,
+    );
+    Ok(starts
+        .into_iter()
+        .map(|(overlord, subject, start, first)| family_row(EventFeedKind::BecameSubject, start, first.max(start), start, vec![subject, overlord], None, None))
+        .collect())
 }
 
 #[derive(Clone)]

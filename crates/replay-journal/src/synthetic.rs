@@ -1,7 +1,7 @@
 
 use replay_recording::schema::{schema, schema_at};
 use crate::native_columns::{RowCells, TableInput, table_hour};
-use replay_data::rows::{RowCodec, TABLE_COUNT, TableId};
+use replay_data::rows::{RowCodec, TABLE_COUNT, TableId, TableRows, capture::Capture};
 use replay_columnar::{
     manifest::{self, Manifest, Section, Status},
     writer::{Dictionary as Strings, TableWriter},
@@ -11,8 +11,19 @@ use std::{
     io,
 };
 
-pub use crate::native_columns::TableInput as Input;
 pub use replay_columnar::writer::Sample;
+
+pub enum Input<'a, R> {
+    Same { read: bool, sample: Sample },
+    Snapshot {
+        rows: &'a [R],
+        partial: Option<u32>,
+        read: bool,
+        sample: Sample,
+    },
+    Unavailable { reason: &'a str, read: bool, sample: Sample },
+    NotRecorded { read: bool, sample: Sample },
+}
 
 pub struct Synthetic {
     writers: HashMap<TableId, TableWriter>,
@@ -66,7 +77,20 @@ impl Synthetic {
         })
     }
 
-    pub fn table<R: RowCodec>(&mut self, table: TableId, input: TableInput<'_, R>) -> io::Result<()> {
+    pub fn table<R: RowCodec>(&mut self, table: TableId, input: Input<'_, R>) -> io::Result<()> {
+        match input {
+            Input::Same { read, sample } => self.table_hour(table, TableInput::Same { read, sample }),
+            Input::Snapshot { rows, partial, read, sample } => self.table_hour(table, TableInput::Snapshot { rows: &Capture::new(rows), partial, read, sample }),
+            Input::Unavailable { reason, read, sample } => self.table_hour(table, TableInput::Unavailable { reason, read, sample }),
+            Input::NotRecorded { read, sample } => self.table_hour(table, TableInput::NotRecorded { read, sample }),
+        }
+    }
+
+    pub fn snapshot_rows(&mut self, table: TableId, rows: &TableRows, partial: Option<u32>, read: bool, sample: Sample) -> io::Result<()> {
+        rows.capture(|rows| self.table_hour(table, TableInput::Snapshot { rows, partial, read, sample }))
+    }
+
+    fn table_hour(&mut self, table: TableId, input: TableInput<'_>) -> io::Result<()> {
         let index = table.index();
         if self.written[index] {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{table:?} was already written this hour")));

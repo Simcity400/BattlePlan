@@ -826,7 +826,7 @@ fn transfer_history_gaps_are_named_and_counted_without_inventing_reappearance() 
     );
 }
 
-fn history_replay(branches: Vec<Vec<(DecodedFrame, bool)>>) -> Replay {
+fn history_replay(branches: Vec<Vec<(DecodedFrame, bool)>>) -> Recording {
     use replay_capture_spool::spool::Record;
     use replay_data::{
         identity::Identity, identity::Roster, identity::SessionStart, identity::Verification,
@@ -897,7 +897,7 @@ fn history_replay(branches: Vec<Vec<(DecodedFrame, bool)>>) -> Replay {
             records.push(Record::Frame(encoder.encode(frame, keyframe).unwrap()));
         }
     }
-    Replay::from_records(recorder_derive::writers(), b"synthetic-history".to_vec(), &[records]).unwrap()
+    Recording::from_records(recorder_derive::writers(), b"synthetic-history".to_vec(), &[records]).unwrap()
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use super::{
-    ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender,
-    GameWindowRequest, GameWindowTooltip, Prepared, RenderParams, Service, WindowCacheKey,
+    ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender,
+    GameWindowRequest, GameWindowTooltip, Made, NO_FRAMES, Prepared, RenderParams, Service, Wanted, WindowCacheKey,
+    facts::{Art as WindowArt, Facts, Intelligence, View as WindowView, Window, context_of, request_of, subject_of},
     compose::{
         collect_template_assets, disable_by_name, find_direct, hide_by_name, set_frame_by_name,
         set_sprite_by_name, set_text_by_name,
@@ -44,10 +45,10 @@ const OPERATION_TEMPLATE: &str = "operation_view_entry";
 const OPERATION_TARGET_FLAG: &str = "container_operation_info/btn_target_flag";
 const TARGET_FLAG_LAYOUT_INDEX: i32 = i32::MIN;
 const UNBOUND_TARGET_FLAG: &str = "No flag atlas binding is available for this target country.";
-const NOT_RECORDED_VALUE: &str = "n/a";
+const NOT_RECORDED_VALUE: &str = super::DASH;
 const FULL_PREPARATION: i32 = 100_000;
 
-const REQUIRED_TABLES: &[TableId] = &[
+pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::IntelligenceAgencies,
     TableId::AgencyUpgradeLevels,
     TableId::Operations,
@@ -192,15 +193,71 @@ fn operation(operation: &OperationUnderWay, content: Result<&OperativeContent, &
     }
 }
 
-pub fn render(
+pub const SUBJECT: &str = "agency:";
+
+pub struct AgencyWindow;
+
+pub const AGENCY: AgencyWindow = AgencyWindow;
+
+impl Window for AgencyWindow {
+    fn compose(&self, service: &Service, art: &WindowArt, facts: &Facts, view: &WindowView, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+        let country: u32 = subject_of(facts, SUBJECT, "country's intelligence agency")?.parse().map_err(|_| GameWindowError::refused("That row names no country's intelligence agency."))?;
+        compose(service, context_of(service, art, facts)?, request_of(facts, view, serde_json::json!({ "country": country })), cancel)
+    }
+}
+
+pub fn render(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<GameWindowRender, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Bitmap)?.bitmap()
+}
+
+pub fn compose(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Panel)?.panel()
+}
+
+pub fn read_intelligence(content: &std::sync::Arc<content_reader_layers::content::ResolvedContent>, language: &str, decode: content_reader_image::native::Decode) -> Intelligence {
+    use content_reader_localisation::localisation;
+    use dashboard_base::products::politics_content::PoliticsContent;
+    use std::sync::Arc;
+    let catalogue = localisation::read_shared(&content.layers, language, |layers, language| localisation::read(layers, language).and_then(Localisation::packed))
+        .map_err(|error| format!("the recorded localisation could not be read: {error}"))
+        .and_then(|localisation| {
+            let sprites = content.layers.artwork("interface sprites", content_reader_gfx::gfx::read).map_err(|error| format!("the interface sprites could not be read: {error}"))?;
+            Ok(Arc::new(dashboard_base::catalogue::Catalogue::from_parts(
+                Arc::clone(content),
+                dashboard_core::presentation::Presentation::default(),
+                localisation,
+                sprites,
+                Vec::new(),
+                Vec::new(),
+                language.to_owned(),
+                Ok(decode),
+                Some(dashboard_effects::effect_describer),
+            )))
+        });
+    match catalogue {
+        Err(why) => (Err(why.clone()), Err(why)),
+        Ok(catalogue) => {
+            let agency = Ok(Arc::new(agency_content::AgencyContent::load(Arc::clone(&catalogue))));
+            let operatives = PoliticsContent::load(catalogue)
+                .and_then(|politics| OperativeContent::load(Arc::new(politics)))
+                .map(Arc::new)
+                .map_err(|error| error.to_string());
+            (agency, operatives)
+        }
+    }
+}
+
+fn made(
     service: &Service,
     ctx: RenderContext<'_>,
     request: GameWindowRequest,
     cancel: &AtomicBool,
-) -> Result<GameWindowRender, GameWindowError> {
+    wanted: Wanted,
+) -> Result<Made, GameWindowError> {
     let RenderContext {
         source,
-        content: _,
+        frames,
+        content: recorded,
         layers,
         resolve,
         visual_revision,
@@ -208,6 +265,7 @@ pub fn render(
         decode,
         admitted_gen,
         mut extra_warnings,
+        intelligence,
     } = ctx;
     let target: Target = serde_json::from_value(request.target.clone())
         .map_err(|error| GameWindowError::refused(format!("Invalid intelligence agency target: {error}")))?;
@@ -215,9 +273,19 @@ pub fn render(
         .branch_id
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
-    let frame = service.frame_at(source, &request, admitted_gen, branch_id, REQUIRED_TABLES)?;
-    let load = LoadContext { content: source.admit_resolved(Work::Ahead) };
-    let content = agency_content::content(source, &load);
+    let frame = match (frames, source) {
+        (Some(frames), _) => service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+        (None, Some(source)) => service.frame_at(source.replay_ref(), &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+        (None, None) => return Err(GameWindowError::refused(NO_FRAMES)),
+    };
+    let (content, operatives) = match (source, intelligence) {
+        (Some(source), _) => {
+            let load = LoadContext { content: source.admit_resolved(Work::Ahead) };
+            (agency_content::content(source, &load), operative_content::content(source, &load))
+        }
+        (None, Some(kept)) => kept.get_or_init(|| read_intelligence(recorded, language, decode)).clone(),
+        (None, None) => (Err(NO_FRAMES.to_owned()), Err(NO_FRAMES.to_owned())),
+    };
     match &content {
         Ok(content) => extra_warnings.extend(content.warnings.iter().cloned()),
         Err(why) => extra_warnings.push(why.clone()),
@@ -264,7 +332,6 @@ pub fn render(
         }),
     };
 
-    let operatives = operative_content::content(source, &load);
     let operations = espionage::under_way(&frame, |tags, row| tags.slot(row.owner).is_some() && tags.slot(row.owner) == tags.slot(target.country))
         .map(|(running, warnings)| {
             extra_warnings.extend(warnings);
@@ -291,7 +358,7 @@ pub fn render(
         art_stack: layers.art_stack_key(),
         window: WINDOW_NAME.to_owned(),
     };
-    render_view(service, layers, key, view, request.scale, &request.scroll, admitted_gen, cancel)
+    render_view(service, layers, key, view, (request.scale, &request.scroll), admitted_gen, cancel, wanted)
 }
 
 fn fingerprint(view: &AgencyView) -> Option<[u8; 32]> {
@@ -305,13 +372,14 @@ fn render_view(
     layers: &content_reader_layers::ResolvedLayers,
     key: WindowCacheKey,
     view: AgencyView,
-    scale: f32,
-    scroll: &BTreeMap<String, f32>,
+    (scale, scroll): (f32, &BTreeMap<String, f32>),
     admitted_gen: (u64, u64),
     cancel: &AtomicBool,
-) -> Result<GameWindowRender, GameWindowError> {
+    wanted: Wanted,
+) -> Result<Made, GameWindowError> {
     let print = fingerprint(&view);
-    service.render_composed_from_layers(
+    service.made_from_layers(
+        wanted,
         key,
         layers,
         RenderParams {
@@ -348,7 +416,7 @@ fn render_view(
             compose_branches(plan, main_layout, root, &sources, &view)?;
             agents_text(plan, &view);
             compose_operations(plan, main_layout, root, &sources, &view)?;
-            plan.text("crypto_tab_button", &crypto_tab_title(root, localisation), Ok(CRYPTOLOGY_DISABLED.to_owned()));
+            plan.text("crypto_tab_button", &crypto_tab_title(root, localisation), Err(CRYPTOLOGY_DISABLED.to_owned()));
             plan.title = Some(view.agency.name.clone().unwrap_or_else(|| NOT_RECORDED_VALUE.to_owned()));
             plan.read_hour = Some(view.read_hour);
             Ok(())
@@ -361,7 +429,7 @@ fn shown_or(value: &Shown) -> String {
 }
 
 fn not_recorded(title: &str, why: impl Into<String>) -> GameWindowTooltip {
-    GameWindowTooltip { title: title.to_owned(), body: Some(why.into()), detail: None }
+    GameWindowTooltip { title: title.to_owned(), body: None, detail: None, missing: vec![why.into()] }
 }
 
 fn tooltip_at(root: &Element, path: &str, tip: GameWindowTooltip, tooltips: &mut BTreeMap<String, GameWindowTooltip>) {
@@ -592,7 +660,7 @@ fn compose_branches(
             })
         }) else {
             plan.text(&format!("branch:{index}/display"), &title,
-                Ok("Shown in the game's separate upgrades window, which BattlePlan does not have.".to_owned()));
+                Err("Shown in the game's separate upgrades window, which BattlePlan does not have.".to_owned()));
             continue;
         };
         let layout = layout_window(entry, resources, viewport, |instance| {
@@ -609,7 +677,7 @@ fn compose_branches(
             .collect();
         let mut overrides = BTreeMap::new();
         if let Some(button) = find_direct(entry, "background_button") {
-            overrides.insert(button.path.clone(), GameWindowTooltip { title: title.clone(), body: Some(lines.join("\n")), detail: Some(branch.token.clone()) });
+            overrides.insert(button.path.clone(), GameWindowTooltip { title: title.clone(), body: Some(lines.join("\n")), detail: Some(branch.token.clone()), missing: Vec::new() });
         }
         plan.sub_windows.push(ComposedSubWindow {
             before_part: holder.before,
@@ -655,18 +723,15 @@ fn compose_branches(
             let regions = holder.place_regions(place, &pip_holder.place_regions(pip_place, &pip_layout.regions));
             let mut overrides = BTreeMap::new();
             if let (Ok(_), Some(button)) = (&frame, marker) {
-                let body = match &pip_state.level {
-                    Ok(level) => format!("{level} / {}", pip_state.levels),
-                    Err(why) => why.clone(),
+                let (body, missing) = match &pip_state.level {
+                    Ok(level) => (format!("{level} / {}", pip_state.levels), Vec::new()),
+                    Err(why) => (NOT_RECORDED_VALUE.to_owned(), vec![why.clone()]),
                 };
-                overrides.insert(button.path.clone(), GameWindowTooltip { title: name.clone(), body: Some(body), detail: Some(pip_state.token.clone()) });
+                overrides.insert(button.path.clone(), GameWindowTooltip { title: name.clone(), body: Some(body), detail: Some(pip_state.token.clone()), missing });
             }
             if let Err(why) = &frame {
                 let rect = unknown.map(|region| holder.place_regions(place, &pip_holder.place_regions(pip_place, &[region]))[0].rect);
                 plan.placeholder(&path, rect, &format!("{name} level marker"), "its level marker", why);
-                if let Some(text) = plan.text.last_mut() {
-                    (text.value, text.missing) = (Some(why.clone()), None);
-                }
             }
             plan.sub_windows.push(ComposedSubWindow {
                 before_part: holder.before,
@@ -707,12 +772,12 @@ fn compose_operations(
             return Ok(());
         }
         Ok(running) if running.is_empty() => {
-            plan.text("operations", "Running operations", Ok(format!("{NO_RUNNING_OPERATIONS} {STARTABLE_NOT_RECORDED}")));
+            plan.text("operations", "Running operations", Ok(NO_RUNNING_OPERATIONS.to_owned()));
             return Ok(());
         }
         Ok(running) => running,
     };
-    plan.text("operations", "Running operations", Ok(format!("{}. {STARTABLE_NOT_RECORDED}", running.len())));
+    plan.text("operations", "Running operations", Ok(running.len().to_string()));
     let grid = find_direct(root, "agency_operations/operations_grid_container/operations_grid")
         .ok_or_else(|| GameWindowError::refused(format!("Window '{WINDOW_NAME}' has no 'agency_operations/operations_grid_container/operations_grid'.")))?;
     let Some(holder) = holder_for(main_layout, grid) else {
@@ -796,22 +861,22 @@ fn compose_operations(
         let country = target.clone().unwrap_or_else(|_| "Unrecorded target country".to_owned());
         stand_in(OPERATION_TARGET_FLAG, country.clone(), "the target's flag", UNBOUND_TARGET_FLAG);
         if let Some(text) = plan.text.last_mut() {
-            (text.label, text.value, text.missing) = (format!("Target flag for {country}"), Some(UNBOUND_TARGET_FLAG.to_owned()), None);
+            text.label = format!("Target flag for {country}");
         }
         plan.warnings.push(format!("Could not draw the operation target flag for {country}: {UNBOUND_TARGET_FLAG}"));
         let mut overrides = BTreeMap::new();
-        let mut body = format!("Target: {}\nTarget flag for {country}: {UNBOUND_TARGET_FLAG}\n{NETWORK_NOT_RECORDED}", target.unwrap_or_else(|why| why));
+        let mut missing = vec![NETWORK_NOT_RECORDED.to_owned()];
+        let shown_target = target.unwrap_or_else(|why| {
+            missing.push(why);
+            NOT_RECORDED_VALUE.to_owned()
+        });
         for (label, why) in missing_controls {
-            plan.text(&format!("{path}/{label}"), label, Ok(why.clone()));
+            plan.text(&format!("{path}/{label}"), label, Err(why.clone()));
             plan.warnings.push(format!("{name}: {why}"));
-            body.push_str(&format!("\n{why}"));
+            missing.push(why);
         }
         if let Some(background) = find_direct(entry, "operation_bg") {
-            overrides.insert(background.path.clone(), GameWindowTooltip {
-                title: name.clone(),
-                body: Some(body),
-                detail: operation.token.clone(),
-            });
+            overrides.insert(background.path.clone(), GameWindowTooltip { title: name.clone(), body: Some(format!("Target: {shown_target}")), detail: operation.token.clone(), missing });
         }
         if shown_bottom.is_some_and(|bottom| holder.origin[1] + place[1] as f32 >= bottom) {
             below += 1;

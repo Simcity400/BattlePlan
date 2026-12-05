@@ -249,6 +249,31 @@ macro_rules! define_tables {
                     _ => Err(invalid("key range table type mismatch")),
                 }),+ }
             }
+            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            pub fn capture<T>(&self, visit: impl FnOnce(&dyn replay_rows::rows::capture::CaptureRows) -> T) -> T {
+                let mut visit = Some(visit);
+                let mut out = None;
+                self.capture_with(None, &mut |rows| out = visit.take().map(|visit| visit(rows)));
+                out.expect("a table's rows are visited once")
+            }
+            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            pub fn capture_pair<T>(&self, previous: &Self, visit: impl FnOnce(&dyn replay_rows::rows::capture::CaptureRows) -> T) -> Option<T> {
+                let mut visit = Some(visit);
+                let mut out = None;
+                self.capture_with(Some(previous), &mut |rows| out = visit.take().map(|visit| visit(rows)));
+                out
+            }
+            #[cfg(any(test, feature = "capture", feature = "test-support"))]
+            fn capture_with(&self, previous: Option<&Self>, visit: &mut dyn FnMut(&dyn replay_rows::rows::capture::CaptureRows)) {
+                match self { $(Self::$table(rows) => {
+                    let previous = match previous {
+                        None => &[][..],
+                        Some(Self::$table(previous)) => &previous[..],
+                        Some(_) => return,
+                    };
+                    (crate::ops::$table.capture)(rows, previous, visit)
+                }),+ }
+            }
             pub fn visit<V: RowsVisit>(&self, visit: V) -> V::Output {
                 match self { $(Self::$table(rows) => visit.rows(rows)),+ }
             }

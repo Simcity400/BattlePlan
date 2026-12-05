@@ -1,7 +1,7 @@
 use super::{ContentRead, Report, complete, country_context, invalid};
 use engine_air_history::air_loss_sites::FIELD_COUNT;
 use content_reader_save::air::Pack;
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 use std::{
@@ -30,7 +30,7 @@ fn loss_only_ordinal(index: usize) -> bool {
 }
 
 pub fn compare_air_losses(
-    replay: &Replay,
+    replay: &Recording,
     frame: &DecodedFrame,
     save: &Pack,
     regions: ContentRead<'_, content_reader_regions::regions::StrategicRegions>,
@@ -54,10 +54,10 @@ pub fn compare_air_losses(
         .collect();
     blocks.sort_by_key(|block| block.first_hour);
     for block in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &ORACLE_TABLES,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }

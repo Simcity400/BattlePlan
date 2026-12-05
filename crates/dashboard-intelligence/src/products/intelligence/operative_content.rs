@@ -21,12 +21,8 @@ use std::{
 
 pub use super::placements::{CAPTURED, MISSION, OPERATION};
 
-pub const COOLDOWN: u32 = 1;
-pub const DISBANDED: u32 = 2;
-pub const KILLED: u32 = 5;
-
-const OPERATIVE_ROLE: u32 = 4;
-pub const OPERATIVE_CATEGORY: i32 = 3;
+pub use game_model::operatives::{COOLDOWN, DISBANDED, KILLED, OPERATIVE_CATEGORY};
+use game_model::operatives::OPERATIVE_ROLE;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Art {
@@ -233,16 +229,14 @@ impl OperativeContent {
     }
 
     fn cooldown_name(&self, kind: u32) -> Assignment {
-        let key = match kind {
-            2 => "OPERATIVE_HARMED_IN_MISSION",
-            3 => "OPERATIVE_FORCED_INTO_HIDING",
-            _ => return Assignment { name: Some(String::new()), ..Assignment::default() },
+        let Some(key) = game_model::operatives::cooldown_key(kind) else {
+            return Assignment { name: Some(String::new()), ..Assignment::default() };
         };
         named(catalogue::localised_with(self.localisation(), key, &[], View::Plain))
     }
 
     fn mission(&self, variant: u32) -> Assignment {
-        let Some(key) = mission_key(variant) else {
+        let Some(key) = game_model::operatives::mission_key(variant) else {
             return Assignment { missing: Some(format!("Unsupported native operative mission discriminator {variant}.")), ..Assignment::default() };
         };
         let mut value = named(catalogue::localised_with(self.localisation(), &format!("{key}_TITLE"), &[], View::Plain));
@@ -349,14 +343,7 @@ pub fn mission_variant(variant: Option<u32>) -> Result<bool, String> {
     }
 }
 
-pub fn capture_progress(captured_hour: i32, now: i32, duration: i32) -> (i32, f32) {
-    let captured_day = captured_hour.wrapping_sub(HOUR_EPOCH) / 24;
-    let now_day = now.wrapping_sub(HOUR_EPOCH) / 24;
-    let remaining = captured_day.wrapping_sub(now_day).wrapping_add(duration);
-    let elapsed = now_day.wrapping_sub(captured_day).max(0);
-    let denominator = elapsed.wrapping_add(remaining).max(1);
-    (remaining, elapsed as f32 / denominator as f32)
-}
+pub use game_model::operatives::capture_progress;
 
 pub fn capture_valid_through(now: i32) -> i32 {
     let offset = now.wrapping_sub(HOUR_EPOCH);
@@ -401,21 +388,6 @@ pub fn cooldown_progress(kind: u32, start: i32, end: i32, now: i32) -> (i32, f32
     let remaining = cooldown_remaining(kind, end, now);
     let elapsed = duration.wrapping_sub(remaining).clamp(0, duration);
     (remaining, elapsed as f32 / duration as f32)
-}
-
-fn mission_key(variant: u32) -> Option<&'static str> {
-    Some(match variant {
-        0 => "OPERATIVE_MISSION_NO_MISSION",
-        1 => "OPERATIVE_MISSION_BUILD_INTEL_NETWORK",
-        2 => "OPERATIVE_MISSION_QUIET_INTEL_NETWORK",
-        3 => "OPERATIVE_MISSION_COUNTER_INTELLIGENCE",
-        4 => "OPERATIVE_MISSION_ROOT_OUT_RESISTANCE",
-        5 => "OPERATIVE_MISSION_BOOST_IDEOLOGY",
-        6 => "OPERATIVE_MISSION_CONTROL_TRADE",
-        7 => "OPERATIVE_MISSION_DIPLOMATIC_PRESSURE",
-        8 => "OPERATIVE_MISSION_PROPAGANDA",
-        _ => return None,
-    })
 }
 
 pub fn native_progress(raw: i64, cost: i32) -> i64 {

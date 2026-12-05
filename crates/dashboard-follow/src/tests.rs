@@ -2606,9 +2606,9 @@ fn a_pending_product_on_a_paused_seek_delivers_its_anchored_hour_after_warming()
             if let Some(wake) = step.and_then(|s| s.wake.cloned()) {
                 wake_reader.send(wake).unwrap();
             }
-            return ProductRead { value: Arc::new(Err(String::new())), rows: 0, fresh: false, pending: true, live: None, lanes: Vec::new(), from: Hour::MIN };
+            return ProductRead { typed: None, value: Arc::new(Err(String::new())), rows: 0, fresh: false, pending: true, live: None, lanes: Vec::new(), from: Hour::MIN };
         }
-        ProductRead { value: Arc::new(Ok(serde_json::json!({ "hour": hour }))), rows: 1, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
+        ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "hour": hour }))), rows: 1, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
     });
     let cold: ExactReader = Arc::new(|hour, _: &AtomicBool| Ok(serde_json::json!({ "hour": hour })));
     let panel = Box::new(AtHour { read: Arc::clone(&cold), cold, advance });
@@ -2692,7 +2692,7 @@ fn a_new_page_seek_while_paused_reads_again_a_product_whose_read_it_cancelled() 
                 std::thread::yield_now();
             }
         }
-        ProductRead { value: Arc::new(Ok(serde_json::json!({ "hour": hour }))), rows: 1, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
+        ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "hour": hour }))), rows: 1, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
     });
     let cold: ExactReader = Arc::new(|hour, _: &AtomicBool| Ok(serde_json::json!({ "hour": hour })));
     host.prepare_panel(Box::new(AtHour { read: Arc::clone(&cold), cold, advance })).unwrap()(8, 4).unwrap();
@@ -2754,7 +2754,7 @@ fn one_blocked_seed_leaves_other_panels_and_the_clock_free() {
     let steps = clock_steps;
     let push = Arc::new(Push::default());
     host.show_panels(Arc::new(NoRows), push.clone());
-    let reading = |hour| ProductRead { value: Arc::new(Ok(serde_json::json!({ "hour": hour }))), rows: 1, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN };
+    let reading = |hour| ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "hour": hour }))), rows: 1, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN };
     let first_data = |id| {
         host.prepare_panel(product(Arc::new(move |hour, _, _, _| reading(hour)))).unwrap()(id, 1).unwrap();
         loop {
@@ -2799,6 +2799,12 @@ fn one_blocked_seed_leaves_other_panels_and_the_clock_free() {
     let anchored_at = first_data(4);
     host.unpanel(3);
     host.unpanel(4);
+    let (control_moved, control_moves) = mpsc::channel();
+    let _control_watch = host.playhead().watch_control(Arc::new(move || { let _ = control_moved.send(()); }));
+    let shown = || while host.playhead().holding().is_some() {
+        control_moves.recv().unwrap();
+    };
+    shown();
 
     let (started, seed_hour) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
@@ -2845,11 +2851,7 @@ fn one_blocked_seed_leaves_other_panels_and_the_clock_free() {
     assert_ne!(cold[0].2, hook, "the playhead keeps stepping on a different thread");
 
     host.unpanel(6);
-    let (control_moved, control_moves) = mpsc::channel();
-    let _control_watch = host.playhead().watch_control(Arc::new(move || { let _ = control_moved.send(()); }));
-    while host.playhead().holding().is_some() {
-        control_moves.recv().unwrap();
-    }
+    shown();
     let (s7_entered_tx, s7_entered_rx) = mpsc::channel();
     let (s7_release_tx, s7_release_rx) = mpsc::channel();
     let s7_release_rx = Mutex::new(s7_release_rx);
@@ -2879,7 +2881,7 @@ fn one_blocked_seed_leaves_other_panels_and_the_clock_free() {
                 "cells": [0, 0, 1, 0, 0, 0],
             }
         })));
-        ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+        ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
     }))).unwrap()(7, 1).unwrap();
     let start7 = s7_entered_rx.recv().unwrap();
     gate_from.store(start7 + 3 * quantum, Ordering::Release);
@@ -2927,7 +2929,7 @@ fn one_blocked_seed_leaves_other_panels_and_the_clock_free() {
             s8_reads_cb.lock().unwrap().push((hour, seed));
         }
         let read_again = hour > s8_start_cb.load(Ordering::Acquire);
-        ProductRead { value: Arc::clone(&proven), rows: 1, fresh: read_again, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
+        ProductRead { typed: None, value: Arc::clone(&proven), rows: 1, fresh: read_again, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
     }))).unwrap()(8, 1).unwrap();
     let (start8, seed_thread) = s8_entered_rx.recv().unwrap();
     let next8 = host.playhead().newest().unwrap_or(start8).max(start8 + 2 * quantum) + quantum;
@@ -3029,7 +3031,7 @@ fn joined(push: &crate::push::Push) -> Hour {
 }
 
 fn steady(proven_from_read: bool) -> crate::panel::ProductReader {
-    Arc::new(move |hour, _, _, _| crate::panel::ProductRead {
+    Arc::new(move |hour, _, _, _| crate::panel::ProductRead { typed: None,
         value: Arc::new(Ok(serde_json::json!({ "steady": true }))), rows: 1, fresh: true, pending: false, live: None, lanes: Vec::new(),
         from: if proven_from_read { hour } else { Hour::MIN },
     })
@@ -3354,10 +3356,10 @@ mod paused_reset {
 
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             if hour == 4 {
-                ProductRead { value: Arc::new(Ok(serde_json::json!({ "gap": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
+                ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "gap": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
             } else {
                 let (live, value) = live_cell(0, 100, i64::from(hour) * 10);
-                ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+                ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
             }
         }))).unwrap()(10, 1).unwrap();
 
@@ -3391,7 +3393,7 @@ mod paused_reset {
 
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 100, i64::from(hour) * 10);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(10, 1).unwrap();
         let _ = take_panel_data(&mut seen, &push, 10, 0);
         playhead.wait_declarations().unwrap();
@@ -3406,20 +3408,20 @@ mod paused_reset {
             if hour == 0 && step.is_none() {
                 let _ = seed_entered_tx.send(());
                 let _ = seed_release_rx.lock().unwrap().recv();
-                return ProductRead { value: Arc::new(Ok(serde_json::json!({ "init": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN };
+                return ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "init": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN };
             }
             if hour == 4 {
-                return ProductRead { value: Arc::new(Ok(serde_json::json!({ "gap": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN };
+                return ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "gap": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN };
             }
             if hour == 5 && step.is_none() {
                 catch_up_hour_5_read.store(true, std::sync::atomic::Ordering::Release);
                 if !values {
                     let (live, value) = live_cell(0, 100, 40);
-                    return ProductRead { value, rows: 1, fresh: false, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN };
+                    return ProductRead { typed: None, value, rows: 1, fresh: false, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN };
                 }
             }
             let (live, value) = live_cell(0, 100, i64::from(hour) * 10);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(11, 1).unwrap();
 
         seed_entered_rx.recv().unwrap();
@@ -3466,7 +3468,7 @@ mod paused_reset {
 
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(3, 105, i64::from(hour));
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(40, 1).unwrap();
         let _ = take_panel_data(&mut seen, &push, 40, 0);
         playhead.wait_declarations().unwrap();
@@ -3479,7 +3481,7 @@ mod paused_reset {
         seen.clear();
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 100, i64::from(hour));
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(40, 1).unwrap();
         let _ = take_panel_data(&mut seen, &push, 40, 0);
         playhead.wait_declarations().unwrap();
@@ -3626,7 +3628,7 @@ mod paused_reset {
         playhead.wait_newest(0).unwrap();
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 100, i64::from(hour) * 10);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(10, 1).unwrap();
         let _ = take_panel_data(&mut seen, &push, 10, 0);
         playhead.wait_declarations().unwrap();
@@ -3637,10 +3639,10 @@ mod paused_reset {
         let epoch_before_cross_piece = playhead.epoch();
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             if hour < 5 {
-                ProductRead { value: Arc::new(Ok(serde_json::json!({ "empty": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
+                ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "empty": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
             } else {
                 let (live, value) = live_cell(3, 105, i64::from(hour));
-                ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+                ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
             }
         }))).unwrap()(11, 1).unwrap();
         let joined = take_panel_data(&mut seen, &push, 11, 5);
@@ -3661,10 +3663,10 @@ mod paused_reset {
         playhead2.wait_newest(0).unwrap();
         host2.prepare_panel(product(Arc::new(|hour, _, _, _| {
             if hour < 5 {
-                ProductRead { value: Arc::new(Ok(serde_json::json!({ "before": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
+                ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "before": true }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
             } else {
                 let (live, value) = live_cell(3, 105, i64::from(hour));
-                ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+                ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
             }
         }))).unwrap()(20, 1).unwrap();
         let _ = take_panel_data(&mut seen2, &push2, 20, 0);
@@ -3691,11 +3693,11 @@ mod paused_reset {
         playhead3.wait_newest(0).unwrap();
         host3.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 100, i64::from(hour));
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(30, 1).unwrap();
         host3.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(3, 105, i64::from(hour));
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(31, 1).unwrap();
         let _ = take_panel_data(&mut seen3, &push3, 30, 0);
         let _ = take_panel_data(&mut seen3, &push3, 31, 0);
@@ -3730,7 +3732,7 @@ mod paused_reset {
         playhead.wait_newest(0).unwrap();
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 100, i64::from(hour) * 10);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(10, 1).unwrap();
         let _ = take_panel_data(&mut seen, &push, 10, 0);
         playhead.wait_declarations().unwrap();
@@ -3817,9 +3819,13 @@ mod paused_reset {
 
     #[test]
     fn paused_exact_seeded_panel_causes_no_reset_and_delivers_catchup_values() {
+        use std::sync::atomic::{AtomicI32, Ordering};
         let pages = record(quiet);
         let (follow_tx, follow_rx) = mpsc::channel();
-        let (playhead, host, push) = open_host(
+        let gate_from = Arc::new(AtomicI32::new(i32::MAX));
+        let threshold = Arc::clone(&gate_from);
+        let (gate_tx, gated) = mpsc::channel();
+        let (playhead, host, push) = open_host_with_hook(
             &pages,
             vec![playhead::Piece { run: 0, first: 0, last: 3 }, playhead::Piece { run: 0, first: 5, last: 24 }],
             move |_, message| {
@@ -3827,6 +3833,13 @@ mod paused_reset {
                     let _ = follow_tx.send(message.bytes);
                 }
             },
+            move |mut hook| Box::new(move |step, lanes| {
+                if step.first() <= step.last() && step.first() >= threshold.load(Ordering::Acquire) {
+                    let (permit, wait) = mpsc::channel::<()>();
+                    if gate_tx.send(permit).is_ok() { let _ = wait.recv(); }
+                }
+                hook(step, lanes);
+            }),
         );
         let mut seen = Vec::new();
         host.anchor(Anchor { seek: 1, frame_rate: 60.0, hour: 0, position: 0.0, timestamps: None, playing: false, speed: 1.0, sought: true });
@@ -3834,7 +3847,7 @@ mod paused_reset {
 
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 100, i64::from(hour) * 10);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(10, 1).unwrap();
         let _ = take_panel_data(&mut seen, &push, 10, 0);
         playhead.wait_declarations().unwrap();
@@ -3845,7 +3858,7 @@ mod paused_reset {
         let epoch_before_same_table_seed = playhead.epoch();
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 101, i64::from(hour) * 10 + 1);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(12, 1).unwrap();
 
         let seeded_extra = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_same_table_seed)), 12, 0);
@@ -3872,7 +3885,7 @@ mod paused_reset {
                     built
                 }
             };
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(13, 1).unwrap();
         let wide_h0 = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_same_table_seed)), 13, 0);
         assert_eq!(wide_h0["live"]["groups"][0]["seedHour"], 0);
@@ -3901,14 +3914,19 @@ mod paused_reset {
                     built
                 }
             };
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(15, 1).unwrap();
         let end_wide_h0 = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_same_table_seed)), 15, 0);
         let end_wide_follow = end_wide_h0["live"]["groups"][0]["follow"].as_u64().expect("initial follow id");
         let end_wide_h8 = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_same_table_seed)), 15, 8);
         assert_eq!(end_wide_h8["live"]["groups"][0]["rawValues"], serde_json::json!(["9007199254740998"]), "final catch-up hour delivers lossless wide inline value");
         assert!(end_wide_h8["live"]["groups"][0].get("follow").is_none());
+        gate_from.store(9, Ordering::Release);
         playhead.pace(32.0);
+        let permit = gated.recv().unwrap();
+        playhead.wait_for(|| host.hold_product(15).is_some_and(|put_back| { put_back(); true })).unwrap();
+        gate_from.store(i32::MAX, Ordering::Release);
+        permit.send(()).unwrap();
         playhead.wait_newest(10).unwrap();
         let resumed_step = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_same_table_seed)), 15, 9);
         let restored_follow = resumed_step["live"]["groups"][0]["follow"].as_u64().expect("restored follow id");
@@ -3940,7 +3958,7 @@ mod paused_reset {
             if step.is_none() && (1..=8).contains(&hour) {
                 catchup_seeds_ref.lock().unwrap().push((hour, seed));
             }
-            ProductRead { value: Arc::new(Ok(serde_json::json!({ "interval": hour }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value: Arc::new(Ok(serde_json::json!({ "interval": hour }))), rows: 0, fresh: true, pending: false, live: None, lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(14, 1).unwrap();
         let _interval_h8 = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_same_table_seed)), 14, 8);
         let seen_seeds = catchup_seeds.lock().unwrap().clone();
@@ -3955,7 +3973,7 @@ mod paused_reset {
         let epoch_before_covered = playhead.epoch();
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(3, 105, i64::from(hour));
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(16, 1).unwrap();
         let covered_seed = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_before_covered)), 16, 0);
         assert_eq!(covered_seed["live"]["groups"][0]["seedHour"], 0);
@@ -4028,7 +4046,7 @@ mod paused_reset {
             if step.is_none() && hour == 0 { trace(format_args!("reading panel 100's seed")); }
             let (live, mut value) = live_cell(0, 100, i64::from(hour) * 10);
             Arc::get_mut(&mut value).unwrap().as_mut().unwrap()["hour"] = hour.into();
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(100, 1).unwrap();
         trace(format_args!("waiting for panel 100 DATA at hour 0"));
         let _ = take_panel_data(&mut seen, &push, 100, 0);
@@ -4049,7 +4067,7 @@ mod paused_reset {
             host.prepare_panel(product(Arc::new(move |hour, _, _, step| {
                 if step.is_none() && hour == 0 { trace(format_args!("reading panel {id}'s seed")); }
                 let (live, value) = live_cell(0, 100, i64::from(hour) * 10 + offset);
-                ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+                ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
             }))).unwrap()(id, 1).unwrap();
             trace(format_args!("waiting for panel {id} DATA at hour 0 in epoch {epoch_after_warm}"));
             let data = take_panel_data_at_epoch(&mut seen, &push, Some((&playhead, epoch_after_warm)), id, 0);
@@ -4072,7 +4090,7 @@ mod paused_reset {
                 }
             }
             let (live, value) = live_cell(0, 100, i64::from(hour) * 10 + 103);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(103, 1).unwrap();
         trace(format_args!("waiting for panel 103 to reach the seed gate"));
         inflight_entered_rx.recv().unwrap();
@@ -4131,7 +4149,7 @@ mod paused_reset {
                 let _ = future_wait.lock().unwrap().recv();
             }
             let (live, value) = live_cell(0, 100, 9_007_199_254_740_995 + i64::from(hour));
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(104, 1).unwrap();
         trace(format_args!("waiting for panel 104 DATA at hour 0"));
         let unseeded = drain_checking(&mut seen, 104, 0);
@@ -4263,7 +4281,7 @@ mod paused_reset {
 
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 100, i64::from(hour) * 10);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(10, 1).unwrap();
         let _ = take_panel_data(&mut seen, &push, 10, 0);
         playhead.wait_declarations().unwrap();
@@ -4370,7 +4388,7 @@ mod paused_reset {
 
         host.prepare_panel(product(Arc::new(|hour, _, _, _| {
             let (live, value) = live_cell(0, 100, i64::from(hour) * 10);
-            ProductRead { value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
+            ProductRead { typed: None, value, rows: 1, fresh: true, pending: false, live: Some(live), lanes: Vec::new(), from: Hour::MIN }
         }))).unwrap()(10, 1).unwrap();
         let _ = take_panel_data(&mut seen, &push, 10, 0);
         playhead.wait_declarations().unwrap();

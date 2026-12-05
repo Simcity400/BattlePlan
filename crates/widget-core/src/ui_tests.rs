@@ -1,0 +1,2152 @@
+use scene_marks::{Fades, Point, Rect, Role, Scene, Tween};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+
+use crate::body::{Action, Body, Failure, Refusal, Retry, Span, Subject};
+use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Rest};
+use crate::frame::{self, CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
+use crate::list::{ListEvent, ListRules, ListState, Rows};
+use crate::out::{Axis, AxisKey, Moving, Out, Target};
+use crate::panel::Panel;
+use crate::pose::{Clock, Pose};
+use crate::testing::MonoMeasure;
+use crate::tooltip::Tooltip;
+use crate::fact::{Drawn, Shown};
+use crate::model::Valid;
+use crate::{Art, Ctx, states};
+
+struct Kit {
+    tokens: Tokens,
+    styles: FamilyStyles,
+    text: MonoMeasure,
+}
+
+fn hit<T>(target: T, at: Point) -> Option<Hit<T>> {
+    Some(Hit { target, rect: Rect::default(), local: at })
+}
+
+fn kit() -> Kit {
+    Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+}
+
+fn content() -> FrameContent {
+    FrameContent {
+        title: "Army size".into(),
+        icon: Some(Art::new("icon:army", "A")),
+        summary: Some("Ranked by divisions".into()),
+        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")) }),
+        views: Some(ViewSwitch { label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        time: Some(TimeChip::Live { playing: true }),
+        editing: false,
+    }
+}
+
+fn subject() -> Subject {
+    Subject { subject: "naval losses".into(), things: "battles".into(), loading_label: None, pinned: true }
+}
+
+#[test]
+fn the_header_collapses_in_its_five_stages_as_it_narrows() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let c = content();
+    let mut stages = Vec::new();
+    for w in (120..=900).rev().step_by(20) {
+        let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+        stages.push(l.stage);
+        let menu = l.controls.iter().find(|p| p.control == FrameControl::Menu).unwrap();
+        assert!(menu.rect.x1 <= w as f32);
+        for p in &l.controls {
+            assert!(p.hit.width() >= k.styles.frame.hit_target - 1e-3, "{:?} hit {:?}", p.control, p.hit);
+        }
+        if l.stage == 0 {
+            assert!(l.summary.is_some());
+        } else {
+            assert!(l.summary.is_none());
+        }
+    }
+    let mut sorted = stages.clone();
+    sorted.sort_unstable();
+    assert_eq!(stages, sorted, "stages only grow as the width falls");
+    assert_eq!(stages.first(), Some(&0));
+    assert_eq!(stages.last(), Some(&4));
+    let tight = frame::layout(&c, 120.0, 300.0, true, &cx);
+    let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
+    assert_eq!(controls, vec![FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "stage 4 compacts every control and tightens gaps without hiding them");
+    assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "stage 4 tightens left padding to 8");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 120.0 - k.styles.frame.tight_pad_right, "stage 4 tightens right padding to 4");
+}
+
+#[test]
+fn the_view_switch_is_segments_for_two_or_three_views_a_menu_for_four_or_a_narrow_header_and_absent_for_one() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
+    let switch = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| matches!(p.control, FrameControl::View(_) | FrameControl::ViewMenu));
+    for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"]] {
+        let placed = switch(&with(choices), 900.0).expect("a switch for more than one view");
+        assert!(matches!(&placed.look, frame::Look::Segments(segs) if segs.len() == choices.len()), "{} views are segments: {placed:?}", choices.len());
+    }
+    let four = switch(&with(&["Race", "Lines", "Mix", "Table"]), 900.0).expect("a switch for four views");
+    assert_eq!(four.control, FrameControl::ViewMenu, "four views are one trigger opening a menu, however wide the header");
+    assert_eq!(four.name, "Army size view: Lines", "the trigger is named for the switch and the current view");
+    let three = with(&["Race", "Lines", "Mix"]);
+    let segments = switch(&three, 900.0).unwrap().rect.width();
+    let narrow = (360..900).rev().map(|w| w as f32).find(|w| switch(&three, *w).is_some_and(|p| p.control == FrameControl::ViewMenu)).expect("a narrow header folds the segments into the trigger");
+    let room = frame::layout(&three, narrow + 1.0, 300.0, true, &cx);
+    assert!(room.controls.iter().any(|p| matches!(p.control, FrameControl::View(_))), "the fold happens at the measured width where the segments stop fitting, {segments} px of segments");
+    assert!(switch(&with(&["Race"]), 900.0).is_none(), "a single view draws no switch");
+    let l = frame::layout(&three, 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&three, &l, None, true, &cx, &mut out);
+    let (build, _) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    let nodes = scene.semantics();
+    let group = nodes.iter().position(|n| n.role == Role::Group && n.name == "Army size view").expect("the segments are one group named for the switch");
+    let members: Vec<(&str, bool)> = nodes.iter().filter(|n| n.parent.is_some_and(|p| p.0 as usize == group)).map(|n| (n.name.as_str(), n.value.as_ref().is_some_and(|v| v.spoken == "selected"))).collect();
+    assert_eq!(members, [("Race", false), ("Lines", true), ("Mix", false)], "each view is a button in the group, the current one selected");
+}
+
+#[test]
+fn time_chip_labels_name_the_hour_the_figures_belong_to() {
+    let hour = 24 * 365 * 4 + 24 * 40;
+    assert_eq!(TimeChip::Live { playing: false }.label(), "Live");
+    assert_eq!(TimeChip::Campaign.label(), "Whole campaign");
+    assert!(TimeChip::Held { hour }.label().starts_with("Held · "));
+    assert!(TimeChip::Reading { hour, spinner: true }.label().starts_with("Reading · "));
+    assert_eq!(TimeChip::Pinned { hour: None }.label(), "Pinned");
+    assert_eq!(TimeChip::Range { span: None }.label(), "Date range");
+}
+
+#[test]
+fn frame_controls_carry_hit_targets_and_spoken_names_that_map_to_actions() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let c = content();
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&c, &l, None, true, &cx, &mut out);
+    let (build, picture) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    let nodes = scene.semantics();
+    let names: Vec<&str> = nodes.iter().filter(|n| n.role == Role::Button).map(|n| n.name.as_str()).collect();
+    for want in ["Configure Army size", "Army size: choose countries", "Army size: time, Live", "Race", "Mix"] {
+        assert!(names.contains(&want), "{want} missing from {names:?}");
+    }
+    for p in &l.controls {
+        let at = p.rect.centre();
+        let got = scene.hit(at).and_then(|key| picture.target(key));
+        let want = match p.control {
+            FrameControl::View(_) => matches!(got, Some(Target::Frame(FrameControl::View(_)))),
+            c => got == Some(Target::Frame(c)),
+        };
+        assert!(want, "{:?} at {at:?} hit {got:?}", p.control);
+    }
+}
+
+fn state(body: &Body) -> (Vec<String>, Vec<Target<()>>, bool) {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut out: Out<()> = Out::new();
+    let text = body.text(&subject());
+    let rect = Rect::new(12.0, 38.0, 588.0, 390.0);
+    states::marks(body, &text, rect, &cx, &mut out);
+    let (build, picture) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    let spoken: Vec<String> = scene.semantics().into_iter().map(|n| n.name).collect();
+    let mut targets: Vec<Target<()>> = picture.targets.values().cloned().collect();
+    targets.sort_by_key(|t| format!("{t:?}"));
+    let hatched = scene.draw_list().iter().any(|(r, _)| r.kind == scene_marks::record::kind::HATCH);
+    (spoken, targets, hatched)
+}
+
+#[test]
+fn every_body_state_draws_its_sentence_and_offers_its_actions() {
+    let failure = Failure { reason: None, detail: "socket closed".into() };
+    let (spoken, targets, _) = state(&Body::Failed { failure, retry: Retry::Stream });
+    assert!(spoken.iter().any(|s| s.starts_with("Couldn’t load naval losses.")));
+    assert!(targets.contains(&Target::Action(Action::Retry(Retry::Stream))), "failed always offers retry");
+
+    let (spoken, _, hatched) = state(&Body::NotRecorded { reason: Some("spy table absent".into()), span: Some(Span { first: 100, last: 200 }) });
+    assert!(spoken.iter().any(|s| s.starts_with("Recording gap · ")), "{spoken:?}");
+    assert!(hatched, "a recording gap hatches the body");
+
+    let missing = [
+        Body::NotRecorded { reason: Some("spy table absent".into()), span: None },
+        Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } },
+    ];
+    for body in missing {
+        let (spoken, targets, hatched) = state(&body);
+        assert_eq!(spoken, vec!["Data missing".to_owned(), "Change time".to_owned()], "{body:?}");
+        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
+        assert!(!hatched, "missing data is never a hatched box: {body:?}");
+    }
+
+    let (spoken, targets, hatched) = state(&Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) });
+    assert_eq!(spoken.len(), 2, "{spoken:?}");
+    assert!(spoken[0].starts_with("This time is outside the recording. The recording covers "), "an error the user acts on keeps its plain sentence: {spoken:?}");
+    assert_eq!(spoken[1], "Change time");
+    assert_eq!(targets, vec![Target::Action(Action::ChangeTime)]);
+    assert!(!hatched, "a time outside the recording is never a hatched box");
+
+    let (spoken, targets, hatched) = state(&Body::NotApplicable { reason: "Estrel has no navy at this time.".into() });
+    assert_eq!(spoken, vec![crate::body::NOTHING_SHOWN.to_owned()], "not applicable is the ordinary empty sentence");
+    assert!(targets.is_empty() && !hatched, "an empty state offers nothing and hatches nothing");
+
+    let (spoken, _, hatched) = state(&Body::Empty { reason: crate::body::EmptyReason::Nothing { message: None, partial: true } });
+    assert_eq!(spoken, vec!["No battles yet.".to_owned()]);
+    assert!(!hatched, "an empty period draws no partial swatch");
+
+    let (spoken, targets, _) = state(&Body::Choose { choice: crate::body::Choice::Country { prompt: None } });
+    assert_eq!(spoken[0], "Choose a country to see its naval losses.");
+    assert!(targets.contains(&Target::Action(Action::ChooseCountry)));
+
+    let (spoken, targets, _) = state(&Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: true });
+    assert!(spoken.is_empty() && targets.is_empty(), "loading says no word: {spoken:?}");
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    for label_shown in [false, true] {
+        let mut out: Out<()> = Out::new();
+        let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown };
+        states::marks(&loading, &loading.text(&subject()), Rect::new(12.0, 38.0, 588.0, 390.0), &cx, &mut out);
+        let phases: Vec<f32> = out.picture().pulses.iter().map(|p| p.phase).collect();
+        assert_eq!(phases.len(), k.styles.frame.busy_dot_count as usize, "one pulse a dot, the same for every family, however long the wait: {label_shown}");
+        assert!(phases.windows(2).all(|w| w[1] > w[0]) && phases.iter().all(|p| (0.0..1.0).contains(p)), "the dots pulse one after another: {phases:?}");
+    }
+
+    for picture in [Body::Picture, Body::Waiting, Body::Held { since: 5 }] {
+        let (spoken, targets, _) = state(&picture);
+        assert!(spoken.is_empty() && targets.is_empty(), "{picture:?} leaves the body to the family");
+    }
+}
+
+struct Five;
+
+impl Rows<u8> for Five {
+    fn len(&self) -> usize {
+        5
+    }
+    fn target(&self, i: usize) -> u8 {
+        i as u8
+    }
+    fn position(&self, t: &u8) -> Option<usize> {
+        Some(usize::from(*t))
+    }
+    fn span(&self, i: usize) -> (f32, f32) {
+        (i as f32 * 20.0, 20.0)
+    }
+    fn name(&self, i: usize) -> &str {
+        ["Arvenia", "Belmar", "Belsen", "Cordia", "Dravia"][i]
+    }
+    fn viewport(&self) -> f32 {
+        40.0
+    }
+    fn extent(&self) -> f32 {
+        100.0
+    }
+}
+
+#[test]
+fn the_list_reducer_moves_focus_scrolls_it_into_view_and_activates_on_click() {
+    let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
+    let s = ListState::<u8>::default();
+    let key = |nav| Input::Key { nav, mods: Mods::default(), time_ms: 0 };
+    let (s, _) = s.reduce(&key(Nav::Down), &Five, &rules);
+    assert_eq!(s.focus, Some(0));
+    let (s, _) = s.reduce(&key(Nav::End), &Five, &rules);
+    assert_eq!((s.focus, s.scroll), (Some(4), 60.0));
+    let (s, _) = s.reduce(&key(Nav::Home), &Five, &rules);
+    assert_eq!((s.focus, s.scroll), (Some(0), 0.0));
+    let (s, e) = s.reduce(&key(Nav::Activate), &Five, &rules);
+    assert_eq!(e, vec![ListEvent::Activate(0)]);
+    let (s, _) = s.reduce(&key(Nav::Pin), &Five, &rules);
+    assert_eq!(s.pinned, Some(0));
+    let (s, _) = s.reduce(&key(Nav::Escape), &Five, &rules);
+    assert_eq!(s.pinned, None);
+    let typed = |c, t| Input::Key { nav: Nav::Char(c), mods: Mods::default(), time_ms: t };
+    let (s, _) = s.reduce(&typed('b', 1000), &Five, &rules);
+    assert_eq!(s.focus, Some(1));
+    let (s, _) = s.reduce(&typed('e', 1100), &Five, &rules);
+    let (s, _) = s.reduce(&typed('l', 1200), &Five, &rules);
+    let (s, _) = s.reduce(&typed('s', 1300), &Five, &rules);
+    assert_eq!(s.focus, Some(2), "type-ahead extends the query within the reset window");
+    let at = Point::new(10.0, 10.0);
+    let (s, _) = s.reduce(&Input::Press { at, over: hit(3, at), button: Button::Primary }, &Five, &rules);
+    let (s, e) = s.reduce(&Input::Release { at: Point::new(12.0, 11.0), over: hit(3, Point::new(12.0, 11.0)), button: Button::Primary }, &Five, &rules);
+    assert_eq!(e, vec![ListEvent::Activate(3)]);
+    let (s, _) = s.reduce(&Input::Press { at, over: hit(3, at), button: Button::Primary }, &Five, &rules);
+    let (s, _) = s.reduce(&Input::Move { at: Point::new(40.0, 10.0), over: hit(3, Point::new(40.0, 10.0)) }, &Five, &rules);
+    let (s, e) = s.reduce(&Input::Release { at: Point::new(40.0, 10.0), over: hit(3, Point::new(40.0, 10.0)), button: Button::Primary }, &Five, &rules);
+    assert!(e.is_empty(), "a drag is not a click");
+    let (s, _) = s.reduce(&Input::Wheel { at, delta: Point::new(0.0, 1000.0) }, &Five, &rules);
+    assert_eq!(s.scroll, 60.0, "the wheel stops at the end");
+}
+
+struct NoRows;
+
+impl Rows<u8> for NoRows {
+    fn len(&self) -> usize {
+        0
+    }
+    fn target(&self, _: usize) -> u8 {
+        unreachable!("an empty list has no rows")
+    }
+    fn position(&self, _: &u8) -> Option<usize> {
+        None
+    }
+    fn span(&self, _: usize) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+    fn name(&self, _: usize) -> &str {
+        ""
+    }
+    fn viewport(&self) -> f32 {
+        40.0
+    }
+    fn extent(&self) -> f32 {
+        0.0
+    }
+}
+
+#[test]
+fn a_row_that_left_the_model_is_no_longer_focused_hovered_or_pinned() {
+    let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
+    let key = |nav| Input::Key { nav, mods: Mods::default(), time_ms: 0 };
+    let at = Point::new(10.0, 90.0);
+    let (focused, _) = ListState::<u8>::default().reduce(&key(Nav::End), &Five, &rules);
+    let (pinned, _) = focused.reduce(&key(Nav::Pin), &Five, &rules);
+    let (hovered, _) = pinned.reduce(&Input::Move { at, over: hit(4, at) }, &Five, &rules);
+    let (_, e) = focused.reduce(&key(Nav::Menu), &NoRows, &rules);
+    assert_eq!(e, vec![ListEvent::Menu { target: None, at: None }], "no menu for a removed row");
+    let (_, e) = focused.reduce(&key(Nav::Activate), &NoRows, &rules);
+    assert!(e.is_empty(), "no activation of a removed row");
+    let (s, _) = focused.reduce(&key(Nav::Pin), &NoRows, &rules);
+    assert_eq!(s.pinned, None, "a removed row cannot be pinned");
+    let (s, _) = hovered.reduce(&Input::Wheel { at, delta: Point::new(0.0, 0.0) }, &NoRows, &rules);
+    assert_eq!((s.hover, s.focus, s.pinned, s.pointed(&NoRows)), (None, None, None, None));
+    assert_eq!((hovered.pointed(&NoRows), hovered.pointed(&Five)), (None, Some(4)), "a tooltip resolves only a row the list still holds");
+}
+
+struct Dot;
+
+impl Family for Dot {
+    type Model = ();
+    type State = ();
+    type Layout = ();
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &(), _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &(), _: &(), _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &()) -> Vec<Drawn> {
+        Vec::new()
+    }
+}
+
+fn unit() -> Valid<()> {
+    Valid::new(()).expect("the unit model holds")
+}
+
+fn one_reading(fact: &str) -> Vec<Drawn> {
+    vec![Drawn { subject: "".into(), fact: fact.into(), shown: Shown::Exact }]
+}
+
+fn point_on(panel: &Panel<Dot>, want: &Target<u8>) -> Point {
+    (0..50)
+        .flat_map(|y| (0..75).map(move |x| Point::new(x as f32 * 8.0 + 4.0, y as f32 * 8.0 + 4.0)))
+        .find(|&p| panel.over(p).as_ref() == Some(want))
+        .unwrap_or_else(|| panic!("{want:?} is not drawn"))
+}
+
+#[test]
+fn frame_controls_and_state_actions_answer_only_a_primary_click() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Failed { failure: Failure { reason: None, detail: "socket closed".into() }, retry: Retry::Stream });
+    panel.rebuild(&cx, Fades::NONE);
+    let retry = point_on(&panel, &Target::Action(Action::Retry(Retry::Stream)));
+    let menu = point_on(&panel, &Target::Frame(FrameControl::Menu));
+    let click = |panel: &mut Panel<Dot>, at: Point, press: Button, release: Button| {
+        panel.press(&cx, at, press);
+        panel.release(&cx, at, release)
+    };
+    for at in [retry, menu] {
+        assert!(click(&mut panel, at, Button::Secondary, Button::Secondary).is_empty(), "a right-click at {at:?} does nothing");
+        assert!(click(&mut panel, at, Button::Secondary, Button::Primary).is_empty(), "a primary release with no primary press does nothing");
+        assert!(click(&mut panel, at, Button::Primary, Button::Secondary).is_empty(), "a secondary release does not act for the primary press");
+        panel.pointer_leave(&cx);
+        panel.press(&cx, at, Button::Primary);
+        panel.pointer_leave(&cx);
+        assert!(panel.release(&cx, at, Button::Primary).is_empty(), "leaving cancels the press");
+        panel.press(&cx, at, Button::Primary);
+        panel.focus(&cx, false);
+        assert!(panel.release(&cx, at, Button::Primary).is_empty(), "losing focus cancels the press");
+    }
+    assert_eq!(click(&mut panel, retry, Button::Primary, Button::Primary), vec![Intent::State(Action::Retry(Retry::Stream))]);
+    assert_eq!(click(&mut panel, menu, Button::Primary, Button::Primary), vec![Intent::Control(FrameControl::Menu)]);
+}
+
+#[test]
+fn the_menu_is_drawn_while_the_panel_is_pointed_at_or_focused_and_is_always_reachable() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Failed { failure: Failure { reason: None, detail: "socket closed".into() }, retry: Retry::Stream });
+    let ink = cx.ink(k.styles.frame.menu_mark).0;
+    let hover_ink = cx.ink(k.styles.frame.menu_hover_mark).0;
+    let count = |panel: &mut Panel<Dot>, color: u32| {
+        panel.rebuild(&cx, Fades::NONE);
+        panel.scene().draw_list().iter().filter(|(r, _)| r.color == color).count()
+    };
+    let at_rest = count(&mut panel, ink);
+    assert!(at_rest > 0, "the settings gear is drawn at rest");
+    assert!(panel.scene().semantics().iter().any(|n| n.name == "Configure Army size"), "the menu is spoken at rest");
+    let menu = point_on(&panel, &Target::Frame(FrameControl::Menu));
+    let before_hover = count(&mut panel, hover_ink);
+    panel.pointer_move(&cx, menu);
+    assert!(count(&mut panel, hover_ink) > before_hover, "hovering the gear switches it to hover ink");
+    panel.press(&cx, menu, Button::Primary);
+    assert_eq!(panel.release(&cx, menu, Button::Primary), vec![Intent::Control(FrameControl::Menu)], "and it answers");
+    panel.pointer_leave(&cx);
+    assert_eq!(count(&mut panel, ink), at_rest, "leaving returns the gear to resting ink");
+}
+
+#[test]
+fn header_widget_icon_right_click_time_marks_and_pills_match_spec() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.icon = Some(crate::Icon::Factory.art());
+    c.time = Some(TimeChip::Pinned { hour: Some(24 * 365 * 4) });
+    let l = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let menu = l.controls.iter().find(|p| p.control == FrameControl::Menu).unwrap();
+    assert_eq!((menu.rect.width(), menu.rect.height()), (28.0, 28.0), "settings button is 28x28");
+    let country = l.controls.iter().find(|p| p.control == FrameControl::Country).unwrap();
+    if let frame::Look::Chip { flag: Some(flag), chevron, .. } = &country.look {
+        assert_eq!((flag.width(), flag.height()), (20.0, 13.0), "country flag is 20x13");
+        assert!(*chevron, "country chip carries a chevron");
+    } else {
+        panic!("expected country chip with flag");
+    }
+    let time = l.controls.iter().find(|p| p.control == FrameControl::Time).unwrap();
+    assert!(matches!(&time.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 7.0), "pinned time chip carries a 7px ring and chevron");
+
+    c.time = Some(TimeChip::Campaign);
+    let lc = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let time_c = lc.controls.iter().find(|p| p.control == FrameControl::Time).unwrap();
+    assert!(matches!(&time_c.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 12.0), "campaign time chip carries a 12px clock and chevron");
+
+    let mut panel: Panel<Dot> = Panel::new(c, subject(), (600.0, 300.0));
+    panel.rebuild(&cx, Fades::NONE);
+    let icon_pt = point_on(&panel, &Target::Frame(FrameControl::Icon));
+    panel.press(&cx, icon_pt, Button::Secondary);
+    let intents = panel.release(&cx, icon_pt, Button::Secondary);
+    assert!(
+        matches!(intents.as_slice(), [Intent::Menu { at: Some(_), subject: Some(s), .. }] if s.as_ref() == "icon"),
+        "right-clicking the widget icon emits the icon menu intent: {intents:?}"
+    );
+}
+
+struct Lit;
+
+impl Family for Lit {
+    type Model = ();
+    type State = bool;
+    type Layout = ();
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), on: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        static STAMPS: std::sync::OnceLock<[scene_marks::Stamp; 2]> = std::sync::OnceLock::new();
+        let stamps = STAMPS.get_or_init(|| [scene_marks::Stamp::fresh(), scene_marks::Stamp::fresh()]);
+        out.group(scene_marks::Key::of("lit-group"), stamps[usize::from(*on)], |out| {
+            out.area(0, Rect::new(0.0, 0.0, 600.0, 400.0));
+            if *on {
+                out.b.rect(scene_marks::Key::of("lit"), Rect::new(0.0, 0.0, 4.0, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+            }
+        });
+    }
+
+    fn reduce(_: &(), _: &(), on: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        let clicked = matches!(input, Input::Release { over: Some(Hit { target: 0, .. }), button: Button::Primary, .. });
+        (*on != clicked, Vec::new())
+    }
+
+    fn pointed(_: &(), _: &bool, _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &()) -> Vec<Drawn> {
+        one_reading("lit")
+    }
+}
+
+#[test]
+fn the_kit_clicks_both_panels_and_reports_what_each_kept_step_built() {
+    use crate::testing::{KeptKit, Poke, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Lit> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 1 };
+    let step = |pokes: Vec<Poke>| Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let stats = kept_matches_full(&check, &[step(Vec::new()), step(Vec::new()), step(vec![Poke::Click(Point::new(300.0, 300.0))])]).expect("kept matches full");
+    assert_eq!(stats.len(), 3, "one figure per step");
+    assert_eq!(stats[1].stats.records_built, 0, "an unchanged step builds nothing");
+    assert!(stats[2].input.contains(&Poke::Click(Point::new(300.0, 300.0))), "the report names the input before the step");
+    assert_eq!(stats[2].stats.records_built, 1, "the click reached the family on the kept panel and lit its mark");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Defect {
+    None,
+    LostRows,
+    NarrowTarget,
+    Tooltip,
+    StaleSize,
+    Intent,
+    AnyRelease,
+    TrustsOver,
+    Silent,
+    Lost,
+    Upward,
+    Swapped,
+}
+
+struct Mutant<const D: u8>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct MutantState {
+    on: bool,
+    pressed: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct MutantLayout {
+    kept: bool,
+    width: f32,
+    stamp: scene_marks::Stamp,
+}
+
+const DEFECTS: [Defect; 12] = [Defect::None, Defect::LostRows, Defect::NarrowTarget, Defect::Tooltip, Defect::StaleSize, Defect::Intent, Defect::AnyRelease, Defect::TrustsOver, Defect::Silent, Defect::Lost, Defect::Upward, Defect::Swapped];
+
+impl<const D: u8> Mutant<D> {
+    fn defect() -> Defect {
+        DEFECTS[usize::from(D)]
+    }
+
+    fn broken(l: &MutantLayout, d: Defect) -> bool {
+        l.kept && Self::defect() == d
+    }
+}
+
+impl<const D: u8> Family for Mutant<D> {
+    type Model = ();
+    type State = MutantState;
+    type Layout = MutantLayout;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &MutantState, body: Rect, _: &Ctx<'_>) -> MutantLayout {
+        MutantLayout { kept: false, width: body.width(), stamp: scene_marks::Stamp::fresh() }
+    }
+
+    fn relayout(_: &(), _: Option<&()>, _: &MutantState, body: Rect, _: &Ctx<'_>, previous: crate::family::Previous<'_, Self>) -> MutantLayout {
+        let width = if Self::defect() == Defect::StaleSize { previous.layout.width } else { body.width() };
+        let stamp = if previous.layout.width == width { previous.layout.stamp } else { scene_marks::Stamp::fresh() };
+        MutantLayout { kept: true, width, stamp }
+    }
+
+    fn marks(_: &(), l: &MutantLayout, _: &MutantState, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        out.group(scene_marks::Key::of("mutant"), l.stamp, |out| {
+            out.area(0, Rect::new(0.0, 0.0, l.width, 400.0));
+            out.area(3, Rect::new(0.0, 200.0, l.width, 400.0));
+            out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, l.width, 4.0), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+        });
+        out.area(if Self::broken(l, Defect::NarrowTarget) { 2 } else { 1 }, Rect::new(7.0, 0.0, 10.0, 400.0));
+        if Self::defect() == Defect::Swapped {
+            let to = if l.kept { Rect::new(80.0, 0.0, 60.0, 100.0) } else { Rect::new(60.0, 0.0, 80.0, 100.0) };
+            out.area(5, Tween::new(Rect::new(40.0, 0.0, 60.0, 100.0), to));
+        }
+        if Self::defect() == Defect::Lost && !l.kept {
+            out.area(4, Rect::new(20.0, 0.0, 30.0, 100.0));
+        }
+        if !Self::broken(l, Defect::LostRows) {
+            out.want_art(&std::sync::Arc::from("flag:mutant"));
+        }
+    }
+
+    fn reduce(_: &(), l: &MutantLayout, s: &MutantState, input: &Input<u8>, _: &Ctx<'_>) -> (MutantState, Vec<Intent>) {
+        let on = |on: bool| MutantState { on, ..s.clone() };
+        match input {
+            Input::Move { over, .. } => (on(over.is_some()), Vec::new()),
+            Input::Leave => (on(false), Vec::new()),
+            Input::Press { over, .. } => (MutantState { pressed: over.as_ref().map(|h| h.target), ..s.clone() }, Vec::new()),
+            Input::Release { .. } if Self::broken(l, Defect::Intent) => (s.clone(), vec![Intent::Seek { hour: 1 }]),
+            Input::Release { over: None, .. } if Self::defect() == Defect::Upward && s.pressed == Some(3) => (MutantState { pressed: None, ..s.clone() }, vec![Intent::Seek { hour: 2 }]),
+            Input::Release { over, .. } => {
+                let trusted = Self::defect() == Defect::TrustsOver || over.as_ref().map(|h| h.target) == s.pressed;
+                let acts = (over.is_some() && trusted) || Self::defect() == Defect::AnyRelease;
+                let intents = if acts { vec![Intent::Seek { hour: 2 }] } else { Vec::new() };
+                (MutantState { pressed: None, ..s.clone() }, intents)
+            }
+            _ => (s.clone(), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &MutantState, _: &MutantLayout) -> Option<u8> {
+        s.on.then_some(0)
+    }
+
+    fn tooltip(_: &(), l: &MutantLayout, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        let title = if Self::broken(l, Defect::Tooltip) { "kept" } else { "fresh" };
+        Some(Tooltip::new(title, None, Vec::new(), Rect::new(0.0, 0.0, 1.0, 1.0)))
+    }
+
+    fn drawn(_: &(), _: &MutantLayout) -> Vec<Drawn> {
+        if Self::defect() == Defect::Silent { Vec::new() } else { one_reading("bar") }
+    }
+}
+
+fn mutant_kept<const D: u8>(seed: u64) -> Result<(), String> {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &MutantLayout| format!("{:?}", l.width);
+    let narrow = |l: &MutantLayout| {
+        let lost = (Mutant::<D>::defect() == Defect::Lost && !l.kept).then(|| Rect::new(20.0, 0.0, 30.0, 100.0));
+        let swapped = (Mutant::<D>::defect() == Defect::Swapped).then(|| Rect::new(40.0, 0.0, 60.0, 100.0));
+        [Rect::new(7.0, 0.0, 10.0, 400.0), Rect::new(0.0, 0.0, l.width, 200.0), Rect::new(0.0, 200.0, l.width, 400.0)].into_iter().chain(lost).chain(swapped).collect()
+    };
+    let check = KeptKit::<Mutant<D>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &narrow, acted: &crate::testing::acts_through_intents, refused: &[], seed };
+    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    kept_matches_full(&check, &[step(), step(), step()]).map(|_| ())
+}
+
+#[test]
+fn the_kit_sees_each_kind_of_kept_path_defect_its_steps_never_named() {
+    for seed in 0..DEFECTS.len() as u64 {
+        assert_eq!(mutant_kept::<0>(seed), Ok(()), "a sound family passes whatever the seed");
+    }
+    let caught = [
+        (Defect::LostRows, mutant_kept::<1>(0), "wants"),
+        (Defect::NarrowTarget, mutant_kept::<2>(0), "target"),
+        (Defect::Tooltip, mutant_kept::<3>(0), "tooltips"),
+        (Defect::StaleSize, mutant_kept::<4>(0), "Resize"),
+        (Defect::Intent, mutant_kept::<5>(0), "intents"),
+        (Defect::AnyRelease, mutant_kept::<6>(0), "released on"),
+        (Defect::Silent, mutant_kept::<8>(0), "and its reading is empty"),
+        (Defect::Lost, mutant_kept::<9>(0), "rebuilt Some(Hit { target: Body(4)"),
+        (Defect::Upward, mutant_kept::<10>(0), "a press on Some(Body(3)) released on Some(Body(0))"),
+        (Defect::Swapped, mutant_kept::<11>(0), "posed at 0.75: the target at"),
+    ];
+    for (defect, result, said) in caught {
+        let e = result.expect_err(&format!("{defect:?} is caught"));
+        assert!(e.contains(said), "{defect:?}: {e}");
+    }
+}
+
+struct Stolen<const HAND: bool>;
+
+impl<const HAND: bool> Family for Stolen<HAND> {
+    type Model = ();
+    type State = bool;
+    type Layout = (Rect, scene_marks::Stamp);
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
+        (body, scene_marks::Stamp::fresh())
+    }
+
+    fn relayout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>, previous: crate::family::Previous<'_, Self>) -> (Rect, scene_marks::Stamp) {
+        if previous.layout.0 == body { previous.layout } else { (body, scene_marks::Stamp::fresh()) }
+    }
+
+    fn marks(_: &(), (body, stamp): &(Rect, scene_marks::Stamp), _: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::new(body.x0 + x0, body.y0 + y0, body.x0 + x1, body.y0 + y1);
+        out.group(scene_marks::Key::of("stolen"), *stamp, |out| {
+            out.owned(1, scene_marks::Reach::EXACT, |out| {
+                out.b.rect(scene_marks::Key::of("bar"), Tween::new(r(100.0, 100.0, 200.0, 140.0), r(100.0, 100.0, 400.0, 140.0)), &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+            });
+            if HAND {
+                out.area(2, r(150.0, 90.0, 250.0, 150.0));
+            }
+        });
+    }
+
+    fn reduce(_: &(), _: &(Rect, scene_marks::Stamp), s: &bool, input: &Input<u8>, _: &Ctx<'_>) -> (bool, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (over.is_some(), Vec::new()),
+            Input::Leave => (false, Vec::new()),
+            _ => (*s, Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &bool, _: &(Rect, scene_marks::Stamp)) -> Option<u8> {
+        s.then_some(1)
+    }
+
+    fn tooltip(_: &(), (body, _): &(Rect, scene_marks::Stamp), _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip::new("stolen", None, Vec::new(), posed.unwrap_or(*body)))
+    }
+
+    fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
+        one_reading("stolen")
+    }
+}
+
+fn stolen_kept<const HAND: bool>() -> Result<(), String> {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &(Rect, scene_marks::Stamp)| format!("{:?}", l.0);
+    let check = KeptKit::<Stolen<HAND>> { cx, frame: content(), subject: subject(), fractions: &[0.0, 1.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    kept_matches_full(&check, &[step(), step()]).map(|_| ())
+}
+
+#[test]
+fn an_area_registered_over_an_owned_mark_cannot_take_a_point_the_mark_paints() {
+    assert_eq!(stolen_kept::<false>(), Ok(()), "an owned mark alone picks its target wherever it is drawn");
+    assert_eq!(stolen_kept::<true>(), Ok(()), "an area over part of an owned bar lies beneath it, so the kit's check holds");
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Stolen<true>> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let body = p.body_rect().expect("a body");
+    let at = |x: f32, y: f32| Point::new(body.x0 + x, body.y0 + y);
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!((p.over(at(160.0, 120.0)), p.over(at(160.0, 95.0)), p.over(at(240.0, 120.0))), (Some(Target::Body(1)), Some(Target::Body(2)), Some(Target::Body(2))), "at rest the bar ends at 200: inside it the bar, above it and beyond it the area");
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!(p.over(at(240.0, 120.0)), Some(Target::Body(1)), "halfway the bar has grown to 250 over the area, and the bar is picked where it is drawn");
+}
+
+#[test]
+fn expected_facts_run_on_both_panels() {
+    use crate::testing::{Expected, KeptKit, Step, expected_facts_hold};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |l: &MutantLayout| format!("{:?}", l.width);
+    let check = KeptKit::<Mutant<0>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = |pokes| Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes };
+    let steps = || vec![step(Vec::new()), step(vec![crate::testing::Poke::Move(Point::new(300.0, 200.0))])];
+    let hovered = |p: &Panel<Mutant<0>>| if p.state().on { Ok(()) } else { Err("not hovered".to_owned()) };
+    let never = |_: &Panel<Mutant<0>>| Err("this fact is false".to_owned());
+    assert_eq!(expected_facts_hold(&check, &[Expected { name: "the pointer hovers", steps: steps(), holds: &hovered }]), Ok(()));
+    let e = expected_facts_hold(&check, &[Expected { name: "a false fact", steps: steps(), holds: &never }]).unwrap_err();
+    assert!(e.contains("a false fact") && e.contains("kept panel"), "{e}");
+}
+
+#[test]
+fn a_picture_body_before_its_model_arrives_shows_loading() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut loading: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    loading.rebuild(&cx, Fades::NONE);
+    for body in [Body::Picture, Body::Waiting, Body::Held { since: 5 }] {
+        let mut early: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+        early.set_body(body.clone());
+        early.rebuild(&cx, Fades::NONE);
+        assert_eq!(early.scene().draw_list(), loading.scene().draw_list(), "{body:?} without a model");
+        early.set_model(unit(), None);
+        early.rebuild(&cx, Fades::NONE);
+        assert_ne!(early.scene().draw_list(), loading.scene().draw_list(), "{body:?} with its model");
+    }
+}
+
+#[test]
+fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
+    let k = kit();
+    let key = scene_marks::Key::of("row");
+    let axis = AxisKey(scene_marks::Key::of("axis"));
+    let build = |y: f32, target: f32, data: f32| {
+        let mut out: Out<()> = Out::new();
+        out.axis(Axis { key: axis, span: 200.0, target, data: Tween::from(data) });
+        out.moving(Moving { key, x: 10.0, y, offset: 0.0, glide: true, axis: Some((axis, 1.0)), opacity: 1.0 });
+        out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 50.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = build(0.0, 100.0, 90.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    let (b, p) = build(80.0, 100.0, 300.0);
+    scene.reconcile(b, Fades::NONE);
+    let clock = Clock { dt: 1.0 / 60.0, fraction: 0.5, interval: 1.0, playing: true, reduced: false, reset: false };
+    pose.apply(&p, &clock, &k.tokens, &mut scene);
+    let t = scene.transform(key).unwrap();
+    assert!(t.translate.y > 0.0 && t.translate.y < 80.0, "the row glides toward its slot: {}", t.translate.y);
+    assert!(t.scale.x <= 200.0 / 300.0 + 1e-6, "data above the target raises the domain in the same frame");
+    for _ in 0..120 {
+        pose.apply(&p, &clock, &k.tokens, &mut scene);
+    }
+    assert!((scene.transform(key).unwrap().translate.y - 80.0).abs() < 1.0);
+    let (b, p) = build(10.0, 100.0, 90.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!(scene.transform(key).unwrap().translate.y, 10.0, "a seek snaps");
+}
+
+type Declare = fn(&mut Out<u8>);
+
+fn declarations() -> Vec<(&'static str, Declare)> {
+    use crate::out::Pulse;
+    use crate::project::{Domain, Projection, Stack, StackItem};
+    use scene_marks::Key;
+    use std::sync::Arc;
+    vec![
+        ("moving", |out| {
+            out.moving(Moving { key: Key::of("m"), x: 1.0, y: 2.0, offset: 0.0, glide: true, axis: Some((AxisKey(Key::of("x")), 1.0)), opacity: 1.0 });
+        }),
+        ("pulse", |out| {
+            out.pulse(Pulse { key: Key::of("p"), low: 0.4, high: 1.0, period: 1.0, phase: 0.0, only_playing: true });
+        }),
+        ("axis", |out| out.axis(Axis { key: AxisKey(Key::of("x")), span: 200.0, target: 50.0, data: Tween::new(40.0, 45.0) })),
+        ("domain", |out| out.domain(Domain { key: AxisKey(Key::of("y")), target: (0.0, 10.0), data: Tween::new((0.0, 8.0), (0.0, 9.0)) })),
+        ("project", |out| {
+            out.project(Projection { key: Key::of("series"), x: None, y: Some((AxisKey(Key::of("y")), (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
+        }),
+        ("stack", |out| {
+            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0 }] });
+        }),
+        ("want_art", |out| out.want_art(&Arc::from("flag:1"))),
+        ("wake_after", |out| out.wake_after(250)),
+        ("clock", |out| out.clock(7)),
+    ]
+}
+
+const NOT_DECLARING: &[&str] = &["begin", "forget", "group", "retain_targets", "node", "owned", "area", "still"];
+
+#[test]
+fn every_declaration_through_out_survives_a_kept_group() {
+    use scene_marks::{Color, Key, RectStyle, Stamp};
+    let source = include_str!("out.rs");
+    let mut methods = Vec::new();
+    for line in source.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("pub fn ")
+            && let Some((name, args)) = rest.split_once('(')
+            && args.starts_with("&mut self")
+        {
+            methods.push(name.split('<').next().unwrap_or(name).to_owned());
+        }
+    }
+    let listed = declarations();
+    for m in &methods {
+        assert!(
+            listed.iter().any(|(n, _)| n == m) || NOT_DECLARING.contains(&m.as_str()),
+            "Out::{m} is not listed: add it to declarations() if it declares into the picture, or to NOT_DECLARING"
+        );
+    }
+    for (name, _) in &listed {
+        assert!(methods.iter().any(|m| m == name), "{name} is listed but Out has no such method");
+    }
+    let draw = |out: &mut Out<u8>, stamp: Stamp| {
+        out.begin();
+        out.group(Key::of("g"), stamp, |out| {
+            for (_, declare) in declarations() {
+                declare(out);
+            }
+            out.b.rect(Key::of("r"), Rect::new(0.0, 0.0, 5.0, 5.0), &RectStyle::fill(Color::hex(0x123456)));
+        });
+    };
+    let stamp = Stamp::fresh();
+    let mut kept: Out<u8> = Out::new();
+    let mut scene = Scene::new();
+    draw(&mut kept, stamp);
+    scene.reconcile_from(&mut kept.b, Fades::NONE);
+    draw(&mut kept, stamp);
+    let mut fresh: Out<u8> = Out::new();
+    draw(&mut fresh, stamp);
+    let (a, b) = (kept.picture(), fresh.picture());
+    assert_eq!(a.moving, b.moving, "moving");
+    assert_eq!(a.axes, b.axes, "axis");
+    assert_eq!(a.pulses, b.pulses, "pulse");
+    assert_eq!(a.domains, b.domains, "domain");
+    assert_eq!(a.projections, b.projections, "project");
+    assert_eq!(a.stacks, b.stacks, "stack");
+    assert_eq!(a.wants, b.wants, "want_art, wake_after");
+    scene.reconcile_from(&mut kept.b, Fades::NONE);
+    assert_eq!(scene.last_reconcile().groups_kept, 1);
+    let mut full = Scene::new();
+    full.reconcile_from(&mut fresh.b, Fades::NONE);
+    assert_eq!((scene.clock(), full.clock()), (Some(7), Some(7)), "clock");
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let (mut pk, mut pf) = (Pose::new(), Pose::new());
+    pk.apply(kept.picture(), &Clock::still(1.0), &tokens, &mut scene);
+    pf.apply(fresh.picture(), &Clock::still(1.0), &tokens, &mut full);
+    for key in ["m", "p", "series", "label"] {
+        assert_eq!(scene.transform(Key::of(key)), full.transform(Key::of(key)), "slot {key}");
+    }
+    assert!(scene.transform(Key::of("m")).is_some_and(|t| t.scale.x > 0.0), "the axis-scaled slot keeps its scale");
+    assert_eq!(scene.draw_list(), full.draw_list());
+}
+
+#[test]
+fn a_pulse_that_runs_while_paused_is_declared_once_and_waves_by_the_clock_inside_the_body_dimming() {
+    use crate::out::Pulse;
+    use scene_marks::Key;
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let mut out: Out<u8> = Out::new();
+    out.begin();
+    out.begin_body(0.5);
+    out.pulse(Pulse { key: Key::of("skeleton"), low: 0.4, high: 1.0, period: 1.0, phase: 0.0, only_playing: false });
+    out.b.rect(Key::of("bone"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x123456)));
+    assert!(out.picture().pulses.iter().all(|p| p.high <= 0.5 && p.low <= 0.2), "{:?}", out.picture().pulses);
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    let _ = scene.patch();
+    let mut pose = Pose::new();
+    let paused = Clock { dt: 0.25, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    let mut written = Vec::new();
+    for _ in 0..4 {
+        pose.apply(out.picture(), &paused, &tokens, &mut scene);
+        written.push(scene.patch().slots.len());
+    }
+    assert_eq!(written, [1, 0, 0, 0], "the pulse is declared on its first frame and never written again");
+    let (_, slot) = scene.draw_list().into_iter().find(|(_, s)| s.wave().is_some()).expect("the skeleton's marks wave");
+    let seen: Vec<f32> = [0.0, 0.25, 0.5, 0.75].iter().map(|&clock| slot.opacity_at(clock)).collect();
+    assert!(seen.iter().any(|o| (o - seen[0]).abs() > 0.05), "the skeleton pulse moves while paused: {seen:?}");
+    assert!(seen.iter().all(|o| *o <= 0.5 + 1e-6), "and stays inside the dimmed body: {seen:?}");
+    assert!((seen[0] - 0.5).abs() < 1e-6 && (seen[2] - 0.2).abs() < 1e-6, "it starts at its high and is at its low half a period on: {seen:?}");
+    pose.apply(out.picture(), &Clock { reduced: true, ..paused }, &tokens, &mut scene);
+    assert_eq!(scene.wave(Key::of("skeleton")), None, "reduced motion holds it still at its high");
+}
+
+#[test]
+fn the_loading_dots_pulse_in_turn_and_sit_still_at_full_ink_under_reduced_motion() {
+    use scene_marks::Key;
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let area = Rect::new(12.0, 38.0, 588.0, 390.0);
+    let mut out: Out<u8> = Out::new();
+    out.begin();
+    states::busy(area, &cx, &mut out);
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    let _ = scene.patch();
+    let n = k.styles.frame.busy_dot_count as usize;
+    let dots = states::busy_dots(area, &cx);
+    assert_eq!(dots.len(), n);
+    assert!(dots.iter().all(|d| d.x0 >= area.x0 && d.x1 <= area.x1 && d.y0 >= area.y0 && d.y1 <= area.y1), "the dots sit inside the body they stand in for: {dots:?}");
+    let key = |i: usize| Key::of(("state", "busy", i));
+    let mut pose = Pose::new();
+    let playing = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    pose.apply(out.picture(), &playing, &k.tokens, &mut scene);
+    let phases: Vec<f32> = (0..n).map(|i| scene.wave(key(i)).expect("every dot waves").phase).collect();
+    assert!(phases.windows(2).all(|w| w[1] > w[0]), "one after another: {phases:?}");
+    pose.apply(out.picture(), &Clock { reduced: true, ..playing }, &k.tokens, &mut scene);
+    assert!((0..n).all(|i| scene.wave(key(i)).is_none()), "reduced motion holds every dot still");
+    assert!(scene.draw_list().iter().all(|(_, s)| s.wave().is_none() && (s.opacity - 1.0).abs() < 1e-6), "at full ink");
+}
+
+#[test]
+fn a_live_header_while_playing_declares_its_pulse_once_and_a_quiet_frame_patches_nothing() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_model(unit(), None);
+    panel.set_body(Body::Picture);
+    panel.rebuild(&cx, Fades::NONE);
+    let playing = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    panel.pose(&cx, &playing);
+    let first = panel.patch();
+    assert!(first.slots.iter().any(|s| s.wave().is_some()), "the first playing frame declares the Live dot's pulse");
+    for frame in 0..30 {
+        assert!(!panel.rebuild(&cx, Fades::NONE), "frame {frame}: nothing to rebuild");
+        panel.pose(&cx, &playing);
+        let patch = panel.patch();
+        assert!(patch.is_empty(), "frame {frame}: a playing header with nothing new patches nothing, not {} bytes", patch.bytes());
+    }
+    let (_, halo) = panel.scene().draw_list().into_iter().find(|(_, s)| s.wave().is_some()).expect("the halo is drawn in the waving slot");
+    let period = crate::pose::seconds(k.styles.frame.pulse_ms);
+    assert_eq!(halo.opacity_at(0.0), halo.opacity, "at clock zero the halo is at its high, as before");
+    assert!(halo.opacity_at(period * 0.5) < halo.opacity * 0.5, "half a period on the renderer's clock it has dimmed");
+    panel.pose(&cx, &Clock { reduced: true, ..playing });
+    let reduced = panel.patch();
+    assert!(!reduced.slots.is_empty() && reduced.slots.iter().all(|s| s.wave().is_none()), "reduced motion writes the pulse still, once");
+    panel.pose(&cx, &Clock { reduced: true, ..playing });
+    assert!(panel.patch().is_empty(), "and then nothing");
+}
+
+#[test]
+fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.editing = true;
+    c.title = "Army size of every country in the whole wide campaign".into();
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&c, &l, None, true, &cx, &mut out);
+    let mut scene = Scene::new();
+    scene.reconcile(out.finish().0, Fades::NONE);
+    let nodes = scene.semantics();
+    for key in scene.hit_keys() {
+        assert!(nodes.iter().any(|n| n.key == key), "a hit without a node: {key:?}");
+    }
+    let spoken = |want: &str| nodes.iter().any(|n| n.name.contains(want) || n.value.as_ref().is_some_and(|v| v.spoken.contains(want)));
+    assert!(spoken("Arvenia"), "the country selection is in the tree");
+    let l = frame::layout(&content(), 900.0, 300.0, true, &cx);
+    let mut out: Out<()> = Out::new();
+    frame::marks(&content(), &l, None, true, &cx, &mut out);
+    let mut scene = Scene::new();
+    scene.reconcile(out.finish().0, Fades::NONE);
+    assert!(scene.semantics().iter().any(|n| n.name.contains("Ranked by divisions")), "the summary is in the tree");
+}
+
+#[test]
+fn a_compact_reading_chip_without_a_spinner_keeps_a_label() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.time = Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false });
+    let l = frame::layout(&c, 180.0, 300.0, true, &cx);
+    let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
+    assert!(matches!(&chip.look, frame::Look::Chip { text: Some(_), .. } | frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
+}
+
+#[test]
+fn a_held_chip_names_the_hour_it_is_held_from_in_full_and_compact_forms() {
+    let morning = game_base::calendar::engine_hour(game_base::calendar::GameDate { year: 1940, month: 10, day: 5, hour: 3 }).expect("a calendar hour");
+    let evening = morning + 14;
+    let (a, b) = (TimeChip::Held { hour: morning }, TimeChip::Held { hour: evening });
+    assert_ne!(a.label(), b.label(), "two held readings on one day must not look or sound the same");
+    assert!(a.label().ends_with("03:00") && b.label().ends_with("17:00"), "{} / {}", a.label(), b.label());
+    assert_ne!(a.short(), b.short(), "the compact chip says which hour it holds");
+    assert_eq!((a.short(), a.shortest()), ("Held 5 Oct 03:00".to_owned(), "Held 03:00".to_owned()), "the compact chip keeps the day when it fits, the narrowest the hour alone");
+}
+
+#[test]
+fn a_window_projects_relative_to_its_origin_and_keeps_whole_pixels_far_from_the_first_hour() {
+    let window = |origin| crate::Window { px: (100.0, 700.0), data: Tween::from((437_976.0, 438_000.0)), origin };
+    let at = |origin, point: Option<Point>| crate::Projection { key: scene_marks::Key::of("p"), x: Some(window(origin)), y: None, point: point.map(Tween::from), fade: None, opacity: 1.0 }.transform(0.0, None);
+    let t = at(436_224.0, None);
+    assert!(((438_000.0 - 436_224.0) * t.scale.x + t.translate.x - 700.0).abs() < 1e-3, "{t:?}");
+    assert!((at(436_224.0, Some(Point::new(437_999.0, 0.0))).translate.x - 675.0).abs() < 1e-3);
+    assert!((at(0.0, Some(Point::new(437_999.0, 0.0))).translate.x - at(436_224.0, Some(Point::new(437_999.0, 0.0))).translate.x).abs() < 1.0, "the origin only moves arithmetic, not the picture");
+}
+
+#[test]
+fn a_lane_holds_as_many_items_as_fit_with_their_gaps() {
+    assert_eq!(crate::capacity((0.0, 100.0), 17.0, 3.0), 5);
+    assert_eq!(crate::capacity((0.0, 16.0), 17.0, 3.0), 0);
+    assert_eq!(crate::capacity((10.0, 27.0), 17.0, 3.0), 1);
+}
+
+
+
+#[test]
+fn a_release_names_only_the_target_it_was_pressed_on() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Mutant<7>> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let (top, bottom) = (Point::new(300.0, 198.5), Point::new(300.0, 201.5));
+    assert_eq!((p.over(top), p.over(bottom)), (Some(Target::Body(0)), Some(Target::Body(3))));
+    p.press(&cx, top, Button::Primary);
+    assert!(p.release(&cx, bottom, Button::Primary).is_empty(), "a press on one body target released on another reaches the family over nothing");
+    p.press(&cx, bottom, Button::Primary);
+    assert_eq!(p.release(&cx, bottom, Button::Primary), vec![Intent::Seek { hour: 2 }], "a press and release on one target still acts");
+}
+
+const ABOVE: &str = "a count above 200";
+
+#[derive(Clone, Debug, PartialEq)]
+struct Count(u8, u8);
+
+#[derive(Clone, Debug, PartialEq)]
+struct CountDelta(u8, u8);
+
+impl crate::model::Codec for Count {
+    fn encode(&self, w: &mut crate::model::Writer) {
+        w.u8(self.0);
+        w.u8(self.1);
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
+        Ok(Count(r.u8()?, r.u8()?))
+    }
+}
+
+impl crate::model::Codec for CountDelta {
+    fn encode(&self, w: &mut crate::model::Writer) {
+        w.u8(self.0);
+        w.u8(if self.1 == 2 { 0 } else { self.1 });
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
+        Ok(CountDelta(r.u8()?, r.u8()?))
+    }
+}
+
+impl crate::model::Model for Count {
+    type Delta = CountDelta;
+
+    fn diff(&self, next: &Count) -> CountDelta {
+        CountDelta(next.0, next.1)
+    }
+
+    fn change(&mut self, d: &CountDelta) -> Result<(), crate::model::DeltaError> {
+        self.0 = if self.1 == 1 { d.0.saturating_add(1) } else { d.0 };
+        self.1 = d.1;
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), crate::model::Refusal> {
+        if self.0 > 200 { Err(crate::model::Refusal::new(ABOVE)) } else { Ok(()) }
+    }
+
+    fn admits(&self, d: &CountDelta) -> Result<(), crate::model::Refusal> {
+        if d.0 > 200 && self.1 != 3 { Err(crate::model::Refusal::new(ABOVE)) } else { Ok(()) }
+    }
+}
+
+struct Counted;
+
+impl Family for Counted {
+    type Model = Count;
+    type State = ();
+    type Layout = ();
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &Count, _: Option<&Count>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &Count, _: &(), _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &Count, _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &Count, _: &()) -> Vec<Drawn> {
+        one_reading("count")
+    }
+}
+
+fn counted(values: &[(u8, u8)], refused: &[crate::testing::Refused<Count>]) -> Result<(), String> {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Counted> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused, seed: 0 };
+    let steps: Vec<_> = values.iter().map(|&(v, f)| Step { model: Some((Valid::new(Count(v, f)).expect("a count the check holds"), None)), revision: 0, size: (300.0, 200.0), pokes: Vec::new() }).collect();
+    kept_matches_full(&check, &steps).map(|_| ())
+}
+
+#[test]
+fn the_kit_checks_every_model_it_reaches_by_decode_or_by_a_delta() {
+    use crate::model::Codec;
+    use crate::testing::{Names, Refused};
+    let names = Names { row: None, column: None, rule: ABOVE };
+    let refused = |flaw: u8| vec![Refused::Bytes { bytes: Count(250, 0).to_bytes(), names }, Refused::Delta { from: Valid::new(Count(1, flaw)).unwrap(), delta: CountDelta(250, flaw), names }];
+    assert_eq!(counted(&[(1, 0), (2, 0)], &refused(0)), Ok(()));
+    let e = counted(&[(1, 1), (2, 1)], &[]).unwrap_err();
+    assert!(e.contains("the delta reaches a different model"), "{e}");
+    let e = counted(&[(1, 2), (2, 2)], &[]).unwrap_err();
+    assert!(e.contains("the delta does not survive its codec"), "{e}");
+    let e = counted(&[(1, 0), (2, 0)], &refused(3)).unwrap_err();
+    assert!(e.contains("refused delta 1 is applied"), "{e}");
+    let wrong = [Refused::Bytes { bytes: Count(250, 0).to_bytes(), names: Names { row: Some("a"), ..names } }];
+    let e = counted(&[(1, 0)], &wrong).unwrap_err();
+    assert!(e.contains("refused bytes 0 is refused as"), "{e}");
+}
+
+#[test]
+fn a_model_reaches_a_panel_only_through_its_check() {
+    use crate::model::{Codec, DeltaError};
+    assert_eq!(Valid::new(Count(250, 0)).map(|_| ()), Err(crate::model::Refusal::new(ABOVE)));
+    assert_eq!(Valid::<Count>::read(&Count(250, 0).to_bytes()).map(|_| ()), Err(crate::model::CodecError::Refused(crate::model::Refusal::new(ABOVE))));
+    let mut v = Valid::new(Count(1, 0)).unwrap();
+    assert_eq!(v.apply(&CountDelta(250, 0)), Err(DeltaError::Refused(crate::model::Refusal::new(ABOVE))));
+    assert_eq!(*v, Count(1, 0), "a refused delta leaves the model as it was");
+    v.apply(&CountDelta(7, 0)).unwrap();
+    assert_eq!(v.into_model(), Count(7, 0));
+}
+
+#[test]
+fn every_retired_model_comes_back_in_the_order_it_retired() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Counted> = Panel::new(content(), subject(), (300.0, 200.0));
+    p.set_body(Body::Picture);
+    for v in [1, 2, 3] {
+        p.set_model(Valid::new(Count(v, 0)).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+    }
+    let back: Vec<u8> = std::iter::from_fn(|| p.recycle()).map(|m| m.0).collect();
+    assert_eq!(back, vec![1, 2], "a retirement nobody collected is kept, not overwritten");
+}
+
+struct Reported;
+
+impl Family for Reported {
+    type Model = Count;
+    type State = ();
+    type Layout = Vec<crate::format::Formatted>;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(m: &Count, _: Option<&Count>, _: &(), _: Rect, _: &Ctx<'_>) -> Vec<crate::format::Formatted> {
+        use crate::format::{FormatOptions, format_text};
+        use crate::value::{Bound, Reason, Text, TextValue};
+        let why = |text: &str| Reason::new(format!("{text} {}", m.0)).unwrap();
+        let options = FormatOptions { figure: Some("Name"), compact: false };
+        vec![
+            format_text(&TextValue::NotRecorded(why("no name at hour")), &options),
+            format_text(&TextValue::Partial { text: Text::new("Arvenia").unwrap(), reason: why("name read late at hour"), bound: Bound::Partial }, &options),
+        ]
+    }
+
+    fn marks(_: &Count, _: &Vec<crate::format::Formatted>, _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &Count, _: &Vec<crate::format::Formatted>, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &Vec<crate::format::Formatted>) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &Vec<crate::format::Formatted>, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &Count, l: &Vec<crate::format::Formatted>) -> Vec<Drawn> {
+        l.iter().map(|f| Drawn { subject: "".into(), fact: "name".into(), shown: Shown::of(f.look) }).collect()
+    }
+}
+
+#[test]
+fn a_widget_reports_each_dash_and_plain_partial_it_draws_to_the_recording_once_under_its_subject() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let recording = std::sync::Arc::new(unheld::Unheld::default());
+    let mut p: Panel<Reported> = Panel::new(content(), subject(), (300.0, 200.0));
+    p.set_body(Body::Picture);
+    {
+        let _entered = recording.enter();
+        for v in [1, 1, 2] {
+            p.set_model(Valid::new(Count(v, 0)).unwrap(), None);
+            p.rebuild(&cx, Fades::NONE);
+        }
+    }
+    p.set_model(Valid::new(Count(3, 0)).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let drawn: Vec<String> = Reported::layout(&Count(1, 0), None, &(), Rect::new(0.0, 0.0, 0.0, 0.0), &cx).into_iter().map(|f| f.drawn).collect();
+    assert_eq!(drawn, vec![crate::missing::DASH.to_owned(), "Arvenia".to_owned()], "a missing name is a dash and a partial one is plain");
+    let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
+    met.sort();
+    let both = || vec!["Name".to_owned(), "naval losses".to_owned()];
+    let expected: Vec<(String, Vec<String>)> = ["name read late at hour 1", "name read late at hour 2", "no name at hour 1", "no name at hour 2"].into_iter().map(|r| (r.to_owned(), both())).collect();
+    assert_eq!(met, expected, "each distinct reason once, under the widget's subject and the figure's label, and nothing after the recording is left");
+}
+
+struct Stilled;
+
+impl Family for Stilled {
+    type Model = ();
+    type State = ();
+    type Layout = ();
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &(), _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), _: &(), cx: &Ctx<'_>, out: &mut Out<u8>) {
+        static STAMP: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
+        let fill = scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent));
+        let slot = out.moving(Moving { key: scene_marks::Key::of("stilled-row"), x: 0.0, y: 10.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+        out.b.set_slot(slot);
+        out.group(scene_marks::Key::of("stilled"), *STAMP.get_or_init(scene_marks::Stamp::fresh), |out| {
+            out.b.rect(scene_marks::Key::of("in-row"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+            out.still();
+            out.b.rect(scene_marks::Key::of("still"), Rect::new(0.0, 10.0, 4.0, 14.0), &fill);
+        });
+    }
+
+    fn reduce(_: &(), _: &(), _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &(), _: &(), _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &()) -> Vec<Drawn> {
+        one_reading("still")
+    }
+}
+
+#[test]
+fn still_inside_a_kept_group_returns_to_the_body_slot_without_a_fault() {
+    use crate::testing::{KeptKit, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Stilled> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = || Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes: Vec::new() };
+    let r = kept_matches_full(&check, &[step(), step()]).expect("still() in a group is no fault");
+    assert!(r[1].stats.groups > 0 && r[1].stats.groups_kept == r[1].stats.groups, "{:?}", r[1].stats);
+}
+
+#[test]
+fn one_rule_decides_whether_a_row_keeps_its_stamp() {
+    use crate::model::{Cell, Column, RowKey, Table};
+    use crate::stamp::{row_stamp, unchanged};
+    let table = |a: i64, b: i64| {
+        let mut t = Table::new(vec![Column::new("a", "A"), Column::new("b", "B")]);
+        t.push(RowKey::from("r"), vec![Cell::Int(a), Cell::Int(b)]).unwrap();
+        t
+    };
+    let kept = scene_marks::Stamp::fresh();
+    let (before, same, other) = (table(1, 2), table(1, 2), table(1, 3));
+    assert_eq!(row_stamp((&same, 0), Some(((&before, 0), kept)), None, true), kept, "an unchanged row keeps its stamp");
+    assert_ne!(row_stamp((&other, 0), Some(((&before, 0), kept)), None, true), kept, "a changed cell takes a new one");
+    assert_eq!(row_stamp((&other, 0), Some(((&before, 0), kept)), Some(&[0]), true), kept, "a change outside the columns asked about keeps it");
+    assert_ne!(row_stamp((&same, 0), Some(((&before, 0), kept)), None, false), kept, "a changed context takes a new one");
+    assert_ne!(row_stamp((&same, 0), None, None, true), kept, "a row with no earlier picture takes a new one");
+    assert!(unchanged::<Cell>(None, None, None) && !unchanged(Some((&same, 0)), None, None));
+}
+
+#[test]
+fn a_logged_row_is_unchanged_only_when_its_key_and_every_cell_are_the_same() {
+    use crate::model::{Cell, Column, Log, RowKey};
+    use crate::stamp::logged_unchanged;
+    let log = |key: &str, b: i64| {
+        let mut l: Log = Log::new(vec![Column::new("a", "A"), Column::new("b", "B")]);
+        l.append(RowKey::from("first"), vec![Cell::Int(0), Cell::Int(0)]).unwrap();
+        l.append(RowKey::from(key), vec![Cell::Int(1), Cell::Int(b)]).unwrap();
+        l
+    };
+    let before = log("r", 2);
+    assert!(logged_unchanged((&log("r", 2), 1), (&before, 1)), "the same row is unchanged");
+    assert!(!logged_unchanged((&log("r", 3), 1), (&before, 1)), "a changed cell is a change");
+    assert!(!logged_unchanged((&log("s", 2), 1), (&before, 1)), "another key is a change");
+    assert!(!logged_unchanged((&log("r", 2), 2), (&before, 2)), "a row the log does not hold is never unchanged");
+    assert!(!logged_unchanged((&log("r", 2), 0), (&before, 1)), "rows are compared where they are asked for");
+}
+
+#[test]
+fn each_design_ramp_has_its_own_renderer_ramp() {
+    use crate::paint::ramp_id;
+    use scene_style::RampKind;
+    assert_ne!(ramp_id(RampKind::Sequential), ramp_id(RampKind::Diverging), "a sequential and a diverging paint never read the same ramp table");
+}
+
+#[test]
+fn a_dropped_group_leaves_no_declaration_behind() {
+    let k = kit();
+    let row = scene_marks::Key::of("row");
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let axis = AxisKey(scene_marks::Key::of("axis"));
+    let mut out: Out<()> = Out::new();
+    out.begin();
+    out.axis(Axis { key: axis, span: 200.0, target: 100.0, data: Tween::from(90.0) });
+    let slot = out.moving(Moving { key: row, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+    out.b.set_slot(slot);
+    out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    out.group(scene_marks::Key::of("g"), scene_marks::Stamp::fresh(), |out| {
+        out.moving(Moving { key: row, x: 20.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
+        out.want_art(&std::sync::Arc::from("flag:dropped"));
+        out.axis(Axis { key: axis, span: 200.0, target: 500.0, data: Tween::from(400.0) });
+        out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    });
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    assert!(!scene.faults().is_empty(), "the group faults and is dropped");
+    Pose::new().apply(out.picture(), &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!(scene.transform(row).unwrap().translate.x, 0.0, "the dropped group's move is not posed onto the loose slot");
+    assert!(out.picture().wants.art.is_empty(), "art wanted by a dropped group is not wanted: {:?}", out.picture().wants.art);
+    assert_eq!(out.picture().axes.iter().map(|a| a.target).collect::<Vec<_>>(), vec![100.0], "an axis the dropped group replaced is restored");
+}
+
+#[test]
+fn a_duplicate_group_key_neither_replaces_nor_relands_the_first_capture() {
+    let stamp = scene_marks::Stamp::fresh();
+    let mut out: Out<()> = Out::new();
+    let mut scene = Scene::new();
+    for step in 0..3 {
+        out.begin();
+        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:first")));
+        out.group(scene_marks::Key::of("g"), stamp, |out| out.want_art(&std::sync::Arc::from("flag:second")));
+        scene.reconcile_from(&mut out.b, Fades::NONE);
+        let art: Vec<&str> = out.picture().wants.art.iter().map(|a| &**a).collect();
+        assert_eq!(art, vec!["flag:first"], "step {step}");
+    }
+}
+
+#[test]
+fn a_dropped_duplicate_group_leaves_the_winners_replay_as_a_fresh_build_has_it() {
+    let g = scene_marks::Key::of("g");
+    let stamp = scene_marks::Stamp::fresh();
+    let build = |out: &mut Out<u8>, scene: &mut Scene, twice: bool| {
+        out.begin();
+        out.group(g, stamp, |out| out.wake_after(20));
+        if twice {
+            out.group(g, stamp, |out| out.wake_after(1));
+        }
+        scene.reconcile_from(&mut out.b, Fades::NONE);
+        out.picture().wants.wake_ms
+    };
+    let (mut kept, mut kept_scene) = (Out::new(), Scene::new());
+    assert_eq!(build(&mut kept, &mut kept_scene, true), Some(20), "the duplicate's wake is not landed");
+    let (mut fresh, mut fresh_scene) = (Out::new(), Scene::new());
+    assert_eq!(build(&mut kept, &mut kept_scene, false), build(&mut fresh, &mut fresh_scene, false), "the kept replay asks for what a fresh build asks for");
+}
+
+#[test]
+fn a_target_or_root_declared_in_a_dropped_group_is_not_landed() {
+    let fill = scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT);
+    let mut out: Out<u8> = Out::new();
+    out.begin();
+    out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    out.group(scene_marks::Key::of("g"), scene_marks::Stamp::fresh(), |out| {
+        out.area(7, Rect::new(0.0, 0.0, 40.0, 40.0));
+        out.set_root(scene_marks::Key::of("dropped-root"));
+        out.b.rect(scene_marks::Key::of("bar"), Rect::new(0.0, 0.0, 4.0, 4.0), &fill);
+    });
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut out.b, Fades::NONE);
+    assert!(!scene.faults().is_empty(), "the group faults and is dropped");
+    assert_eq!((out.target_count(), out.root()), (0, None), "the dropped body's target and root are not landed");
+}
+
+struct Glide;
+
+impl Family for Glide {
+    type Model = ();
+    type State = Option<Hit<u8>>;
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = Option<Hit<u8>>;
+
+    fn layout(_: &(), _: Option<&()>, _: &Option<Hit<u8>>, body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, _: &Option<Hit<u8>>, _: &Ctx<'_>, out: &mut Out<u8>) {
+        let at = |x: f32| Rect::new(body.x0 + x, body.y0, body.x0 + x + 100.0, body.y0 + 50.0);
+        out.owned(0, scene_marks::Reach::EXACT, |out| out.b.rect(scene_marks::Key::of("glide"), Tween::new(at(0.0), at(200.0)), &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0))));
+        out.node(scene_marks::Node::new(scene_marks::Key::of("glide"), Role::Button, at(0.0)).name("glide"));
+    }
+
+    fn reduce(_: &(), _: &Rect, s: &Option<Hit<u8>>, input: &Input<u8>, _: &Ctx<'_>) -> (Option<Hit<u8>>, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (over.clone(), Vec::new()),
+            Input::Leave => (None, Vec::new()),
+            Input::Key { nav: Nav::Pin, .. } => (Some(Hit { target: 0, rect: Rect::default(), local: Point::new(0.0, 0.0) }), Vec::new()),
+            _ => (s.clone(), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &Option<Hit<u8>>, _: &Rect) -> Option<u8> {
+        s.as_ref().map(|h| h.target)
+    }
+
+    fn hover(s: &Option<Hit<u8>>) -> Option<Hit<u8>> {
+        s.clone()
+    }
+
+    fn hovered(_: &Option<Hit<u8>>, hover: Option<Hit<u8>>) -> Option<Hit<u8>> {
+        hover
+    }
+
+    fn rest(_: &(), _: &Rect, _: &Option<Hit<u8>>, rest: &Rest<u8>) -> Option<Hit<u8>> {
+        rest.over.clone()
+    }
+
+    fn tooltip(_: &(), body: &Rect, _: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip::new("glide", None, Vec::new(), posed.unwrap_or(*body)))
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        one_reading("glide")
+    }
+}
+
+struct Stacked;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct StackedState {
+    over: Option<Hit<u8>>,
+    moves: u32,
+    rests: u32,
+}
+
+impl Stacked {
+    fn parts(body: &Rect) -> [(u8, Tween<Rect>); 2] {
+        let at = |x0: f32, x1: f32| Rect::new(body.x0 + x0, body.y0, body.x0 + x1, body.y0 + 50.0);
+        [(0, Tween::new(at(0.0, 100.0), at(0.0, 400.0))), (1, Tween::new(at(100.0, 500.0), at(400.0, 500.0)))]
+    }
+}
+
+impl Family for Stacked {
+    type Model = ();
+    type State = StackedState;
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = Option<Hit<u8>>;
+
+    fn layout(_: &(), _: Option<&()>, _: &StackedState, body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, _: &StackedState, _: &Ctx<'_>, out: &mut Out<u8>) {
+        for (part, rect) in Self::parts(body) {
+            out.owned(part, scene_marks::Reach::EXACT, |out| out.b.rect(scene_marks::Key::of(("stacked", part)), rect, &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x3d8bf0))));
+        }
+    }
+
+    fn reduce(_: &(), _: &Rect, s: &StackedState, input: &Input<u8>, _: &Ctx<'_>) -> (StackedState, Vec<Intent>) {
+        match input {
+            Input::Move { over, .. } => (StackedState { over: over.clone(), moves: s.moves + 1, ..s.clone() }, Vec::new()),
+            Input::Leave => (StackedState { over: None, ..s.clone() }, Vec::new()),
+            _ => (s.clone(), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), s: &StackedState, _: &Rect) -> Option<u8> {
+        s.over.as_ref().map(|h| h.target)
+    }
+
+    fn hover(s: &StackedState) -> Option<Hit<u8>> {
+        s.over.clone()
+    }
+
+    fn hovered(s: &StackedState, over: Option<Hit<u8>>) -> StackedState {
+        StackedState { over, rests: s.rests + 1, ..s.clone() }
+    }
+
+    fn rest(_: &(), _: &Rect, _: &Option<Hit<u8>>, rest: &Rest<u8>) -> Option<Hit<u8>> {
+        rest.over.clone()
+    }
+
+    fn tooltip(_: &(), body: &Rect, target: &u8, posed: Option<Rect>) -> Option<Tooltip> {
+        Some(Tooltip::new(format!("part {target}"), None, Vec::new(), posed.unwrap_or(*body)))
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        one_reading("stacked")
+    }
+}
+
+#[test]
+fn a_resting_pointer_follows_the_part_that_moves_under_it() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Stacked> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let body = p.body_rect().expect("a body");
+    let posed = |part: usize, f: f32| {
+        let r = Stacked::parts(&body)[part].1;
+        Rect::new(r.from.x0 + (r.to.x0 - r.from.x0) * f, r.from.y0, r.from.x1 + (r.to.x1 - r.from.x1) * f, r.from.y1)
+    };
+    let at = Point::new(body.x0 + 200.0, body.y0 + 25.0);
+    p.pose(&cx, &Clock::still(0.0));
+    p.pointer_move(&cx, at);
+    assert_eq!((p.state().over.as_ref().map(|h| h.target), p.state().moves, p.state().rests), (Some(1), 1, 0), "at the start the pointer moved onto B");
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!(p.state().over, Some(Hit { target: 0, rect: posed(0, 0.5), local: at }), "halfway, A has grown under the resting pointer and the family is told so");
+    assert_eq!((p.state().moves, p.state().rests), (1, 1), "what the scene did under a still pointer reaches the family as a rest, never as a move");
+    assert_eq!(p.tooltip().map(|t| (t.title, t.anchor)), Some(("part 0".to_owned(), posed(0, 0.5))), "the tooltip names and anchors on A");
+    let (rests, epoch) = (p.state().rests, p.scene().pick_epoch());
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!((p.state().rests, p.scene().pick_epoch()), (rests, epoch), "a frame in which nothing moved leaves the scene's pick epoch alone, so the panel neither picks nor tells the family anything");
+    p.pose(&cx, &Clock::still(0.75));
+    assert_eq!(p.state().over, Some(Hit { target: 0, rect: posed(0, 0.75), local: at }), "a frame in which A moved again under the pointer is a rest that carries where A is now");
+    assert_eq!(p.state().moves, 1, "and still no move");
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(posed(0, 0.75)), "the tooltip still anchors on A where it is drawn now");
+    p.pointer_leave(&cx);
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!(p.state().over, None, "a pointer that left follows nothing");
+}
+
+#[test]
+fn a_family_is_handed_its_target_as_it_is_drawn_mid_tween() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Glide> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let body = p.body_rect().expect("a body");
+    let at = |x: f32| Rect::new(body.x0 + x, body.y0, body.x0 + x + 100.0, body.y0 + 50.0);
+    let nodes = |p: &Panel<Glide>| p.semantics().into_iter().find(|n| n.name == "glide").map(|n| n.bounds);
+    p.pose(&cx, &Clock::still(0.0));
+    let settled = nodes(&p);
+    assert_eq!(settled, Some(at(0.0)));
+    p.pose(&cx, &Clock::still(0.5));
+    assert_eq!(p.over(at(0.0).centre()), None, "where the target started is not where it is drawn halfway");
+    let pointer = Point::new(body.x0 + 150.0, body.y0 + 25.0);
+    p.pointer_move(&cx, pointer);
+    assert_eq!(p.state(), &Some(Hit { target: 0, rect: at(100.0), local: pointer }), "reduce is handed the posed target, its posed rectangle and the pointer in its slot");
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(100.0)), "the tooltip is anchored where the target is drawn");
+    p.pose(&cx, &Clock::still(1.0));
+    assert_eq!((p.state(), p.tooltip()), (&None, None), "the target slid out from under the resting pointer, so it is no longer hovered");
+    p.key(&cx, Nav::Pin, Mods::default(), 0);
+    assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(200.0)), "a pointed target the pointer is not over is anchored where it is drawn");
+    assert_eq!(nodes(&p), settled, "the accessibility node describes the settled picture at every fraction");
+    p.pointer_leave(&cx);
+    assert_eq!(p.tooltip(), None);
+}
+
+struct Taps;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TapsState {
+    log: Vec<String>,
+    gone: bool,
+}
+
+impl Family for Taps {
+    type Model = ();
+    type State = TapsState;
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &TapsState, body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, s: &TapsState, _: &Ctx<'_>, out: &mut Out<u8>) {
+        if !s.gone {
+            let rect = Rect::new(body.x0 + 10.0, body.y0 + 10.0, body.x0 + 110.0, body.y0 + 60.0);
+            out.area(1, rect);
+            out.node(scene_marks::Node::new(scene_marks::Key::of(("taps", "row")), Role::Row, rect).name("row"));
+        }
+    }
+
+    fn reduce(_: &(), _: &Rect, s: &TapsState, input: &Input<u8>, _: &Ctx<'_>) -> (TapsState, Vec<Intent>) {
+        let mut s = s.clone();
+        match input {
+            Input::Press { over, button, .. } => s.log.push(format!("press {button:?} {:?}", over.as_ref().map(|h| h.target))),
+            Input::Release { over, button, .. } => s.log.push(format!("release {button:?} {:?}", over.as_ref().map(|h| h.target))),
+            Input::Key { nav: Nav::Down, .. } => s.gone = !s.gone,
+            _ => {}
+        }
+        (s, Vec::new())
+    }
+
+    fn pointed(_: &(), _: &TapsState, _: &Rect) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        Vec::new()
+    }
+}
+
+fn taps() -> (Kit, Panel<Taps>) {
+    let k = kit();
+    let mut p: Panel<Taps> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    (k, p)
+}
+
+#[test]
+fn secondary_button_events_preserve_an_outstanding_primary_capture() {
+    let (k, mut p) = taps();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    p.rebuild(&cx, Fades::NONE);
+    let at = Point::new(p.body_rect().unwrap().x0 + 50.0, p.body_rect().unwrap().y0 + 30.0);
+    p.press(&cx, at, Button::Primary);
+    p.press(&cx, at, Button::Secondary);
+    p.release(&cx, at, Button::Secondary);
+    p.release(&cx, at, Button::Primary);
+    assert_eq!(p.state().log, ["press Primary Some(1)", "press Secondary Some(1)", "release Secondary Some(1)", "release Primary Some(1)"], "each button keeps the target it pressed until it is released");
+}
+
+#[test]
+fn activating_a_row_that_is_not_itself_a_target_clicks_what_is_drawn_under_it() {
+    let (k, mut p) = taps();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    p.rebuild(&cx, Fades::NONE);
+    let row = p.semantics().into_iter().find(|n| n.role == Role::Row).expect("the row node");
+    assert_eq!(p.picture().target(row.key), None, "the row's key is not a picture target");
+    p.activate(&cx, row.key);
+    assert_eq!(p.state().log, ["press Primary Some(1)", "release Primary Some(1)"], "it is clicked at its centre, as a pointer would");
+    p.activate(&cx, scene_marks::Key::of(("taps", "gone")));
+    assert_eq!(p.state().log.len(), 2, "a key with no node does nothing");
+}
+
+#[test]
+fn a_target_removed_and_replaced_during_a_press_cancels_its_release() {
+    let (k, mut p) = taps();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    p.rebuild(&cx, Fades::NONE);
+    let at = Point::new(p.body_rect().unwrap().x0 + 50.0, p.body_rect().unwrap().y0 + 30.0);
+    p.press(&cx, at, Button::Primary);
+    p.rebuild(&cx, Fades::NONE);
+    p.release(&cx, at, Button::Primary);
+    p.press(&cx, at, Button::Primary);
+    p.key(&cx, Nav::Down, Mods::default(), 0);
+    p.rebuild(&cx, Fades::NONE);
+    p.key(&cx, Nav::Down, Mods::default(), 1);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.over(at), Some(Target::Body(1)), "a target of the same key is back under the pointer");
+    p.release(&cx, at, Button::Primary);
+    p.press(&cx, at, Button::Primary);
+    p.pointer_leave(&cx);
+    p.release(&cx, at, Button::Primary);
+    p.press(&cx, at, Button::Primary);
+    p.focus(&cx, false);
+    p.release(&cx, at, Button::Primary);
+    assert_eq!(
+        p.state().log,
+        ["press Primary Some(1)", "release Primary Some(1)", "press Primary Some(1)", "release Primary None", "press Primary Some(1)", "release Primary None", "press Primary Some(1)", "release Primary None"],
+        "a rebuild that keeps the target keeps the press; one that removed it cancels the press although a target of the same key returned; leaving or losing focus ends it"
+    );
+}
+
+struct Settles<const ONCE: bool>;
+
+impl<const ONCE: bool> Family for Settles<ONCE> {
+    type Model = ();
+    type State = u8;
+    type Layout = ();
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &u8, _: Rect, _: &Ctx<'_>) {}
+
+    fn marks(_: &(), _: &(), _: &u8, _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+    fn reduce(_: &(), _: &(), s: &u8, input: &Input<u8>, _: &Ctx<'_>) -> (u8, Vec<Intent>) {
+        match input {
+            Input::Key { nav: Nav::Down, .. } => (2, Vec::new()),
+            _ => (*s, Vec::new()),
+        }
+    }
+
+    fn settle(_: &(), _: &(), s: &u8) -> u8 {
+        if ONCE { 0 } else { s.saturating_sub(1) }
+    }
+
+    fn pointed(_: &(), _: &u8, _: &()) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &()) -> Vec<Drawn> {
+        one_reading("settles")
+    }
+}
+
+fn settles_kept<const ONCE: bool>() -> Result<(), String> {
+    use crate::testing::{KeptKit, Poke, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &()| String::new();
+    let check = KeptKit::<Settles<ONCE>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let step = |pokes: Vec<Poke>| Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes };
+    kept_matches_full(&check, &[step(Vec::new()), step(vec![Poke::Key(Nav::Down)]), step(Vec::new())]).map(|_| ())
+}
+
+#[test]
+fn the_kit_fails_a_family_whose_settled_state_settles_again_to_another() {
+    assert_eq!(settles_kept::<true>(), Ok(()), "a settle that reaches its answer at once passes");
+    let e = settles_kept::<false>().expect_err("a settle that moves the state again on a second pass is caught");
+    assert!(e.starts_with("step 1: settling the kept panel again changes its state"), "{e}");
+}
+
+struct RestLoop<const MODE: u8>;
+
+impl<const MODE: u8> Family for RestLoop<MODE> {
+    type Model = ();
+    type State = Option<u8>;
+    type Layout = (Rect, scene_marks::Stamp);
+    type Target = u8;
+    type Hover = Option<u8>;
+
+    fn layout(_: &(), _: Option<&()>, _: &Option<u8>, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
+        (body, scene_marks::Stamp::fresh())
+    }
+
+    fn relayout(_: &(), _: Option<&()>, state: &Option<u8>, body: Rect, _: &Ctx<'_>, previous: crate::Previous<'_, Self>) -> (Rect, scene_marks::Stamp) {
+        let same = previous.body == body && (MODE != 2 || (*previous.state == Some(1)) == (*state == Some(1)));
+        (body, if same { previous.layout.1 } else { scene_marks::Stamp::fresh() })
+    }
+
+    fn marks(_: &(), (body, stamp): &(Rect, scene_marks::Stamp), state: &Option<u8>, cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let shift = if MODE == 2 && *state == Some(1) { 120.0 } else { 0.0 };
+        let rect = Rect::new(body.x0 + 10.0 + shift, body.y0 + 10.0, body.x0 + 90.0 + shift, body.y0 + 50.0);
+        let style = scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent));
+        out.group(scene_marks::Key::of("rest-loop-group"), *stamp, |out| {
+            out.owned(1, scene_marks::Reach::EXACT, |out| {
+                out.b.rect(scene_marks::Key::of("rest-loop"), rect, &style);
+            });
+        });
+    }
+
+    fn reduce(_: &(), _: &(Rect, scene_marks::Stamp), s: &Option<u8>, input: &Input<u8>, _: &Ctx<'_>) -> (Option<u8>, Vec<Intent>) {
+        let next = match input {
+            Input::Move { over, .. } => over.as_ref().map(|h| h.target),
+            Input::Leave => None,
+            _ => *s,
+        };
+        (next, Vec::new())
+    }
+
+    fn hover(s: &Option<u8>) -> Option<u8> {
+        *s
+    }
+
+    fn hovered(_: &Option<u8>, hover: Option<u8>) -> Option<u8> {
+        hover
+    }
+
+    fn rest(_: &(), _: &(Rect, scene_marks::Stamp), _: &Option<u8>, rest: &Rest<u8>) -> Option<u8> {
+        rest.over.as_ref().map(|h| h.target)
+    }
+
+    fn settle(_: &(), _: &(Rect, scene_marks::Stamp), s: &Option<u8>) -> Option<u8> {
+        if MODE == 1 { None } else { *s }
+    }
+
+    fn pointed(_: &(), _: &Option<u8>, _: &(Rect, scene_marks::Stamp)) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &(), _: &(Rect, scene_marks::Stamp), _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &(Rect, scene_marks::Stamp)) -> Vec<Drawn> {
+        one_reading("rest")
+    }
+}
+
+fn rest_loop_kept<const MODE: u8>() -> Result<(), String> {
+    use crate::testing::{KeptKit, Poke, Step, kept_matches_full};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let view = |_: &(Rect, scene_marks::Stamp)| String::new();
+    let check = KeptKit::<RestLoop<MODE>> { cx, frame: content(), subject: subject(), fractions: &[0.0], layout: &view, targets: &|_| Vec::new(), acted: &crate::testing::acts_through_intents, refused: &[], seed: 0 };
+    let mut probe = Panel::<RestLoop<MODE>>::new(content(), subject(), (600.0, 400.0));
+    probe.set_body(Body::Picture);
+    probe.set_model(unit(), None);
+    probe.rebuild(&cx, scene_marks::Fades::NONE);
+    let body = probe.body_rect().expect("body rect");
+    let at = Point::new(body.x0 + 50.0, body.y0 + 30.0);
+    let step = |pokes: Vec<Poke>| Step { model: Some((unit(), None)), revision: 0, size: (600.0, 400.0), pokes };
+    kept_matches_full(&check, &[step(vec![Poke::Move(at)])]).map(|_| ())
+}
+
+#[test]
+fn the_kit_fails_a_family_whose_rest_is_undone_by_settle_or_rebuilds_again() {
+    assert_eq!(rest_loop_kept::<0>(), Ok(()), "a settled rest passes");
+    let undone = rest_loop_kept::<1>().expect_err("a rest undone by settle is caught");
+    assert!(undone.contains("after a pose that delivers a rest, settling the kept panel again changes its state"), "{undone}");
+    let again = rest_loop_kept::<2>().expect_err("a rest that asks for another rebuild is caught");
+    assert!(again.contains("after a pose that delivers a rest, the kept panel still asks for another rebuild"), "{again}");
+}
+
+struct Colliding;
+
+impl Family for Colliding {
+    type Model = Count;
+    type State = ();
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &Count, _: Option<&Count>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(mode: &Count, body: &Rect, _: &(), cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let rect = Rect::new(body.x0 + 10.0, body.y0 + 10.0, body.x0 + 110.0, body.y0 + 60.0);
+        let style = scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent));
+        out.group(scene_marks::Key::of(("colliding", "picture")), scene_marks::Stamp::fresh(), |out| {
+            let mark_a = scene_marks::Key::of(("colliding", "mark", 0u32));
+            let mark_b = if mode.0 == 2 { mark_a } else { scene_marks::Key::of(("colliding", "mark", 1u32)) };
+            let node_a = scene_marks::Key::of(("colliding", "node", 0u32));
+            let node_b = if mode.0 == 1 { node_a } else { scene_marks::Key::of(("colliding", "node", 1u32)) };
+            out.owned(0, scene_marks::Reach::EXACT, |out| out.b.rect(mark_a, rect, &style));
+            out.owned(1, scene_marks::Reach::EXACT, |out| out.b.rect(mark_b, rect.translate(120.0, 0.0), &style));
+            out.node(scene_marks::Node::new(node_a, Role::ListItem, rect).name("first"));
+            out.node(scene_marks::Node::new(node_b, Role::ListItem, rect.translate(120.0, 0.0)).name("second"));
+        });
+    }
+
+    fn reduce(_: &Count, _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &Rect) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &Count, _: &Rect) -> Vec<Drawn> {
+        one_reading("colliding")
+    }
+}
+
+#[test]
+fn a_key_collision_becomes_a_named_widget_fault_instead_of_silently_losing_hits() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Colliding> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Picture);
+    for (mode, expected_kind, expected_name) in [
+        (1u8, scene_marks::FaultKind::DuplicateNode, "duplicate node key"),
+        (2u8, scene_marks::FaultKind::DuplicateMark, "duplicate mark key"),
+    ] {
+        panel.set_model(crate::model::Valid::new(Count(mode, 0)).unwrap(), None);
+        panel.rebuild(&cx, Fades::NONE);
+        assert!(matches!(panel.body(), Body::Failed { retry: Retry::Render, .. }), "expected named widget failure for mode {mode}, got {:?}", panel.body());
+        if let Body::Failed { failure, retry } = panel.body() {
+            assert_eq!(*retry, Retry::Render);
+            assert!(failure.detail.contains(expected_name), "detail should name {expected_name}: {}", failure.detail);
+            assert!(failure.reason.as_deref().is_some_and(|r| r.contains(expected_name)), "reason should name {expected_name}: {:?}", failure.reason);
+        }
+        assert!(panel.scene().faults().iter().any(|f| f.kind == expected_kind), "scene faults preserved: {}", panel.scene().faults());
+        assert!(panel.semantics().iter().any(|n| n.role == Role::Alert), "widget renders an alert node");
+        assert!(panel.scene().hit_keys().any(|k| panel.picture().target(k) == Some(Target::Action(Action::Retry(Retry::Render)))), "retry action is pickable");
+    }
+    panel.set_model(crate::model::Valid::new(Count(0, 0)).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.body(), &Body::Picture, "clean rebuild recovers from the fault");
+    assert!(panel.scene().faults().is_empty(), "clean rebuild clears scene faults");
+    assert!(!panel.scene().owned_points().is_empty(), "clean rebuild restores owned hits");
+}
+
+struct ZoomProbe;
+
+#[derive(Clone, Debug, PartialEq)]
+struct ZoomLayout {
+    row_height: f32,
+    accent: scene_marks::Color,
+    body: Rect,
+}
+
+impl Family for ZoomProbe {
+    type Model = Count;
+    type State = ();
+    type Layout = ZoomLayout;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &Count, _: Option<&Count>, _: &(), body: Rect, cx: &Ctx<'_>) -> ZoomLayout {
+        ZoomLayout { row_height: cx.styles.table.row_height.normal, accent: cx.ink(scene_style::ColourRole::Accent), body }
+    }
+
+    fn marks(_: &Count, layout: &ZoomLayout, _: &(), cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let rect = Rect::from_size(layout.body.x0, layout.body.y0, 120.0, layout.row_height);
+        out.b.rect(scene_marks::Key::of(("zoom", "row")), rect, &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+    }
+
+    fn reduce(_: &Count, _: &ZoomLayout, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &ZoomLayout) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &ZoomLayout, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &Count, _: &ZoomLayout) -> Vec<Drawn> {
+        one_reading("zoom")
+    }
+}
+
+#[test]
+fn zoom_scales_a_panels_body_while_keeping_its_header_unscaled() {
+    let mut k = kit();
+    k.tokens.colour.accent = scene_style::Colour::opaque(scene_style::Srgb8 { r: 0x12, g: 0x34, b: 0x56 });
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<ZoomProbe> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Picture);
+    panel.set_model(crate::model::Valid::new(Count(1, 0)).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let header_at_100 = panel.body_rect().unwrap().y0;
+    let base = panel.layout().unwrap().clone();
+
+    panel.set_zoom(1.5);
+    assert!(panel.needs_rebuild(&cx), "changing zoom marks the panel dirty");
+    panel.rebuild(&cx, Fades::NONE);
+    let header_at_150 = panel.body_rect().unwrap().y0;
+    let zoomed = panel.layout().unwrap().clone();
+
+    assert_eq!(header_at_150, header_at_100, "zoom leaves the header height unscaled");
+    assert!(zoomed.row_height > base.row_height * 1.35, "body row height scales up at 150%: {} vs {}", zoomed.row_height, base.row_height);
+    assert_eq!(zoomed.accent, base.accent, "custom theme colours survive zoom");
+
+    panel.set_zoom(1.0);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.layout().unwrap().row_height, base.row_height, "returning to 100% restores the unscaled row height");
+}
+
+#[test]
+fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_as_a_click() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Colliding> = Panel::new(content(), subject(), (700.0, 400.0));
+    panel.set_body(Body::Choose { choice: crate::body::Choice::Country { prompt: Some("Pick a country".into()) } });
+    panel.rebuild(&cx, Fades::NONE);
+
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::ChooseCountry)]);
+    let semantics = panel.semantics();
+    let choose = semantics.iter().find(|n| n.role == Role::Button && n.name == "Choose country").expect("Choose country button");
+    assert_eq!(panel.activate(&cx, choose.key), vec![Intent::State(Action::ChooseCountry)]);
+    let country = semantics.iter().find(|n| n.role == Role::Button && n.name == "Army size: choose countries").expect("header country control");
+    assert_eq!(panel.activate(&cx, country.key), vec![Intent::Control(FrameControl::Country)]);
+    let view = semantics.iter().find(|n| n.role == Role::Button && n.name == "Mix").expect("second view button");
+    assert_eq!(panel.activate(&cx, view.key), vec![Intent::SetView(1)]);
+
+    let failure = Failure { reason: Some("table missing".into()), detail: "missing unit".into() };
+    panel.set_body(Body::Failed { failure, retry: Retry::Stream });
+    panel.rebuild(&cx, Fades::NONE);
+    let semantics = panel.semantics();
+    let details = semantics.iter().find(|n| n.role == Role::Button && n.name == "Details").expect("Details button");
+    assert_eq!(panel.activate(&cx, details.key), vec![Intent::State(Action::Details { technical: "missing unit".into() })]);
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::Retry(Retry::Stream))]);
+}
+
+struct Opener;
+
+impl Family for Opener {
+    type Model = ();
+    type State = ();
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, _: &(), _: &Ctx<'_>, out: &mut Out<u8>) {
+        let rect = Rect::new(body.x0 + 20.0, body.y0 + 30.0, body.x0 + 220.0, body.y0 + 60.0);
+        out.area(1, rect);
+        out.node(scene_marks::Node::new(scene_marks::Key::of(("opener", "row")), Role::Row, rect).name("row"));
+    }
+
+    fn reduce(_: &(), _: &Rect, _: &(), input: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        let open = || vec![Intent::OpenDetail(crate::family::Open::new("flow:others", "Others(L)"))];
+        match input {
+            Input::Release { over: Some(hit), button: Button::Primary, .. } if hit.target == 1 => ((), open()),
+            Input::Key { nav: Nav::Activate, .. } => ((), open()),
+            _ => ((), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+        Some(1)
+    }
+
+    fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn pointer_keyboard_and_screen_reader_open_the_same_detail_from_the_same_mark() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Opener> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let row = p.semantics().into_iter().find(|n| n.role == Role::Row).expect("the row node");
+    let at = row.bounds.centre();
+    let mut pointer = p.press(&cx, at, Button::Primary);
+    pointer.extend(p.release(&cx, at, Button::Primary));
+    let keyboard = p.key(&cx, Nav::Activate, Mods::default(), 0);
+    let reader = p.activate(&cx, row.key);
+    let source = |intents: &[Intent]| match intents {
+        [Intent::OpenDetail(open)] => open.source,
+        other => panic!("one detail opens: {other:?}"),
+    };
+    assert_eq!(pointer, keyboard);
+    assert_eq!(pointer, reader);
+    assert_eq!(source(&pointer), Some(row.bounds), "the source is the mark that was activated");
+    assert_eq!(source(&keyboard), source(&pointer));
+    assert_eq!(source(&reader), source(&pointer));
+}
+
+#[test]
+fn static_single_mode_time_chip_has_no_chevron_no_plate_and_is_not_clickable() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.time = Some(TimeChip::Live { playing: false }.as_static());
+    let l = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
+    assert!(matches!(&chip.look, frame::Look::Chip { text: Some(_), chevron: false, mark: Some(_), .. }), "{:?}", chip.look);
+    let mut p: Panel<Opener> = Panel::new(c.clone(), subject(), (600.0, 300.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let time_node = p.semantics().into_iter().find(|n| n.name.contains(": time, Live")).expect("static time node");
+    assert_eq!(time_node.role, Role::Label);
+    let at = time_node.bounds.centre();
+    assert!(p.press(&cx, at, Button::Primary).is_empty());
+    assert!(p.release(&cx, at, Button::Primary).is_empty());
+    let compact = frame::layout(&c, 180.0, 300.0, true, &cx);
+    let compact_chip = compact.controls.iter().find(|p| p.control == FrameControl::Time).expect("compact time chip");
+    assert_eq!(compact_chip.rect.width(), cx.styles.frame.control_height);
+    assert_eq!(compact_chip.rect.height(), cx.styles.frame.control_height);
+}

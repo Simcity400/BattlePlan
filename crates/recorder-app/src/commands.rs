@@ -1,43 +1,33 @@
 use crate::{
     compress::Jobs,
-    panel,
-    recordings::{Library, Live, Recordings},
-    snapshot::Snapshot,
+    host::Host,
+    recordings::{Live, Recordings},
     startup,
     worker::{Recorder, recordings_changed, save_folder},
 };
+use replay_data::{identity::is_campaign_uuid, scope::CaptureMode};
 use replay_settings::{
+    compression::Compression,
     exit::What,
     recorder_settings::{NextLoad, RecorderSettings},
 };
-use replay_data::identity::is_campaign_uuid;
-use replay_data::scope::CaptureMode;
-use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsString,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(work)
-        .await
-        .map_err(|error| error.to_string())?
-}
+pub const REPLAY_EXECUTABLE: &str = "battleplan.exe";
+pub const RECORDING_ARGUMENT: &str = "--recording";
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SettingsView {
-    #[serde(flatten)]
-    settings: RecorderSettings,
-    effective_save_folder: String,
-    start_with_windows: bool,
-    warning: Option<String>,
+    pub settings: RecorderSettings,
+    pub effective_save_folder: String,
+    pub start_with_windows: bool,
+    pub warning: Option<String>,
 }
 
 fn view(settings: RecorderSettings) -> Result<SettingsView, String> {
@@ -106,164 +96,57 @@ fn patched(
     })
 }
 
-#[tauri::command]
-pub fn recorder_status(recorder: State<'_, Arc<Recorder>>) -> Snapshot {
-    recorder.snapshot()
+pub fn recorder_settings() -> Result<SettingsView, String> {
+    RecorderSettings::load()
+        .map_err(|error| format!("Recorder settings couldn’t be read: {error}"))
+        .and_then(view)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PanelOpened {
-    compact: bool,
-}
-
-#[tauri::command]
-pub fn panel_opened(
-    app: AppHandle,
-    window: WebviewWindow,
-    recorder: State<'_, Arc<Recorder>>,
-    panel: String,
-) -> Result<PanelOpened, String> {
-    let compact = panel::opening(&app, &window, &panel)?;
-    recorder.panel_opened(&app);
-    Ok(PanelOpened { compact })
-}
-
-#[tauri::command]
-pub fn panel_fit(app: AppHandle, window: WebviewWindow, height: f64) -> Result<(), String> {
-    panel::fit(&app, &window, height)
-}
-
-#[tauri::command]
-pub async fn close_panel(
-    app: AppHandle,
-    window: WebviewWindow,
-    recorder: State<'_, Arc<Recorder>>,
-    revision: u64,
-) -> Result<bool, String> {
-    let instance = panel::instance_of(&app, &window).ok_or(panel::CLOSED)?;
-    if !recorder.dismiss(instance, revision) {
-        return Ok(false);
-    }
-    window.destroy().map_err(|error| {
-        recorder.dismissal_failed(instance);
-        error.to_string()
-    })?;
-    Ok(true)
-}
-
-#[tauri::command]
-pub fn prompt_seen(
-    app: AppHandle,
-    window: WebviewWindow,
-    recorder: State<'_, Arc<Recorder>>,
-    prompt: u64,
-) -> Result<(), String> {
-    if window.label() != panel::LABEL {
-        return Err("Only the recorder panel shows its prompts.".into());
-    }
-    let instance = panel::instance_of(&app, &window).ok_or(panel::CLOSED)?;
-    recorder.prompt_seen(instance, prompt);
-    Ok(())
-}
-
-
-#[tauri::command]
-pub fn start_recording(recorder: State<'_, Arc<Recorder>>) {
-    recorder.record();
-}
-
-#[tauri::command]
-pub fn stop_recording(
-    app: AppHandle,
-    recorder: State<'_, Arc<Recorder>>,
-    discard: bool,
-    session_key: u64,
-) -> Result<(), String> {
-    recorder.stop(&app, discard, session_key)
-}
-
-#[tauri::command]
-pub fn cancel_stop_prompt(app: AppHandle, recorder: State<'_, Arc<Recorder>>, prompt: u64) {
-    recorder.cancel_prompt(&app, prompt);
-}
-
-#[tauri::command]
-pub async fn recorder_settings() -> Result<SettingsView, String> {
-    blocking(|| {
-        RecorderSettings::load()
-            .map_err(|error| format!("Recorder settings couldn’t be read: {error}"))
-            .and_then(view)
-    })
-    .await
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsPatch {
-    record_every_campaign: Option<bool>,
-    auto_save: Option<bool>,
-    start_with_windows: Option<bool>,
-    start_with_replay: Option<bool>,
-    capture_mode: Option<String>,
-    compression: Option<replay_settings::compression::Compression>,
-    auto_compress: Option<bool>,
+    pub record_every_campaign: Option<bool>,
+    pub auto_save: Option<bool>,
+    pub start_with_windows: Option<bool>,
+    pub start_with_replay: Option<bool>,
+    pub capture_mode: Option<CaptureMode>,
+    pub compression: Option<Compression>,
+    pub auto_compress: Option<bool>,
 }
 
-#[tauri::command]
-pub async fn update_recorder_settings(
-    app: AppHandle,
-    patch: SettingsPatch,
-) -> Result<SettingsView, String> {
-    let capture_mode = patch
-        .capture_mode
-        .as_deref()
-        .map(|name| {
-            CaptureMode::from_name(name).ok_or_else(|| format!("Unknown capture mode {name:?}"))
-        })
-        .transpose()?;
-    let (request, receipt) = admitted(&app)?;
-    let view = blocking(move || receipt.carry(|| {
-        let _request = request;
+pub fn update_recorder_settings(host: &Host, patch: SettingsPatch) -> Result<SettingsView, String> {
+    let recorder = host.recorder();
+    let receipt = recorder.admit(What::Change)?;
+    let view = receipt.carry(|| {
         change_settings(patch.start_with_windows, move |settings| {
             let set = |field: &mut bool, value: Option<bool>| {
                 if let Some(value) = value {
                     *field = value;
                 }
             };
-            set(
-                &mut settings.record_every_campaign,
-                patch.record_every_campaign,
-            );
+            set(&mut settings.record_every_campaign, patch.record_every_campaign);
             set(&mut settings.auto_save, patch.auto_save);
             set(&mut settings.start_with_replay, patch.start_with_replay);
             set(&mut settings.auto_compress, patch.auto_compress);
             if let Some(compression) = patch.compression {
                 settings.choose_compression(compression);
             }
-            if let Some(mode) = capture_mode {
+            if let Some(mode) = patch.capture_mode {
                 settings.capture_mode = mode;
             }
         })
-    }))
-    .await?;
-    app.state::<Arc<Recorder>>().settings_changed();
+    })?;
+    recorder.settings_changed();
     Ok(view)
 }
 
-#[tauri::command]
-pub async fn set_campaign_choice(
-    app: AppHandle,
-    campaign: String,
-    record: Option<bool>,
-    next: Option<NextLoad>,
-) -> Result<SettingsView, String> {
-    if !replay_data::identity::is_campaign_uuid(campaign.as_bytes()) {
+pub fn set_campaign_choice(host: &Host, campaign: &str, record: Option<bool>, next: Option<NextLoad>) -> Result<SettingsView, String> {
+    if !is_campaign_uuid(campaign.as_bytes()) {
         return Err("Unknown campaign".into());
     }
-    let (request, receipt) = admitted(&app)?;
-    let view = blocking(move || receipt.carry(|| {
-        let _request = request;
+    let recorder = host.recorder();
+    let receipt = recorder.admit(What::Change)?;
+    let campaign = campaign.to_owned();
+    let view = receipt.carry(|| {
         update(move |settings| {
             let choice = settings.campaigns.entry(campaign).or_default();
             if let Some(record) = record {
@@ -273,89 +156,39 @@ pub async fn set_campaign_choice(
                 choice.next = next;
             }
         })
-    }))
-    .await?;
-    app.state::<Arc<Recorder>>().settings_changed();
+    })?;
+    recorder.settings_changed();
     Ok(view)
 }
 
-fn admitted(app: &AppHandle) -> Result<(panel::Request, replay_settings::exit::Receipt<'static>), String> {
-    let request = panel::request(app);
-    let receipt = app.state::<Arc<Recorder>>().admit(What::Change)?;
-    Ok((request, receipt))
+pub type Pick<'a> = &'a dyn Fn(&str, &Path) -> Option<PathBuf>;
+
+pub fn choose_save_folder(host: &Host, pick: Pick<'_>) -> Result<Option<SettingsView>, String> {
+    let current = save_folder(&RecorderSettings::load().unwrap_or_default());
+    let Some(folder) = pick("Choose where recordings are saved", &current) else {
+        return Ok(None);
+    };
+    let receipt = host.recorder().admit(What::Change)?;
+    let mut refused = None;
+    let view = receipt.carry(|| update(|settings| refused = settings.choose_save_folder(folder).err()))?;
+    refused.map_or(Ok(Some(view)), |error| Err(error.to_string()))
 }
 
-fn pick_folder(
-    app: &AppHandle,
-    window: &WebviewWindow,
-    title: &str,
-    start: &Path,
-) -> Option<PathBuf> {
-    panel::with_dialog(app, || {
-        let mut dialog = rfd::FileDialog::new().set_parent(window).set_title(title);
-        if let Ok(directory) = start.canonicalize()
-            && directory.is_dir()
-        {
-            dialog = dialog.set_directory(directory);
-        }
-        dialog.pick_folder()
-    })
-}
-
-#[tauri::command]
-pub async fn choose_save_folder(
-    app: AppHandle,
-    window: WebviewWindow,
-) -> Result<Option<SettingsView>, String> {
-    let request = panel::request(&app);
-    blocking(move || {
-        let _request = request;
-        let current = save_folder(&RecorderSettings::load().unwrap_or_default());
-        let Some(folder) =
-            pick_folder(&app, &window, "Choose where recordings are saved", &current)
-        else {
-            return Ok(None);
-        };
-        let receipt = app.state::<Arc<Recorder>>().admit(What::Change)?;
-        receipt.carry(|| update(move |settings| settings.choose_save_folder(folder))).map(Some)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn set_user_folder(
-    app: AppHandle,
-    window: WebviewWindow,
-    choose: bool,
-) -> Result<Option<SettingsView>, String> {
-    if !choose {
-        let (request, receipt) = admitted(&app)?;
-        return blocking(move || {
-            let _request = request;
-            receipt.carry(|| update(|settings| settings.user_folder = None)).map(Some)
-        })
-        .await;
-    }
-    let request = panel::request(&app);
-    blocking(move || {
-        let _request = request;
-        let current = RecorderSettings::load()
-            .ok()
-            .and_then(|settings| settings.user_folder)
-            .or_else(|| recorder::controller::resolve_user_directory().ok())
-            .unwrap_or_default();
-        let Some(folder) = pick_folder(
-            &app,
-            &window,
-            "Choose your Paradox user folder",
-            &current,
-        ) else {
-            return Ok(None);
-        };
-        let receipt = app.state::<Arc<Recorder>>().admit(What::Change)?;
-        receipt.carry(|| update(move |settings| settings.user_folder = Some(folder))).map(Some)
-    })
-    .await
+pub fn set_user_folder(host: &Host, pick: Option<Pick<'_>>) -> Result<Option<SettingsView>, String> {
+    let Some(pick) = pick else {
+        let receipt = host.recorder().admit(What::Change)?;
+        return receipt.carry(|| update(|settings| settings.user_folder = None)).map(Some);
+    };
+    let current = RecorderSettings::load()
+        .ok()
+        .and_then(|settings| settings.user_folder)
+        .or_else(|| recorder::controller::resolve_user_directory().ok())
+        .unwrap_or_default();
+    let Some(folder) = pick("Choose your Paradox user folder", &current) else {
+        return Ok(None);
+    };
+    let receipt = host.recorder().admit(What::Change)?;
+    receipt.carry(|| update(move |settings| settings.user_folder = Some(folder))).map(Some)
 }
 
 fn open_in_explorer(folder: &Path, what: &str) -> Result<(), String> {
@@ -366,66 +199,39 @@ fn open_in_explorer(folder: &Path, what: &str) -> Result<(), String> {
         .map_err(|error| format!("Couldn’t open {what}: {}: {error}", folder.display()))
 }
 
-#[tauri::command]
-pub async fn open_recordings_folder() -> Result<(), String> {
-    blocking(|| {
-        let folder = save_folder(&RecorderSettings::load().unwrap_or_default());
-        std::fs::create_dir_all(&folder).map_err(|error| {
-            format!(
-                "Couldn’t open the recordings folder: {}: {error}",
-                folder.display()
-            )
-        })?;
-        open_in_explorer(&folder, "the recordings folder")
-    })
-    .await
+pub fn open_recordings_folder() -> Result<(), String> {
+    let folder = save_folder(&RecorderSettings::load().unwrap_or_default());
+    std::fs::create_dir_all(&folder).map_err(|error| format!("Couldn’t open the recordings folder: {}: {error}", folder.display()))?;
+    open_in_explorer(&folder, "the recordings folder")
 }
 
-#[tauri::command]
-pub async fn recordings(
-    app: AppHandle,
-    panel: String,
-    visit: u64,
-    open: bool,
-) -> Result<Recordings, String> {
-    let view = app.state::<Library>().view(&panel, visit, open);
-    blocking(move || {
-        let settings = RecorderSettings::load()
-            .map_err(|error| format!("Recorder settings couldn’t be read: {error}"))?;
-        let recorder = app.state::<Arc<Recorder>>();
-        let snapshot = recorder.snapshot();
-        let (session, set_aside, names) = recorder.set_aside();
-        let live = Live {
-            session: session.as_ref().map(|(session, _)| session.as_path()),
-            target: session.as_ref().map(|(_, target)| target.as_path()),
-            campaign: snapshot
-                .campaign
-                .as_deref()
-                .filter(|_| snapshot.phase == crate::snapshot::Phase::Recording),
-            hour: snapshot.hour,
-            set_aside: &set_aside,
-            names: &names,
-        };
-        let named = app.clone();
-        let mut listed = app
-            .state::<Library>()
-            .list(&settings, view, &live, &recorder.flags(), move || {
-                recordings_changed(&named)
-            });
-        let jobs = app.state::<Arc<Jobs>>();
-        for row in &mut listed.saved {
-            row.job = jobs.job(Path::new(&row.path));
-        }
-        Ok(listed)
-    })
-    .await
+pub fn recordings(host: &Host, panel: &str, visit: u64, open: bool) -> Result<Recordings, String> {
+    let library = host.library();
+    let view = library.view(panel, visit, open);
+    let settings = RecorderSettings::load().map_err(|error| format!("Recorder settings couldn’t be read: {error}"))?;
+    let recorder = host.recorder();
+    let snapshot = recorder.snapshot();
+    let (session, set_aside, names) = recorder.set_aside();
+    let live = Live {
+        session: session.as_ref().map(|(session, _)| session.as_path()),
+        target: session.as_ref().map(|(_, target)| target.as_path()),
+        campaign: snapshot.campaign.as_deref().filter(|_| snapshot.phase == crate::snapshot::Phase::Recording),
+        hour: snapshot.hour,
+        set_aside: &set_aside,
+        names: &names,
+    };
+    let named = host.clone();
+    let mut listed = library.list(&settings, view, &live, &recorder.flags(), move || recordings_changed(&named));
+    let jobs = host.jobs();
+    for row in &mut listed.saved {
+        row.job = jobs.job(Path::new(&row.path));
+    }
+    Ok(listed)
 }
 
-#[tauri::command]
-pub async fn compress_recording(app: AppHandle, path: String) -> Result<(), String> {
-    let jobs = Arc::clone(app.state::<Arc<Jobs>>().inner());
-    blocking(move || jobs.request(Path::new(&path))).await?;
-    recordings_changed(&app);
+pub fn compress_recording(host: &Host, path: &str) -> Result<(), String> {
+    host.jobs().request(Path::new(path))?;
+    recordings_changed(host);
     Ok(())
 }
 
@@ -455,36 +261,21 @@ fn waiting_part(
     Ok((session, None))
 }
 
-#[tauri::command]
-pub async fn act_on_waiting(
-    app: AppHandle,
-    session: String,
-    campaign: String,
-    discard: bool,
-) -> Result<Option<String>, String> {
-    let recorder = Arc::clone(app.state::<Arc<Recorder>>().inner());
-    let (session, live) = waiting_part(&recorder, &session, &campaign)?;
-    let target = match live {
-        Some(target) => Some(target),
-        None => {
-            let (session, campaign) = (session.clone(), campaign.clone());
-            blocking(move || recorder::controller::waiting_folder(&session, &campaign)).await.ok()
-        }
-    };
+pub fn act_on_waiting(host: &Host, session: &str, campaign: &str, discard: bool) -> Result<Option<String>, String> {
+    let recorder = host.recorder();
+    let (session, live) = waiting_part(recorder, session, campaign)?;
+    let target = live.or_else(|| recorder::controller::waiting_folder(&session, campaign).ok());
     if let Some(target) = target {
         let _admitted = recorder.admit(What::WaitingRecording)?;
-        if recorder.act_on_recording(&target, &campaign, discard) {
+        if recorder.act_on_recording(&target, campaign, discard) {
             return Ok(None);
         }
     }
-    let jobs = Arc::clone(app.state::<Arc<Jobs>>().inner());
-    let result = blocking(move || {
-        let waiting = recorder::controller::lock_waiting(&session, &campaign)?;
+    let result = recorder::controller::lock_waiting(&session, campaign).and_then(|waiting| {
         let receipt = recorder.admit(What::WaitingRecording)?;
-        receipt.carry(|| finish_waiting(&waiting, discard, &jobs))
-    })
-    .await;
-    recordings_changed(&app);
+        receipt.carry(|| finish_waiting(&waiting, discard, host.jobs()))
+    });
+    recordings_changed(host);
     result
 }
 
@@ -500,23 +291,13 @@ fn finish_waiting(waiting: &recorder::controller::WaitingLock, discard: bool, jo
     })
 }
 
-#[tauri::command]
-pub async fn reveal_recording(path: String) -> Result<(), String> {
-    blocking(move || {
-        let path = recording_file(&path)?;
-        Command::new("explorer")
-            .raw_arg(format!("/select,\"{}\"", path.display()))
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| {
-                format!(
-                    "Couldn’t show {} in its folder: {}: {error}",
-                    recording_name(&path),
-                    path.display()
-                )
-            })
-    })
-    .await
+pub fn reveal_recording(path: &str) -> Result<(), String> {
+    let path = recording_file(path)?;
+    Command::new("explorer")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Couldn’t show {} in its folder: {}: {error}", recording_name(&path), path.display()))
 }
 
 fn recording_file(path: &str) -> Result<PathBuf, String> {
@@ -544,54 +325,45 @@ fn plain_path(path: PathBuf) -> PathBuf {
     text.strip_prefix(r"\\?\").map_or(path, PathBuf::from)
 }
 
-#[tauri::command]
-pub async fn show_session_files(recorder: State<'_, Arc<Recorder>>) -> Result<(), String> {
-    let session = recorder.snapshot().session;
-    blocking(move || match session {
-        Some(session) if Path::new(&session).is_dir() => {
-            open_in_explorer(Path::new(&session), "the session’s files")
-        }
+pub fn show_session_files(host: &Host) -> Result<(), String> {
+    match host.recorder().snapshot().session {
+        Some(session) if Path::new(&session).is_dir() => open_in_explorer(Path::new(&session), "the session’s files"),
         _ => Err("This session’s files are no longer on disk.".into()),
-    })
-    .await
+    }
 }
 
-pub fn launch_replay(recording: Option<&Path>) -> Result<(), String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| error.to_string())?
-        .with_file_name("replay-desktop.exe");
+pub fn replay_arguments(recording: Option<&Path>) -> Vec<OsString> {
+    recording.map_or_else(Vec::new, |recording| vec![RECORDING_ARGUMENT.into(), recording.as_os_str().to_owned()])
+}
+
+pub fn launch_replay_from(executable: &Path, recording: Option<&Path>) -> Result<(), String> {
     if !executable.is_file() {
-        return Err(format!(
-            "Couldn’t find BattlePlan: {} is missing.",
-            executable.display()
-        ));
+        return Err(format!("Couldn’t find BattlePlan: {} is missing.", executable.display()));
     }
-    let mut command = Command::new(&executable);
-    if let Some(recording) = recording {
-        command.arg(recording);
-    }
-    command
+    Command::new(executable)
+        .args(replay_arguments(recording))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("Couldn’t start BattlePlan: {error}"))
+        .map_err(|error| format!("Couldn’t start BattlePlan: {}: {error}", executable.display()))
 }
 
-#[tauri::command]
-pub async fn open_replay(path: Option<String>) -> Result<(), String> {
-    blocking(move || {
-        let recording = path.as_deref().map(recording_file).transpose()?;
-        launch_replay(recording.as_deref())
-    })
-    .await
+pub fn launch_replay(recording: Option<&Path>) -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?.with_file_name(REPLAY_EXECUTABLE);
+    launch_replay_from(&executable, recording)
+}
+
+pub fn open_replay(path: Option<&str>) -> Result<(), String> {
+    let recording = path.map(recording_file).transpose()?;
+    launch_replay(recording.as_deref())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Startup, patched, plain_path};
+    use super::{Startup, launch_replay_from, patched, plain_path, replay_arguments};
     use crate::startup::RunValue;
     use replay_settings::{exit::Exit, recorder_settings::RecorderSettings};
     use std::{cell::RefCell, ffi::OsStr, path::PathBuf};
@@ -715,5 +487,15 @@ mod tests {
             r"\\server\share\a.battleplan"
         );
         assert_eq!(plain(r"D:\a.battleplan"), r"D:\a.battleplan");
+    }
+
+    #[test]
+    fn battleplan_opens_a_recording_by_its_own_flag_with_the_path_untouched_and_a_missing_app_is_named_in_full() {
+        let path = std::path::Path::new(r"C:\Records of mine\Ünïcode – first.battleplan");
+        let arguments = replay_arguments(Some(path));
+        assert_eq!(arguments, [std::ffi::OsString::from("--recording"), path.as_os_str().to_owned()], "one argument for the path, spaces and all");
+        assert!(replay_arguments(None).is_empty(), "Open BattlePlan passes nothing");
+        let missing = std::env::temp_dir().join(format!("battleplan-recorder-missing-{}", std::process::id())).join("battleplan.exe");
+        assert_eq!(launch_replay_from(&missing, Some(path)), Err(format!("Couldn’t find BattlePlan: {} is missing.", missing.display())));
     }
 }

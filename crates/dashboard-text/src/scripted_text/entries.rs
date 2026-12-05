@@ -311,6 +311,7 @@ impl EnvironmentInputs {
             dlcs: &self.dlcs,
             triggers: self.triggers.as_ref().map_err(String::as_str),
             tag_aliases: &self.aliases,
+            country_tags: Err("the content's country tags are not read for this text"),
             buildings: self.buildings.as_ref().map_err(String::as_str),
             resource_bonuses: self.bonuses.as_ref().copied().map_err(String::as_str),
             leader_roles: self.roles.as_ref().map_err(String::as_str),
@@ -352,7 +353,7 @@ impl EnvironmentInputs {
         environment: &'a Environment,
         frame: replay_frame::frame::HourFrame<'a>,
     ) -> World<'a> {
-        World::read_in(frame, self.facts(environment))
+        World::read_in(frame, ContentFacts { country_tags: crate::triggers::PreparedContent::country_tags(content), ..self.facts(environment) })
             .with_geography(self.geography(content, environment))
             .with_prepared_special_projects(content)
             .with_name_indexes(&content.name_indexes)
@@ -829,10 +830,7 @@ pub fn province_primary_name(
 }
 
 pub fn victory_point_name(localisation: &Localisation, id: u32, tag: &str) -> Result<String, String> {
-    for key in [
-        format!("{tag}_VICTORY_POINTS_{id}"),
-        format!("VICTORY_POINTS_{id}"),
-    ] {
+    for key in game_base::place_names::victory_point_keys(id, Some(tag)) {
         if localisation.get(&key).is_some() {
             return localisation
                 .localise(key.as_bytes())

@@ -1,11 +1,10 @@
 /target/
+/tools/release-signer/target/
 /.pnpm-store/
 /build_slots/
 /build_slots_check/
 node_modules/
 /ui/dist/
-/crates/desktop/gen/
-/crates/desktop/stage/
 /crates/recorder-app/gen/
 *.pdb
 *.obj
@@ -25,7 +24,8 @@ node_modules/
 !.env.example
 !.env.*.example
 /.mcp.json
-/.claude/
+/.claude/*
+!/.claude/settings.json
 /.codex/
 /.aws/
 /.ssh/

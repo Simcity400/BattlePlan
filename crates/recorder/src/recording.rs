@@ -391,6 +391,27 @@ fn predicted_names(
     names
 }
 
+struct IdlePace {
+    stop: Arc<AtomicBool>,
+    promoted: Arc<AtomicBool>,
+}
+
+impl replay::campaign::live::Pace for IdlePace {
+    fn background(&self) {
+        if let Err(error) = job_priority::worker(true) {
+            eprintln!("Compaction while recording keeps normal priority: {error}");
+        }
+    }
+
+    fn wait(&self, urgent: &AtomicBool) -> bool {
+        if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
+            return true;
+        }
+        std::thread::yield_now();
+        true
+    }
+}
+
 impl FinalizingAhead {
     fn start(
         session: &Path,
@@ -416,48 +437,20 @@ impl FinalizingAhead {
                 eprintln!("Continuous packing could not start; journal retained: {error}");
             })
             .ok();
-        if let (Some(packing), Some(idle)) = (&packing, idle) {
+        let _ = idle;
+        let pace = Arc::new(IdlePace { stop: Arc::clone(&stop), promoted: Arc::clone(&promoted) });
+        if let Some(packing) = &packing {
             let gate_stop = Arc::clone(&stop);
             let gate_promoted = Arc::clone(&promoted);
             let gate_asked = Arc::clone(&asked);
-            let origin = std::time::Instant::now();
-            let idle_since_ms = std::sync::atomic::AtomicU64::new(0);
             packing.set_gate(move || {
-                const IDLE_QUIET_MS: u64 = 1000;
-                const POLL_MS: u64 = 11;
-                loop {
-                    if gate_stop.load(Ordering::Acquire)
-                        || gate_promoted.load(Ordering::Acquire)
-                        || gate_asked.load(Ordering::Acquire)
-                    {
-                        return;
-                    }
-                    if idle.handle.signaled().unwrap_or(true) {
-                        let now_ms =
-                            origin.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1;
-                        let since = idle_since_ms.load(Ordering::Acquire);
-                        if since == 0 {
-                            let _ = idle_since_ms.compare_exchange(
-                                0,
-                                now_ms,
-                                Ordering::AcqRel,
-                                Ordering::Acquire,
-                            );
-                        } else if now_ms.saturating_sub(since) >= IDLE_QUIET_MS {
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(POLL_MS));
-                    } else {
-                        idle_since_ms.store(0, Ordering::Release);
-                        let _ = idle.handle.wait(50);
-                        if idle.handle.signaled().unwrap_or(false) {
-                            let now_ms =
-                                origin.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1;
-                            idle_since_ms.store(now_ms, Ordering::Release);
-                            std::thread::sleep(Duration::from_millis(POLL_MS));
-                        }
-                    }
+                if gate_stop.load(Ordering::Acquire)
+                    || gate_promoted.load(Ordering::Acquire)
+                    || gate_asked.load(Ordering::Acquire)
+                {
+                    return;
                 }
+                std::thread::yield_now();
             });
         }
         let carried = replay_settings::exit::Carry::current();
@@ -476,6 +469,7 @@ impl FinalizingAhead {
                 let stopped = || stopping.load(Ordering::Acquire);
                 let mut live = replay_io::Live::default();
                 live.wait_for_facts(facts_packing);
+                live.paced(pace);
                 let mut writing = Duration::ZERO;
                 let mut failed = false;
                 let mut fail = |error: String| {
@@ -5525,7 +5519,7 @@ mod tests {
     }
 
     use super::*;
-    use replay::campaign::Replay;
+    use replay::campaign::recorded::Recorded as Recording;
     use std::{cell::RefCell, collections::BTreeMap};
 
     #[test]
@@ -5735,7 +5729,7 @@ mod tests {
             published_hours(&finalized.replays[0]),
             [(9, 2), (9, 3), (9, 4)]
         );
-        let recording = Replay::open(fs::read(&finalized.replays[0]).unwrap()).unwrap();
+        let recording = Recording::open_path(&finalized.replays[0]).unwrap();
         assert_eq!(
             recording.recovery_notes,
             [replay_recording::records::RecoveryNote {
@@ -6800,7 +6794,7 @@ mod tests {
         assert_eq!(paths.len(), 1);
         let path = PathBuf::from(paths[0].as_str().unwrap());
         assert_eq!(published_hours(&path), [(9, 2), (9, 3)]);
-        let replay = replay::campaign::Replay::open_path(&path).unwrap();
+        let replay = Recording::open_path(&path).unwrap();
         assert_eq!(
             replay
                 .gaps
@@ -8015,12 +8009,11 @@ mod tests {
     }
 
     fn published_hours(path: &Path) -> Vec<(replay_data::BranchId, replay_data::Hour)> {
-        let replay = Replay::open(fs::read(path).unwrap()).unwrap();
-        replay
+        let recorded = Recording::open_path(path).unwrap();
+        recorded
             .index
             .iter()
-            .flat_map(|block| replay.read_block(block).unwrap())
-            .map(|frame| (frame.branch, frame.hour))
+            .flat_map(|span| (span.first_hour..=span.last_hour).map(move |hour| (span.branch, hour)))
             .collect()
     }
 

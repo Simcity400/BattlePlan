@@ -1,4 +1,4 @@
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
 use replay_files::recording_files;
 use replay_data::scope::CaptureMode;
@@ -84,7 +84,7 @@ fn new_folder_name(root: &Path, campaign: &str) -> String {
 
 fn other_mode(folder: &Path, campaign: &str, mode: CaptureMode) -> bool {
     let other =
-        |path: &Path| Replay::read_capture_mode(path).is_ok_and(|recorded| recorded != mode);
+        |path: &Path| Recorded::open_newest(path).is_ok_and(|recorded| recorded.capture_mode != mode);
     let unsaved = replay_settings::publication::unsaved_path(folder, campaign);
     let continued = if unsaved.exists() {
         other(&unsaved)
@@ -146,10 +146,11 @@ pub(crate) mod tests {
     const CAMPAIGN: &str = "00000000-0000-4000-8000-000000000000";
 
     pub(crate) fn recording_file(path: &Path, campaign: &str) {
-        let replay = replay::campaign::Replay::from_records(
+        replay::campaign::fixtures::record(
+            path,
             recorder_derive::writers(),
-            campaign.as_bytes().to_vec(),
-            &[vec![replay_capture_spool::spool::Record::SessionStart(
+            campaign.as_bytes(),
+            &[opened(
                 replay_data::identity::SessionStart {
                     id: 1,
                     process_id: 1,
@@ -171,10 +172,23 @@ pub(crate) mod tests {
                         verification: replay_data::identity::Verification::Unchecked,
                     },
                 },
-            )]],
+            )],
         )
         .unwrap();
-        fs::write(path, replay.bytes()).unwrap();
+    }
+
+    fn opened(session: replay_data::identity::SessionStart) -> Vec<replay_capture_spool::spool::Record> {
+        use replay_capture_spool::spool::Record;
+        use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+        let branch = BranchStart {
+            id: 1,
+            session: session.id,
+            loaded_hour: None,
+            first_hour: 100,
+            parent: Parentage::Unknown,
+            reason: BranchReason::SessionStart,
+        };
+        vec![Record::SessionStart(session), Record::BranchStart(branch)]
     }
 
     fn scratch() -> PathBuf {
@@ -191,7 +205,6 @@ pub(crate) mod tests {
     }
 
     fn recorded_in(folder: &Path, mode: CaptureMode) {
-        use replay_capture_spool::spool::Record;
         use replay_data::identity::{SampleBoundary, SessionStart};
         let session = SessionStart {
             id: 1,
@@ -202,10 +215,8 @@ pub(crate) mod tests {
             capture_mode: mode,
             identity: replay_identity::test_fixtures::identity(),
         };
-        let replay =
-            Replay::from_records(recorder_derive::writers(), CAMPAIGN.into(), &[vec![Record::SessionStart(session)]]).unwrap();
         fs::create_dir_all(folder).unwrap();
-        fs::write(folder.join("Recording.battleplan"), replay.bytes()).unwrap();
+        replay::campaign::fixtures::record(&folder.join("Recording.battleplan"), recorder_derive::writers(), CAMPAIGN.as_bytes(), &[opened(session)]).unwrap();
     }
 
     #[test]
@@ -247,7 +258,7 @@ pub(crate) mod tests {
             (second.clone(), false)
         );
         assert_eq!(
-            Replay::read_capture_mode(&recording(&root, CAMPAIGN).unwrap()).unwrap(),
+            Recorded::open_newest(&recording(&root, CAMPAIGN).unwrap()).unwrap().capture_mode,
             CaptureMode::Full
         );
         let saved = RecorderSettings::load_from(&settings).unwrap();

@@ -1,0 +1,172 @@
+use std::hash::Hash;
+
+use scene_marks::motion::Decimal;
+use scene_marks::{Color, Hatch, Key, Point, RampId, Rect, RectStyle, ShapedText};
+use scene_style::{ColourRole, RadiusRole, RampKind, StrokeRole};
+
+use crate::ctx::{Ctx, baseline};
+use crate::fixed::Fixed;
+use crate::format::{Format, Formatted, format_shown};
+use crate::out::Out;
+
+pub fn ramp_id(kind: RampKind) -> RampId {
+    match kind {
+        RampKind::Sequential => RampId(0),
+        RampKind::Diverging => RampId(1),
+    }
+}
+
+pub fn hatch(cx: &Ctx<'_>, radius: f32) -> Hatch {
+    Hatch {
+        pitch: cx.styles.frame.hatch_pitch,
+        width: cx.stroke(StrokeRole::Hatch),
+        radius,
+        line: cx.ink(cx.styles.missing.hatch_line),
+        ground: cx.ink(cx.styles.missing.hatch_ground),
+    }
+}
+
+pub fn hatch_in(cx: &Ctx<'_>, line: Color, radius: f32) -> Hatch {
+    Hatch { pitch: cx.styles.frame.hatch_pitch, width: cx.stroke(StrokeRole::Hatch), radius, line, ground: Color::TRANSPARENT }
+}
+
+pub fn outline_in(cx: &Ctx<'_>, line: Color, radius: f32) -> RectStyle {
+    RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line)
+}
+
+pub fn band<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, role: ColourRole, cx: &Ctx<'_>) {
+    out.b.rect(key, rect, &RectStyle::fill(cx.ink(role)).radius(cx.radius(RadiusRole::Control)));
+}
+
+pub fn focus_ring<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    let ring = &cx.tokens.focus_ring;
+    out.b.rect(
+        key,
+        rect,
+        &RectStyle::fill(Color::TRANSPARENT).radius(cx.radius(RadiusRole::Control)).stroke(ring.width, cx.ink(ring.colour)),
+    );
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MissingStub {
+    pub words: Option<(f32, ShapedText, Color)>,
+    pub extent: Rect,
+}
+
+pub fn missing_stub(slot: Rect, label: &Formatted, right: bool, cx: &Ctx<'_>) -> MissingStub {
+    let m = &cx.styles.missing;
+    let t = cx.shape(&label.drawn, m.not_applicable_font, Some(slot.width().max(0.0)));
+    let x = if right { slot.x1 - t.width } else { slot.x0 };
+    let extent = Rect::new(x, slot.y0, x + t.width, slot.y1);
+    MissingStub { words: Some((x, t, cx.ink(m.not_applicable_ink))), extent }
+}
+
+pub fn missing<T: Hash + Clone>(out: &mut Out<T>, key: Key, slot: Rect, label: &Formatted, right: bool, cx: &Ctx<'_>) -> Rect {
+    let stub = missing_stub(slot, label, right, cx);
+    if let Some((x, t, ink)) = &stub.words {
+        out.b.text(key, Point::new(x.round(), baseline(slot.y0, slot.height(), t)), t, *ink);
+    }
+    stub.extent
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LegendEntry {
+    pub label: String,
+    pub colour: Color,
+    pub hatched: bool,
+    pub dash: Option<(f32, f32)>,
+    pub pattern: Pattern,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Pattern {
+    #[default]
+    Solid,
+    Hatched,
+    Outlined,
+}
+
+pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
+    let l = &cx.styles.legend;
+    let font = cx.ty(l.font);
+    let reserve = note.map_or(0.0, |n| cx.text.width(n, &font).min(width * l.unit_max_ratio) + l.entry_gap);
+    let limit = width - reserve;
+    let mut rows = Vec::new();
+    let mut start = 0;
+    let mut used = 0.0;
+    for (i, e) in entries.iter().enumerate() {
+        let w = l.swatch + l.swatch_gap + cx.text.width(&e.label, &font);
+        let next = if i > start { used + l.entry_gap + w } else { w };
+        if i > start && next > limit {
+            rows.push(start..i);
+            start = i;
+            used = w;
+        } else {
+            used = next;
+        }
+    }
+    if start < entries.len() || rows.is_empty() {
+        rows.push(start..entries.len());
+    }
+    rows
+}
+
+pub fn legend_height(entries: &[LegendEntry], width: f32, height: f32, note: Option<&str>, cx: &Ctx<'_>) -> f32 {
+    let l = &cx.styles.legend;
+    let lines = if height >= l.wrap_min_height { legend_rows(entries, width, note, cx).len().max(1) } else { 1 };
+    lines as f32 * l.row_height
+}
+
+pub fn swatch(colour: Color, radius: f32, cx: &Ctx<'_>) -> RectStyle {
+    let style = RectStyle::fill(colour).radius(radius);
+    if colour == cx.ink(cx.styles.missing.hatch_ground) { style.stroke(cx.hairline(), cx.ink(cx.styles.legend.missing_swatch_mark)) } else { style }
+}
+
+pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: &[LegendEntry], note: Option<&str>, cx: &Ctx<'_>) {
+    let l = &cx.styles.legend;
+    let rows = legend_rows(entries, rect.width(), note, cx);
+    let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
+    let ink = cx.ink(l.ink);
+    let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
+    for (r, range) in rows.iter().enumerate() {
+        let top = rect.y0 + row_h * r as f32;
+        let mut x = rect.x0;
+        for i in range.clone() {
+            let e = &entries[i];
+            let k = key.child(i);
+            let sw = Rect::from_size(x, (top + f32::midpoint(row_h, -l.swatch)).round(), l.swatch, l.swatch);
+            if e.hatched {
+                out.b.hatch(k, sw, &hatch(cx, radius));
+            } else if e.pattern == Pattern::Hatched {
+                out.b.hatch(k, sw, &hatch_in(cx, e.colour, radius));
+            } else if e.pattern == Pattern::Outlined {
+                out.b.rect(k, sw, &outline_in(cx, e.colour, radius));
+            } else if let Some(dash) = e.dash {
+                let y = f32::midpoint(sw.y0, sw.y1);
+                out.b.dashed(k, (Point::new(sw.x0, y), Point::new(sw.x1, y)), cx.stroke(StrokeRole::Series), e.colour, dash, 0.0);
+            } else {
+                out.b.rect(k, sw, &swatch(e.colour, radius, cx));
+            }
+            let t = cx.fit_label(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0));
+            let tx = sw.x1 + l.swatch_gap;
+            out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, ink);
+            x = tx + t.width + l.entry_gap;
+        }
+        if r == 0
+            && let Some(n) = note
+        {
+            let t = cx.fit_label(n, l.font, rect.width() * l.unit_max_ratio);
+            out.b.text(key.child("note"), Point::new((rect.x1 - t.width).round(), baseline(top, row_h, &t)), &t, ink);
+        }
+    }
+}
+
+pub fn tick_label(tick: Decimal, format: &Format) -> String {
+    let fixed = Fixed::new(tick.units, tick.scale).unwrap_or(Fixed::ZERO);
+    format_shown(fixed, format).unwrap_or_else(|_| fixed.to_string())
+}
+
+pub fn text_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, text: &ShapedText, x: f32, row: (f32, f32), ink: Color) -> Rect {
+    out.b.text(key, Point::new(x.round(), baseline(row.0, row.1, text)), text, ink);
+    Rect::new(x, row.0, x + text.width, row.0 + row.1)
+}

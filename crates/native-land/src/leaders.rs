@@ -1,0 +1,584 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::definitions::Definitions;
+use dataset::keyed::NameKey;
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::rows::{Population, reason};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
+use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
+use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
+use widget_core::model::{Cell, Column, RowKey};
+use widget_core::{Art, Fixed, Format, TextValue, Value};
+
+pub const ARMY: u8 = game_model::leader_career::KIND_ARMY;
+pub const NAVY: u8 = game_model::leader_career::KIND_NAVY;
+pub const SKILL_PARENT: &str = "__skill";
+pub const SKILL_KEYS: [&str; 5] = ["skill", "attack", "defense", "third", "fourth"];
+
+pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a commander's row; on a trait row, the key of the commander holding the trait; __skill on a skill-sprite row");
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The commander's name, the trait's name, or the skill column key on a skill-sprite row, from the recording's own localisation; the key with the reason when the recording names neither").label("Commander");
+pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "On a commander's row, the character's recorded portrait when set; on a trait row, the trait's sprite (GFX_trait_ and the recorded trait token); on a skill-sprite row, the recorded interface sprite");
+pub const RANK: ColumnSpec = ColumnSpec::new("rank", CellKind::Text, "The commander's rank as the recording's localisation names it: field marshal, general or admiral").label("Rank");
+pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander serves, as world.countries shows it (TAG, or TAG#slot where a tag is held by more than one slot)").label("Country");
+pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country the commander serves").label("Flag");
+pub const TRAITS: ColumnSpec = ColumnSpec::new("traits", CellKind::Text, "Empty when the commander's traits are the trait rows beneath it; the reason when the recording does not hold its traits at the hour").label("Traits");
+
+const fn figure(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
+    ColumnSpec::new(key, CellKind::Value, meaning).label(label)
+}
+
+pub const SKILL: ColumnSpec = figure("skill", "Skill", "The commander's skill level as the game shows it");
+pub const ATTACK: ColumnSpec = figure("attack", "Attack", "The commander's attack skill");
+pub const DEFENSE: ColumnSpec = figure("defense", "Defense", "The commander's defense skill");
+pub const THIRD: ColumnSpec = figure("third", "Planning", "The third skill: planning for an army commander, maneuvering for a navy commander");
+pub const FOURTH: ColumnSpec = figure("fourth", "Logistics", "The fourth skill: logistics for an army commander, coordination for a navy commander");
+pub const WON: ColumnSpec = figure("won", "Battles won", "Battles the commander won among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
+pub const LOST: ColumnSpec = figure("lost", "Battles lost", "Battles the commander lost among those the recorder saw it fight in this run of the recording, counted from the run's first hour").unit("battles");
+pub const FOUGHT: ColumnSpec = figure("fought", "Battles fought", "Battles the recorder saw the commander fight in this run of the recording, counted from the run's first hour, whether or not their result is known").unit("battles");
+
+pub const TRAIT_DATE: ColumnSpec = figure("trait-date", "Trait date", "On a trait row, the hour the trait was gained, or the first hour it was seen held, from LeaderTraitDates; empty when the recording dates it nowhere");
+pub const TRAIT_GAIN: ColumnSpec = figure("trait-gain", "Trait gained", "On a trait row, how the trait date was read: 0 held before it, 1 gained at it, 2 first observed at it; empty when the recording dates the trait nowhere");
+
+pub const COLUMNS: [ColumnSpec; 17] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, TRAITS, SKILL, ATTACK, DEFENSE, THIRD, FOURTH, WON, LOST, FOUGHT, TRAIT_DATE, TRAIT_GAIN];
+
+pub static LEADERS: Descriptor = Descriptor {
+    name: "land.leaders",
+    version: 3,
+    title: "Commanders by country",
+    shape: Shape::Table,
+    key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition",
+    columns: &COLUMNS,
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[ParamSpec { name: "force", choices: &["army", "navy"], default: "army", meaning: "Whether the table holds the army's generals and field marshals or the navy's admirals" }],
+    missing: "A skill, name, rank or battle count the recording does not hold is not recorded with its reason, never zero; a commander whose visibility depends on a scripted condition, or whose country no slot holds, is withheld and counted as not placed; the hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known",
+};
+
+const LEADER_FIELDS: [&str; 13] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visibility_choice", "template_visibility"];
+const BATTLE_FIELDS: [&str; 3] = ["won", "lost", "fought"];
+const TRAIT_DATE_FIELDS: [&str; 4] = ["first_hour", "first_class", "gained_hour", "spelling"];
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &LEADERS,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
+        Input { table: TableId::Characters, columns: &["token"], keyed: true },
+        Input { table: TableId::UnitLeaderTraits, columns: &["token"], keyed: false },
+        Input { table: TableId::LeaderBattleTotals, columns: &BATTLE_FIELDS, keyed: true },
+        Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
+        Input { table: TableId::LeaderTraitDates, columns: &TRAIT_DATE_FIELDS, keyed: false },
+    ],
+    stored: Stored::Chain,
+    seed: Seed::HourBefore,
+    series: false,
+    open: |instance, facts| {
+        let force = if instance.params.get("force") == Some("navy") { NAVY } else { ARMY };
+        fold::lent(Leaders::with_definitions(force, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
+    },
+};
+
+pub const HIDDEN_VISIBILITY: &str = "Some commanders are not shown: whether the game shows them depends on a scripted condition this table does not evaluate";
+pub const UNPLACED_OWNER: &str = "Some commanders are not shown because no slot holds their country at this hour";
+const SKILL_MISSING: &str = "The commander's skill was not recorded at this hour";
+const NO_CHARACTER: &str = "The commander's character is not recorded at this hour";
+const AUTHORED_NAME: &str = "The commander's name comes from its character's definition, which the recording's names do not hold";
+const BAD_TOKEN: &str = "The recorded trait token is not text";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Leader {
+    pub owner: u32,
+    pub kind: u8,
+    pub category: i32,
+    pub captured: bool,
+    pub character: u32,
+    pub skill: Option<i64>,
+    pub components: [i64; 4],
+    pub scripted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Shown,
+    Hidden,
+    Scripted,
+    Unplaced,
+}
+
+impl Leader {
+    pub fn shown(&self, force: u8) -> Standing {
+        if self.kind != force || self.owner == 0 || (self.kind == ARMY && self.category < 2 && self.captured) {
+            Standing::Hidden
+        } else if self.scripted {
+            Standing::Scripted
+        } else {
+            Standing::Shown
+        }
+    }
+}
+
+pub fn rank_key(kind: u8, category: i32) -> Option<&'static str> {
+    match (kind, category) {
+        (ARMY, 0) => Some("fm_leader"),
+        (ARMY, 1) => Some("cc_leader"),
+        (NAVY, 2) => Some("navy_leader"),
+        _ => None,
+    }
+}
+
+pub fn rank(names: &Names, kind: u8, category: i32) -> TextValue {
+    match rank_key(kind, category) {
+        Some(key) => names.text(key),
+        None => TextValue::NotRecorded(reason(&format!("Rank category {category} is not one this table names"))),
+    }
+}
+
+pub fn person(names: &Names, token: Option<&[u8]>) -> TextValue {
+    match token {
+        None => TextValue::NotRecorded(reason(NO_CHARACTER)),
+        Some([]) => TextValue::NotRecorded(reason(AUTHORED_NAME)),
+        Some(token) => match std::str::from_utf8(token) {
+            Ok(key) => names.text(key),
+            Err(_) => TextValue::NotRecorded(reason("The character's recorded name key is not text")),
+        },
+    }
+}
+
+pub fn dated_trait_cells(names: &Names, token: &[u8], parent: &str, date: Option<(i32, u8)>) -> Vec<Cell> {
+    let mut cells = trait_cells(names, token, parent);
+    if let Some((hour, class)) = date {
+        cells[15] = Cell::Value(integer(i64::from(hour)));
+        cells[16] = Cell::Value(integer(i64::from(class)));
+    }
+    cells
+}
+
+pub fn trait_cells(names: &Names, token: &[u8], parent: &str) -> Vec<Cell> {
+    let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), reason("The recording gives no key")));
+    let (name, art) = match std::str::from_utf8(token) {
+        Ok(key) if !key.is_empty() => (Cell::Text(names.text(key)), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{key}"), key))),
+        _ => (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty),
+    };
+    let mut cells = vec![Cell::Empty; COLUMNS.len()];
+    cells[0] = text(parent);
+    cells[1] = name;
+    cells[2] = art;
+    cells
+}
+
+pub fn portrait_key(portraits: &In<'_>, col: usize, character: u32, kind: u8) -> Option<NameKey> {
+    if !portraits.complete() {
+        return None;
+    }
+    let slot = portraits.find(u128::from(character))?;
+    let Some(Ok(list)) = portraits.opaque::<Vec<CharacterPortrait>>(col, slot) else { return None };
+    match portrait_entry(&list, portrait_category(kind), PORTRAIT_LARGE) {
+        Some(entry) if entry.is_set != 0 => match std::str::from_utf8(&entry.identity) {
+            Ok(identity) if !identity.is_empty() => Some(NameKey::List(vec![NameKey::Id(u64::from(entry.kind)), NameKey::Spelling(Arc::from(identity))])),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn portrait_of(key: &NameKey, short: &str) -> Cell {
+    match key.list() {
+        [NameKey::Id(kind), NameKey::Spelling(identity)] => u32::try_from(*kind).map_or(Cell::Empty, |kind| Cell::Art(dataset::art::portrait(kind, identity, short))),
+        _ => Cell::Empty,
+    }
+}
+
+pub fn portrait_cell(portraits: &In<'_>, col: usize, character: u32, kind: u8, short: &str) -> Cell {
+    portrait_key(portraits, col, character, kind).map_or(Cell::Empty, |key| portrait_of(&key, short))
+}
+
+fn skill_icons(force: u8, definitions: &Definitions) -> [Option<Art>; 5] {
+    let specs = if force == NAVY { NAVY_SKILL_ICONS } else { LAND_SKILL_ICONS };
+    let labels = if force == NAVY { ["Skill", "Attack", "Defense", "Maneuvering", "Coordination"] } else { ["Skill", "Attack", "Defense", "Planning", "Logistics"] };
+    std::array::from_fn(|at| {
+        let (window, icon) = specs[at];
+        definitions
+            .gui_icon_sprite(window, icon)
+            .ok()
+            .flatten()
+            .filter(|sprite| !sprite.is_empty())
+            .map(|sprite| dataset::art::sprite(&sprite, labels[at]))
+    })
+}
+
+fn skill_row_cells(key: &str, art: Art) -> Vec<Cell> {
+    let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), reason("The recording gives no key")));
+    let mut cells = vec![Cell::Empty; COLUMNS.len()];
+    cells[0] = text(SKILL_PARENT);
+    cells[1] = text(key);
+    cells[2] = Cell::Art(art);
+    cells
+}
+
+fn integer(n: i64) -> Value {
+    Value::known(Fixed::integer(i128::from(n)))
+}
+
+pub struct Leaders {
+    force: u8,
+    names: Arc<Names>,
+    shown: Shown<(u8, u64, u64)>,
+    leaders: HashMap<u64, Leader>,
+    by_character: HashMap<u32, BTreeSet<u64>>,
+    traits: BTreeMap<(u64, u32), Vec<u8>>,
+    trait_dates: HashMap<(u64, Vec<u8>), (i32, u8)>,
+    listed: HashMap<u64, Vec<u32>>,
+    withheld: BTreeMap<u64, Standing>,
+    skill_icons: [Option<Art>; 5],
+    skills_written: bool,
+    fields: [usize; 13],
+    character: usize,
+    token: usize,
+    battles: [usize; 3],
+    portraits: usize,
+    trait_date_fields: [usize; 4],
+    refused: bool,
+    seen: u64,
+}
+
+impl Leaders {
+    pub fn new(force: u8, names: Arc<Names>) -> Self {
+        Self::with_definitions(force, names, Arc::new(Definitions::default()))
+    }
+
+    pub fn with_definitions(force: u8, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        let (third, fourth) = if force == NAVY { ("Maneuvering", "Coordination") } else { ("Planning", "Logistics") };
+        let columns = COLUMNS.iter().map(|c| {
+            let label = match c.key {
+                "third" => third,
+                "fourth" => fourth,
+                _ => c.label,
+            };
+            match c.kind {
+                CellKind::Value => Column::new(c.key, label).format(Format::Integer),
+                _ => Column::new(c.key, label),
+            }
+        });
+        let skill_icons = skill_icons(force, &definitions);
+        Self {
+            force,
+            names,
+            shown: Shown::new(columns.collect()),
+            leaders: HashMap::new(),
+            by_character: HashMap::new(),
+            traits: BTreeMap::new(),
+            trait_dates: HashMap::new(),
+            listed: HashMap::new(),
+            withheld: BTreeMap::new(),
+            skill_icons,
+            skills_written: false,
+            fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
+            character: fold::column(TableId::Characters, "token"),
+            token: fold::column(TableId::UnitLeaderTraits, "token"),
+            battles: BATTLE_FIELDS.map(|f| fold::column(TableId::LeaderBattleTotals, f)),
+            portraits: fold::column(TableId::CharacterPortraits, "portraits"),
+            trait_date_fields: TRAIT_DATE_FIELDS.map(|f| fold::column(TableId::LeaderTraitDates, f)),
+            refused: false,
+            seen: u64::MAX,
+        }
+    }
+
+    fn read(&self, table: &In<'_>, slot: u32) -> Leader {
+        let n = |at: usize| table.number(self.fields[at], slot).unwrap_or(0);
+        Leader {
+            owner: u32::try_from(n(0)).unwrap_or(0),
+            kind: u8::try_from(n(1)).unwrap_or(0),
+            category: i32::try_from(n(2)).unwrap_or(-1),
+            captured: n(3) != 0,
+            character: u32::try_from(n(4)).unwrap_or(0),
+            skill: (n(5) != 0).then(|| n(6)),
+            components: [n(7), n(8), n(9), n(10)],
+            scripted: n(11) != 0 || n(12) != 0,
+        }
+    }
+
+    fn absorb_trait_dates(&mut self, dates: &In<'_>, dirty: &mut BTreeSet<u64>) {
+        if !dates.complete() {
+            return;
+        }
+        let rows: Vec<(u32, u128)> = if (dates.whole && !dates.resumed) || dates.moved { dates.rows() } else { dates.touched() };
+        let mut read: Vec<((bool, i64, u128), u128, Vec<u8>, i64, i64, Option<i64>)> = Vec::with_capacity(rows.len());
+        for (slot, key) in rows {
+            let Some(spelling) = dates.text(self.trait_date_fields[3], slot).filter(|b| !b.is_empty()) else { continue };
+            let (Some(first_hour), Some(first_class)) = (dates.number(self.trait_date_fields[0], slot), dates.number(self.trait_date_fields[1], slot)) else { continue };
+            let gained = dates.number(self.trait_date_fields[2], slot);
+            let order = match gained.or((first_class == i64::from(GAIN_GAINED)).then_some(first_hour)) {
+                Some(gain) => (true, gain, u128::MAX - key),
+                None => (false, first_hour, key),
+            };
+            read.push((order, key, spelling.to_vec(), first_hour, first_class, gained));
+        }
+        read.sort_unstable_by_key(|row| row.0);
+        for (_, key, spelling, first_hour, first_class, gained) in read {
+            let leader = (key >> 32) as u64;
+            let date_key = (leader, spelling);
+            let mut next = fold_trait_date(self.trait_dates.get(&date_key).copied(), first_hour as i32, first_class as u8);
+            if let Some(gained) = gained {
+                next = fold_trait_date(Some(next), gained as i32, GAIN_GAINED);
+            }
+            if self.trait_dates.insert(date_key, next) != Some(next) {
+                dirty.insert(leader);
+            }
+        }
+    }
+
+    fn insert(&mut self, handle: u64, leader: Leader) -> bool {
+        match self.leaders.insert(handle, leader) {
+            Some(old) if old == leader => false,
+            Some(old) => {
+                if old.character != leader.character {
+                    self.unindex(handle, old.character);
+                    self.by_character.entry(leader.character).or_default().insert(handle);
+                }
+                true
+            }
+            None => {
+                self.by_character.entry(leader.character).or_default().insert(handle);
+                true
+            }
+        }
+    }
+
+    fn unindex(&mut self, handle: u64, character: u32) {
+        if let Some(set) = self.by_character.get_mut(&character) {
+            set.remove(&handle);
+            if set.is_empty() {
+                self.by_character.remove(&character);
+            }
+        }
+    }
+
+    fn drop_rows(&mut self, handle: u64) {
+        self.shown.remove((1, handle, 0));
+        for ordinal in self.listed.remove(&handle).unwrap_or_default() {
+            self.shown.remove((1, handle, u64::from(ordinal) + 1));
+        }
+    }
+
+    fn write_skill_icons(&mut self) {
+        if self.skills_written {
+            return;
+        }
+        for (at, icon) in self.skill_icons.iter().enumerate() {
+            if let Some(art) = icon {
+                let row_key = RowKey::new(format!("{SKILL_PARENT}/{at}"));
+                self.shown.set((0, 0, at as u64), row_key, skill_row_cells(SKILL_KEYS[at], art.clone()));
+            }
+        }
+        self.skills_written = true;
+    }
+
+    fn population(&self) -> Population {
+        let unplaced = u32::try_from(self.withheld.len()).unwrap_or(u32::MAX);
+        let why = if self.withheld.values().any(|w| *w == Standing::Scripted) { HIDDEN_VISIBILITY } else { UNPLACED_OWNER };
+        Population { refused: (unplaced > 0).then(|| reason(why)), unplaced, breakdown: None }
+    }
+
+    fn row(&mut self, handle: u64, held: &Holders, at: &Hour<'_>) {
+        let Some(leader) = self.leaders.get(&handle).copied() else {
+            self.withheld.remove(&handle);
+            return self.drop_rows(handle);
+        };
+        let holding = held.holding();
+        let country = match leader.shown(self.force) {
+            Standing::Shown => holding.slots_of_id(leader.owner).filter(|&slot| holding.held(slot)).find_map(|slot| held.country(slot)),
+            _ => None,
+        };
+        let Some(country) = country else {
+            match leader.shown(self.force) {
+                Standing::Hidden => self.withheld.remove(&handle),
+                Standing::Scripted => self.withheld.insert(handle, Standing::Scripted),
+                _ => self.withheld.insert(handle, Standing::Unplaced),
+            };
+            return self.drop_rows(handle);
+        };
+        self.withheld.remove(&handle);
+        let characters = at.input(3);
+        let name = if characters.complete() {
+            person(&self.names, characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default()))
+        } else {
+            TextValue::NotRecorded(reason(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters))))
+        };
+        let traits = at.input(4);
+        let battles = at.input(5);
+        let counts: [Value; 3] = if battles.complete() {
+            let slot = battles.find(u128::from(handle));
+            std::array::from_fn(|at| integer(slot.and_then(|slot| battles.number(self.battles[at], slot)).unwrap_or(0)))
+        } else {
+            let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
+            [Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), Value::NotRecorded(why)]
+        };
+        let portrait = portrait_cell(&at.input(6), self.portraits, leader.character, leader.kind, "LD");
+        let [_, _, flag, tag] = country.cells.clone();
+        let key = handle.to_string();
+        let mut cells = vec![
+            Cell::Empty,
+            Cell::Text(name),
+            portrait,
+            Cell::Text(rank(&self.names, leader.kind, leader.category)),
+            tag,
+            flag,
+            if traits.complete() { Cell::Empty } else { Cell::Text(TextValue::NotRecorded(reason(&format!("The commander's traits are not known at this hour: {}", traits.refusal(TableId::UnitLeaderTraits))))) },
+            Cell::Value(leader.skill.map_or_else(|| Value::NotRecorded(reason(SKILL_MISSING)), integer)),
+        ];
+        cells.extend(leader.components.map(|n| Cell::Value(integer(n))));
+        cells.extend(counts.map(Cell::Value));
+        cells.extend([Cell::Empty, Cell::Empty]);
+        self.shown.set((1, handle, 0), RowKey::new(key.clone()), cells);
+        let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() { self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ordinal), token)| (ordinal, token.clone())).collect() } else { Vec::new() };
+        let ordinals: Vec<u32> = held_traits.iter().map(|(ordinal, _)| *ordinal).collect();
+        for ordinal in self.listed.remove(&handle).unwrap_or_default() {
+            if !ordinals.contains(&ordinal) {
+                self.shown.remove((1, handle, u64::from(ordinal) + 1));
+            }
+        }
+        for (ordinal, token) in held_traits {
+            let date = self.trait_dates.get(&(handle, token.clone())).copied();
+            self.shown.set((1, handle, u64::from(ordinal) + 1), RowKey::new(format!("{key}/{ordinal}")), dated_trait_cells(&self.names, &token, &key, date));
+        }
+        if !ordinals.is_empty() {
+            self.listed.insert(handle, ordinals);
+        }
+    }
+
+    fn refuse(&mut self, why: &str) {
+        self.shown.clear();
+        self.listed.clear();
+        self.withheld.clear();
+        self.skills_written = false;
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why)));
+        self.refused = true;
+    }
+}
+
+impl Fold for Leaders {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let held = at.holders();
+        let holding = held.holding();
+        let (holders, leaders, characters, traits, battles, portraits) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5), at.input(6));
+        let mut dirty: BTreeSet<u64> = BTreeSet::new();
+        if leaders.whole {
+            self.leaders.clear();
+            self.by_character.clear();
+            for (slot, key) in leaders.rows() {
+                let leader = self.read(&leaders, slot);
+                self.insert(key as u64, leader);
+            }
+        } else {
+            for &(_, key) in leaders.deleted() {
+                if let Some(old) = self.leaders.remove(&(key as u64)) {
+                    self.unindex(key as u64, old.character);
+                    dirty.insert(key as u64);
+                }
+            }
+            for (slot, key) in leaders.touched() {
+                let leader = self.read(&leaders, slot);
+                if self.insert(key as u64, leader) {
+                    dirty.insert(key as u64);
+                }
+            }
+        }
+        if traits.whole {
+            self.traits = traits.rows().into_iter().map(|(slot, key)| (((key >> 32) as u64, key as u32), traits.text(self.token, slot).unwrap_or_default().to_vec())).collect();
+        } else {
+            for &(_, key) in traits.deleted() {
+                self.traits.remove(&((key >> 32) as u64, key as u32));
+                dirty.insert((key >> 32) as u64);
+            }
+            for (slot, key) in traits.touched() {
+                self.traits.insert(((key >> 32) as u64, key as u32), traits.text(self.token, slot).unwrap_or_default().to_vec());
+                dirty.insert((key >> 32) as u64);
+            }
+        }
+        for (_, key) in characters.touched().into_iter().chain(characters.deleted().iter().copied()) {
+            dirty.extend(self.by_character.get(&(key as u32)).into_iter().flatten().copied());
+        }
+        for (_, key) in portraits.touched().into_iter().chain(portraits.deleted().iter().copied()) {
+            dirty.extend(self.by_character.get(&(key as u32)).into_iter().flatten().copied());
+        }
+        for (_, key) in battles.touched().into_iter().chain(battles.deleted().iter().copied()) {
+            dirty.insert(key as u64);
+        }
+        self.absorb_trait_dates(&at.input(7), &mut dirty);
+        let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| format!("Commanders are not known at this hour: {}", leaders.refusal(TableId::UnitLeaders))));
+        if let Some(why) = why {
+            if !self.refused || leaders.moved || holders.moved {
+                self.refuse(&why);
+            }
+            return;
+        }
+        let all = self.refused
+            || leaders.whole
+            || traits.whole
+            || traits.moved
+            || characters.whole
+            || characters.moved
+            || battles.whole
+            || battles.moved
+            || portraits.whole
+            || portraits.moved
+            || held.renamed()
+            || holding.version() != self.seen;
+        self.seen = holding.version();
+        if self.refused {
+            self.shown.refuse(None);
+            self.refused = false;
+        }
+        self.write_skill_icons();
+        if all {
+            dirty.extend(self.leaders.keys().copied());
+            dirty.extend(self.listed.keys().copied());
+            dirty.extend(self.withheld.keys().copied());
+            dirty.extend(self.shown.ids().filter(|(kind, ..)| *kind == 1).map(|(_, handle, _)| handle));
+        }
+        for handle in dirty {
+            self.row(handle, held, at);
+        }
+        let population = self.population();
+        self.shown.populate(population);
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.leaders.clear();
+        self.by_character.clear();
+        self.traits.clear();
+        self.trait_dates.clear();
+        self.seen = u64::MAX;
+        self.refuse(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+}

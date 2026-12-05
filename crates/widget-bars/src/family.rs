@@ -1,0 +1,170 @@
+use std::sync::Arc;
+
+use scene_marks::Rect;
+use widget_core::list::{ListEvent, ListRules};
+use widget_core::model::Cell;
+use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue};
+
+use crate::facts;
+use crate::layout::{self, BarTarget, BarsLayout, BarsState, Mark, cell, name_of};
+use crate::marks;
+use crate::model::BarsModel;
+
+pub struct Bars;
+
+impl Family for Bars {
+    type Model = BarsModel;
+    type State = BarsState;
+    type Layout = BarsLayout;
+    type Target = BarTarget;
+    type Hover = Option<BarTarget>;
+
+    fn retime(_: &BarsModel, _: &BarsLayout, hour: i32) -> Option<crate::model::BarsDelta> {
+        Some(crate::model::BarsDelta { hour: Some(hour), ..crate::model::BarsDelta::default() })
+    }
+
+    fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>) -> BarsLayout {
+        layout::layout(model, next, state, body, cx)
+    }
+
+    fn relayout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>, previous: Previous<'_, Bars>) -> BarsLayout {
+        layout::relayout(model, next, state, body, cx, previous)
+    }
+
+    fn marks(model: &BarsModel, layout: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+        marks::marks(model, layout, state, cx, out);
+    }
+
+    fn reduce(model: &BarsModel, layout: &BarsLayout, state: &BarsState, input: &Input<BarTarget>, cx: &Ctx<'_>) -> (BarsState, Vec<Intent>) {
+        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let mut intents = Vec::new();
+        for e in events {
+            match e {
+                ListEvent::Activate(target) => {
+                    let row = target.row();
+                    let Some(i) = model.rows.position(row) else { continue };
+                    if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
+                        let subject = match &target {
+                            BarTarget::Opponent(_, Some(facing)) => facing.0.clone(),
+                            _ => row.0.clone(),
+                        };
+                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), subject)));
+                    } else if let Some(tag) = cell(&model.rows, i, layout.cols.country).text().and_then(TextValue::text) {
+                        intents.push(Intent::ShowCountry { tag: Arc::from(tag.as_str()) });
+                    }
+                }
+                ListEvent::Menu { target, at } => {
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()), hour: None });
+                }
+            }
+        }
+        (BarsState { list }, intents)
+    }
+
+    fn hover(state: &BarsState) -> Option<BarTarget> {
+        state.list.hover.clone()
+    }
+
+    fn hovered(state: &BarsState, hover: Option<BarTarget>) -> BarsState {
+        let mut state = state.clone();
+        state.list.hover = hover;
+        state
+    }
+
+    fn rest(_: &BarsModel, _: &BarsLayout, _: &Option<BarTarget>, rest: &widget_core::Rest<BarTarget>) -> Option<BarTarget> {
+        rest.over.as_ref().map(|h| h.target.clone())
+    }
+
+    fn pointed(model: &BarsModel, state: &BarsState, layout: &BarsLayout) -> Option<BarTarget> {
+        state.list.pointed(&layout.rows(model))
+    }
+
+    fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
+        BarsState { list: state.list.settled(&layout.rows(model)) }
+    }
+
+    fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
+    }
+
+    fn pinned(state: &BarsState, target: &BarTarget) -> bool {
+        state.list.pinned.as_ref() == Some(target)
+    }
+
+    fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
+        let spec = &model.spec.0;
+    let chrome_caption = layout.caption.is_some() && !matches!(spec.form, crate::model::Form::Paired | crate::model::Form::StackedPair);
+    let list = spec.caption.as_ref().filter(|_| chrome_caption).map(|c| Drawn { subject: std::sync::Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) });
+    let info = layout.info.as_ref().map(|_| Drawn { subject: std::sync::Arc::from(""), fact: "information".into(), shown: widget_core::Shown::Exact });
+        layout
+            .visible
+            .iter()
+            .filter(|p| !p.section)
+            .flat_map(|p| {
+                p.marks.iter().filter_map(move |m| match m {
+                    Mark::Shown { field, shown } => Some(Drawn { subject: p.key.0.clone(), fact: field.name(), shown: *shown }),
+                    _ => None,
+                })
+            })
+            .chain(list)
+            .chain(info)
+            .collect()
+    }
+}
+
+pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
+    let t = &model.rows;
+    let c = &l.cols;
+    let i = t.position(target.row())?;
+    if !matches!(cell(t, i, c.section), Cell::Empty) {
+        return None;
+    }
+    let mut facts = facts::compose(t, c, &model.spec.0, i);
+    let placed = l.placed(target.row());
+    facts.art = placed.and_then(|p| p.art.clone());
+    facts.opp_art = placed.and_then(|p| p.opp_art.clone());
+    let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
+    let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
+    let lit = |about: &facts::About| match (about, target) {
+        (facts::About::Part(k), BarTarget::Part(_, p)) => k == p,
+        (facts::About::Side(s), BarTarget::Side(_, side)) => s == side,
+        _ => false,
+    };
+    let mut rows: Vec<TipRow> = facts
+        .tip_rows(matches!(target, BarTarget::Opponent(..)), readout)
+        .into_iter()
+        .map(|(about, row)| {
+            let row = match &about {
+                facts::About::Part(k) => match t.column(k).and_then(|c| t.columns()[c].paint) {
+                    Some(paint) => row.swatch(paint),
+                    None => row,
+                },
+                _ => row,
+            };
+            if lit(&about) { row.tone(Tone::Positive) } else { row }
+        })
+        .collect();
+    if let BarTarget::Part(_, part) = target
+        && !rows.iter().any(|r| r.tone == Tone::Positive)
+        && let Some((_, label)) = placed.and_then(|p| p.entering.iter().find(|(k, _)| k == part))
+    {
+        rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.into())).tone(Tone::Positive));
+    }
+    rows.extend(facts::fact_rows(t, i));
+    let name = match (&facts.shape, target) {
+        (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
+        _ => facts.name,
+    };
+    if let Some(k) = c.status
+        && let Cell::Text(status) = cell(t, i, Some(k))
+    {
+        rows.insert(0, facts::status_row(&t.columns()[k].label, status));
+    }
+    if let Some(TextValue::Pending(reason)) = name {
+        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
+    }
+    let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
+    let note = model.spec.0.caption.as_ref().map(|c| name_of(c).spoken);
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).note(note))
+}

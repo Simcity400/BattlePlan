@@ -19,18 +19,16 @@ mod controls;
 mod corpus;
 #[cfg(test)]
 mod counter_integration_tests;
-mod battle_view;
-mod dashboard_maps;
 use viewer_playback::document;
 mod dump_head;
 use viewer_runtime::errors::invalid;
-mod embedded;
+pub mod battle;
+pub mod embed;
 use viewer_playback::engaged_index;
 pub mod game_windows;
 pub mod host;
 mod map;
 use viewer_playback::map_views;
-pub mod page_clock;
 use viewer_playback::perf_log;
 #[cfg(test)]
 use viewer_playback::playback;
@@ -42,7 +40,6 @@ mod playhead_host {
         pub use viewer_layer_core::playhead_host::views::*;
         pub mod combat;
         pub mod proof;
-        pub mod roster;
         pub mod window;
         #[cfg(test)]
         pub mod tests {
@@ -70,7 +67,7 @@ fn battle_title_source(document: &viewer_playback::document::Document) -> Option
     let source = Arc::downgrade(source);
     Some(Arc::new(move |branch, hour, selection| {
         let source = source.upgrade().ok_or("Recording was closed")?;
-        let Some(names) = dashboard::products::battle_names::ahead(&source, branch, &load).map_err(|error| error.to_string())? else { return Ok(None) };
+        let Some(names) = dashboard_battles::ahead(&source, branch, &load).map_err(|error| error.to_string())? else { return Ok(None) };
         match selection {
             Selection::Naval(id) => names.naval(id, hour),
             Selection::NavalResult(id) => names.get(&format!("result:{id}")),
@@ -95,8 +92,9 @@ use std::{
 use viewer_map_text::name_pass::{LayerFade, StrategicNames};
 use viewer_world::scene::{Overlay, Request};
 
-const USAGE: &str = "viewer is the development harness and tooling around BattlePlan's map; the desktop
-app (replay-desktop.exe) shows maps itself. It runs:
+const USAGE: &str = "viewer is BattlePlan's map on its own and the development harness and tooling around it. It runs:
+viewer <replay.battleplan>, the map in its own window; Ctrl+Space plays and pauses,
+         Ctrl+PageUp and Ctrl+PageDown double and halve the speed
 viewer --playback-cost <replay> --from-hour H --hours N --speed max --out <directory>
          with --paced S, --flight <x,z[,height]> flies the camera: tilted, east, a turn, a climb
          with --paced S, --walk <x,z,heading[,scale]> walks the viewing country's infantry, with
@@ -1145,10 +1143,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("{USAGE}\n{}", corpus::USAGE);
         return Ok(());
     }
-    if let Some(result) = corpus::dispatch(&args) {
+    if let Some(result) = playback_cost::dispatch(&args) {
         return Ok(result?);
     }
-    if let Some(result) = playback_cost::dispatch(&args) {
+    shader_pipeline::cache::persist_in(platform::process());
+    if let Some(result) = corpus::dispatch(&args) {
         return Ok(result?);
     }
     if let Some(result) = video_export::dispatch(&args) {
@@ -1159,9 +1158,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         run_compare(&options, paths)?;
         return Ok(());
     }
-    if !options.headless_dump && !options.window_dump {
+    if !options.headless_dump && !options.window_dump && options.replay.is_none() {
         return Err(invalid(
-            "BattlePlan (replay-desktop.exe) shows maps itself. The viewer runs --dump, --window-dump, --compare, --mod-corpus and --mod-corpus-diff; see --help.",
+            "The viewer opens a recording in its own window, or runs --dump, --window-dump, --compare, --mod-corpus and --mod-corpus-diff; see --help.",
         )
         .into());
     }
@@ -1175,9 +1174,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = &options.user_dir {
         config.user_dir = path.clone();
     }
+    if !options.headless_dump && !options.window_dump {
+        host::interactive(config, options, config_error)?;
+        return Ok(());
+    }
     if let (Some(output), true) = (&options.out, options.headless_dump) {
-        if let Some(error) = config_error {
-            return Err(invalid(format!("Content preferences: {error}")).into());
+        if let Some(error) = dump_preferences_error(config_error.as_deref(), options.game_dir.is_some(), options.user_dir.is_some()) {
+            return Err(invalid(error).into());
         }
         render::probe_dump_device()?;
         let graphics =
@@ -1209,13 +1212,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("{line}");
             }
         }
-        let session = document.playback.session();
         if let Some(session) = document
             .playback
-            .replay()
-            .sessions
-            .iter()
-            .find(|candidate| candidate.id == session)
+            .session()
+            .and_then(|session| document.playback.replay()?.sessions.iter().find(|candidate| candidate.id == session))
         {
             println!(
                 "Sample boundary: {} (session {})",
@@ -2196,7 +2196,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("{warning}");
         }
         let started = Instant::now();
-        let check = engaged_index::check_recorded_bytes(document.playback.replay());
+        let check = engaged_index::check_recorded_bytes(document.playback.older_format()?);
         let lines = check.lines();
         if lines.is_empty() {
             println!("Naval engaged check: the recording holds no hour to fold.");
@@ -2301,6 +2301,16 @@ pub(crate) fn background_window(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value == "1")
 }
 
+fn dump_preferences_error(error: Option<&str>, game_given: bool, user_given: bool) -> Option<String> {
+    let error = error?;
+    match (game_given, user_given) {
+        (true, true) => None,
+        (true, false) => Some(format!("Content preferences: {error}; the Paradox user folder still comes from them, so give --user-dir")),
+        (false, true) => Some(format!("Content preferences: {error}; the game folder still comes from them, so give --game-dir")),
+        (false, false) => Some(format!("Content preferences: {error}")),
+    }
+}
+
 pub fn cli() -> std::process::ExitCode {
     engine_heap::return_freed_memory_promptly();
     viewer_runtime::parallel::name_shared_pool();
@@ -2321,6 +2331,18 @@ pub fn cli() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_preferences_stop_a_dump_only_for_a_folder_still_taken_from_them() {
+        let broken = Some("content.json: the saved folder captures is not a full path");
+        assert_eq!(dump_preferences_error(None, false, false), None);
+        assert_eq!(dump_preferences_error(broken, true, true), None, "both folders given on the command line");
+        let user = dump_preferences_error(broken, true, false).expect("the user folder still comes from the preferences");
+        assert!(user.contains("not a full path") && user.contains("user folder") && user.contains("--user-dir"), "{user}");
+        let game = dump_preferences_error(broken, false, true).expect("the game folder still comes from the preferences");
+        assert!(game.contains("game folder") && game.contains("--game-dir"), "{game}");
+        assert!(dump_preferences_error(broken, false, false).is_some_and(|both| both.contains("not a full path")));
+    }
 
     fn parse(args: &[&str]) -> io::Result<Options> {
         Options::parse(args.iter().map(OsString::from))

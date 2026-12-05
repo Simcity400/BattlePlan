@@ -1,0 +1,1408 @@
+use std::collections::HashMap;
+use std::io;
+
+use crate::bits::check;
+use crate::cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value, reason_of, reason_slot};
+use crate::close::{CloseRule, CloseRules};
+use crate::codec::{CHOSEN, Codec};
+use crate::directory::{
+    AmendEntry, Continued, DirectoryPage, EpochEntry, EpochPart, FactRef, KeyBlockEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, RunStart, Shape,
+    TableDelta, TableDir, TableSpec, YearPage, encode_run_list,
+};
+use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
+use crate::epoch::{ChangeRun, encode_epoch, encode_part, encode_snapshot_bytes, encode_snapshot_numbers};
+use crate::facts::{FACT_TABLE, FactTable};
+use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
+use crate::header::header;
+use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, StringId, TableId, year_of};
+use crate::keys::encode_keys;
+use crate::lexicon::LexiconWriter;
+use crate::log::{AmendWriter, LogBlockWriter};
+use crate::read_at::Sink;
+use crate::standing::Standing;
+
+pub mod cycle;
+mod resume;
+
+pub const LOG_BLOCK_ROWS: usize = 4_096;
+
+const VALUE: u8 = State::Value as u8;
+const ABSENT: u8 = State::Absent as u8;
+
+const UNTOLD: u8 = 0;
+const BORN: u8 = 1;
+const DIED: u8 = 2;
+
+fn put<S: Sink>(sink: &mut S, codec: Codec, raw: Vec<u8>) -> io::Result<Extent> {
+    let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+    let (codec, stored) = codec.compress(raw);
+    let offset = sink.len();
+    sink.append(&stored)?;
+    Ok(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec, check: check(&stored) })
+}
+
+const EMPTY_SLOT: Ordinal = Ordinal::MAX;
+
+#[inline]
+fn hash_key(key: Key) -> usize {
+    let mut h = (key as u64) ^ ((key >> 64) as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d049bb133111eb);
+    (h ^ (h >> 31)) as usize
+}
+
+#[derive(Debug, Default)]
+struct OrdinalMap {
+    slots: Vec<Ordinal>,
+}
+
+impl OrdinalMap {
+    fn get(&self, keys: &[Key], key: Key) -> Option<Ordinal> {
+        let len = self.slots.len();
+        if len == 0 {
+            return None;
+        }
+        let mask = len - 1;
+        let mut at = hash_key(key) & mask;
+        loop {
+            let entry = self.slots[at];
+            if entry == EMPTY_SLOT {
+                return None;
+            }
+            if keys[entry as usize] == key {
+                return Some(entry);
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, keys: &[Key], key: Key, ordinal: Ordinal) {
+        if self.slots.is_empty() || keys.len() * 10 >= self.slots.len() * 7 {
+            self.grow(keys);
+            return;
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = hash_key(key) & mask;
+        while self.slots[at] != EMPTY_SLOT {
+            at = (at + 1) & mask;
+        }
+        self.slots[at] = ordinal;
+    }
+
+    fn grow(&mut self, keys: &[Key]) {
+        let needed = (keys.len().saturating_mul(2)).next_power_of_two().max(16);
+        self.slots.clear();
+        self.slots.resize(needed, EMPTY_SLOT);
+        let mask = needed - 1;
+        for (ordinal, &key) in keys.iter().enumerate() {
+            let mut at = hash_key(key) & mask;
+            while self.slots[at] != EMPTY_SLOT {
+                at = (at + 1) & mask;
+            }
+            self.slots[at] = ordinal as Ordinal;
+        }
+    }
+}
+
+#[derive(Debug)]
+enum NarrowNumbers {
+    Zero(usize),
+    I8(Vec<i8>),
+    I16(Vec<i16>),
+    I32(Vec<i32>),
+    I64(Vec<i64>),
+}
+
+impl NarrowNumbers {
+    fn resize(&mut self, len: usize) {
+        match self {
+            NarrowNumbers::Zero(n) => *n = len,
+            NarrowNumbers::I8(v) => v.resize(len, 0),
+            NarrowNumbers::I16(v) => v.resize(len, 0),
+            NarrowNumbers::I32(v) => v.resize(len, 0),
+            NarrowNumbers::I64(v) => v.resize(len, 0),
+        }
+    }
+
+    #[inline]
+    fn get(&self, at: usize) -> i64 {
+        match self {
+            NarrowNumbers::Zero(_) => 0,
+            NarrowNumbers::I8(v) => i64::from(v[at]),
+            NarrowNumbers::I16(v) => i64::from(v[at]),
+            NarrowNumbers::I32(v) => i64::from(v[at]),
+            NarrowNumbers::I64(v) => v[at],
+        }
+    }
+
+    fn set(&mut self, at: usize, value: i64) {
+        match self {
+            NarrowNumbers::Zero(n) => {
+                if value == 0 {
+                    return;
+                }
+                let len = *n;
+                if let Ok(v8) = i8::try_from(value) {
+                    let mut v = vec![0i8; len];
+                    v[at] = v8;
+                    *self = NarrowNumbers::I8(v);
+                } else if let Ok(v16) = i16::try_from(value) {
+                    let mut v = vec![0i16; len];
+                    v[at] = v16;
+                    *self = NarrowNumbers::I16(v);
+                } else if let Ok(v32) = i32::try_from(value) {
+                    let mut v = vec![0i32; len];
+                    v[at] = v32;
+                    *self = NarrowNumbers::I32(v);
+                } else {
+                    let mut v = vec![0i64; len];
+                    v[at] = value;
+                    *self = NarrowNumbers::I64(v);
+                }
+            }
+            NarrowNumbers::I8(v) => {
+                if let Ok(v8) = i8::try_from(value) {
+                    v[at] = v8;
+                } else if let Ok(v16) = i16::try_from(value) {
+                    let mut next: Vec<i16> = v.iter().map(|&x| i16::from(x)).collect();
+                    next[at] = v16;
+                    *self = NarrowNumbers::I16(next);
+                } else if let Ok(v32) = i32::try_from(value) {
+                    let mut next: Vec<i32> = v.iter().map(|&x| i32::from(x)).collect();
+                    next[at] = v32;
+                    *self = NarrowNumbers::I32(next);
+                } else {
+                    let mut next: Vec<i64> = v.iter().map(|&x| i64::from(x)).collect();
+                    next[at] = value;
+                    *self = NarrowNumbers::I64(next);
+                }
+            }
+            NarrowNumbers::I16(v) => {
+                if let Ok(v16) = i16::try_from(value) {
+                    v[at] = v16;
+                } else if let Ok(v32) = i32::try_from(value) {
+                    let mut next: Vec<i32> = v.iter().map(|&x| i32::from(x)).collect();
+                    next[at] = v32;
+                    *self = NarrowNumbers::I32(next);
+                } else {
+                    let mut next: Vec<i64> = v.iter().map(|&x| i64::from(x)).collect();
+                    next[at] = value;
+                    *self = NarrowNumbers::I64(next);
+                }
+            }
+            NarrowNumbers::I32(v) => {
+                if let Ok(v32) = i32::try_from(value) {
+                    v[at] = v32;
+                } else {
+                    let mut next: Vec<i64> = v.iter().map(|&x| i64::from(x)).collect();
+                    next[at] = value;
+                    *self = NarrowNumbers::I64(next);
+                }
+            }
+            NarrowNumbers::I64(v) => {
+                v[at] = value;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct BytesArena {
+    spans: Vec<(u32, u32)>,
+    heap: Vec<u8>,
+    dead: usize,
+    missing: HashMap<Ordinal, StringId>,
+}
+
+impl BytesArena {
+    fn get(&self, at: usize) -> &[u8] {
+        let (offset, len) = self.spans[at];
+        if len == 0 {
+            return &[];
+        }
+        let start = offset as usize;
+        &self.heap[start..start + len as usize]
+    }
+
+    fn set(&mut self, states: &[u8], at: usize, value: &[u8]) -> (u64, u64) {
+        let (old_off, old_len) = self.spans[at];
+        if old_len > 0 {
+            if value.len() <= old_len as usize {
+                let start = old_off as usize;
+                self.heap[start..start + value.len()].copy_from_slice(value);
+                self.spans[at] = (old_off, value.len() as u32);
+                self.dead += old_len as usize - value.len();
+                return (u64::from(old_len), value.len() as u64);
+            }
+            self.dead += old_len as usize;
+        }
+        if value.is_empty() {
+            self.spans[at] = (0, 0);
+            return (u64::from(old_len), 0);
+        }
+        if self.heap.len().saturating_add(value.len()) > u32::MAX as usize || (self.dead > 65_536 && self.dead * 2 > self.heap.len()) {
+            self.spans[at] = (0, 0);
+            self.compact(states);
+        }
+        let offset = u32::try_from(self.heap.len()).expect("column bytes arena under 4 GiB");
+        self.heap.extend_from_slice(value);
+        self.spans[at] = (offset, u32::try_from(value.len()).expect("cell bytes under 4 GiB"));
+        (u64::from(old_len), value.len() as u64)
+    }
+
+    fn clear(&mut self, states: &[u8], at: usize) -> u64 {
+        let (_, old_len) = self.spans[at];
+        if old_len > 0 {
+            self.dead += old_len as usize;
+            self.spans[at] = (0, 0);
+            if self.dead > 65_536 && self.dead * 2 > self.heap.len() {
+                self.compact(states);
+            }
+        }
+        u64::from(old_len)
+    }
+
+    fn compact(&mut self, states: &[u8]) {
+        let live_bytes = self.heap.len().saturating_sub(self.dead);
+        let mut next = Vec::with_capacity(live_bytes);
+        for (at, span) in self.spans.iter_mut().enumerate() {
+            if states.get(at).copied() == Some(VALUE) && span.1 > 0 {
+                let start = span.0 as usize;
+                let new_off = next.len() as u32;
+                next.extend_from_slice(&self.heap[start..start + span.1 as usize]);
+                span.0 = new_off;
+            } else {
+                *span = (0, 0);
+            }
+        }
+        self.heap = next;
+        self.dead = 0;
+    }
+}
+
+#[derive(Debug)]
+enum ColumnValues {
+    Number(NarrowNumbers),
+    Bytes(BytesArena),
+}
+
+fn cell_at<'a>(values: &'a ColumnValues, states: &[u8], ordinal: Ordinal) -> Cell<'a> {
+    let at = ordinal as usize;
+    match states.get(at).map(|&state| State::from_bits(state)) {
+        None | Some(State::Absent) => Cell::Absent,
+        Some(State::Value) => match values {
+            ColumnValues::Number(numbers) => Cell::Value(Value::Number(numbers.get(at))),
+            ColumnValues::Bytes(arena) => Cell::Value(Value::Bytes(arena.get(at))),
+        },
+        Some(State::Missing) => match values {
+            ColumnValues::Number(numbers) => Cell::Missing(reason_of(numbers.get(at))),
+            ColumnValues::Bytes(arena) => Cell::Missing(arena.missing.get(&ordinal).copied().unwrap_or(StringId(0))),
+        },
+        Some(State::Unrecorded) => Cell::Unrecorded,
+    }
+}
+
+#[derive(Debug)]
+struct OpenEpoch {
+    first: Hour,
+    keys: usize,
+    snapshot: Option<Vec<u8>>,
+    run: ChangeRun,
+    written: Hour,
+    committed: u32,
+    applied: u64,
+}
+
+#[derive(Debug)]
+struct ColumnWriter {
+    kind: ColumnKind,
+    rule: CloseRule,
+    states: Vec<u8>,
+    data: ColumnValues,
+    values: u64,
+    pending: Vec<(Ordinal, OwnedCell)>,
+    open: Option<OpenEpoch>,
+    held: u64,
+}
+
+enum Piece {
+    Head { first: Hour, through: Hour, keys: u32, changes: u32, closed: bool, raw: Vec<u8> },
+    Part { first: Hour, after: Hour, through: Hour, changes: u32, closed: bool, raw: Option<Vec<u8>> },
+}
+
+impl ColumnWriter {
+    fn new(kind: ColumnKind, rule: CloseRule) -> ColumnWriter {
+        let data = match kind {
+            ColumnKind::Number => ColumnValues::Number(NarrowNumbers::Zero(0)),
+            ColumnKind::Bytes => ColumnValues::Bytes(BytesArena::default()),
+        };
+        ColumnWriter { kind, rule, states: Vec::new(), data, values: 0, pending: Vec::new(), open: None, held: 0 }
+    }
+
+    fn current(&self, ordinal: Ordinal) -> Cell<'_> {
+        cell_at(&self.data, &self.states, ordinal)
+    }
+
+    fn set(&mut self, ordinal: Ordinal, cell: Cell<'_>) {
+        let cell = crate::cell::fit(self.kind, cell);
+        let fits = match cell {
+            Cell::Value(Value::Number(_)) => self.kind == ColumnKind::Number,
+            Cell::Value(Value::Bytes(_)) => self.kind == ColumnKind::Bytes,
+            Cell::Missing(_) | Cell::Unrecorded | Cell::Absent => true,
+        };
+        assert!(fits, "a {:?} value written to a {:?} column", cell, self.kind);
+        if self.pending.is_empty() && cell == self.current(ordinal) {
+            return;
+        }
+        self.pending.push((ordinal, cell.owned()));
+    }
+
+    fn grow(&mut self, keys: usize) {
+        if self.states.len() < keys {
+            self.states.resize(keys, ABSENT);
+            match &mut self.data {
+                ColumnValues::Number(numbers) => numbers.resize(keys),
+                ColumnValues::Bytes(arena) => arena.spans.resize(keys, (0, 0)),
+            }
+        }
+    }
+
+    fn store(&mut self, ordinal: Ordinal, cell: &OwnedCell) {
+        let at = ordinal as usize;
+        self.grow(at + 1);
+        let was = self.states[at] == VALUE;
+        let state = match (&mut self.data, cell) {
+            (ColumnValues::Number(numbers), OwnedCell::Number(value)) => {
+                numbers.set(at, *value);
+                VALUE
+            }
+            (ColumnValues::Number(numbers), OwnedCell::Missing(reason)) => {
+                numbers.set(at, reason_slot(*reason));
+                State::Missing as u8
+            }
+            (ColumnValues::Number(numbers), OwnedCell::Unrecorded) => {
+                numbers.set(at, 0);
+                State::Unrecorded as u8
+            }
+            (ColumnValues::Number(numbers), OwnedCell::Absent) => {
+                numbers.set(at, 0);
+                ABSENT
+            }
+            (ColumnValues::Bytes(arena), OwnedCell::Bytes(value)) => {
+                let (old_len, new_len) = arena.set(&self.states, at, value);
+                self.held = self.held.saturating_sub(old_len) + new_len;
+                arena.missing.remove(&ordinal);
+                VALUE
+            }
+            (ColumnValues::Bytes(arena), OwnedCell::Missing(reason)) => {
+                let old_len = arena.clear(&self.states, at);
+                self.held = self.held.saturating_sub(old_len);
+                arena.missing.insert(ordinal, *reason);
+                State::Missing as u8
+            }
+            (ColumnValues::Bytes(arena), OwnedCell::Unrecorded) => {
+                let old_len = arena.clear(&self.states, at);
+                self.held = self.held.saturating_sub(old_len);
+                arena.missing.remove(&ordinal);
+                State::Unrecorded as u8
+            }
+            (ColumnValues::Bytes(arena), OwnedCell::Absent) => {
+                let old_len = arena.clear(&self.states, at);
+                self.held = self.held.saturating_sub(old_len);
+                arena.missing.remove(&ordinal);
+                ABSENT
+            }
+            _ => unreachable!("cell kind matches column kind"),
+        };
+        self.states[at] = state;
+        match (was, state == VALUE) {
+            (false, true) => self.values += 1,
+            (true, false) => self.values -= 1,
+            _ => {}
+        }
+    }
+
+    fn apply(&mut self, hour: Hour, keys: usize) {
+        self.grow(keys);
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut pending = std::mem::take(&mut self.pending);
+        if pending.len() > 1 && !pending.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+            pending.sort_by_key(|&(ordinal, _)| ordinal);
+        }
+        let mut at = 0;
+        while at < pending.len() {
+            let mut end = at + 1;
+            while end < pending.len() && pending[end].0 == pending[at].0 {
+                end += 1;
+            }
+            let (ordinal, cell) = &pending[end - 1];
+            let prior = cell_at(&self.data, &self.states, *ordinal);
+            if prior != cell.as_cell() {
+                if let Some(open) = &mut self.open {
+                    open.run.push(hour, *ordinal, cell.as_cell(), prior);
+                    open.applied += CloseRule::cost_of(cell.as_cell());
+                }
+                self.store(*ordinal, cell);
+            }
+            at = end;
+        }
+    }
+
+    fn open_at(&mut self, hour: Hour) {
+        let snapshot = match &self.data {
+            ColumnValues::Number(numbers) => encode_snapshot_numbers(&self.states, |at| numbers.get(at)),
+            ColumnValues::Bytes(arena) => encode_snapshot_bytes(&self.states, &arena.spans, &arena.heap, &arena.missing),
+        };
+        self.open = Some(OpenEpoch { first: hour, keys: self.states.len(), snapshot: Some(snapshot), run: ChangeRun::new(hour), written: hour, committed: 0, applied: 0 });
+    }
+
+    fn settle(&mut self, hour: Hour, live: u64) -> Option<Piece> {
+        let Some(open) = self.open.as_ref() else {
+            self.open_at(hour);
+            return None;
+        };
+        let held = match self.kind {
+            ColumnKind::Number => live.saturating_mul(CloseRule::NUMBER_BYTES),
+            ColumnKind::Bytes => self.held,
+        };
+        if !(open.first < hour && self.rule.closes(open.first, hour, open.applied, CloseRule::held_for(held))) {
+            return None;
+        }
+        let closed = self.close(hour);
+        self.open_at(hour);
+        closed
+    }
+
+    fn close(&mut self, last: Hour) -> Option<Piece> {
+        let mut open = self.open.take()?;
+        Some(self.piece(&mut open, last, true))
+    }
+
+    fn commit(&mut self, through: Hour) -> Option<Piece> {
+        let mut open = self.open.take()?;
+        let piece = (open.snapshot.is_some() || !open.run.is_empty()).then(|| self.piece(&mut open, through, false));
+        self.open = Some(open);
+        piece
+    }
+
+    fn piece(&self, open: &mut OpenEpoch, through: Hour, closed: bool) -> Piece {
+        let changes = open.run.len() as u32;
+        let piece = match open.snapshot.take() {
+            Some(snapshot) => Piece::Head {
+                first: open.first,
+                through,
+                keys: open.keys as u32,
+                changes,
+                closed,
+                raw: encode_epoch(self.kind, open.first, through, open.keys, &snapshot, &open.run),
+            },
+            None => Piece::Part {
+                first: open.first,
+                after: open.written,
+                through,
+                changes,
+                closed,
+                raw: (changes > 0).then(|| encode_part(self.kind, open.written, through, &open.run)),
+            },
+        };
+        open.committed += changes;
+        open.written = through;
+        open.run = ChangeRun::new(through);
+        piece
+    }
+
+    fn open_first(&self) -> Option<Hour> {
+        self.open.as_ref().map(|open| open.first)
+    }
+}
+
+enum Pending {
+    Epoch { table: u32, column: u32, piece: Piece },
+    Keys { table: u32, first: Ordinal, count: u32, raw: Vec<u8> },
+    Rows { table: u32, first_row: u64, rows: u32, first: Hour, last: Hour, raw: Vec<u8> },
+    Amend { table: u32, first: Hour, last: Hour, low: u64, high: u64, count: u32, raw: Vec<u8> },
+    Lexicon { raw: Vec<u8> },
+}
+
+#[derive(Debug)]
+pub struct StateTable {
+    index: u32,
+    spec: TableSpec,
+    keys: Vec<Key>,
+    ordinals: OrdinalMap,
+    flushed: u32,
+    columns: Vec<ColumnWriter>,
+    read: Option<usize>,
+    slot: Option<usize>,
+    standing: Option<Standing>,
+    next_standing: Option<Standing>,
+    standings: Vec<(Hour, Standing)>,
+    seen: Vec<u32>,
+    stamp: u32,
+    births: Vec<Ordinal>,
+    fate: Vec<u8>,
+    fated: Vec<Ordinal>,
+    first: Option<Hour>,
+}
+
+impl StateTable {
+    fn new(index: u32, spec: TableSpec, rules: &CloseRules) -> StateTable {
+        let columns = spec.columns.iter().map(|column| ColumnWriter::new(column.kind, rules.of(column.class))).collect();
+        let read = spec.column(Field::Read);
+        let slot = spec.column(Field::Slot);
+        StateTable {
+            index,
+            spec,
+            keys: Vec::new(),
+            ordinals: OrdinalMap::default(),
+            flushed: 0,
+            columns,
+            read,
+            slot,
+            standing: None,
+            next_standing: None,
+            standings: Vec::new(),
+            seen: Vec::new(),
+            stamp: 0,
+            births: Vec::new(),
+            fate: Vec::new(),
+            fated: Vec::new(),
+            first: None,
+        }
+    }
+
+    fn mark(&mut self, ordinal: Ordinal, fate: u8) {
+        let at = ordinal as usize;
+        if self.fate.len() <= at {
+            self.fate.resize(at + 1, UNTOLD);
+        }
+        if self.fate[at] == UNTOLD {
+            self.fated.push(ordinal);
+        }
+        self.fate[at] = fate;
+    }
+
+    pub fn spec(&self) -> &TableSpec {
+        &self.spec
+    }
+
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    pub fn ordinal(&self, key: Key) -> Option<Ordinal> {
+        self.ordinals.get(&self.keys, key)
+    }
+
+    pub fn key(&self, ordinal: Ordinal) -> Option<Key> {
+        self.keys.get(ordinal as usize).copied()
+    }
+
+    pub fn keys(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn live(&self) -> u64 {
+        self.columns[0].values
+    }
+
+    pub fn is_alive(&self, ordinal: Ordinal) -> bool {
+        match self.fate.get(ordinal as usize).copied().unwrap_or(UNTOLD) {
+            BORN => true,
+            DIED => false,
+            _ => self.was_alive(ordinal),
+        }
+    }
+
+    pub fn was_alive(&self, ordinal: Ordinal) -> bool {
+        self.columns[0].states.get(ordinal as usize) == Some(&VALUE)
+    }
+
+    pub fn current(&self, ordinal: Ordinal, field: u16) -> Option<Cell<'_>> {
+        let column = self.spec.column(Field::Value(field))?;
+        Some(self.columns[column].current(ordinal))
+    }
+
+    pub fn assign(&mut self, keys: &[Key]) {
+        for &key in keys {
+            self.ordinal_of(key);
+        }
+    }
+
+    fn ordinal_of(&mut self, key: Key) -> Ordinal {
+        if let Some(ordinal) = self.ordinals.get(&self.keys, key) {
+            return ordinal;
+        }
+        let ordinal = Ordinal::try_from(self.keys.len()).expect("fewer than 2^32 keys in one table of one run");
+        self.keys.push(key);
+        self.ordinals.insert(&self.keys, key, ordinal);
+        ordinal
+    }
+
+    pub fn born(&mut self, key: Key) -> Ordinal {
+        let ordinal = self.ordinal_of(key);
+        if self.is_alive(ordinal) {
+            return ordinal;
+        }
+        self.mark(ordinal, BORN);
+        self.births.push(ordinal);
+        for (at, column) in self.columns.iter_mut().enumerate().skip(1) {
+            let cell = match self.spec.columns[at].field {
+                Field::Read => Cell::number(0),
+                _ => Cell::Unrecorded,
+            };
+            column.set(ordinal, cell);
+        }
+        ordinal
+    }
+
+    pub fn died(&mut self, ordinal: Ordinal) {
+        self.mark(ordinal, DIED);
+        for column in &mut self.columns {
+            column.set(ordinal, Cell::Absent);
+        }
+    }
+
+    pub fn set(&mut self, ordinal: Ordinal, field: u16, cell: Cell<'_>) {
+        let column = self.spec.column(Field::Value(field)).unwrap_or_else(|| panic!("field {field} is not declared for {:?}", self.spec.table));
+        self.columns[column].set(ordinal, cell);
+    }
+
+    pub fn read(&mut self, ordinal: Ordinal, read: bool) {
+        let column = self.read.unwrap_or_else(|| panic!("{:?} is not declared truncatable", self.spec.table));
+        self.columns[column].set(ordinal, Cell::number(i64::from(read)));
+    }
+
+    pub fn slot(&mut self, ordinal: Ordinal, slot: u32) {
+        let column = self.slot.unwrap_or_else(|| panic!("{:?} is not declared with a row slot", self.spec.table));
+        self.columns[column].set(ordinal, Cell::number(i64::from(slot)));
+    }
+
+    pub fn standing(&mut self, standing: Standing) {
+        self.next_standing = Some(standing);
+    }
+
+    pub fn hour_rows<'c>(&mut self, rows: impl IntoIterator<Item = (Key, &'c [Cell<'c>])>) {
+        self.stamp = self.stamp.wrapping_add(1).max(1);
+        let stamp = self.stamp;
+        for (key, cells) in rows {
+            let ordinal = self.born(key);
+            if self.seen.len() <= ordinal as usize {
+                self.seen.resize(ordinal as usize + 1, 0);
+            }
+            self.seen[ordinal as usize] = stamp;
+            for (field, cell) in cells.iter().enumerate() {
+                self.set(ordinal, field as u16, *cell);
+            }
+        }
+        for ordinal in 0..self.keys.len() as Ordinal {
+            if self.is_alive(ordinal) && self.seen.get(ordinal as usize) != Some(&stamp) {
+                self.died(ordinal);
+            }
+        }
+    }
+
+    pub fn spans<'c>(&mut self, hour: Hour, open: impl IntoIterator<Item = (Key, &'c [Cell<'c>], bool)>) {
+        self.stamp = self.stamp.wrapping_add(1).max(1);
+        let stamp = self.stamp;
+        for (key, values, began) in open {
+            let held = self.ordinal(key).filter(|&ordinal| self.is_alive(ordinal));
+            let same = held.is_some_and(|ordinal| {
+                values.iter().enumerate().all(|(at, value)| self.current(ordinal, SPAN_VALUES + at as u16) == Some(*value))
+            });
+            let ordinal = match held {
+                Some(ordinal) if same && !began => ordinal,
+                _ => {
+                    let ordinal = self.born(key);
+                    self.set(ordinal, SPAN_FROM, Cell::number(i64::from(hour)));
+                    self.set(ordinal, SPAN_BEGAN, Cell::number(i64::from(began)));
+                    for (at, value) in values.iter().enumerate() {
+                        self.set(ordinal, SPAN_VALUES + at as u16, *value);
+                    }
+                    ordinal
+                }
+            };
+            if self.seen.len() <= ordinal as usize {
+                self.seen.resize(ordinal as usize + 1, 0);
+            }
+            self.seen[ordinal as usize] = stamp;
+        }
+        for ordinal in 0..self.keys.len() as Ordinal {
+            if self.is_alive(ordinal) && self.seen.get(ordinal as usize) != Some(&stamp) {
+                self.died(ordinal);
+            }
+        }
+    }
+
+    fn end_hour(&mut self, hour: Hour, run_first: Hour, out: &mut Vec<Pending>) {
+        let first = *self.first.get_or_insert(hour);
+        if let Some(standing) = self.next_standing.take()
+            && self.standing != Some(standing)
+        {
+            self.standing = Some(standing);
+            self.standings.push((hour, standing));
+        }
+        let birth = if hour == first { Birth::BeforeStretch } else { Birth::At(hour) };
+        for ordinal in std::mem::take(&mut self.births) {
+            if self.fate.get(ordinal as usize) == Some(&BORN) {
+                self.columns[0].set(ordinal, Cell::number(birth.alive_value(run_first)));
+            }
+        }
+        for ordinal in std::mem::take(&mut self.fated) {
+            self.fate[ordinal as usize] = UNTOLD;
+        }
+        let keys = self.keys.len();
+        for column in &mut self.columns {
+            column.apply(hour, keys);
+        }
+        let live = self.live();
+        for (at, column) in self.columns.iter_mut().enumerate() {
+            if let Some(piece) = column.settle(hour, live) {
+                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+            }
+        }
+    }
+
+    fn close_all(&mut self, last: Hour, out: &mut Vec<Pending>) {
+        for (at, column) in self.columns.iter_mut().enumerate() {
+            if let Some(piece) = column.close(last) {
+                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+            }
+        }
+    }
+
+    fn commit_all(&mut self, through: Hour, out: &mut Vec<Pending>) {
+        for (at, column) in self.columns.iter_mut().enumerate() {
+            if let Some(piece) = column.commit(through) {
+                out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+            }
+        }
+    }
+
+    fn flush(&mut self, out: &mut Vec<Pending>) {
+        let count = self.keys.len() as u32 - self.flushed;
+        if count > 0 {
+            let first = self.flushed;
+            out.push(Pending::Keys { table: self.index, first, count, raw: encode_keys(first, &self.keys[first as usize..]) });
+            self.flushed = self.keys.len() as u32;
+        }
+    }
+
+}
+
+#[derive(Debug)]
+pub struct LogTable {
+    index: u32,
+    spec: TableSpec,
+    kinds: Vec<ColumnKind>,
+    rows: u64,
+    block: LogBlockWriter,
+    amend: AmendWriter,
+    births: Vec<(Key, Vec<OwnedCell>)>,
+    amends: Vec<(u64, u16, OwnedCell)>,
+    standing: Option<Standing>,
+    next_standing: Option<Standing>,
+    standings: Vec<(Hour, Standing)>,
+}
+
+impl LogTable {
+    fn new(index: u32, spec: TableSpec) -> LogTable {
+        let kinds: Vec<ColumnKind> = spec.columns.iter().map(|column| column.kind).collect();
+        LogTable {
+            index,
+            block: LogBlockWriter::new(0, kinds.clone()),
+            kinds,
+            spec,
+            rows: 0,
+            amend: AmendWriter::default(),
+            births: Vec::new(),
+            amends: Vec::new(),
+            standing: None,
+            next_standing: None,
+            standings: Vec::new(),
+        }
+    }
+
+    pub fn spec(&self) -> &TableSpec {
+        &self.spec
+    }
+
+    pub fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    pub fn born(&mut self, key: Key, cells: &[Cell<'_>]) -> u64 {
+        let row = self.rows;
+        self.rows += 1;
+        let cells = (0..self.kinds.len()).map(|field| cells.get(field).map_or(OwnedCell::Unrecorded, |&cell| crate::cell::fit(self.kinds[field], cell).owned())).collect();
+        self.births.push((key, cells));
+        row
+    }
+
+    pub fn amend(&mut self, row: u64, field: u16, cell: Cell<'_>) {
+        assert!(row < self.rows, "an amendment of row {row}, which was never born");
+        assert!((field as usize) < self.kinds.len(), "an amendment of field {field}, which is not declared");
+        self.amends.push((row, field, crate::cell::fit(self.kinds[field as usize], cell).owned()));
+    }
+
+    pub fn standing(&mut self, standing: Standing) {
+        self.next_standing = Some(standing);
+    }
+
+    fn end_hour(&mut self, hour: Hour, out: &mut Vec<Pending>) {
+        if let Some(standing) = self.next_standing.take()
+            && self.standing != Some(standing)
+        {
+            self.standing = Some(standing);
+            self.standings.push((hour, standing));
+        }
+        for (key, cells) in std::mem::take(&mut self.births) {
+            let borrowed: Vec<Cell<'_>> = cells.iter().map(OwnedCell::as_cell).collect();
+            self.block.push(hour, key, &borrowed);
+            if self.block.rows() >= LOG_BLOCK_ROWS {
+                self.close_block(out);
+            }
+        }
+        for (row, field, cell) in std::mem::take(&mut self.amends) {
+            self.amend.push(hour, row, field, cell.as_cell());
+        }
+    }
+
+    fn close_block(&mut self, out: &mut Vec<Pending>) {
+        let (Some(first), Some(last)) = (self.block.first_hour(), self.block.last_hour()) else { return };
+        let next = self.block.first_row() + self.block.rows() as u64;
+        let block = std::mem::replace(&mut self.block, LogBlockWriter::new(next, self.kinds.clone()));
+        out.push(Pending::Rows { table: self.index, first_row: block.first_row(), rows: block.rows() as u32, first, last, raw: block.encode() });
+    }
+
+    fn flush(&mut self, out: &mut Vec<Pending>) {
+        self.close_block(out);
+        self.amend.settle();
+        if let Some((first, last, low, high)) = self.amend.span() {
+            let count = self.amend.len() as u32;
+            let raw = self.amend.encode(&self.kinds);
+            out.push(Pending::Amend { table: self.index, first, last, low, high, count, raw });
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum TableWriter {
+    State(StateTable),
+    Log(LogTable),
+}
+
+impl TableWriter {
+    fn take_standings(&mut self) -> Vec<(Hour, Standing)> {
+        match self {
+            TableWriter::State(table) => std::mem::take(&mut table.standings),
+            TableWriter::Log(table) => std::mem::take(&mut table.standings),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RunWriter {
+    rules: CloseRules,
+    dir: RunDir,
+    page: DirectoryPage,
+    tables: Vec<TableWriter>,
+    lexicon: LexiconWriter,
+    ended: Option<Hour>,
+    directory: Option<Extent>,
+    last_page: Option<Extent>,
+    directory_year: u32,
+}
+
+impl RunWriter {
+    fn new(run: RunId, start: RunStart, rules: CloseRules) -> RunWriter {
+        RunWriter {
+            rules,
+            dir: RunDir::new(run, start),
+            page: DirectoryPage::default(),
+            tables: Vec::new(),
+            lexicon: LexiconWriter::new(),
+            ended: None,
+            directory: None,
+            last_page: None,
+            directory_year: 0,
+        }
+    }
+
+    pub fn run(&self) -> RunId {
+        self.dir.run
+    }
+
+    pub fn start(&self) -> &RunStart {
+        &self.dir.start
+    }
+
+    pub fn ended(&self) -> Option<Hour> {
+        self.ended
+    }
+
+    pub fn declare(&mut self, spec: TableSpec) -> u32 {
+        if let Some(at) = self.table_index(spec.table) {
+            assert!(self.dir.tables[at as usize].spec == spec, "{:?} declared twice with different columns", spec.table);
+            return at;
+        }
+        let index = self.tables.len() as u32;
+        self.tables.push(match spec.shape {
+            Shape::State => TableWriter::State(StateTable::new(index, spec.clone(), &self.rules)),
+            Shape::Log => TableWriter::Log(LogTable::new(index, spec.clone())),
+        });
+        self.dir.tables.push(TableDir::new(spec.clone()));
+        self.delta(index).spec = Some(spec);
+        index
+    }
+
+    pub fn declared(&self, table: TableId) -> Option<&TableSpec> {
+        self.dir.tables.iter().find(|held| held.spec.table == table).map(|held| &held.spec)
+    }
+
+    pub fn table_index(&self, table: TableId) -> Option<u32> {
+        self.dir.tables.iter().position(|held| held.spec.table == table).map(|at| at as u32)
+    }
+
+    pub fn state(&mut self, index: u32) -> Option<&mut StateTable> {
+        match self.tables.get_mut(index as usize)? {
+            TableWriter::State(table) => Some(table),
+            TableWriter::Log(_) => None,
+        }
+    }
+
+    pub fn log(&mut self, index: u32) -> Option<&mut LogTable> {
+        match self.tables.get_mut(index as usize)? {
+            TableWriter::Log(table) => Some(table),
+            TableWriter::State(_) => None,
+        }
+    }
+
+    pub fn lexicon(&mut self) -> &mut LexiconWriter {
+        &mut self.lexicon
+    }
+
+    fn delta(&mut self, table: u32) -> &mut TableDelta {
+        let at = match self.page.tables.iter().position(|delta| delta.table == table) {
+            Some(at) => at,
+            None => {
+                self.page.tables.push(TableDelta { table, ..TableDelta::default() });
+                self.page.tables.len() - 1
+            }
+        };
+        &mut self.page.tables[at]
+    }
+
+    fn end_hour(&mut self, hour: Hour, out: &mut Vec<Pending>) {
+        if let Some(ended) = self.ended {
+            assert!(hour > ended, "hour {hour} ended after hour {ended}");
+            assert!(hour == ended + 1, "a run's hours are continuous: {hour} follows {ended}; a gap starts a new run");
+        } else {
+            assert!(hour == self.dir.start.first, "a run's first hour is {}, not {hour}", self.dir.start.first);
+        }
+        let first = self.dir.start.first;
+        for table in &mut self.tables {
+            match table {
+                TableWriter::State(table) => table.end_hour(hour, first, out),
+                TableWriter::Log(table) => table.end_hour(hour, out),
+            }
+        }
+        self.ended = Some(hour);
+    }
+
+    fn flush(&mut self, out: &mut Vec<Pending>, finish: bool) {
+        let last = self.ended;
+        for table in &mut self.tables {
+            match table {
+                TableWriter::State(table) => {
+                    match (finish, last) {
+                        (true, Some(last)) => table.close_all(last, out),
+                        (false, Some(last)) => table.commit_all(last, out),
+                        (_, None) => {}
+                    }
+                    table.flush(out);
+                }
+                TableWriter::Log(table) => table.flush(out),
+            }
+        }
+        if let Some(raw) = self.lexicon.take_block() {
+            out.push(Pending::Lexicon { raw });
+        }
+    }
+
+    fn place(&mut self, pending: Pending, placed: Option<Extent>) {
+        let extent = placed.unwrap_or(Extent::EMPTY);
+        match pending {
+            Pending::Epoch { table, column, piece: Piece::Head { first, through, keys, changes, closed, .. } } => {
+                let part = EpochPart { after: first, through, changes, extent };
+                let entry = EpochEntry { first, last: through, closed, keys, changes, parts: vec![part] };
+                self.dir.tables[table as usize].columns[column as usize].recent.push(entry.clone());
+                self.delta(table).epochs.push((column, entry));
+            }
+            Pending::Epoch { table, column, piece: Piece::Part { first, after, through, changes, closed, .. } } => {
+                let part = placed.map(|extent| EpochPart { after, through, changes, extent });
+                let held = &mut self.dir.tables[table as usize].columns[column as usize].recent;
+                if let Some(entry) = held.iter_mut().rev().find(|entry| entry.first == first) {
+                    entry.continue_with(part, through, closed);
+                }
+                self.delta(table).continued.push(Continued { column, first, part, through, closed });
+            }
+            Pending::Keys { table, first, count, .. } => {
+                let entry = KeyBlockEntry { first, count, extent };
+                let held = &mut self.dir.tables[table as usize];
+                held.key_blocks.push(entry);
+                held.keys = first + count;
+                let delta = self.delta(table);
+                delta.key_blocks.push(entry);
+                delta.keys = first + count;
+            }
+            Pending::Rows { table, first_row, rows, first, last, .. } => {
+                let entry = LogBlockEntry { first_row, rows, first, last, extent };
+                self.dir.tables[table as usize].log_blocks.push(entry);
+                self.delta(table).log_blocks.push(entry);
+            }
+            Pending::Amend { table, first, last, low, high, count, .. } => {
+                let entry = AmendEntry { first, last, low, high, count, extent };
+                self.dir.tables[table as usize].amendments.push(entry);
+                self.delta(table).amendments.push(entry);
+            }
+            Pending::Lexicon { .. } => {
+                self.dir.lexicon.push(extent);
+                self.page.lexicon = Some(extent);
+            }
+        }
+    }
+
+    fn through(&self) -> Hour {
+        self.ended.unwrap_or(self.dir.start.first - 1)
+    }
+
+    fn take_standings(&mut self) {
+        for at in 0..self.tables.len() {
+            let standings = self.tables[at].take_standings();
+            if !standings.is_empty() {
+                self.dir.tables[at].standings.extend(&standings);
+                self.delta(at as u32).standings.extend(standings);
+            }
+        }
+    }
+
+    fn complete_years(&self, finish: bool) -> Vec<(u32, u32, u32)> {
+        let first = self.dir.start.first;
+        let next = self.ended.map_or(first, |ended| ended + 1);
+        let mut complete = Vec::new();
+        for (at, table) in self.tables.iter().enumerate() {
+            let TableWriter::State(writer) = table else { continue };
+            for (column, held) in self.dir.tables[at].columns.iter().enumerate() {
+                let current = if finish { u32::MAX } else { year_of(first, writer.columns[column].open_first().unwrap_or(next)) };
+                let mut years: Vec<u32> = held.recent.iter().map(|entry| year_of(first, entry.first)).filter(|&year| year < current).collect();
+                years.dedup();
+                complete.extend(years.into_iter().map(|year| (at as u32, column as u32, year)));
+            }
+        }
+        complete
+    }
+}
+
+pub struct FormRegistry<'a>(&'a mut Vec<FormDecl>);
+
+impl FormRegistry<'_> {
+    pub fn form(&mut self, decl: FormDecl) -> FormId {
+        if let Some(at) = self.0.iter().position(|held| held.name == decl.name) {
+            return FormId(at as u16);
+        }
+        self.0.push(decl);
+        FormId(u16::try_from(self.0.len() - 1).expect("fewer than 65,536 forms"))
+    }
+
+    pub fn declared(&self) -> &[FormDecl] {
+        self.0
+    }
+}
+
+pub struct FileWriter<S: Sink> {
+    sink: S,
+    codec: Codec,
+    rules: CloseRules,
+    revision: u64,
+    facts: Vec<FactRef>,
+    forms: Vec<FormDecl>,
+    named: Vec<(String, Extent)>,
+    finished: Vec<RunRef>,
+    finished_list: Option<Extent>,
+    finished_dirty: bool,
+    runs: Vec<RunWriter>,
+}
+
+impl<S: Sink> FileWriter<S> {
+    pub fn create(mut sink: S) -> io::Result<FileWriter<S>> {
+        if sink.len() != 0 {
+            return Err(io::Error::other("a new recording is written to an empty file"));
+        }
+        sink.append(&header())?;
+        Ok(FileWriter {
+            sink,
+            codec: CHOSEN,
+            rules: CloseRules::START,
+            revision: 0,
+            facts: Vec::new(),
+            forms: Vec::new(),
+            named: Vec::new(),
+            finished: Vec::new(),
+            finished_list: None,
+            finished_dirty: false,
+            runs: Vec::new(),
+        })
+    }
+
+    pub fn with_codec(mut self, codec: Codec) -> FileWriter<S> {
+        self.codec = codec;
+        self
+    }
+
+    pub fn with_rules(mut self, rules: CloseRules) -> FileWriter<S> {
+        self.rules = rules;
+        self
+    }
+
+    pub fn sink(&self) -> &S {
+        &self.sink
+    }
+
+    pub fn into_sink(self) -> S {
+        self.sink
+    }
+
+    pub fn fact_table(&mut self, name: &str, table: &FactTable) -> io::Result<()> {
+        self.fact(name, FACT_TABLE, &table.encode())
+    }
+
+    pub fn fact(&mut self, name: &str, format: u32, raw: &[u8]) -> io::Result<()> {
+        let extent = put(&mut self.sink, self.codec, section(SectionKind::Facts, raw))?;
+        match self.facts.iter_mut().find(|held| held.name == name) {
+            Some(held) => {
+                held.format = format;
+                held.extent = extent;
+            }
+            None => self.facts.push(FactRef { name: name.to_owned(), format, extent }),
+        }
+        Ok(())
+    }
+
+    pub fn named(&mut self, name: &str, raw: &[u8]) -> io::Result<()> {
+        let extent = put(&mut self.sink, self.codec, section(SectionKind::Named, raw))?;
+        match self.named.iter_mut().find(|(held, _)| held == name) {
+            Some((_, held)) => *held = extent,
+            None => self.named.push((name.to_owned(), extent)),
+        }
+        Ok(())
+    }
+
+    pub fn named_extent(&self, name: &str) -> Option<Extent> {
+        self.named.iter().find(|(held, _)| held == name).map(|&(_, extent)| extent)
+    }
+
+    pub fn form(&mut self, decl: FormDecl) -> FormId {
+        FormRegistry(&mut self.forms).form(decl)
+    }
+
+    pub fn run_with_forms(&mut self, run: RunId) -> Option<(FormRegistry<'_>, &mut RunWriter)> {
+        let FileWriter { forms, runs, .. } = self;
+        let held = runs.iter_mut().find(|held| held.run() == run)?;
+        Some((FormRegistry(forms), held))
+    }
+
+    pub fn begin_run(&mut self, run: RunId, start: RunStart) -> io::Result<&mut RunWriter> {
+        if self.runs.iter().any(|held| held.run() == run) || self.finished.iter().any(|held| held.run == run) {
+            return Err(io::Error::other(format!("run {} is already in the recording", run.0)));
+        }
+        self.runs.push(RunWriter::new(run, start, self.rules));
+        Ok(self.runs.last_mut().expect("the run just added"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_room(&self) -> usize {
+        let columns = self.runs.iter().flat_map(|run| &run.tables).filter_map(|table| match table {
+            TableWriter::State(table) => Some(&table.columns),
+            TableWriter::Log(_) => None,
+        });
+        columns.flatten().map(|column| column.pending.capacity()).sum()
+    }
+
+    pub fn run(&mut self, run: RunId) -> Option<&mut RunWriter> {
+        self.runs.iter_mut().find(|held| held.run() == run)
+    }
+
+    fn at(&self, run: RunId) -> io::Result<usize> {
+        self.runs.iter().position(|held| held.run() == run).ok_or_else(|| io::Error::other(format!("run {} is not open", run.0)))
+    }
+
+    pub fn end_hour(&mut self, run: RunId, hour: Hour) -> io::Result<()> {
+        let at = self.at(run)?;
+        let mut pending = Vec::new();
+        self.runs[at].end_hour(hour, &mut pending);
+        self.place(at, pending)
+    }
+
+    fn place(&mut self, at: usize, mut pending: Vec<Pending>) -> io::Result<()> {
+        let codec = self.codec;
+        let mut raws: Vec<Option<Vec<u8>>> = pending
+            .iter_mut()
+            .map(|item| match item {
+                Pending::Epoch { piece: Piece::Head { raw, .. }, .. } => Some(std::mem::take(raw)),
+                Pending::Epoch { piece: Piece::Part { raw, .. }, .. } => raw.take(),
+                Pending::Keys { raw, .. } | Pending::Rows { raw, .. } | Pending::Amend { raw, .. } | Pending::Lexicon { raw } => {
+                    Some(std::mem::take(raw))
+                }
+            })
+            .collect();
+        let compressed: Vec<Option<(u32, Codec, Vec<u8>)>> = if codec != Codec::Packed && raws.len() >= 8 {
+            let threads = std::thread::available_parallelism().map_or(1, usize::from).min(4);
+            let chunk = raws.len().div_ceil(threads);
+            let mut out: Vec<Option<(u32, Codec, Vec<u8>)>> = vec![None; raws.len()];
+            let mut err: Option<io::Error> = None;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for (in_chunk, out_chunk) in raws.chunks_mut(chunk).zip(out.chunks_mut(chunk)) {
+                    handles.push(scope.spawn(move || -> io::Result<()> {
+                        for (raw, dst) in in_chunk.iter_mut().zip(out_chunk.iter_mut()) {
+                            if let Some(raw) = raw.take() {
+                                let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                                let (used, stored) = codec.compress(raw);
+                                *dst = Some((raw_length, used, stored));
+                            }
+                        }
+                        Ok(())
+                    }));
+                }
+                for handle in handles {
+                    if let Err(error) = handle.join().unwrap_or_else(|_| Err(io::Error::other("compression worker panicked")))
+                        && err.is_none()
+                    {
+                        err = Some(error);
+                    }
+                }
+            });
+            if let Some(error) = err {
+                return Err(error);
+            }
+            out
+        } else {
+            raws.into_iter()
+                .map(|raw| {
+                    raw.map(|raw| {
+                        let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+                        let (used, stored) = codec.compress(raw);
+                        Ok((raw_length, used, stored))
+                    })
+                    .transpose()
+                })
+                .collect::<io::Result<Vec<_>>>()?
+        };
+        for (item, ready) in pending.into_iter().zip(compressed) {
+            let extent = match ready {
+                Some((raw_length, used, stored)) => {
+                    let offset = self.sink.len();
+                    self.sink.append(&stored)?;
+                    Some(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec: used, check: check(&stored) })
+                }
+                None => None,
+            };
+            self.runs[at].place(item, extent);
+        }
+        Ok(())
+    }
+
+    fn settle_run(&mut self, at: usize, finish: bool) -> io::Result<RunRef> {
+        let mut pending = Vec::new();
+        self.runs[at].flush(&mut pending, finish);
+        self.place(at, pending)?;
+        self.runs[at].take_standings();
+        for (table, column, year) in self.runs[at].complete_years(finish) {
+            let run = &mut self.runs[at];
+            let first = run.dir.start.first;
+            let held = &mut run.dir.tables[table as usize].columns[column as usize];
+            let epochs: Vec<EpochEntry> = held.recent.iter().filter(|entry| year_of(first, entry.first) == year).cloned().collect();
+            let extent = put(&mut self.sink, self.codec, YearPage { epochs }.encode())?;
+            let run = &mut self.runs[at];
+            let held = &mut run.dir.tables[table as usize].columns[column as usize];
+            if held.years.len() <= year as usize {
+                held.years.resize(year as usize + 1, None);
+            }
+            held.years[year as usize] = Some(extent);
+            held.recent.retain(|entry| year_of(first, entry.first) != year);
+            run.delta(table).years.push((column, year, extent));
+        }
+        let run = &mut self.runs[at];
+        let through = run.through();
+        run.dir.through = through;
+        run.dir.extend_open(through);
+        run.dir.finished = finish;
+        let year = run.dir.year(run.ended.unwrap_or(run.dir.start.first));
+        let consolidate = finish || run.directory.is_none() || year > run.directory_year;
+        if consolidate {
+            let extent = put(&mut self.sink, self.codec, run.dir.encode())?;
+            run.directory = Some(extent);
+            run.directory_year = year;
+            run.last_page = None;
+        } else if !run.page.tables.is_empty() || run.page.lexicon.is_some() || run.page.through != through {
+            run.page.previous = run.last_page;
+            run.page.through = through;
+            run.page.tables.sort_by_key(|delta| delta.table);
+            let extent = put(&mut self.sink, self.codec, run.page.encode())?;
+            run.last_page = Some(extent);
+        }
+        run.page = DirectoryPage { through, ..DirectoryPage::default() };
+        Ok(RunRef { run: run.run(), first: run.dir.start.first, through, directory: run.directory, page: run.last_page })
+    }
+
+    pub fn commit(&mut self) -> io::Result<Revision> {
+        let mut open = Vec::with_capacity(self.runs.len());
+        for at in 0..self.runs.len() {
+            open.push(self.settle_run(at, false)?);
+        }
+        self.publish(open)
+    }
+
+    pub fn finish_run(&mut self, run: RunId) -> io::Result<Revision> {
+        let at = self.at(run)?;
+        let finished = self.settle_run(at, true)?;
+        self.runs.remove(at);
+        self.finished.push(finished);
+        self.finished_dirty = true;
+        let mut open = Vec::with_capacity(self.runs.len());
+        for at in 0..self.runs.len() {
+            open.push(self.settle_run(at, false)?);
+        }
+        self.publish(open)
+    }
+
+    fn publish(&mut self, open: Vec<RunRef>) -> io::Result<Revision> {
+        if self.finished_dirty {
+            self.finished_list = Some(put(&mut self.sink, self.codec, encode_run_list(&self.finished))?);
+            self.finished_dirty = false;
+        }
+        let root = Root {
+            revision: self.revision + 1,
+            facts: self.facts.clone(),
+            forms: self.forms.clone(),
+            finished: self.finished_list,
+            open,
+            named: self.named.clone(),
+        }
+        .encode();
+        self.sink.sync()?;
+        let offset = self.sink.len();
+        self.sink.append(&root)?;
+        self.sink.sync()?;
+        let digest = root_digest(&root);
+        self.sink.append(&footer(offset, root.len() as u64, &digest))?;
+        self.sink.sync()?;
+        self.revision += 1;
+        Ok(Revision { number: self.revision, length: self.sink.len(), root: digest })
+    }
+}

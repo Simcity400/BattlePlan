@@ -192,6 +192,74 @@ impl std::fmt::Debug for Pack {
 }
 
 impl Pack {
+    pub fn fingerprint(&self) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        let put_bytes = |hasher: &mut Sha256, bytes: &[u8]| {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        };
+        put_bytes(&mut hasher, self.language.as_bytes());
+        hasher.update(self.exe_hash);
+        hasher.update(self.vanilla_hash);
+        hasher.update(self.bytes.to_le_bytes());
+        hasher.update(self.art_policy.to_le_bytes());
+        match &self.executable {
+            Ok(bytes) => {
+                hasher.update([1]);
+                put_bytes(&mut hasher, bytes);
+            }
+            Err(reason) => {
+                hasher.update([0]);
+                put_bytes(&mut hasher, reason.as_bytes());
+            }
+        }
+        match &self.equipment {
+            Ok(version) => {
+                hasher.update([1]);
+                hasher.update(version.to_le_bytes());
+            }
+            Err(reason) => {
+                hasher.update([0]);
+                put_bytes(&mut hasher, reason.as_bytes());
+            }
+        }
+        hasher.update((self.layers.len() as u64).to_le_bytes());
+        for layer in &self.layers {
+            hasher.update([layer.role.byte(), u8::from(layer.archive)]);
+            put_bytes(&mut hasher, layer.id.as_bytes());
+            hasher.update(layer.hash);
+            hasher.update((layer.replace_paths.len() as u64).to_le_bytes());
+            for path in &layer.replace_paths {
+                put_bytes(&mut hasher, path);
+            }
+            match &layer.dlc_name {
+                Some(name) => {
+                    hasher.update([1]);
+                    put_bytes(&mut hasher, name.as_bytes());
+                }
+                None => hasher.update([0]),
+            }
+            match &layer.facts {
+                LayerFacts::Carried { files, .. } => {
+                    hasher.update([1]);
+                    hasher.update((files.len() as u64).to_le_bytes());
+                }
+                LayerFacts::Withheld(reason) => {
+                    hasher.update([0]);
+                    put_bytes(&mut hasher, reason.as_bytes());
+                }
+            }
+        }
+        hasher.update((self.files.len() as u64).to_le_bytes());
+        for entry in &self.files {
+            hasher.update(entry.digest);
+            hasher.update(entry.offset.to_le_bytes());
+            hasher.update(entry.length.to_le_bytes());
+        }
+        hasher.update((self.chunks.len() as u64).to_le_bytes());
+        hasher.finalize().into()
+    }
+
     pub fn open(source: Arc<dyn PackSource>, offset: u64, length: u64) -> io::Result<Self> {
         let mut prefix = [0; 14];
         source.read_at(offset, &mut prefix)?;
@@ -404,7 +472,7 @@ impl Pack {
             .iter()
             .filter(|layer| layer.role == LayerRole::Mod)
             .map(|layer| (layer.id.as_str(), layer.hash));
-        if !mods.eq(identity.mods.iter().map(|layer| (layer.id.as_str(), layer.hash))) {
+        if !mods.map(|(id, hash)| (super::mod_id_key(id), hash)).eq(identity.mods.iter().map(|layer| (super::mod_id_key(&layer.id), layer.hash))) {
             return Some("the recording's facts name other mods than it recorded".to_owned());
         }
         None
@@ -988,7 +1056,7 @@ fn layer_identity_hash(layer: &ResolvedLayer, identity: &Identity) -> io::Result
         LayerRole::Mod => identity
             .mods
             .iter()
-            .find(|layer_mod| layer_mod.id == layer.id)
+            .find(|layer_mod| super::same_mod_id(&layer_mod.id, &layer.id))
             .map(|layer_mod| layer_mod.hash)
             .ok_or_else(|| invalid(format!("Mod {} is not in the recording's identity", layer.id)))?,
         _ => super::layer_hash(&layer.hashes)?,
@@ -997,7 +1065,12 @@ fn layer_identity_hash(layer: &ResolvedLayer, identity: &Identity) -> io::Result
 
 fn read_layer_file(layer: &ResolvedLayer, path: &[u8]) -> io::Result<Vec<u8>> {
     match &layer.source {
-        LayerSource::Folder(root) => std::fs::read(root.join(super::folder_text(path)?)),
+        LayerSource::Folder(root) => {
+            let (mut file, _) = super::folder_file(root, super::folder_text(path)?)?;
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes)?;
+            Ok(bytes)
+        }
         LayerSource::Archive(archive_path) => {
             let entry = layer
                 .files

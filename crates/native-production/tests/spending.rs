@@ -1,0 +1,450 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::definitions::{Building, Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
+use dataset::parts::{NAME, VALUE};
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{COMPOSITION, Facts, Identities, Identity, Names, Registration, State};
+use native_production::construction;
+use native_production::repairs;
+use native_production::rings;
+use native_production::spending;
+use replay_data::rows::{
+    ConstructionSpendRow, CountryAppearanceRow, CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, LexicalTokenRow, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow,
+    ProductionTotalRow, Recorded, RocketProductionOutputRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
+};
+use timeline::Span;
+use views::{Beside, OptionValue, Population, Program, Read, Side, View};
+use widget_breakdown::{BreakdownModel, Form, child_key};
+use widget_core::model::{Cell, Paint, RowKey, Valid};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
+
+const KRR: u32 = 100;
+const MNN: u32 = 101;
+const STRAY: u32 = 102;
+const RIFLE: u64 = 1001;
+const FIGHTER: u64 = 1002;
+const SKIFF: u64 = 1003;
+const UNDEFINED: u64 = 1004;
+const COMET: u64 = 1005;
+const UNRESOLVED_HOUR: i32 = 3;
+const UNKNOWN_HOUR: i32 = 4;
+const REFUSED_HOUR: i32 = 5;
+
+fn identities() -> Identities {
+    let mut ids = Identities::default();
+    ids.known(0, 100);
+    for (tag, name, index) in [("KRR", "Korr Republic", 0), ("MNN", "Menn Union", 1)] {
+        ids.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+    }
+    ids
+}
+
+struct BuildingDefs;
+
+impl DefinitionSource for BuildingDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+
+    fn building(&self, token: &str) -> Result<Option<Building>, String> {
+        match token {
+            "rail_way" => Ok(Some(Building { name_key: "rail_way".to_owned(), icon_frame: Some(3), special_icon: None })),
+            "zq_plant_civil" => Ok(Some(Building { name_key: "zq_plant_civil".to_owned(), icon_frame: Some(1), special_icon: None })),
+            _ => Ok(None),
+        }
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-production-test-buildings-v2");
+    }
+}
+
+fn names() -> Names {
+    let mut names = Names::default();
+    names.insert("zq_rifle_kit", "Zeqq rifle kit");
+    names.insert("zq_fighter_frame", "Zeqq fighter frame");
+    names.insert("zq_rocket_frame", "Zeqq rocket frame");
+    names.insert("zq_plant_civil", "Zeqq civil works");
+    names.insert("zz_rocket_pad", "Zeqq Rocket Pad");
+    names.insert("rail_way", "Zeqq Iron Way");
+    names
+}
+
+fn variant(id: u64, domain: EquipmentDomain, token: u32, name: &str) -> VariantDefinitionRow {
+    VariantDefinitionRow { id, equipment_token: token, archetype_token: token, creator_link: KRR, classifier_flags: domain.flags(), display_name: name.as_bytes().to_vec(), ..Default::default() }
+}
+
+fn line(country: u32, variant: u64, purpose: OutputPurpose, spent: Recorded<i64>) -> ProductionTotalRow {
+    ProductionTotalRow { country, variant, purpose: purpose.raw(), spent, ..Default::default() }
+}
+
+fn coverage(source: u8, unknown_from: Option<i32>) -> ProductionCoverageRow {
+    ProductionCoverageRow { country: ProductionCoverageRow::RUN, source, observation_since: Some(0), spending_unknown_from: unknown_from, spending_reason: ProductionTotalRow::MISSED_PUBLICATION, ..Default::default() }
+}
+
+fn rate(country: u32, part: u8, design: u64, rate: Option<i64>, split: bool) -> DockyardRepairRateRow {
+    DockyardRepairRateRow { country, part, design, rate: rate.map_or(Recorded::NotRecorded, Recorded::Value), split_known: Recorded::Value(split), ..Default::default() }
+}
+
+fn spend(slot: u32, repair: bool, railway: bool, token: u32, total: Option<i64>, unknown: i64) -> ConstructionSpendRow {
+    ConstructionSpendRow {
+        slot,
+        country: if slot == TagHolderRow::NONE { 0 } else { KRR },
+        repair,
+        railway,
+        building_type: if railway { TagHolderRow::NONE } else { token },
+        state: 5,
+        to_state: if railway { 6 } else { TagHolderRow::NONE },
+        total: total.map_or(Recorded::NotRecorded, Recorded::Value),
+        unknown,
+    }
+}
+
+fn campaign() -> Campaign {
+    let recording = recording(1, |s, ordinal| {
+        let h = ordinal as i32;
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
+        let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
+        snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_rifle_kit"), literal(8, "zq_fighter_frame"), literal(9, "zq_hull_light"), literal(10, "zq_rocket_frame"), literal(11, "zq_plant_civil")]);
+        snapshot(
+            s,
+            TableId::VariantDefinitions,
+            &[variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel"), variant(FIGHTER, EquipmentDomain::Air, 8, "Quillet"), variant(SKIFF, EquipmentDomain::Naval, 9, "Brannok"), variant(COMET, EquipmentDomain::Air, 10, "Ostrin")],
+        );
+        if h != REFUSED_HOUR {
+            let mut totals = vec![
+                line(KRR, RIFLE, OutputPurpose::New, Recorded::Value(if h >= 2 { 600_000 } else { 500_000 })),
+                ProductionTotalRow { unproven: Recorded::Value(40_000), ..line(KRR, RIFLE, OutputPurpose::Unknown, Recorded::Value(40_000)) },
+                line(KRR, FIGHTER, OutputPurpose::New, Recorded::Value(300_000)),
+                line(KRR, FIGHTER, OutputPurpose::Converted, Recorded::Value(100_000)),
+                line(KRR, SKIFF, OutputPurpose::New, Recorded::Value(700_000)),
+                line(KRR, SKIFF, OutputPurpose::Refit, Recorded::Value(200_000)),
+                ProductionTotalRow { spent_reason: ProductionTotalRow::LOST_OUTPUT, ..line(MNN, RIFLE, OutputPurpose::New, Recorded::NotRecorded) },
+                line(STRAY, RIFLE, OutputPurpose::New, Recorded::Value(10_000)),
+            ];
+            if h == UNRESOLVED_HOUR {
+                totals.push(line(KRR, UNDEFINED, OutputPurpose::New, Recorded::Value(50_000)));
+            }
+            snapshot(s, TableId::ProductionTotals, &totals);
+        }
+        let country = |country: u32| ProductionCountryTotalRow { country, spent: Recorded::Value(1), spent_without_refits: Recorded::Value(1), ..Default::default() };
+        snapshot(s, TableId::ProductionCountryTotals, &[country(KRR), country(MNN)]);
+        snapshot(s, TableId::ProductionCoverage, &[coverage(ProductionCoverageRow::LINES, (h == UNKNOWN_HOUR).then_some(UNKNOWN_HOUR)), coverage(ProductionCoverageRow::ROCKET, None)]);
+        snapshot(s, TableId::RocketProductionOutput, &[RocketProductionOutputRow::default(), RocketProductionOutputRow { country: KRR, variant: COMET, spent_raw: 50_000, ..Default::default() }]);
+        let mut rates = vec![
+            rate(KRR, DockyardRepairRateRow::TOTAL, 0, Some(240_000), h != UNRESOLVED_HOUR),
+            rate(KRR, DockyardRepairRateRow::DESIGN, SKIFF, Some(180_000), true),
+            rate(KRR, DockyardRepairRateRow::UNATTRIBUTED, 0, Some(60_000), true),
+        ];
+        if h == 1 {
+            rates.extend([rate(MNN, DockyardRepairRateRow::TOTAL, 0, Some(100_000), true), rate(MNN, DockyardRepairRateRow::DESIGN, SKIFF, Some(100_000), true)]);
+        }
+        snapshot(s, TableId::DockyardRepairRates, &rates);
+        if h != REFUSED_HOUR {
+            snapshot(
+                s,
+                TableId::ConstructionSpend,
+                &[
+                    spend(0, false, false, 11, Some(300_000 + i64::from(h) * 10_000), 0),
+                    spend(0, true, false, 11, Some(50_000), 0),
+                    spend(0, false, true, 0, Some(120_000), 0),
+                    spend(0, false, false, 12, Some(80_000), 1),
+                    spend(1, false, false, 11, None, 0),
+                    spend(TagHolderRow::NONE, false, false, 11, Some(9_000), 0),
+                ],
+            );
+        }
+    });
+    Campaign {
+        recording,
+        stretches: vec![(0, 0, 6), (0, 9, 10), (0, 11, 12)],
+        span: Span::new(0, 12).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(BuildingDefs))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    }
+}
+
+fn states(campaign: &Campaign, dataset: &'static dataset::Dataset, params: &[(&str, &str)]) -> BTreeMap<i32, State> {
+    let descriptor = dataset.descriptor;
+    let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
+    bake::testing::states(campaign, Registration::Chain(dataset), &instance)
+}
+
+fn scope(campaign: &Campaign, scope: &str) -> BTreeMap<i32, State> {
+    states(campaign, &spending::DATASET, &[("scope", scope)])
+}
+
+fn cell<'a>(state: &'a State, key: &str, column: &str) -> &'a Cell {
+    let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("row {key} missing; have {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+    state.table.cell(row, state.table.column(column).unwrap())
+}
+
+fn value<'a>(state: &'a State, key: &str) -> &'a Value {
+    cell(state, key, VALUE).value().unwrap_or_else(|| panic!("{key} holds no value"))
+}
+
+fn keys(state: &State) -> Vec<&str> {
+    state.table.rows().iter().map(|r| r.key.as_str()).collect()
+}
+
+fn ic(units: i64) -> Value {
+    Value::known(Fixed::from_i64(units, 5).unwrap())
+}
+
+fn says(value: &Value, part: &str) -> bool {
+    value.reason().is_some_and(|why| why.as_str().contains(part))
+}
+
+fn name(state: &State, key: &str) -> TextValue {
+    match cell(state, key, NAME.key) {
+        Cell::Text(text) => text.clone(),
+        other => panic!("{key} name is {other:?}"),
+    }
+}
+
+#[test]
+fn military_production_splits_what_military_factories_spent_by_land_and_air_type_and_design_with_no_rocket_sites() {
+    let campaign = campaign();
+    let by_hour = scope(&campaign, "military");
+    let h2 = &by_hour[&2];
+    assert_eq!(value(h2, "KRR#0/land/t7/v1001"), &ic(640_000), "new and unrecorded-purpose output of one design add up");
+    assert_eq!(value(h2, "KRR#0/land/t7"), &ic(640_000));
+    assert_eq!(value(h2, "KRR#0/air/t8/v1002"), &ic(400_000), "converted output counts towards military production");
+    assert!(!keys(h2).iter().any(|k| k.contains("/rocket")), "rocket sites are not military factories: the view shows only what its factories spent");
+    assert_eq!(value(h2, "KRR#0"), &ic(1_040_000), "land and air output only, though the recording holds rocket site spending");
+    assert!(!keys(h2).iter().any(|k| k.contains("v1003")), "naval designs are not military production");
+    assert_eq!(name(h2, "KRR#0/land/t7"), TextValue::Known(Text::new("Zeqq rifle kit").unwrap()));
+    assert_eq!(name(h2, "KRR#0/land/t7/v1001"), TextValue::Known(Text::new("Zarvel").unwrap()));
+    assert!(matches!(cell(h2, "KRR#0/land/t7/v1001", dataset::parts::ART.key), Cell::Art(_)));
+    assert!(says(value(h2, "MNN#1/land/t7/v1001"), "Final production output was not recorded"));
+    assert!(matches!(value(h2, "MNN#1"), Value::NotRecorded(_)), "a whole of nothing but unrecorded parts is not recorded");
+    assert_eq!(h2.population.unplaced, 1, "the stray country's production is counted as unplaced");
+
+    let h3 = &by_hour[&UNRESOLVED_HOUR];
+    assert!(matches!(value(h3, "KRR#0/~unresolved/~type/v1004"), Value::Known(_)), "a design without a definition sits under Type not resolved");
+    assert!(says(value(h3, "KRR#0"), "which factories spent their IC is not known"));
+
+    let h4 = &by_hour[&UNKNOWN_HOUR];
+    assert!(matches!(cell(h4, "KRR#0", COMPOSITION.key), Cell::Text(_)), "the whole says why it is not split");
+    assert!(says(value(h4, "KRR#0"), "publication was missed"), "factory spending not recorded leaves the whole not recorded");
+    assert!(says(value(h4, "MNN#1"), "publication was missed"));
+    assert!(matches!(cell(h4, "MNN#1", COMPOSITION.key), Cell::Text(_)), "and says why it is not split");
+
+    assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.contains("Production totals")), "{:?}", by_hour[&REFUSED_HOUR].missing);
+    assert!(by_hour[&7].missing.is_some(), "a gap hour is refused");
+    assert_eq!(value(&by_hour[&9], "KRR#0/land/t7/v1001"), &ic(640_000), "a new stretch reads the totals again");
+
+    let mut bare = self::campaign();
+    bare.facts.definitions = Arc::new(Definitions::default());
+    let bare_h2 = &scope(&bare, "military")[&2];
+    assert!(!keys(bare_h2).iter().any(|k| k.contains("/rocket")), "no rocket part, with or without the recorded definitions");
+}
+
+#[test]
+fn dockyard_production_and_factory_purposes_keep_their_own_designs() {
+    let campaign = campaign();
+    let naval = &scope(&campaign, "dockyards")[&2];
+    assert_eq!(value(naval, "KRR#0/naval/t9/v1003"), &ic(700_000), "refits are left out of naval production");
+    assert_eq!(name(naval, "KRR#0/naval/t9"), TextValue::Known(Text::new("zq_hull_light").unwrap()), "an unlocalised type shows its key, as the game shows it");
+    assert!(!keys(naval).iter().any(|k| k.contains("v1001") || k.contains("v1002")));
+    let refitted = &states(&campaign, &spending::DATASET, &[("scope", "dockyards"), ("refits", "with")])[&2];
+    assert_eq!(value(refitted, "KRR#0/naval/t9/v1003"), &ic(900_000), "counting refitted ships adds the refit lines to their design");
+
+    let air = &scope(&campaign, "air")[&2];
+    assert_eq!(value(air, "KRR#0/new/t8/v1002"), &ic(300_000));
+    assert_eq!(value(air, "KRR#0/converted/t8/v1002"), &ic(100_000));
+    assert!(!keys(air).iter().any(|k| k.contains("v1001")));
+
+    let land = &scope(&campaign, "land")[&2];
+    assert_eq!(value(land, "KRR#0/new/t7/v1001"), &ic(600_000));
+    assert_eq!(value(land, "KRR#0/purpose-unrecorded/t7/v1001"), &ic(40_000));
+    assert!(matches!(value(land, "KRR#0"), Value::Partial { bound: Bound::Partial, .. }) && says(value(land, "KRR#0"), "converted was not recorded"));
+
+    let by_hour = scope(&campaign, "dockyard-purposes");
+    assert_eq!(value(&by_hour[&2], "KRR#0/new/t9/v1003"), &ic(700_000));
+    assert_eq!(value(&by_hour[&2], "KRR#0/refit/t9/v1003"), &ic(200_000));
+    assert!(says(value(&by_hour[&UNKNOWN_HOUR], "KRR#0/new"), "publication was missed"));
+    assert!(says(value(&by_hour[&UNKNOWN_HOUR], "KRR#0/refit"), "publication was missed"));
+}
+
+#[test]
+fn repairs_sum_each_hours_rate_from_the_stretch_start_and_mark_an_unsplit_hour() {
+    let campaign = campaign();
+    let by_hour = states(&campaign, &repairs::DATASET, &[]);
+    let h2 = &by_hour[&2];
+    assert_eq!(value(h2, "KRR#0/t9/v1003"), &ic(22_500), "three hours at a daily rate of 1.8 IC");
+    assert_eq!(value(h2, "KRR#0/~unattributed"), &ic(7_500));
+    assert_eq!(value(h2, "KRR#0"), &ic(30_000));
+    let mnn = value(h2, "MNN#1/t9/v1003");
+    assert!(matches!(mnn, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::from_i64(41_667, 6).unwrap()), "{mnn:?}");
+    assert!(says(value(h2, "MNN#1/~unrecorded"), "not recorded"), "an hour without the country's row is not counted");
+
+    let h3 = &by_hour[&UNRESOLVED_HOUR];
+    assert_eq!(value(h3, "KRR#0/~unattributed"), &ic(17_500), "an hour the split is not known counts as unattributed");
+    assert!(says(value(h3, "KRR#0/t9/v1003"), "split by design is not known"));
+    assert_eq!(value(&by_hour[&9], "KRR#0/t9/v1003"), &ic(7_500), "a new stretch starts the sums again");
+    assert_eq!(value(&by_hour[&10], "KRR#0/t9/v1003"), &ic(15_000));
+    assert_eq!(value(&by_hour[&11], "KRR#0/t9/v1003"), &ic(7_500), "so does a stretch that follows another without a gap");
+}
+
+#[test]
+fn construction_splits_new_buildings_and_repairs_by_building_type() {
+    let campaign = campaign();
+    let by_hour = states(&campaign, &construction::DATASET, &[]);
+    let h2 = &by_hour[&2];
+    assert_eq!(value(h2, "KRR#0/new/b11"), &ic(320_000));
+    assert_eq!(value(h2, "KRR#0/repair/b11"), &ic(50_000));
+    assert_eq!(value(h2, "KRR#0/new/railway"), &ic(120_000));
+    assert_eq!(name(h2, "KRR#0/new/railway"), TextValue::Known(Text::new("Zeqq Iron Way").unwrap()));
+    assert!(matches!(value(h2, "KRR#0/new/b12"), Value::Partial { bound: Bound::AtLeast, .. }), "a type with output not known is a lower bound");
+    assert!(matches!(value(h2, "KRR#0"), Value::Partial { bound: Bound::AtLeast, .. }));
+    assert_eq!(name(h2, "KRR#0/new/b11"), TextValue::Known(Text::new("Zeqq civil works").unwrap()));
+    assert!(matches!(name(h2, "KRR#0/new/b12"), TextValue::NotRecorded(_)), "a token the recording does not spell is not named");
+    assert!(says(value(h2, "MNN#1/new/b11"), "not recorded"));
+    assert_eq!(h2.population.unplaced, 1);
+    assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.contains("Construction spend")), "{:?}", by_hour[&REFUSED_HOUR].missing);
+
+    let mut bare = self::campaign();
+    bare.facts.definitions = Arc::new(Definitions::default());
+    let bare_h2 = &states(&bare, &construction::DATASET, &[])[&2];
+    assert!(matches!(name(bare_h2, "KRR#0/new/railway"), TextValue::Partial { text, reason, .. } if text.as_str() == "Railways" && reason.as_str().contains("definitions")));
+}
+
+fn options(view: &'static View, pairs: &[(&str, OptionValue)]) -> views::Options {
+    view.options(pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone()))).unwrap()
+}
+
+fn country(tag: &str) -> (&'static str, OptionValue) {
+    ("country", OptionValue::Country(Some(Arc::from(tag))))
+}
+
+fn project(view: &'static View, options: &views::Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    let (Program::Breakdown(program) | Program::Stamped(views::Stamped::Breakdown(program))) = view.program else { panic!("{} is a ring", view.id()) };
+    program(options, state, &Population::default(), beside, hour)
+}
+
+fn row_value<'m>(model: &'m BreakdownModel, key: &str) -> &'m Value {
+    let rows = &model.rows;
+    let at = rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("row {key:?} missing; have {:?}", rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+    rows.cell(at, rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()
+}
+
+#[test]
+fn the_four_rings_are_separate_widgets_with_three_levels_in_ic() {
+    let four = [&rings::MILITARY_PRODUCTION, &rings::MILITARY_FACTORY, &rings::DOCKYARDS, &rings::CONSTRUCTION_SPENDING];
+    for view in four {
+        assert!(native_production::VIEWS.iter().any(|v| v.id() == view.id()), "{} is registered", view.id());
+    }
+    let ids: Vec<String> = four.iter().map(|v| v.id()).collect();
+    assert_eq!(ids, ["production-spending/default", "military-factory-spending/ring", "dockyard-spending/ring", "construction-spending/default"]);
+    let titles: Vec<&str> = four.iter().map(|v| v.title).collect();
+    assert_eq!(titles, ["Military production spending", "Military factory spending", "Dockyard spending", "Construction spending"]);
+    assert!(four.iter().all(|v| v.group == "Economy" && v.label == "Ring"));
+    assert_eq!(rings::MILITARY_PRODUCTION.sources(&options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards")))])).unwrap()[0].to_string(), "production.spending?refits=without&scope=dockyards");
+    assert_eq!(rings::MILITARY_FACTORY.sources(&options(&rings::MILITARY_FACTORY, &[])).unwrap()[0].to_string(), "production.spending?refits=without&scope=air");
+    let refitted = options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards"))), ("refits", OptionValue::Toggle(true))]);
+    assert_eq!(rings::MILITARY_PRODUCTION.sources(&refitted).unwrap()[0].to_string(), "production.spending?refits=with&scope=dockyards", "Count refitted ships reads the spending with refits");
+
+    let campaign = campaign();
+    let military = scope(&campaign, "military");
+    let view = &rings::MILITARY_PRODUCTION;
+    assert!(project(view, &options(view, &[]), &military[&2], &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
+    let model = project(view, &options(view, &[country("KRR")]), &military[&2], &Beside::NONE, 2).unwrap();
+    assert_eq!(model.spec.0.form, Form::Ring);
+    assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
+    assert_eq!(model.spec.0.whole, ic(1_040_000), "the whole is what military factories spent on land and air designs; the recorded rocket site spending is not theirs");
+    let design = child_key(&child_key("land", "t7"), "v1001");
+    assert_eq!(row_value(&model, &design), &ic(640_000), "a design is the third level, under its type");
+    assert_eq!((model.spec.0.names_in_ring, model.spec.0.format.clone()), (true, widget_core::Format::Number(widget_core::NumberFormat::new(0))), "names in the ring and whole IC by default, as the old app showed");
+    let chosen = project(view, &options(view, &[country("KRR"), ("namesInRing", OptionValue::Toggle(false)), ("icDecimals", OptionValue::Count(Some(3)))]), &military[&2], &Beside::NONE, 2).unwrap();
+    assert_eq!((chosen.spec.0.names_in_ring, chosen.spec.0.format.clone()), (false, widget_core::Format::Number(widget_core::NumberFormat::new(3))));
+    assert_eq!(chosen.spec.0.whole, model.spec.0.whole, "decimals change how IC is printed, never the amount");
+    for (laid, form) in [(&native_production::spending_forms::PRODUCTION_PARTS, Form::Parts), (&native_production::spending_forms::PRODUCTION_MOSAIC, Form::Mosaic)] {
+        assert!(native_production::VIEWS.iter().any(|v| v.id() == laid.id()), "{} is registered", laid.id());
+        let other = project(laid, &options(laid, &[country("KRR")]), &military[&2], &Beside::NONE, 2).unwrap();
+        assert_eq!((other.spec.0.form, &other.spec.0.whole), (form, &model.spec.0.whole), "{}: the same reading laid out as {form:?}", laid.id());
+    }
+
+    let construction = states(&campaign, &construction::DATASET, &[]);
+    let view = &rings::CONSTRUCTION_SPENDING;
+    let model = project(view, &options(view, &[country("KRR")]), &construction[&2], &Beside::NONE, 2).unwrap();
+    assert_eq!(row_value(&model, &child_key("repair", "b11")), &ic(50_000));
+    for (laid, form) in [(&native_production::spending_forms::CONSTRUCTION_PARTS, Form::Parts), (&native_production::spending_forms::CONSTRUCTION_MOSAIC, Form::Mosaic)] {
+        let other = project(laid, &options(laid, &[country("KRR")]), &construction[&2], &Beside::NONE, 2).unwrap();
+        assert_eq!((other.spec.0.form, row_value(&other, &child_key("repair", "b11"))), (form, &ic(50_000)), "{}", laid.id());
+    }
+}
+
+#[test]
+fn dockyard_spending_adds_repairs_read_beside_and_says_when_they_are_not_baked() {
+    let campaign = campaign();
+    let built = scope(&campaign, "dockyard-purposes");
+    let repaired = states(&campaign, &repairs::DATASET, &[]);
+    let view = &rings::DOCKYARDS;
+    let options = options(view, &[country("KRR")]);
+    let reads: &[Read] = view.reads;
+    let sides = [Side::Read(Arc::new(built[&2].clone())), Side::Read(Arc::new(repaired[&2].clone()))];
+    let model = project(view, &options, &built[&2], &Beside::new(reads, &sides), 2).unwrap();
+    assert_eq!(model.spec.0.whole, ic(930_000), "new ships, refits and repairs make the whole");
+    assert_eq!(row_value(&model, "repair"), &ic(30_000));
+    assert_eq!(row_value(&model, &child_key(&child_key("repair", "t9"), "v1003")), &ic(22_500));
+    let order: Vec<&str> = model.rows.rows().iter().filter(|r| !r.key.as_str().contains(widget_breakdown::PATH)).map(|r| r.key.as_str()).collect();
+    assert_eq!(order, ["new", "refit", "repair"]);
+
+    let without = [Side::Read(Arc::new(built[&2].clone())), Side::Without(Arc::from("Waiting for the background bake"))];
+    let model = project(view, &options, &built[&2], &Beside::new(reads, &without), 2).unwrap();
+    assert!(says(row_value(&model, "repair"), "Waiting for the background bake"));
+    assert!(matches!(model.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }), "unbaked repairs make the whole a lower bound");
+}
+
+#[test]
+fn production_spending_stored_bytes_and_version_pins() {
+    let campaign = campaign();
+    for (dataset, params, version, digest) in [
+        (&spending::DATASET, vec![("scope", "military")], 4, "9928 bytes 0dae0691c4f7f148c285ef0b1af9056b6243a8640ef6aedbdcf8f641f3433705"),
+        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 4, "7499 bytes efa065e0493572dc32841fc29e91ed598a9c53a7d6bd9270eecc724cd362a810"),
+        (&repairs::DATASET, vec![], 1, "7311 bytes cce4161ba648e1e5d3d5fad7f2fdbab3e3488051ffe8ea5894ae1efa4220a59f"),
+        (&construction::DATASET, vec![], 2, "7994 bytes 6ff93432d5cdf4b2bde24ced282db40420b5266b77c9e777ceb63ef4678f4abe"),
+    ] {
+        let descriptor = dataset.descriptor;
+        let instance = descriptor.instance(descriptor.params(params).unwrap());
+        bake::testing::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
+        if dataset.seed == dataset::Seed::RunStart {
+            bake::carried::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
+            bake::shapes::property(&campaign, Registration::Chain(dataset), &instance, 16).unwrap();
+        }
+        bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &[3, 10], version, digest);
+    }
+}

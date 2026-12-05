@@ -269,6 +269,18 @@ function Write-LaunchSelection([string]$userPath, [string]$saveName) {
     [IO.File]::WriteAllText((Join-Path $userPath 'continue_game.json'), $json, [Text.UTF8Encoding]::new($false))
 }
 
+function Get-PinnedShaderCompilerProduct { '1.9.0.5402 (0d3ee6b55-dirty)' }
+
+function Test-PinnedShaderCompiler([string]$product, [string]$pinned) {
+    $complete = Get-PinnedShaderCompilerProduct
+    $pin = [regex]::Match($pinned, '^(\d+)\.(\d+) ([0-9a-f]{8})$')
+    $built = [regex]::Match($complete, '^(\d+)\.(\d+)\.\d+\.\d+ \(([0-9a-f]{8})')
+    $same = $pin.Success -and $built.Success
+    foreach ($part in 1..3) { $same = $same -and $pin.Groups[$part].Value -ceq $built.Groups[$part].Value }
+    if (-not $same) { throw "The smoke driver pins DXC $complete, which is not DXC_VERSION $pinned." }
+    $product -ceq $complete
+}
+
 function Copy-ShaderCompiler([string]$source, [string]$destination) {
     $names = @('dxcompiler.dll', 'dxil.dll')
     foreach ($name in $names) {
@@ -1167,7 +1179,8 @@ function Invoke-FullSmoke {
         $compiler=Copy-ShaderCompiler $binarySource $bin
         $pinned=[regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'crates\shader-pipeline\src\lib.rs')),'pub const DXC_VERSION: &str = "([^"]+)";').Groups[1].Value
         if (-not $pinned) { throw 'DXC_VERSION not found in crates/shader-pipeline/src/lib.rs.' }
-        if ((Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion -cne $pinned) { throw "The shader compiler is not the pinned DXC $pinned." }
+        $product = (Get-Item -LiteralPath $compiler).VersionInfo.ProductVersion
+        if (-not (Test-PinnedShaderCompiler $product $pinned)) { throw "The shader compiler is $product, not the pinned DXC $pinned." }
         $report.shader_compiler=@{path=$compiler;sha256=(Get-FileHash -LiteralPath $compiler -Algorithm SHA256).Hash}
         if ($null -ne $selection) { [IO.File]::WriteAllBytes((Join-Path $output 'continue-before.json'),$selection) }
         [IO.File]::WriteAllBytes((Join-Path $output 'settings-before.txt'),$settingsBytes)

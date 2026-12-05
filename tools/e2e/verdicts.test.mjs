@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { takesShot } from './session.mjs';
 import { shownHours, catalogueHour, classifyPerfFile, classifyWidgetSnapshot, costSessionConfinement, droppedFrames, failedReplies, firstContent, firstPopoutFrame, presentedHours, presentedMapFrames, framesLate, handledAt, frameTimes, freshness, freshnessByKind, item, losses, mapDrew, mapFrames, mapSeek, pageShown, presentedAt, profileLines, quantiles, sessionConfinement, UNPRESENTED, windowLosses } from './verdicts.mjs';
 import { asked, machineLine, noVisibleChange, phaseSeconds, settingDrawn, stepOver, stillInFlight } from './verdicts.mjs';
 
@@ -42,14 +41,6 @@ test('a phase the run did not ask for is not judged; one asked for is, whether o
   assert.equal(asked(quick, 'mapfps'), false);
   assert.equal(asked({}, 'mapfps'), true);
   assert.equal(asked({ requested: ['mapfps'] }, 'mapfps'), true, 'asked for: its failure to start fails it');
-});
-
-test('a page pass step saves its screenshot whether it passed, ran over time or failed; elsewhere only a failure does', () => {
-  assert.equal(takesShot({ pass: true, screenshot: true }), true);
-  assert.equal(takesShot({ pass: false, screenshot: true }), true);
-  assert.equal(takesShot({ pass: false, screenshot: undefined }), true);
-  assert.equal(takesShot({ pass: false, screenshot: false }), false);
-  assert.equal(takesShot({ pass: true, screenshot: undefined }), false);
 });
 
 test('a page switch is done only once the page it clicked is the one shown, its grid laid out', () => {

@@ -19,7 +19,7 @@ foreach ($definition in $driverAst.FindAll({param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $node.Name -in @(
         'Get-PinnedGameBuild',
-        'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Copy-ShaderCompiler',
+        'Get-SubstDriveNames', 'Resolve-LaunchUserDirectory', 'Write-LaunchSelection', 'Copy-ShaderCompiler', 'Get-PinnedShaderCompilerProduct', 'Test-PinnedShaderCompiler',
         'Invoke-WithFocusRetry', 'Invoke-SequentialFocusInput', 'Get-UiRegionBox',
         'Test-UiPatchMatch', 'Resolve-UiDialogProbe', 'Resolve-SmokeUiProbes', 'Test-UiDialogState',
         'Reset-UiToCleanMap', 'Invoke-ObservedUiStep', 'Invoke-BoundedUiSequence',
@@ -223,6 +223,17 @@ try {
     }
     if (Test-Path -LiteralPath (Join-Path $staged 'shader-tools')) { throw 'The staged viewer took a shader-tools folder.' }
     $script:Passed++; Write-Host 'PASS the staged viewer takes the shader compiler along'
+    $dxcPin = [regex]::Match([IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\shader-pipeline\src\lib.rs')),'pub const DXC_VERSION: &str = "([^"]+)";').Groups[1].Value
+    if (-not (Test-PinnedShaderCompiler '1.9.0.5402 (0d3ee6b55-dirty)' $dxcPin)) { throw "The pinned DXC build was refused against $dxcPin." }
+    foreach ($other in @('1.9.0.5403 (0d3ee6b55-dirty)', '1.9.7.1 (0d3ee6b55-other)', '1.9.0.5402 (0d3ee6b55)')) {
+        if (Test-PinnedShaderCompiler $other $dxcPin) { throw "Another DXC build was taken for the pinned one: $other" }
+    }
+    foreach ($pin in @('1.9 0d3', '1.9 0d3ee6b', '1.9 0d3ee6b55', '1 0d3ee6b5', '1.90 0d3ee6b5', '1.9.0 0d3ee6b5')) {
+        $threw = $false
+        try { $null = Test-PinnedShaderCompiler '1.9.0.5402 (0d3ee6b55-dirty)' $pin } catch { $threw = $true }
+        if (-not $threw) { throw "The driver's pinned build was taken as DXC_VERSION $pin." }
+    }
+    $script:Passed++; Write-Host 'PASS only the complete pinned shader compiler version is taken'
     . (Join-Path (Split-Path -Parent $Driver) 'game-clock.ps1')
     $withheld = '{"paused":"command_inputs::IDLER_RVA withheld: unresolved"}' | ConvertFrom-Json
     $bare = ConvertTo-GameClock ('{"game_state":4096,"hour":1936,"play_time":77,"seed":-5,"speed":3,"tick_busy":0,"play_session_started_at":1778888888}' | ConvertFrom-Json) $withheld

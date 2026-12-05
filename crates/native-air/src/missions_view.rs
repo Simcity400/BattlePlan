@@ -1,0 +1,99 @@
+use dataset::State;
+use game_model::air_missions::MISSIONS as MISSION_COUNT;
+use views::common::COUNTRY;
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use widget_core::model::{Cell, Table, Valid};
+use widget_core::{Direction, Format, Reason, TextValue, Value};
+use widget_table::{Col, TableBuilder, TableModel, Who, kind};
+
+use crate::missions::{MISSIONS, WINGS};
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY];
+const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }];
+const CHOOSE: &str = "Choose a country to see its air missions.";
+const MISSING: &str = "The dataset holds no air mission readings";
+const ABSENT: &str = "The dataset holds no value here for this region at this hour.";
+
+fn reason(text: &str) -> Reason {
+    dataset::rows::reason(text)
+}
+
+fn owner_of(key: &str) -> &str {
+    key.split_once('/').map_or(key, |(owner, _)| owner)
+}
+
+fn tag_of(owner: &str) -> &str {
+    owner.split_once('#').map_or(owner, |(tag, _)| tag)
+}
+
+fn region_text(t: &Table, row: usize, column: usize) -> TextValue {
+    match t.cell(row, column) {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(ABSENT)),
+    }
+}
+
+pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+    let t = &state.table;
+    let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned())?;
+    let wings_col = t.column(WINGS.key).ok_or_else(|| MISSING.to_owned())?;
+
+    let rows: Vec<usize> = (0..t.len())
+        .filter(|&row| tag_of(owner_of(t.rows()[row].key.as_str())) == tag)
+        .collect();
+    let mut owners: Vec<&str> = rows.iter().map(|&row| owner_of(t.rows()[row].key.as_str())).collect();
+    owners.sort_unstable();
+    owners.dedup();
+    if owners.len() > 1 {
+        return Err(format!("{tag} is held by {} at this hour; choose one of them", owners.join(" and ")));
+    }
+
+    let mission_indices: Vec<usize> = (0..MISSION_COUNT)
+        .filter_map(|bit| t.column(&format!("m{bit}")))
+        .filter(|&col| rows.iter().any(|&row| !matches!(t.cell(row, col), Cell::Empty)))
+        .collect();
+
+    let absent = reason(ABSENT);
+    let mut b = TableBuilder::new(hour);
+    let region_id = b.who("region", "Region").pinned().id();
+    let mission_cols: Vec<(usize, Col<kind::Figure>)> = mission_indices
+        .into_iter()
+        .map(|col| {
+            let spec = &t.columns()[col];
+            (col, b.figure(&spec.key, &spec.label, Format::Integer).absent(absent.clone()).id())
+        })
+        .collect();
+    let wings_id = b.figure("wings", "Wings", Format::Integer).absent(absent.clone()).id();
+    b.sort(wings_id, Direction::Descending);
+
+    for &row in &rows {
+        let key = t.rows()[row].key.as_str();
+        let mut r = b.row(key).who(region_id, Who::new(region_text(t, row, name_col)));
+        for &(col, id) in &mission_cols {
+            let value = match t.cell(row, col) {
+                Cell::Value(value) => value.clone(),
+                Cell::Empty => Value::Zero,
+                _ => Value::NotRecorded(absent.clone()),
+            };
+            r = r.value(id, value);
+        }
+        let wings_val = t.cell(row, wings_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
+        r.value(wings_id, wings_val);
+    }
+    b.empty("No active air missions at this date.", None);
+    b.build().map_err(|e| e.to_string())
+}
+
+pub static DEFAULT: View = View {
+    kind: "air-missions",
+    view: "default",
+    title: "Air missions",
+    group: "Air",
+    label: "Table",
+    family: Family::Table,
+    reads: READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
+    program: Program::Stamped(views::Stamped::Table(missions_table)),
+};

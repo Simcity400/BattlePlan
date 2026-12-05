@@ -2,6 +2,9 @@
 #[global_allocator]
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
+pub mod datasets {
+    pub use dashboard_base::world::identities::identities;
+}
 pub mod products;
 pub mod registrations;
 

@@ -1648,6 +1648,20 @@ impl TableState {
         self.delete(slot)
     }
 
+    pub fn restore_row(&mut self, slot: u32, key: u128, cells: &[Value<'_>]) -> io::Result<()> {
+        if cells.len() != self.columns.len() {
+            return Err(invalid(format!("A restored row holds {} cells for {} columns", cells.len(), self.columns.len())));
+        }
+        self.insert_at(slot, key)?;
+        for (column, &value) in cells.iter().enumerate() {
+            match value {
+                Value::Unrecorded => self.unrecord_cell(column, slot)?,
+                value => self.put_cell(column, slot, value)?,
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn delete_rows(&mut self, from: u32, to: u32, mut each: impl FnMut(u32, u128)) -> io::Result<()> {
         if !self.live.all(from, to) {
             return Err(invalid(format!("Delete names a slot of {from}..{to}, which holds no row")));
@@ -2162,6 +2176,8 @@ pub struct TableHour {
     born_written: Vec<(u32, u16)>,
     pub previous: Vec<(u32, u16, Kept)>,
     pub dropped: Dropped,
+    pub witnessed: Vec<u32>,
+    truncated_before: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2263,7 +2279,7 @@ pub struct Store {
     given: Vec<Flags>,
     scratch: Vec<u8>,
     list: Vec<u8>,
-    source: Option<Box<dyn StringSource + Send>>,
+    source: std::sync::Mutex<Option<Box<dyn StringSource + Send>>>,
     encoder: Option<crate::unit::Encoder>,
     moves: Vec<(usize, Vec<Option<u32>>)>,
     unwritten: Vec<u64>,
@@ -2272,6 +2288,7 @@ pub struct Store {
     unrecorded_given: Vec<(usize, u16, u32)>,
     logs: Vec<bool>,
     appended: Vec<Option<Box<TableState>>>,
+    reads: Vec<Option<bool>>,
 }
 
 impl Store {
@@ -2290,7 +2307,7 @@ impl Store {
             given: vec![Flags::default(); count],
             scratch: Vec::new(),
             list: Vec::new(),
-            source: None,
+            source: std::sync::Mutex::new(None),
             encoder: None,
             moves: Vec::new(),
             unwritten: vec![0; count],
@@ -2299,8 +2316,13 @@ impl Store {
             unrecorded_given: Vec::new(),
             logs: vec![false; count],
             appended: (0..count).map(|_| None).collect(),
+            reads: vec![None; count],
             kinds,
         }
+    }
+
+    pub fn read_this_hour(&self, table: usize) -> Option<bool> {
+        self.reads.get(table).copied().flatten()
     }
 
     pub fn declare_logs(&mut self, logs: &[bool]) -> io::Result<()> {
@@ -2351,7 +2373,7 @@ impl Store {
     }
 
     pub fn read_strings_from(&mut self, source: Box<dyn StringSource + Send>) {
-        self.source = Some(source);
+        *self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
     }
 
     pub fn status(&mut self, table: usize, status: Status, read: bool, sampled: Option<i32>, sectioned: bool) -> io::Result<()> {
@@ -2362,6 +2384,9 @@ impl Store {
             encoder.status(table, crate::unit::HourStatus { status, read, sampled });
         }
         let keeps = self.keeps.get(table).copied().unwrap_or(false);
+        if let Some(held) = self.reads.get_mut(table) {
+            *held = Some(read);
+        }
         let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
         if keeps && sectioned && matches!(status, Status::Truncated { .. })
             && let Some(Last::Held(read)) = state.last
@@ -2373,6 +2398,7 @@ impl Store {
             state.last = Some(Last::Apart(Box::new(apart), read));
         }
         state.sampled = sampled;
+        self.log.tables[table].truncated_before = matches!(state.status, Status::Truncated { .. });
         if !matches!(status, Status::Truncated { .. }) {
             state.view.clear();
         }
@@ -2435,6 +2461,28 @@ impl Store {
         self.strings.intern(text)
     }
 
+    pub fn restore_log(&mut self, table: usize, count: u64, listed: Listed) -> io::Result<()> {
+        let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
+        if !state.log {
+            return Err(invalid(format!("Table {table} holds state: it has no log rows to restore")));
+        }
+        state.set_log_rows(count, listed);
+        Ok(())
+    }
+
+    pub fn restore_last(&mut self, table: usize, read: Option<i32>, apart: bool) -> io::Result<()> {
+        let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
+        state.last = Some(if apart {
+            let mut kept = state.clone();
+            kept.last = None;
+            kept.index = None;
+            Last::Apart(Box::new(kept), read)
+        } else {
+            Last::Held(read)
+        });
+        Ok(())
+    }
+
     pub fn pin_string(&mut self, id: u32, text: &[u8]) -> io::Result<()> {
         self.strings.pin(id, text)
     }
@@ -2471,12 +2519,16 @@ impl Store {
         }
     }
 
+    pub fn clear_run_first(&mut self) {
+        self.run_first = None;
+    }
+
     fn restart(&mut self) {
         let kinds = std::mem::take(&mut self.kinds);
         let keeps = std::mem::take(&mut self.keeps);
         let previous = std::mem::take(&mut self.previous);
         let dropped = std::mem::take(&mut self.dropped);
-        let source = self.source.take();
+        let source = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         let encoder = self.encoder.take();
         let unwritten = std::mem::take(&mut self.unwritten);
         let logs = std::mem::take(&mut self.logs);
@@ -2484,7 +2536,7 @@ impl Store {
         self.previous = previous;
         self.dropped = dropped;
         self.set_logs(logs);
-        self.source = source;
+        *self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = source;
         self.encoder = encoder;
         self.unwritten = unwritten;
     }
@@ -2494,6 +2546,7 @@ impl Store {
             return Err(self.strings.full());
         }
         self.clear_log();
+        self.reads.iter_mut().for_each(|read| *read = None);
         let whole = self.run_first == Some(hour);
         if whole || self.whole {
             for held in &mut self.log.tables {
@@ -2501,7 +2554,7 @@ impl Store {
             }
         }
         self.whole = whole;
-        if let Some(source) = &mut self.source {
+        if let Some(source) = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
             source.release();
         }
         {
@@ -2533,6 +2586,7 @@ impl Store {
             held.born_written.clear();
             held.previous.clear();
             held.dropped.clear();
+            held.witnessed.clear();
             if held.appended > 0 {
                 held.appended = 0;
                 if let Some(rows) = &mut self.appended[table] {
@@ -2549,7 +2603,7 @@ impl Store {
             return Ok(());
         }
         let Store { strings, source, .. } = self;
-        match source {
+        match source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
             Some(source) => strings.named(id, &mut **source),
             None if id >= strings.next() => Err(invalid(format!("String {id} was never added"))),
             None => Err(invalid(format!("String {id} was let go of and no file is given to read it again"))),
@@ -2719,7 +2773,7 @@ impl Store {
             table.trim();
             table.let_go_index();
         }
-        if let Some(source) = &mut self.source {
+        if let Some(source) = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
             source.release();
         }
     }
@@ -2748,9 +2802,9 @@ impl Store {
             table.trim();
         }
         self.strings.next = next;
-        if let Some(mut source) = self.source.take() {
+        if let Some(mut source) = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             let held = (0..self.tables.len()).try_for_each(|table| self.hold_named(table, &mut *source));
-            self.source = Some(source);
+            *self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
             held?;
         }
         Ok(())
@@ -2775,6 +2829,31 @@ impl Store {
             self.strings.named(id, source)?;
         }
         Ok(())
+    }
+}
+
+fn witnessed_between(before: &[u32], after: &[u32], out: &mut Vec<u32>) {
+    let (mut at, mut to) = (0, 0);
+    loop {
+        match (before.get(at), after.get(to)) {
+            (Some(a), Some(b)) if a == b => {
+                at += 1;
+                to += 1;
+            }
+            (Some(&a), Some(&b)) if a < b => {
+                out.push(a);
+                at += 1;
+            }
+            (_, Some(&b)) => {
+                out.push(b);
+                to += 1;
+            }
+            (Some(&a), None) => {
+                out.push(a);
+                at += 1;
+            }
+            (None, None) => break,
+        }
     }
 }
 
@@ -2920,10 +2999,18 @@ impl TableChanges<'_> {
 
     pub fn read_rows(&mut self, slots: &[u32]) -> io::Result<()> {
         self.holds_state("read in part")?;
-        let state = self.state();
+        let table = self.table;
+        let Store { tables, log, .. } = &mut *self.store;
+        let state = &mut tables[table];
         if let Some(&slot) = slots.iter().find(|&&slot| !state.live.get(slot)) {
             return Err(invalid(format!("A partly read table reads slot {slot}, which holds no row")));
         }
+        let hour = &mut log.tables[table];
+        hour.witnessed.clear();
+        if hour.truncated_before {
+            hour.witnessed.extend_from_slice(&state.view);
+        }
+        let state = self.state();
         state.view.clear();
         state.view.extend_from_slice(slots);
         if let Some(encoder) = &mut self.store.encoder {
@@ -2941,6 +3028,7 @@ impl TableChanges<'_> {
             let state = &mut self.store.tables[table];
             state.view.clear();
             state.view.extend(state.live.ones());
+            self.store.log.tables[table].witnessed.clear();
             return;
         }
         let inserted = std::mem::take(&mut self.store.log.tables[table].inserted);
@@ -2950,7 +3038,12 @@ impl TableChanges<'_> {
         state.view.extend_from_slice(&inserted);
         state.view.sort_unstable();
         state.view.dedup();
-        self.store.log.tables[table].inserted = inserted;
+        let hour = &mut self.store.log.tables[table];
+        hour.inserted = inserted;
+        if hour.truncated_before {
+            let before = std::mem::take(&mut hour.witnessed);
+            witnessed_between(&before, &state.view, &mut hour.witnessed);
+        }
     }
 
     pub fn slot(&mut self, key: u128) -> Option<u32> {

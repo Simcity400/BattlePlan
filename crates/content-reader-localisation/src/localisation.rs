@@ -123,7 +123,7 @@ impl Entries {
 }
 
 impl Localisation {
-    fn packed(mut self) -> io::Result<Self> {
+    pub fn packed(mut self) -> io::Result<Self> {
         let Entries::Read(entries) = self.entries else {
             return Ok(self);
         };
@@ -827,6 +827,55 @@ impl Piece<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Plain,
+    Scripted,
+}
+
+pub fn scripted(text: &str, view: View, offline: bool) -> Result<(String, Option<&'static str>), String> {
+    let Some(open) = text.find('[') else {
+        return Ok((text.to_owned(), None));
+    };
+    let closed = text[open + 1..].find(']');
+    let country_reason = if offline {
+        "recorded country context is unavailable offline"
+    } else {
+        "this product does not pass that country"
+    };
+    match (view, closed) {
+        (View::Plain, _) => Ok((text.to_owned(), None)),
+        (View::Scripted, None) => Ok((String::new(), Some("an unclosed scripted expression; the game omits the text"))),
+        (View::Scripted, Some(length)) => Err(format!(
+            "the scripted expression {:?}, which the game evaluates for the country the text is shown for, and {country_reason}",
+            &text[open..open + length + 2],
+        )),
+    }
+}
+
+pub fn elide_scripted(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let close = rest[open..].find(']')?;
+        out.push_str(&rest[..open]);
+        out.push('\u{2026}');
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    out.chars().any(char::is_alphanumeric).then_some(out)
+}
+
+pub fn localised(localisation: &Localisation, key: &str, view: View) -> Result<String, String> {
+    localised_with(localisation, key, &[], view)
+}
+
+pub fn localised_with(localisation: &Localisation, key: &str, arguments: &[(&str, Argument<'_>)], view: View) -> Result<String, String> {
+    let text = localisation.localise_with_fallbacks(key.as_bytes(), arguments).0.map_err(|why| why.to_string())?;
+    let (text, _) = scripted(&text, view, false).map_err(|reason| format!("localisation {key} holds {reason}"))?;
+    plain_text(&text).map_err(|why| format!("localisation {key} holds {why}"))
+}
 pub fn plain_text(text: &str) -> Result<String, String> {
     let mut clean = String::new();
     for piece in pieces(text) {

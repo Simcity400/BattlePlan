@@ -1,0 +1,1329 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::definitions::Definitions;
+use dataset::designs::{self, Designs};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::handover;
+use dataset::parts;
+use dataset::rows::{Population, reason};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
+use replay_data::rows::{
+    EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, ShipLossRow, TableId,
+};
+use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
+use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+
+use crate::organisations::{known_text, spell_token, stirred};
+use crate::tree::{self, Id, Part, Tree};
+
+pub const SOURCE: ParamSpec = ParamSpec {
+    name: "source",
+    choices: &["destruction", "combat-log"],
+    default: "destruction",
+    meaning: "Which source supplies land equipment losses: every recorded equipment destruction event (destruction) or the game's Combat Log (combat-log)",
+};
+
+const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipment units lost since the stretch began counting (EquipmentLossTotals.total and ShipLosses.count, five decimals)")
+    .label("Lost")
+    .decimals(5)
+    .unit("units");
+
+const COLUMNS: [ColumnSpec; 8] = parts::columns(LOST);
+
+pub static LOSSES: Descriptor = Descriptor {
+    name: "production.losses",
+    version: 1,
+    title: "Equipment losses",
+    shape: Shape::Table,
+    key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
+    columns: &COLUMNS,
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[SOURCE],
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated from the stretch start (Seed::RunStart), resetting at every gap and fresh stretch. Cause labels from GUI window texts fall back to plain labels marked partial until GUI texts are exposed to folds; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation",
+};
+
+const FIRST: usize = HOLDER_TABLES.len();
+const LEXICAL: usize = FIRST + 1;
+const EXTRA_DEFS: usize = FIRST + designs::INPUTS.len();
+const TOTALS: usize = EXTRA_DEFS + 1;
+const COVERAGE: usize = EXTRA_DEFS + 2;
+const SHIPS: usize = EXTRA_DEFS + 3;
+
+const EXTRA_DEF_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
+const TOTAL_FIELDS: [&str; 2] = ["total", "incomplete_from"];
+const COVERAGE_FIELDS: [&str; 8] = ["land", "ungrouped", "drain", "unread", "counted_from", "withheld_from", "ended_from", "drain_state"];
+const SHIP_FIELDS: [&str; 4] = ["sink_hour", "variant", "count", "check"];
+
+const INPUTS: [Input; 18] = [
+    HOLDER_TABLES[0],
+    HOLDER_TABLES[1],
+    designs::INPUTS[0],
+    designs::INPUTS[1],
+    designs::INPUTS[2],
+    designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
+    Input { table: TableId::VariantDefinitions, columns: &EXTRA_DEF_FIELDS, keyed: true },
+    Input { table: TableId::EquipmentLossTotals, columns: &TOTAL_FIELDS, keyed: false },
+    Input { table: TableId::EquipmentLossCoverage, columns: &COVERAGE_FIELDS, keyed: false },
+    Input { table: TableId::ShipLosses, columns: &SHIP_FIELDS, keyed: false },
+];
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &LOSSES,
+    inputs: &INPUTS,
+    stored: Stored::Chain,
+    seed: Seed::RunStart,
+    series: false,
+    open: |instance, facts| {
+        let mode = Mode::of(instance.params.get(SOURCE.name).unwrap_or(SOURCE.default));
+        fold::lent(Losses::new(mode, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
+    },
+};
+
+const SCALE: u8 = 5;
+const AMOUNT_SCALE: i128 = 100_000;
+const LEND_LEASE_SUNK_CODE: u8 = EquipmentLossTotalRow::LEND_LEASE + 1;
+const NOTHING: &str = "No equipment losses recorded";
+const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
+const TOO_LARGE: &str = "The sum is too large to show";
+const GUI_FALLBACK: &str = "GUI window text definitions are not yet available to folds";
+const DESTRUCTION_NOT_COUNTING: &str = "Equipment destruction was not yet counting at this hour";
+const NO_DESTRUCTION_READ: &str = "Equipment destruction was not recorded at this hour";
+const DOMAIN_UNKNOWN: &str = "Equipment domain is not resolved for this destruction loss in Combat Log mode";
+const RETENTION_UNREAD: &str = "NGame.COMBAT_LOG_MAX_MONTHS is not known from the recorded content, so whether the game deleted Combat Log entries is unknown";
+const UNPLACED: &str = "Some equipment losses could not be placed on a country because no tag holds their country at this hour";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Destruction,
+    CombatLog,
+}
+
+impl Mode {
+    fn of(name: &str) -> Self {
+        match name {
+            "combat-log" => Self::CombatLog,
+            _ => Self::Destruction,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Cause {
+    CombatLog(u8),
+    SunkShips,
+    SunkConvoys,
+    LendLeaseSunk,
+    Destruction(u8),
+}
+
+const CAUSE_KEY: u8 = 16;
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let key = key?;
+    if let Some(cause) = Cause::of_key(key) {
+        return Some(Named::Cells(vec![Cell::Text(cause_text(&facts.names, cause)), Cell::Paint(Paint::Series(cause.paint_slot())), Cell::Empty]));
+    }
+    tree::part_cells(facts, key).map(Named::Cells)
+}
+
+impl Cause {
+    fn name_key(self) -> NameKey {
+        let (kind, n) = match self {
+            Self::CombatLog(n) => (0, n),
+            Self::SunkShips => (1, 0),
+            Self::SunkConvoys => (2, 0),
+            Self::LendLeaseSunk => (3, 0),
+            Self::Destruction(n) => (4, n),
+        };
+        NameKey::List(vec![NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)])
+    }
+
+    fn of_key(key: &NameKey) -> Option<Self> {
+        let [NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)] = key.list() else { return None };
+        Some(match kind {
+            0 => Self::CombatLog(*n),
+            1 => Self::SunkShips,
+            2 => Self::SunkConvoys,
+            3 => Self::LendLeaseSunk,
+            4 => Self::Destruction(*n),
+            _ => return None,
+        })
+    }
+
+    fn from_source(code: u8) -> Option<Self> {
+        match code {
+            0..=3 => Some(Self::CombatLog(code)),
+            EquipmentLossTotalRow::SUNK_CONVOYS => Some(Self::SunkConvoys),
+            LEND_LEASE_SUNK_CODE => Some(Self::LendLeaseSunk),
+            c if c >= EquipmentLossTotalRow::DESTRUCTION => {
+                let raw = c - EquipmentLossTotalRow::DESTRUCTION;
+                EquipmentDestructionCause::ALL.into_iter().find(|d| *d as u8 == raw).map(|_| Self::Destruction(raw))
+            }
+            _ => None,
+        }
+    }
+
+    fn destruction_cause(self) -> Option<EquipmentDestructionCause> {
+        let Self::Destruction(raw) = self else { return None };
+        EquipmentDestructionCause::ALL.into_iter().find(|d| *d as u8 == raw)
+    }
+
+    fn mixed(self) -> bool {
+        matches!(self.destruction_cause(), Some(EquipmentDestructionCause::Unknown | EquipmentDestructionCause::ScriptedStockpileFraction))
+    }
+
+    fn shown_in(self, mode: Mode) -> bool {
+        match (mode, self) {
+            (Mode::Destruction, Self::CombatLog(_)) => false,
+            (Mode::Destruction, _) => true,
+            (Mode::CombatLog, Self::Destruction(_)) => {
+                self.mixed() || self.destruction_cause().is_some_and(EquipmentDestructionCause::is_air)
+            }
+            (Mode::CombatLog, _) => true,
+        }
+    }
+
+    fn code(self) -> u64 {
+        match self {
+            Self::CombatLog(n) => 1 + u64::from(n),
+            Self::SunkShips => 10,
+            Self::SunkConvoys => 11,
+            Self::LendLeaseSunk => 12,
+            Self::Destruction(raw) => 100 + u64::from(raw),
+        }
+    }
+
+    fn key(self) -> String {
+        match self {
+            Self::CombatLog(n) => format!("combat-log-{n}"),
+            Self::SunkShips => "sunk-ships".to_owned(),
+            Self::SunkConvoys => "sunk-convoys".to_owned(),
+            Self::LendLeaseSunk => "lend-lease-sunk".to_owned(),
+            Self::Destruction(raw) => match self.destruction_cause() {
+                Some(c) => format!("destruction-{}", c.as_str()),
+                None => format!("destruction-{raw}"),
+            },
+        }
+    }
+
+    fn paint_slot(self) -> u8 {
+        match self {
+            Self::CombatLog(n) => n,
+            Self::SunkShips => 4,
+            Self::SunkConvoys => 5,
+            Self::LendLeaseSunk => 6,
+            Self::Destruction(raw) => raw.wrapping_add(7) % 12,
+        }
+    }
+}
+
+fn destruction_label(cause: EquipmentDestructionCause) -> &'static str {
+    use EquipmentDestructionCause::*;
+    match cause {
+        Unknown => "Unrecognised destruction caller",
+        LandCombat => "Land combat losses",
+        NavalTransport => "Naval transport losses",
+        Immediate => "Immediate army damage",
+        Attrition => "Attrition",
+        Garrison => "Resistance attacks on garrisons",
+        AirNuclear => "Nuclear air losses",
+        AirAccident => "Air accidents",
+        AirStrategic => "Strategic air losses",
+        AirMissionAa => "Air mission losses",
+        AirLandCombatCas => "Land combat anti-air",
+        AirRaid => "Raid air losses",
+        AirNavalAa => "Naval anti-air",
+        DivisionDestroyed => "Divisions destroyed in combat",
+        DivisionOverrun => "Divisions overrun",
+        DivisionDeleted => "Deleted divisions",
+        DivisionDisbanded => "Disconnected disbands",
+        DivisionCapitulation => "Divisions lost at capitulation",
+        DivisionScripted => "Scripted division removals",
+        DivisionTemplateRemoved => "Removed division templates",
+        ParadropDisruption => "Paradrop disruption",
+        DivisionMerged => "Unreturned equipment from division merges",
+        ExileEquipment => "Exile equipment reductions",
+        VolunteerReturnEquipment => "Volunteer return equipment reductions",
+        CapitulationEscapeEquipment => "Capitulation escape equipment reductions",
+        ScriptedEquipmentFraction => "Scripted equipment reductions",
+        ScriptedStockpileFraction => "Scripted stockpile reductions",
+    }
+}
+
+fn plain_destruction_reason(text: &str) -> String {
+    fn translate(part: &str) -> &str {
+        match part {
+            EquipmentLossCoverageRow::DRAIN_WITHHELD => "Equipment destruction was withheld for this run",
+            EquipmentLossCoverageRow::DRAIN_SUPPLEMENTAL_NOT_RECORDED => "Equipment destruction coverage was not recorded",
+            EquipmentLossCoverageRow::DRAIN_OWNER_UNKNOWN => "Some destroyed equipment has no recorded country link",
+            EquipmentLossCoverageRow::DRAIN_NOT_RECORDED => "Equipment destruction was not recorded in this recording",
+            EquipmentLossCoverageRow::DRAIN_NOT_READ => "Equipment destruction was not read at this hour",
+            EquipmentLossCoverageRow::DRAIN_LOST => "Equipment destruction was not recorded at some hours",
+            EQUIPMENT_DESTRUCTION_PARTIAL_REASON => "Equipment destruction did not cover the full period from the start",
+            other => other,
+        }
+    }
+    let whole = text.replace(EquipmentLossCoverageRow::DRAIN_TRUNCATED, "Equipment destruction was truncated and withheld for this run");
+    whole.split("; ").map(translate).collect::<Vec<_>>().join("; ")
+}
+
+fn default_drain_reason(state: u8) -> &'static str {
+    if state & EquipmentLossCoverageRow::DRAIN_STATE_WITHHELD != 0 {
+        EquipmentLossCoverageRow::DRAIN_WITHHELD
+    } else if state & EquipmentLossCoverageRow::DRAIN_STATE_PARTIAL_INTERVAL != 0 {
+        EQUIPMENT_DESTRUCTION_PARTIAL_REASON
+    } else if state & EquipmentLossCoverageRow::DRAIN_STATE_NOT_READ != 0 {
+        EquipmentLossCoverageRow::DRAIN_NOT_READ
+    } else if state & EquipmentLossCoverageRow::DRAIN_STATE_LOST != 0 {
+        EquipmentLossCoverageRow::DRAIN_LOST
+    } else if state & EquipmentLossCoverageRow::DRAIN_STATE_OWNER_UNKNOWN != 0 {
+        EquipmentLossCoverageRow::DRAIN_OWNER_UNKNOWN
+    } else if state & EquipmentLossCoverageRow::DRAIN_STATE_SUPPLEMENTAL_UNAVAILABLE != 0 {
+        EquipmentLossCoverageRow::DRAIN_SUPPLEMENTAL_NOT_RECORDED
+    } else {
+        EquipmentLossCoverageRow::DRAIN_WITHHELD
+    }
+}
+
+fn cause_text(names: &Names, cause: Cause) -> TextValue {
+    let partial_gui = |fallback: &str| TextValue::Partial { text: Text::new(fallback).expect("fixed label"), reason: reason(GUI_FALLBACK), bound: Bound::Partial };
+    match cause {
+        Cause::CombatLog(0) => partial_gui("Lost in combat"),
+        Cause::CombatLog(1) => names.text("COMBAT_LOG_EQ_LOST_ATTR_OTHER"),
+        Cause::CombatLog(2) => names.text("COMBAT_LOG_EQ_LOST_ATTR_COMBAT"),
+        Cause::CombatLog(_) => names.text("COMBAT_LOG_EQ_LOST_ATTR_TRAINING"),
+        Cause::SunkShips => known_text("Sunk ships"),
+        Cause::SunkConvoys => names.text("LEDGER_CHART_DAMAGED_CONVOYS"),
+        Cause::LendLeaseSunk => names.text("LEND_LEASE_DETAILS_EQUIPMENT_SUNK"),
+        Cause::Destruction(_) => match cause.destruction_cause() {
+            Some(EquipmentDestructionCause::LandCombat) => partial_gui("Land combat losses"),
+            Some(EquipmentDestructionCause::Attrition) => partial_gui("Attrition"),
+            Some(other) => known_text(destruction_label(other)),
+            None => known_text("Equipment destruction"),
+        },
+    }
+}
+
+fn table_columns() -> Vec<Column> {
+    COLUMNS
+        .iter()
+        .map(|spec| {
+            if spec.key == parts::VALUE {
+                Column::new(spec.key, spec.label).format(Format::Number(NumberFormat::new(0)))
+            } else {
+                Column::new(spec.key, spec.label)
+            }
+        })
+        .collect()
+}
+
+type Pair = (u32, u32);
+
+const EVERY: u32 = u32::MAX;
+const HEADER: u128 = (handover::OWN as u128) << 120;
+const COVERAGE_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
+const SHIP_RECORD: u128 = (handover::OWN as u128 + 2) << 120;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShipEntry {
+    record: u64,
+    visible_hour: i32,
+    variant: Option<u32>,
+    count: u32,
+    counted: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct RunCoverage {
+    seen: bool,
+    counted_from: Option<i32>,
+    withheld_from: Option<i32>,
+    drain_issue: Option<String>,
+    unread_mask: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CountryCoverage {
+    land_issue: Option<String>,
+    ended_from: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Loss {
+    cause: Cause,
+    variant: Option<u32>,
+    total: Option<i64>,
+    incomplete_from: Option<i32>,
+}
+
+#[derive(Default)]
+struct Dirty {
+    all: bool,
+    slots: BTreeSet<u32>,
+}
+
+struct Context {
+    hour: i32,
+    destruction_withheld: bool,
+    destruction_counting: bool,
+    destruction_reason: Option<String>,
+    combat_log_unread: Option<&'static str>,
+    ships_unread: Option<&'static str>,
+    convoys_unread: Option<&'static str>,
+    lend_unread: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct Records {
+    reset: bool,
+    dirty: BTreeSet<u128>,
+}
+
+struct Fields {
+    flags: usize,
+    archetype: usize,
+    literal: usize,
+    total: usize,
+    incomplete_from: usize,
+    cov_land: usize,
+    cov_ungrouped: usize,
+    cov_drain: usize,
+    cov_unread: usize,
+    cov_counted: usize,
+    cov_withheld: usize,
+    cov_ended: usize,
+    cov_drain_state: usize,
+    ship_sink: usize,
+    ship_variant: usize,
+    ship_count: usize,
+    ship_check: usize,
+}
+
+impl Fields {
+    fn new() -> Self {
+        let c = fold::column;
+        Self {
+            flags: c(TableId::VariantDefinitions, "classifier_flags"),
+            archetype: c(TableId::VariantDefinitions, "archetype_token"),
+            literal: c(TableId::LexicalTokens, "literal"),
+            total: c(TableId::EquipmentLossTotals, "total"),
+            incomplete_from: c(TableId::EquipmentLossTotals, "incomplete_from"),
+            cov_land: c(TableId::EquipmentLossCoverage, "land"),
+            cov_ungrouped: c(TableId::EquipmentLossCoverage, "ungrouped"),
+            cov_drain: c(TableId::EquipmentLossCoverage, "drain"),
+            cov_unread: c(TableId::EquipmentLossCoverage, "unread"),
+            cov_counted: c(TableId::EquipmentLossCoverage, "counted_from"),
+            cov_withheld: c(TableId::EquipmentLossCoverage, "withheld_from"),
+            cov_ended: c(TableId::EquipmentLossCoverage, "ended_from"),
+            cov_drain_state: c(TableId::EquipmentLossCoverage, "drain_state"),
+            ship_sink: c(TableId::ShipLosses, "sink_hour"),
+            ship_variant: c(TableId::ShipLosses, "variant"),
+            ship_count: c(TableId::ShipLosses, "count"),
+            ship_check: c(TableId::ShipLosses, "check"),
+        }
+    }
+}
+
+fn loss_value(raw: Option<i128>, issue: Option<&str>) -> Option<Value> {
+    Some(match raw {
+        Some(0) => Value::NotRecorded(reason(issue?)),
+        Some(v) => match Fixed::new(v, SCALE) {
+            Ok(fixed) => match issue {
+                Some(why) => Value::partial(fixed, reason(why), Bound::Partial),
+                None => Value::known(fixed),
+            },
+            Err(_) => Value::NotRecorded(reason(TOO_LARGE)),
+        },
+        None => Value::NotRecorded(reason(issue.unwrap_or("Equipment losses were not recorded at this hour"))),
+    })
+}
+
+fn retention_refusal(mode: Mode, definitions: &Definitions) -> Option<String> {
+    if mode != Mode::CombatLog {
+        return None;
+    }
+    match definitions.define_i32("NGame", "COMBAT_LOG_MAX_MONTHS") {
+        Ok(months) if months < 1 => Some(format!("NGame.COMBAT_LOG_MAX_MONTHS is {months}: the game deletes Combat Log entries each day, so no land total can be kept")),
+        Ok(_) => None,
+        Err(_) => Some(RETENTION_UNREAD.to_owned()),
+    }
+}
+
+fn pair_of_total(key: u128) -> Pair {
+    ((key >> 73) as u32, (key >> 41) as u32)
+}
+
+fn tally(sunk: &mut BTreeMap<Pair, BTreeMap<Option<u32>, (i128, u32)>>, pair: Pair, entry: &ShipEntry, up: bool) {
+    if !entry.counted || entry.count == 0 {
+        return;
+    }
+    let by_variant = sunk.entry(pair).or_default();
+    let emptied = {
+        let (sum, entries) = by_variant.entry(entry.variant).or_insert((0, 0));
+        if up {
+            *sum += i128::from(entry.count);
+            *entries += 1;
+        } else {
+            *sum -= i128::from(entry.count);
+            *entries = entries.saturating_sub(1);
+        }
+        *entries == 0
+    };
+    if emptied {
+        by_variant.remove(&entry.variant);
+    }
+    if by_variant.is_empty() {
+        sunk.remove(&pair);
+    }
+}
+
+fn put_hour(w: &mut Writer, hour: i32) {
+    w.i64(i64::from(hour));
+}
+
+fn get_hour(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_u32(w: &mut Writer, value: u32) {
+    w.uv(u128::from(value));
+}
+
+fn get_u32(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+    u32::try_from(r.uv()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn unreadable(why: CodecError) -> String {
+    format!("The equipment losses state does not read: {why}")
+}
+
+pub struct Losses {
+    mode: Mode,
+    names: Arc<Names>,
+    retention: Option<String>,
+    designs: Designs,
+    fields: Fields,
+    shown: Shown<Id>,
+    refused: bool,
+    whole: bool,
+    ships: BTreeMap<Pair, BTreeMap<(u64, u64), ShipEntry>>,
+    ship_records: HashMap<u64, (Pair, (u64, u64))>,
+    next_ship: u64,
+    sunk: BTreeMap<Pair, BTreeMap<Option<u32>, (i128, u32)>>,
+    pending: BTreeSet<(i32, Pair, (u64, u64))>,
+    run_cov: RunCoverage,
+    country_cov: BTreeMap<Pair, CountryCoverage>,
+    variant_handles: HashMap<u32, u64>,
+    totals: BTreeMap<Pair, BTreeMap<u32, Loss>>,
+    emitted: HashMap<u32, Vec<Id>>,
+    unplaced: BTreeSet<Pair>,
+    uses: HashMap<u32, BTreeSet<u32>>,
+    used: HashMap<u32, Vec<u32>>,
+    wakes: BTreeSet<(i32, u32)>,
+    records: Records,
+    keyed: Keyed,
+}
+
+impl Losses {
+    fn new(mode: Mode, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        Self {
+            mode,
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
+            names,
+            retention: retention_refusal(mode, &definitions),
+            fields: Fields::new(),
+            shown: Shown::new(table_columns()),
+            refused: true,
+            whole: true,
+            ships: BTreeMap::new(),
+            ship_records: HashMap::new(),
+            next_ship: 0,
+            sunk: BTreeMap::new(),
+            pending: BTreeSet::new(),
+            run_cov: RunCoverage::default(),
+            country_cov: BTreeMap::new(),
+            variant_handles: HashMap::new(),
+            totals: BTreeMap::new(),
+            emitted: HashMap::new(),
+            unplaced: BTreeSet::new(),
+            uses: HashMap::new(),
+            used: HashMap::new(),
+            wakes: BTreeSet::new(),
+            records: Records { reset: true, dirty: BTreeSet::new() },
+            keyed: Keyed::default(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.ships.clear();
+        self.ship_records.clear();
+        self.next_ship = 0;
+        self.sunk.clear();
+        self.pending.clear();
+        self.run_cov = RunCoverage::default();
+        self.country_cov.clear();
+        self.variant_handles.clear();
+        self.totals.clear();
+        self.uses.clear();
+        self.used.clear();
+        self.wakes.clear();
+        self.designs.forget();
+        self.whole = true;
+        self.records = Records { reset: true, dirty: BTreeSet::new() };
+    }
+
+    fn refuse(&mut self, why: &str) {
+        self.shown.clear();
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why)));
+        self.designs.forget();
+        self.emitted.clear();
+        self.unplaced.clear();
+        self.refused = true;
+        self.keyed.clear();
+    }
+
+    fn ingest_ships(&mut self, at: &Hour<'_>, dirty: &mut Dirty) {
+        let ships = at.input(SHIPS);
+        if !ships.complete() || !(ships.whole || ships.moved || !ships.quiet()) {
+            return;
+        }
+        let mut rows = if ships.whole || ships.moved { ships.rows() } else { ships.touched() };
+        rows.sort_unstable_by_key(|&(_, key)| key);
+        let f = &self.fields;
+        for (slot_row, key) in rows {
+            let country_slot = ((key >> 104) as u32) & ShipLossRow::FIELD;
+            let country_id = ((key >> 80) as u32) & ShipLossRow::FIELD;
+            let sig = (key as u64) & ShipLossRow::SIGNATURE;
+            let sink = ships.number(f.ship_sink, slot_row).and_then(|v| i32::try_from(v).ok()).unwrap_or(at.hour);
+            let handle = ships.number(f.ship_variant, slot_row).map_or(0, |v| v as u64);
+            let count = ships.number(f.ship_count, slot_row).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+            let check = ships.number(f.ship_check, slot_row).map_or(0, |v| v as u64);
+            let pair = (country_slot, country_id);
+            let listing = (sig, check);
+            let by_sig = self.ships.entry(pair).or_default();
+            let record = match by_sig.get(&listing) {
+                Some(prev) if count <= prev.count => continue,
+                Some(prev) => prev.record,
+                None => {
+                    let record = self.next_ship;
+                    self.next_ship += 1;
+                    self.ship_records.insert(record, (pair, listing));
+                    record
+                }
+            };
+            let visible_hour = at.hour.max(sink);
+            let entry = ShipEntry { record, visible_hour, variant: EquipmentLossTotalRow::variant_id(handle), count, counted: visible_hour <= at.hour };
+            if let Some(old) = by_sig.insert(listing, entry) {
+                if old.counted {
+                    tally(&mut self.sunk, pair, &old, false);
+                } else {
+                    self.pending.remove(&(old.visible_hour, pair, listing));
+                }
+            }
+            if entry.counted {
+                tally(&mut self.sunk, pair, &entry, true);
+            } else {
+                self.pending.insert((visible_hour, pair, listing));
+            }
+            self.records.dirty.insert(SHIP_RECORD | u128::from(record));
+            dirty.slots.insert(country_slot);
+        }
+    }
+
+    fn reveal(&mut self, hour: i32, dirty: &mut Dirty) {
+        while let Some(&(visible, pair, listing)) = self.pending.first() {
+            if visible > hour {
+                break;
+            }
+            self.pending.pop_first();
+            if let Some(entry) = self.ships.get_mut(&pair).and_then(|by_sig| by_sig.get_mut(&listing)) {
+                entry.counted = true;
+                let entry = *entry;
+                tally(&mut self.sunk, pair, &entry, true);
+                dirty.slots.insert(pair.0);
+            }
+        }
+    }
+
+    fn ingest_coverage(&mut self, at: &Hour<'_>, dirty: &mut Dirty) {
+        let cov = at.input(COVERAGE);
+        if !cov.complete() || !(at.fresh || cov.whole || cov.moved || !cov.quiet()) {
+            return;
+        }
+        let rows = if at.fresh || cov.whole || cov.moved { cov.rows() } else { cov.touched() };
+        let f = &self.fields;
+        let run_key = u128::from(EquipmentLossCoverageRow::RUN) << 32 | u128::from(EquipmentLossCoverageRow::RUN);
+        for (slot_row, key) in rows {
+            if key == run_key {
+                let before = self.run_cov.clone();
+                let run = &mut self.run_cov;
+                run.seen = true;
+                if let Some(c) = cov.number(f.cov_counted, slot_row).and_then(|v| i32::try_from(v).ok()) {
+                    run.counted_from = Some(run.counted_from.map_or(c, |prev| prev.min(c)));
+                }
+                if let Some(w) = cov.number(f.cov_withheld, slot_row).and_then(|v| i32::try_from(v).ok()) {
+                    run.withheld_from = Some(run.withheld_from.map_or(w, |prev| prev.min(w)));
+                }
+                if let Some(u) = cov.number(f.cov_unread, slot_row).and_then(|v| u8::try_from(v).ok()) {
+                    run.unread_mask |= u;
+                }
+                let drain_text = cov.text(f.cov_drain, slot_row).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| !s.is_empty());
+                let drain_state = cov.number(f.cov_drain_state, slot_row).and_then(|v| u8::try_from(v).ok());
+                let issue = match (drain_state, drain_text) {
+                    (Some(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE), None) => None,
+                    (Some(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE), Some(text)) => Some(plain_destruction_reason(text)),
+                    (Some(_), Some(text)) => Some(plain_destruction_reason(text)),
+                    (Some(state), None) => Some(plain_destruction_reason(default_drain_reason(state))),
+                    (None, Some(text)) => Some(plain_destruction_reason(text)),
+                    (None, None) => None,
+                };
+                if let Some(why) = issue {
+                    run.drain_issue.get_or_insert(why);
+                }
+                if self.run_cov != before {
+                    dirty.all = true;
+                    self.records.dirty.insert(HEADER);
+                }
+            } else {
+                let pair = ((key >> 32) as u32, key as u32);
+                let fresh = !self.country_cov.contains_key(&pair);
+                let entry = self.country_cov.entry(pair).or_default();
+                let before = entry.clone();
+                if let Some(ended) = cov.number(f.cov_ended, slot_row).and_then(|v| i32::try_from(v).ok()) {
+                    entry.ended_from = Some(entry.ended_from.map_or(ended, |prev| prev.min(ended)));
+                }
+                if let Some(land) = cov.number(f.cov_land, slot_row).and_then(|v| u8::try_from(v).ok()) {
+                    let issue = match land {
+                        EquipmentLossCoverageRow::LOGGED => None,
+                        EquipmentLossCoverageRow::NOT_LOGGED => Some("The game did not log this country's land losses at some hours".to_owned()),
+                        EquipmentLossCoverageRow::PARTIAL => {
+                            let u = cov.number(f.cov_ungrouped, slot_row).unwrap_or(0);
+                            if u > 0 {
+                                Some(format!("{u} divisions had no orders group, so their land losses were not logged"))
+                            } else {
+                                Some("Land-loss coverage was partial at some hours".to_owned())
+                            }
+                        }
+                        EquipmentLossCoverageRow::PRUNE_UNOBSERVED => Some("Combat Log retention could not be observed at some hours".to_owned()),
+                        _ => Some("Land-loss coverage was not recorded at some hours".to_owned()),
+                    };
+                    if let Some(why) = issue {
+                        entry.land_issue.get_or_insert(why);
+                    }
+                }
+                if fresh || *entry != before {
+                    dirty.slots.insert(pair.0);
+                    self.records.dirty.insert(COVERAGE_RECORD | u128::from(pair.0) << 32 | u128::from(pair.1));
+                }
+            }
+        }
+    }
+
+    fn wake(&mut self, hour: i32, dirty: &mut Dirty) {
+        while let Some(&(at, slot)) = self.wakes.first() {
+            if at > hour {
+                break;
+            }
+            self.wakes.pop_first();
+            if slot == EVERY {
+                dirty.all = true;
+            } else {
+                dirty.slots.insert(slot);
+            }
+        }
+    }
+
+    fn handles_whole(&mut self, defs: &In<'_>) {
+        if !defs.complete() {
+            return;
+        }
+        self.variant_handles.clear();
+        for (_, key) in defs.rows() {
+            let handle = key as u64;
+            if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
+                self.variant_handles.insert(id, handle);
+            }
+        }
+    }
+
+    fn handles_delta(&mut self, defs: &In<'_>) -> BTreeSet<u32> {
+        let mut changed = BTreeSet::new();
+        if !defs.complete() {
+            return changed;
+        }
+        for &(_, key) in defs.deleted() {
+            if let Some(id) = EquipmentLossTotalRow::variant_id(key as u64) {
+                self.variant_handles.remove(&id);
+                changed.insert(id);
+            }
+        }
+        for (_, key) in defs.touched() {
+            let handle = key as u64;
+            if let Some(id) = EquipmentLossTotalRow::variant_id(handle) {
+                self.variant_handles.insert(id, handle);
+                changed.insert(id);
+            }
+        }
+        changed
+    }
+
+    fn index_row(&mut self, totals: &In<'_>, row: u32, key: u128) -> Option<Pair> {
+        let source_code = (key >> 33) as u8;
+        let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
+        let cause = Cause::from_source(source_code).filter(|cause| cause.shown_in(self.mode))?;
+        let pair = pair_of_total(key);
+        let total = totals.number(self.fields.total, row);
+        let incomplete_from = totals.number(self.fields.incomplete_from, row).and_then(|v| i32::try_from(v).ok());
+        self.totals.entry(pair).or_default().insert(row, Loss { cause, variant, total, incomplete_from });
+        Some(pair)
+    }
+
+    fn index_delta(&mut self, totals: &In<'_>, dirty: &mut Dirty) {
+        for &(row, key) in totals.deleted() {
+            let pair = pair_of_total(key);
+            if let Some(rows) = self.totals.get_mut(&pair) {
+                if rows.remove(&row).is_some() {
+                    dirty.slots.insert(pair.0);
+                }
+                if rows.is_empty() {
+                    self.totals.remove(&pair);
+                }
+            }
+        }
+        for (row, key) in totals.touched() {
+            if let Some((slot, _)) = self.index_row(totals, row, key) {
+                dirty.slots.insert(slot);
+            }
+        }
+    }
+
+    fn context(&self, hour: i32) -> Context {
+        let run = &self.run_cov;
+        let destruction_withheld = run.withheld_from.is_some_and(|w| hour >= w);
+        let destruction_counting = run.counted_from.is_some_and(|c| hour >= c);
+        let destruction_reason = if destruction_withheld {
+            run.drain_issue.clone().or_else(|| Some("Equipment destruction table was withheld".to_owned()))
+        } else if !destruction_counting {
+            run.drain_issue.clone().or_else(|| Some(if run.seen { DESTRUCTION_NOT_COUNTING } else { NO_DESTRUCTION_READ }.to_owned()))
+        } else {
+            run.drain_issue.clone()
+        };
+        let unread = |bit: u8| (run.unread_mask & bit != 0).then_some("Equipment loss cause was not read at some hours");
+        Context {
+            hour,
+            destruction_withheld,
+            destruction_counting,
+            destruction_reason,
+            combat_log_unread: (self.mode == Mode::CombatLog).then(|| unread(EquipmentLossCoverageRow::UNREAD_COMBAT_LOG)).flatten(),
+            ships_unread: unread(EquipmentLossCoverageRow::UNREAD_SHIPS),
+            convoys_unread: unread(EquipmentLossCoverageRow::UNREAD_CONVOYS),
+            lend_unread: unread(EquipmentLossCoverageRow::UNREAD_LEND_LEASE),
+        }
+    }
+
+    fn type_part(&self, defs: &In<'_>, lexical: &In<'_>, handle: Option<u64>) -> Part {
+        let token = handle
+            .filter(|_| defs.complete())
+            .and_then(|h| defs.find(u128::from(h)))
+            .and_then(|s| defs.number(self.fields.archetype, s))
+            .and_then(|t| u32::try_from(t).ok())
+            .unwrap_or(0);
+        if token == 0 {
+            return Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None);
+        }
+        let (code, key) = ((1 << 40) | u64::from(token), format!("t{token}"));
+        match spell_token(lexical, self.fields.literal, token) {
+            Ok(Some(spelled)) => Part::looked(code, key, &self.names, &spelled),
+            Ok(None) => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
+            Err(why) => Part::missing(code, key, &why),
+        }
+    }
+
+    fn design_part(&mut self, at: &Hour<'_>, holders: &Holders, variant: u32) -> Part {
+        if let Some(&handle) = self.variant_handles.get(&variant) {
+            Part::designed(u64::from(variant) + 1, format!("v{variant}"), self.designs.design_keyed(at, holders, handle))
+        } else {
+            Part::missing(u64::from(variant) + 1, format!("v{variant}"), designs::NOT_NAMED)
+        }
+    }
+
+    fn cause_part(&self, cause: Cause) -> Part {
+        Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(cause.name_key()) }
+    }
+
+    fn build_whole(&mut self, at: &Hour<'_>, ctx: &Context, defs: &In<'_>, totals: &In<'_>) {
+        self.handles_whole(defs);
+        self.totals.clear();
+        for (row, key) in totals.rows() {
+            self.index_row(totals, row, key);
+        }
+        self.sunk.clear();
+        self.pending.clear();
+        for (&pair, by_sig) in &mut self.ships {
+            for (&listing, entry) in by_sig.iter_mut() {
+                entry.counted = entry.visible_hour <= at.hour;
+                if entry.counted {
+                    tally(&mut self.sunk, pair, entry, true);
+                } else {
+                    self.pending.insert((entry.visible_hour, pair, listing));
+                }
+            }
+        }
+        self.shown.clear();
+        self.emitted.clear();
+        self.unplaced.clear();
+        self.uses.clear();
+        self.used.clear();
+        self.wakes.clear();
+        for from in [self.run_cov.counted_from, self.run_cov.withheld_from].into_iter().flatten() {
+            if from > at.hour {
+                self.wakes.insert((from, EVERY));
+            }
+        }
+        let slots: BTreeSet<u32> = self.ships.keys().chain(self.country_cov.keys()).chain(self.totals.keys()).map(|&(slot, _)| slot).collect();
+        for slot in slots {
+            self.build(at, ctx, slot);
+        }
+    }
+
+    fn build(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32) {
+        let holders = at.holders();
+        let country = holders.country(slot);
+        let placed = |id: u32| country.is_some() && holders.holding().ids_of_slot(slot).any(|held_id| held_id == id);
+        let within = (slot, 0)..=(slot, u32::MAX);
+        let stale: Vec<Pair> = self.unplaced.range(within.clone()).copied().collect();
+        for pair in stale {
+            self.unplaced.remove(&pair);
+        }
+        let mut ids: BTreeSet<u32> = BTreeSet::new();
+        for &(_, id) in self.ships.range(within.clone()).map(|(pair, _)| pair).chain(self.country_cov.range(within.clone()).map(|(pair, _)| pair)) {
+            if placed(id) {
+                ids.insert(id);
+            }
+        }
+        for &(_, id) in self.totals.range(within).map(|(pair, _)| pair) {
+            if placed(id) {
+                ids.insert(id);
+            } else {
+                self.unplaced.insert((slot, id));
+            }
+        }
+        let old = self.emitted.remove(&slot).unwrap_or_default();
+        let mut shown_ids = Vec::new();
+        let mut variants = Vec::new();
+        if let Some(country) = country.filter(|_| !ids.is_empty()) {
+            let tree = self.tree(at, ctx, slot, &ids, &mut variants);
+            tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut shown_ids, Some(&mut self.keyed));
+            shown_ids.sort_unstable();
+        }
+        for id in old {
+            if shown_ids.binary_search(&id).is_err() {
+                self.shown.remove(id);
+            }
+        }
+        if !shown_ids.is_empty() {
+            self.emitted.insert(slot, shown_ids);
+        }
+        self.track(slot, variants);
+    }
+
+    fn track(&mut self, slot: u32, mut variants: Vec<u32>) {
+        variants.sort_unstable();
+        variants.dedup();
+        for variant in self.used.remove(&slot).unwrap_or_default() {
+            if let Some(slots) = self.uses.get_mut(&variant) {
+                slots.remove(&slot);
+                if slots.is_empty() {
+                    self.uses.remove(&variant);
+                }
+            }
+        }
+        for &variant in &variants {
+            self.uses.entry(variant).or_default().insert(slot);
+        }
+        if !variants.is_empty() {
+            self.used.insert(slot, variants);
+        }
+    }
+
+    fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>) -> Tree {
+        let holders = at.holders();
+        let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
+        let mut tree = Tree::default();
+        let mut destruction_qualified = false;
+        let mut combat_log_qualified = false;
+
+        for &country_id in ids {
+            let pair = (slot, country_id);
+            let ccov = self.country_cov.get(&pair);
+            if let Some(ended) = ccov.and_then(|c| c.ended_from).filter(|&from| from > ctx.hour) {
+                self.wakes.insert((ended, slot));
+            }
+            let land_issue = if self.mode == Mode::CombatLog { ctx.combat_log_unread.map(str::to_owned).or_else(|| ccov.and_then(|c| c.land_issue.clone())) } else { None };
+            let lend_issue = ctx.lend_unread.map(str::to_owned).or_else(|| {
+                ccov.and_then(|c| c.ended_from).filter(|&from| from <= ctx.hour).map(|_| "A lend-lease exchange ended after its last read".to_owned())
+            });
+
+            if let Some(why) = self.retention.clone() {
+                for n in 0..=3_u8 {
+                    tree.add(&[self.cause_part(Cause::CombatLog(n))], &Value::NotRecorded(reason(&why)));
+                    combat_log_qualified = true;
+                }
+            }
+
+            let ship_counts: Vec<(Option<u32>, i128)> = self.sunk.get(&pair).map(|by_variant| by_variant.iter().map(|(&variant, &(sum, _))| (variant, sum)).collect()).unwrap_or_default();
+            let ship_part = self.cause_part(Cause::SunkShips);
+            let mut had_ship = false;
+            for (variant, count) in ship_counts {
+                had_ship = true;
+                let raw = count * AMOUNT_SCALE;
+                if let Some(val) = loss_value(Some(raw), ctx.ships_unread) {
+                    if let Some(v) = variant {
+                        variants.push(v);
+                        let handle = self.variant_handles.get(&v).copied();
+                        let tpart = self.type_part(&defs, &lexical, handle);
+                        let dpart = self.design_part(at, holders, v);
+                        tree.add(&[ship_part.clone(), tpart, dpart], &val);
+                    } else {
+                        tree.add(std::slice::from_ref(&ship_part), &val);
+                    }
+                }
+            }
+            if !had_ship
+                && let Some(why) = ctx.ships_unread
+            {
+                tree.add(&[ship_part], &Value::NotRecorded(reason(why)));
+            }
+
+            let entries: Vec<Loss> = self.totals.get(&pair).map(|rows| rows.values().copied().collect()).unwrap_or_default();
+            let mut domain_unresolved_causes: BTreeSet<Cause> = BTreeSet::new();
+            let mut emitted_convoys = false;
+            let mut emitted_lend = false;
+            for Loss { cause, variant, total, incomplete_from } in entries {
+                if let Some(from) = incomplete_from.filter(|&from| from > ctx.hour) {
+                    self.wakes.insert((from, slot));
+                }
+                variants.extend(variant);
+                let is_destruction = matches!(cause, Cause::Destruction(_));
+                if is_destruction && (!ctx.destruction_counting || ctx.destruction_withheld) {
+                    continue;
+                }
+                if matches!(cause, Cause::CombatLog(_)) && self.retention.is_some() {
+                    continue;
+                }
+                if self.mode == Mode::CombatLog && cause.mixed() {
+                    let domain = variant
+                        .and_then(|v| self.variant_handles.get(&v).copied())
+                        .filter(|_| defs.complete())
+                        .and_then(|h| defs.find(u128::from(h)))
+                        .and_then(|s| defs.number(self.fields.flags, s))
+                        .map(|flags| EquipmentDomain::of(flags as u64));
+                    let stockpile = cause.destruction_cause() == Some(EquipmentDestructionCause::ScriptedStockpileFraction);
+                    let wanted = if stockpile { EquipmentDomain::Naval } else { EquipmentDomain::Land };
+                    let proven = domain == Some(EquipmentDomain::Air) || domain == Some(wanted);
+                    if !proven {
+                        if !(stockpile && domain == Some(EquipmentDomain::Land)) {
+                            domain_unresolved_causes.insert(cause);
+                        }
+                        continue;
+                    }
+                }
+                let cause_issue: Option<&str> = match cause {
+                    Cause::Destruction(_) => ctx.destruction_reason.as_deref(),
+                    Cause::CombatLog(_) => land_issue.as_deref(),
+                    Cause::SunkConvoys => ctx.convoys_unread,
+                    Cause::LendLeaseSunk => lend_issue.as_deref(),
+                    Cause::SunkShips => ctx.ships_unread,
+                };
+                let leaf_issue = cause_issue.or_else(|| incomplete_from.filter(|&from| from <= ctx.hour).map(|_| "Some losses for this item were not recorded"));
+                let Some(val) = loss_value(total.map(i128::from), leaf_issue) else { continue };
+                if is_destruction && leaf_issue.is_some() {
+                    destruction_qualified = true;
+                }
+                if matches!(cause, Cause::CombatLog(_)) && leaf_issue.is_some() {
+                    combat_log_qualified = true;
+                }
+                if cause == Cause::SunkConvoys {
+                    emitted_convoys = true;
+                }
+                if cause == Cause::LendLeaseSunk {
+                    emitted_lend = true;
+                }
+                let cpart = self.cause_part(cause);
+                if let Some(v) = variant {
+                    let handle = self.variant_handles.get(&v).copied();
+                    let tpart = self.type_part(&defs, &lexical, handle);
+                    let dpart = self.design_part(at, holders, v);
+                    tree.add(&[cpart, tpart, dpart], &val);
+                } else {
+                    tree.add(&[cpart], &val);
+                }
+            }
+            for cause in domain_unresolved_causes {
+                tree.add(&[self.cause_part(cause)], &Value::NotRecorded(reason(DOMAIN_UNKNOWN)));
+                destruction_qualified = true;
+            }
+            if !emitted_convoys
+                && let Some(why) = ctx.convoys_unread
+            {
+                tree.add(&[self.cause_part(Cause::SunkConvoys)], &Value::NotRecorded(reason(why)));
+            }
+            if !emitted_lend
+                && let Some(ref why) = lend_issue
+            {
+                tree.add(&[self.cause_part(Cause::LendLeaseSunk)], &Value::NotRecorded(reason(why)));
+            }
+            if self.mode == Mode::CombatLog
+                && let Some(ref why) = land_issue
+                && !combat_log_qualified
+            {
+                let part = Part::named(901, "~combat-log-unread", "Unread land losses", None);
+                tree.add(&[part], &Value::NotRecorded(reason(why)));
+                combat_log_qualified = true;
+            }
+        }
+
+        if let Some(ref why) = ctx.destruction_reason
+            && !destruction_qualified
+        {
+            let part = Part::named(900, "~destruction-unread", "Unread destruction losses", None);
+            tree.add(&[part], &Value::NotRecorded(reason(why)));
+        }
+        tree
+    }
+
+    fn populate(&mut self, holders: &Holders) {
+        let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
+        let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
+        self.shown.populate(Population { unplaced, refused, ..Population::default() });
+    }
+
+    fn header(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        let run = &self.run_cov;
+        w.bool(run.seen);
+        w.opt(&run.counted_from, |w, hour| put_hour(w, *hour));
+        w.opt(&run.withheld_from, |w, hour| put_hour(w, *hour));
+        w.opt(&run.drain_issue, |w, why| w.str(why));
+        w.u8(run.unread_mask);
+        w.bytes
+    }
+
+    fn coverage_bytes(coverage: &CountryCoverage) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.opt(&coverage.land_issue, |w, why| w.str(why));
+        w.opt(&coverage.ended_from, |w, hour| put_hour(w, *hour));
+        w.bytes
+    }
+
+    fn ship_bytes(pair: Pair, listing: (u64, u64), entry: &ShipEntry) -> Vec<u8> {
+        let mut w = Writer::default();
+        put_u32(&mut w, pair.0);
+        put_u32(&mut w, pair.1);
+        w.u64(listing.0);
+        w.u64(listing.1);
+        put_hour(&mut w, entry.visible_hour);
+        w.opt(&entry.variant, |w, variant| put_u32(w, *variant));
+        put_u32(&mut w, entry.count);
+        w.bytes
+    }
+
+    fn record(&self, key: u128) -> Option<Vec<u8>> {
+        match key & (0xff << 120) {
+            HEADER => Some(self.header()),
+            COVERAGE_RECORD => self.country_cov.get(&((key >> 32) as u32, key as u32)).map(Self::coverage_bytes),
+            SHIP_RECORD => {
+                let &(pair, listing) = self.ship_records.get(&(key as u64))?;
+                self.ships.get(&pair)?.get(&listing).map(|entry| Self::ship_bytes(pair, listing, entry))
+            }
+            _ => None,
+        }
+    }
+
+    fn load(&mut self, key: u128, bytes: &[u8]) -> Result<(), CodecError> {
+        let mut r = Reader::new(bytes);
+        match key & (0xff << 120) {
+            HEADER => {
+                self.run_cov = RunCoverage {
+                    seen: r.bool()?,
+                    counted_from: r.opt(get_hour)?,
+                    withheld_from: r.opt(get_hour)?,
+                    drain_issue: r.opt(|r| r.str().map(|why| why.to_string()))?,
+                    unread_mask: r.u8()?,
+                };
+            }
+            COVERAGE_RECORD => {
+                let coverage = CountryCoverage { land_issue: r.opt(|r| r.str().map(|why| why.to_string()))?, ended_from: r.opt(get_hour)? };
+                self.country_cov.insert(((key >> 32) as u32, key as u32), coverage);
+            }
+            SHIP_RECORD => {
+                let record = key as u64;
+                let pair = (get_u32(&mut r)?, get_u32(&mut r)?);
+                let listing = (r.u64()?, r.u64()?);
+                let entry = ShipEntry { record, visible_hour: get_hour(&mut r)?, variant: r.opt(get_u32)?, count: get_u32(&mut r)?, counted: false };
+                self.ships.entry(pair).or_default().insert(listing, entry);
+                self.ship_records.insert(record, (pair, listing));
+                self.next_ship = self.next_ship.max(record + 1);
+            }
+            _ => return Err(CodecError::BadTag((key >> 120) as u8)),
+        }
+        if r.is_done() { Ok(()) } else { Err(CodecError::BadNumber) }
+    }
+}
+
+impl Fold for Losses {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.reset();
+        }
+        let holders = at.holders();
+        let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
+        let design_changes = self.designs.changes(at, held);
+        let mut dirty = Dirty::default();
+        self.ingest_ships(at, &mut dirty);
+        self.reveal(at.hour, &mut dirty);
+        self.ingest_coverage(at, &mut dirty);
+        self.wake(at.hour, &mut dirty);
+        if let Some(why) = holders.holding().refused() {
+            let why = why.to_owned();
+            return self.refuse(&why);
+        }
+        let totals = at.input(TOTALS);
+        if !totals.complete() {
+            let why = totals.refusal(TableId::EquipmentLossTotals);
+            return self.refuse(&why);
+        }
+        let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
+        let whole = std::mem::take(&mut self.whole)
+            || self.refused
+            || at.fresh
+            || held
+            || design_changes.all
+            || dirty.all
+            || totals.whole
+            || totals.moved
+            || defs.whole
+            || defs.moved
+            || stirred(&lexical);
+        if self.refused {
+            self.shown.refuse(None);
+            self.refused = false;
+        }
+        let ctx = self.context(at.hour);
+        if whole {
+            self.build_whole(at, &ctx, &defs, &totals);
+        } else {
+            let mut variants = self.handles_delta(&defs);
+            variants.extend(design_changes.variants.iter().filter_map(|&handle| EquipmentLossTotalRow::variant_id(handle)));
+            for variant in variants {
+                if let Some(slots) = self.uses.get(&variant) {
+                    dirty.slots.extend(slots.iter().copied());
+                }
+            }
+            self.index_delta(&totals, &mut dirty);
+            if dirty.slots.is_empty() {
+                return;
+            }
+            for slot in std::mem::take(&mut dirty.slots) {
+                self.build(at, &ctx, slot);
+            }
+        }
+        self.populate(holders);
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.reset();
+        self.refuse(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let taken = self.shown.take(out);
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        self.keyed.settle();
+        taken
+    }
+
+    fn settle(&mut self) -> bool {
+        let settled = self.shown.settle();
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        self.keyed.settle();
+        settled
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) {
+            return false;
+        }
+        out(HEADER, &self.header());
+        for (&pair, coverage) in &self.country_cov {
+            out(COVERAGE_RECORD | u128::from(pair.0) << 32 | u128::from(pair.1), &Self::coverage_bytes(coverage));
+        }
+        for (&pair, by_sig) in &self.ships {
+            for (&listing, entry) in by_sig {
+                out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
+            }
+        }
+        self.keyed.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS])?;
+        self.reset();
+        self.shown.import(handover::SHOWN, records)?;
+        self.keyed.import(records)?;
+        for (key, bytes) in records.iter().filter(|(key, _)| ![handover::SHOWN, handover::KEYS].contains(&handover::part(*key))) {
+            self.load(*key, bytes).map_err(unreadable)?;
+        }
+        self.records = Records::default();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let keyed = self.keyed.changed(out);
+        if std::mem::take(&mut self.records.reset) {
+            self.records.dirty.clear();
+            return false;
+        }
+        for key in std::mem::take(&mut self.records.dirty) {
+            out(key, self.record(key).as_deref());
+        }
+        shown && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+}

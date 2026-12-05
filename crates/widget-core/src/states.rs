@@ -1,0 +1,189 @@
+use std::hash::Hash;
+use std::sync::Arc;
+
+use scene_marks::{Key, Node, Point, Rect, RectStyle, Role, ShapedText, Stamp};
+use scene_style::{RadiusRole, SpaceRole, TypeRole};
+
+use crate::body::{Body, NOTHING_RANKED, NOTHING_SHOWN, StateText};
+use crate::ctx::{Ctx, baseline};
+use crate::out::{Out, Pulse};
+use crate::paint::hatch;
+use crate::pose::seconds;
+
+pub fn withhold(warnings: &[Arc<str>], hour: Option<i32>) {
+    for warning in warnings {
+        crate::missing::met(warning, None, hour);
+    }
+}
+
+pub struct Nothing<'a> {
+    pub said: Option<&'a str>,
+    pub ranked: bool,
+}
+
+pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<'_>, body: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    out.clock(hour);
+    let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN });
+    let mut content = std::hash::DefaultHasher::new();
+    let finish = |h: &std::hash::DefaultHasher| std::hash::Hasher::finish(h);
+    (family, message, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
+    out.group(Key::of((family, "nothing")), Stamp::of(finish(&content)), |out| {
+        let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()), partial: false } };
+        let text = StateText { title: Some(message.to_owned()), ..StateText::default() };
+        marks(&state, &text, body, cx, out);
+    });
+}
+
+pub fn date_stamp<T: Hash + Clone>(hour: i32, frame: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = &cx.styles.frame;
+    let label = crate::date::format_date_time(hour);
+    let t = cx.shape(&label, TypeRole::BodyStrong, None);
+    let line = cx.ty(TypeRole::BodyStrong).line_height;
+    let inset = cx.space(SpaceRole::Lg);
+    let plate = Rect::new(frame.x1 - inset - t.width - f.plate_pad - f.plate_pad, frame.y1 - inset - line - f.plate_pad - f.plate_pad, frame.x1 - inset, frame.y1 - inset).round();
+    let key = Key::of(("date stamp", hour));
+    out.b.rect(key.child("plate"), plate, &RectStyle::fill(cx.ink(f.state_plate)).radius(cx.radius(RadiusRole::Control)));
+    out.b.text(key.child("date"), Point::new(plate.x0 + f.plate_pad, baseline(plate.y0 + f.plate_pad, line, &t)), &t, cx.ink(f.state_title_ink));
+    out.node(Node::new(key, Role::Status, plate).name(label));
+}
+
+pub fn opacity(body: &Body, cx: &Ctx<'_>) -> f32 {
+    match body {
+        Body::Held { .. } => cx.styles.frame.held_opacity,
+        _ => 1.0,
+    }
+}
+
+pub fn busy_dots(area: Rect, cx: &Ctx<'_>) -> Vec<Rect> {
+    busy_dots_of(area, &cx.styles.frame)
+}
+
+pub fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect> {
+    let n = f.busy_dot_count.max(1);
+    let run = f.busy_dot_size * n as f32 + f.busy_dot_gap * (n - 1) as f32;
+    let c = area.centre();
+    let x0 = (c.x - f32::midpoint(run, 0.0)).round();
+    let y0 = (c.y - f32::midpoint(f.busy_dot_size, 0.0)).round();
+    (0..n).map(|i| Rect::from_size(x0 + (f.busy_dot_size + f.busy_dot_gap) * i as f32, y0, f.busy_dot_size, f.busy_dot_size)).collect()
+}
+
+pub fn busy_dot_radius(dot: Rect) -> f32 {
+    dot.width()
+}
+
+pub fn busy_phase(i: usize, count: usize) -> f32 {
+    i as f32 / count.max(1) as f32
+}
+
+pub fn busy<T: Hash + Clone>(area: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = &cx.styles.frame;
+    let dots = busy_dots(area, cx);
+    let ink = cx.ink(f.busy_mark);
+    for (i, dot) in dots.iter().enumerate() {
+        let key = Key::of(("state", "busy", i));
+        out.pulse(Pulse { key, low: f.busy_low_opacity, high: 1.0, period: seconds(f.busy_period_ms), phase: busy_phase(i, dots.len()), only_playing: false });
+        out.b.rect(key.child("dot"), *dot, &RectStyle::fill(ink).radius(busy_dot_radius(*dot)));
+    }
+    out.still();
+}
+
+pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = &cx.styles.frame;
+    match body {
+        Body::Picture | Body::Waiting | Body::Held { .. } => return,
+        Body::Loading { .. } => {
+            busy(rect, cx, out);
+            return;
+        }
+        _ => {}
+    }
+    let failed = matches!(body, Body::Failed { .. });
+    let gap = matches!(body, Body::NotRecorded { span: Some(_), .. });
+    let strong = failed || matches!(body, Body::Choose { .. });
+
+    let pad = cx.space(SpaceRole::Lg);
+    let width = f.state_max_width.min(rect.width() - pad - pad).max(0.0);
+    let gap_line = f.state_line_gap;
+    let title_role = if strong { TypeRole::BodyStrong } else { TypeRole::Body };
+    let title_ink = if strong { f.state_title_ink } else { f.state_quiet_title_ink };
+    let titles: Vec<ShapedText> = text.title.as_deref().map(|t| cx.wrap(t, title_role, width)).unwrap_or_default();
+    let details: Vec<ShapedText> = text.detail.as_deref().map(|t| cx.wrap(t, TypeRole::Body, width)).unwrap_or_default();
+    let line = cx.ty(TypeRole::Body).line_height;
+    let btn_pad = cx.space(SpaceRole::Lg);
+    let btn_gap = cx.space(SpaceRole::Sm);
+    let buttons: Vec<(ShapedText, f32)> = text
+        .actions
+        .iter()
+        .map(|a| {
+            let t = cx.shape(a.label(), TypeRole::Ui, None);
+            let w = (btn_pad + t.width + btn_pad).ceil();
+            (t, w)
+        })
+        .collect();
+    let row_w = buttons.iter().map(|(_, w)| w).sum::<f32>() + buttons.len().saturating_sub(1) as f32 * btn_gap;
+
+    let disc = if failed { f.state_icon_disc + gap_line + gap_line } else { 0.0 };
+    let lines = (titles.len() + details.len()) as f32 * line + if details.is_empty() || titles.is_empty() { 0.0 } else { gap_line };
+    let actions = if buttons.is_empty() { 0.0 } else { cx.space(SpaceRole::Md) + f.state_button_height };
+    let total = disc + lines + actions;
+    let mut y = (rect.centre().y - f32::midpoint(total, 0.0)).round().max(rect.y0);
+    let cxm = rect.centre().x;
+
+    if gap {
+        out.b.hatch(Key::of(("state", "hatch")), rect, &hatch(cx, cx.radius(RadiusRole::Control)));
+        let block_w = width.max(row_w);
+        let plate = Rect::new(cxm - f32::midpoint(block_w, 0.0) - f.plate_pad, y - f.plate_pad, cxm + f32::midpoint(block_w, 0.0) + f.plate_pad, y + total + f.plate_pad);
+        out.b.rect(Key::of(("state", "plate")), plate.round(), &RectStyle::fill(cx.ink(f.state_plate)).radius(cx.radius(RadiusRole::Control)));
+    }
+
+    if failed {
+        let d = Rect::from_size((cxm - f32::midpoint(f.state_icon_disc, 0.0)).round(), y, f.state_icon_disc, f.state_icon_disc);
+        failure_icon(d, cx, out);
+        y = d.y1 + gap_line + gap_line;
+    }
+    let mut spoken = Vec::new();
+    for (i, t) in titles.iter().enumerate() {
+        let at = Point::new((cxm - f32::midpoint(t.width, 0.0)).round(), baseline(y, line, t));
+        out.b.text(Key::of(("state", "title", i)), at, t, cx.ink(title_ink));
+        y += line;
+    }
+    spoken.extend(text.title.clone());
+    if !titles.is_empty() && !details.is_empty() {
+        y += gap_line;
+    }
+    for (i, t) in details.iter().enumerate() {
+        let x = (cxm - f32::midpoint(t.width, 0.0)).round();
+        out.b.text(Key::of(("state", "detail", i)), Point::new(x, baseline(y, line, t)), t, cx.ink(f.state_detail_ink));
+        y += line;
+    }
+    spoken.extend(text.detail.clone());
+    let role = if text.alert { Role::Alert } else { Role::Status };
+    out.node(Node::new(Key::of(("state", "status")), role, rect).name(spoken.join(" ")));
+
+    if !buttons.is_empty() {
+        y += cx.space(SpaceRole::Md);
+        let mut x = (cxm - f32::midpoint(row_w, 0.0)).round();
+        for (action, (t, w)) in text.actions.iter().zip(&buttons) {
+            let r = Rect::from_size(x, y, *w, f.state_button_height);
+            let key = Key::of(("state", "button", action.label()));
+            let (fill, ink) = if action.primary() { (f.state_primary_button_band, f.state_primary_button_ink) } else { (f.state_button_band, f.state_button_ink) };
+            out.b.rect(key, r, &RectStyle::fill(cx.ink(fill)).radius(cx.radius(RadiusRole::Chip)));
+            out.b.text(key.child("label"), Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), t)), t, cx.ink(ink));
+            let hit = r.centred(r.width().max(f.hit_target), r.height().max(f.hit_target));
+            let hit_key = out.hit_action(action.clone(), hit);
+            out.node(Node::new(hit_key, Role::Button, r).name(action.label()));
+            x += w + btn_gap;
+        }
+    }
+}
+
+fn failure_icon<T: Hash + Clone>(d: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = &cx.styles.frame;
+    let disc = cx.ink(f.state_failure_band).with_alpha(f.state_disc_opacity);
+    let ink = cx.ink(f.state_failure_mark);
+    let key = Key::of(("state", "icon"));
+    out.b.rect(key, d, &RectStyle::fill(disc).radius(d.width()));
+    let c = d.centre();
+    let t = cx.shape("!", TypeRole::Title, None);
+    out.b.text(key.child("mark"), Point::new((c.x - f32::midpoint(t.width, 0.0)).round(), baseline(d.y0, d.height(), &t)), &t, ink);
+}

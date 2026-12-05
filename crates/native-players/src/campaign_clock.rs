@@ -1,0 +1,45 @@
+use dataset::State;
+use views::table::{Shown, TableLook, table};
+use views::{Beside, Family, Options, Population, Program, Read, View};
+use widget_core::model::Valid;
+use widget_table::TableModel;
+
+use crate::clock::{CLOCK, COVERAGE, PAUSED, PLAYING, RECORDED};
+
+const READS: &[Read] = &[Read { dataset: &CLOCK, params: &[] }];
+
+const LOOK: TableLook = TableLook {
+    who: "Stretch",
+    countries: false,
+    shown: &[
+        Shown::Figure(RECORDED.key),
+        Shown::Figure(PLAYING.key),
+        Shown::Figure(PAUSED.key),
+        Shown::Text(COVERAGE.key),
+    ],
+    sort: None,
+    ranked: false,
+    absent: "No campaign clock figure was recorded for this stretch.",
+    missing: "The dataset holds no campaign clock",
+    empty: "No player clock entries at this date.",
+};
+
+fn campaign_clock(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    table(&LOOK, options, state, population, hour)
+}
+
+pub static DEFAULT: View = View {
+    kind: "campaign-clock",
+    view: "default",
+    title: "Campaign clock",
+    group: "Overview",
+    label: "Table",
+    family: Family::Table,
+    reads: READS,
+    options: &[],
+    choose: None,
+    program: Program::Stamped(views::Stamped::Table(campaign_clock)),
+};

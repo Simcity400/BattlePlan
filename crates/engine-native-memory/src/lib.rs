@@ -27,6 +27,7 @@ pub mod recent;
 pub mod save_allocation_counters;
 #[doc(hidden)]
 pub mod slot_set;
+pub mod test_memory;
 pub mod walk;
 pub mod country_identity;
 pub mod modifier_cache;

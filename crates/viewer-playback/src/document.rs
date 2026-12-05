@@ -130,14 +130,107 @@ fn decided(
     decision.reason().is_some().then(|| (key, decision.clone()))
 }
 
+#[derive(Clone, Copy)]
+enum Opening<'a> {
+    Source(&'a Arc<Replay>, &'a dashboard_base::Source),
+    Reader(&'a Arc<crate::on_reader::OnReader>),
+}
+
+impl Opening<'_> {
+    fn held(self) -> crate::on_reader::Held {
+        match self {
+            Self::Source(replay, _) => crate::on_reader::Held::Replay(Arc::clone(replay)),
+            Self::Reader(on) => crate::on_reader::Held::Reader(Arc::clone(on)),
+        }
+    }
+
+    fn identity(&self) -> &replay_data::identity::Identity {
+        match self {
+            Self::Source(replay, _) => &replay.identity,
+            Self::Reader(on) => &on.recorded().identity,
+        }
+    }
+
+    fn sessions(&self) -> &[replay_data::identity::SessionStart] {
+        match self {
+            Self::Source(replay, _) => &replay.sessions,
+            Self::Reader(on) => &on.recorded().sessions,
+        }
+    }
+
+    fn content(self, options: &ResolveOptions) -> io::Result<Arc<content_reader_layers::content::ResolvedContent>> {
+        match self {
+            Self::Source(_, source) => source.content(options),
+            Self::Reader(on) => on.content_shared(options),
+        }
+    }
+
+    fn refresh_content(self, options: &ResolveOptions, current: &Arc<content_reader_layers::content::ResolvedContent>) -> io::Result<Arc<content_reader_layers::content::ResolvedContent>> {
+        match self {
+            Self::Source(_, source) => source.refresh_content(options, current),
+            Self::Reader(on) => {
+                let _generation = content_reader_layers::content::Generation::enter();
+                let fresh = Arc::new(on.content(options)?);
+                fresh.layers.admit_generation()?;
+                Ok(fresh)
+            }
+        }
+    }
+
+    fn tables(self) -> Option<engine_executable::executable_tables::Tables> {
+        match self {
+            Self::Source(replay, _) => dashboard_base::facts::recorded(replay).ok().and_then(|pack| pack.tables().ok()),
+            Self::Reader(on) => on.facts().ok().and_then(|pack| pack.tables().ok()),
+        }
+    }
+
+    fn warnings(self) -> Vec<String> {
+        match self {
+            Self::Source(replay, _) => {
+                let mut warnings = dashboard_base::metadata::build_warnings(replay);
+                warnings.extend(replay.compatibility_gaps());
+                warnings.extend(replay.warnings.iter().cloned());
+                if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = replay.partial() {
+                    warnings.push(format!("Partial recording: {reason}"));
+                }
+                warnings
+            }
+            Self::Reader(on) => {
+                let recorded = on.recorded();
+                let mut warnings = dashboard_base::metadata::identity_build_warnings(&recorded.identity);
+                warnings.extend(recorded.warnings.iter().cloned());
+                if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = recorded.partial() {
+                    warnings.push(format!("Partial recording: {reason}"));
+                }
+                warnings
+            }
+        }
+    }
+
+    fn localisation(
+        self,
+        options: &ResolveOptions,
+        allow_unverified: bool,
+        resolved: &Arc<content_reader_layers::content::ResolvedContent>,
+        language: &str,
+    ) -> io::Result<Arc<content_reader_localisation::localisation::Localisation>> {
+        use content_reader_localisation::localisation;
+        match self {
+            Self::Source(_, source) => dashboard_base::content::localisation_for(source, options, allow_unverified, resolved),
+            Self::Reader(_) => localisation::read_shared(&resolved.layers, language, |layers, language| {
+                localisation::read(layers, language).and_then(localisation::Localisation::packed)
+            }),
+        }
+    }
+}
+
 fn visual_revision_now(
     options: &ResolveOptions,
-    replay: &Replay,
+    identity: &replay_data::identity::Identity,
     visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
 ) -> Option<String> {
     let selected = visual_mods.filter(|selected| !selected.is_empty())?;
-    let recorded: Vec<_> = replay
-        .identity
+    let recorded: Vec<_> = identity
         .mods
         .iter()
         .map(|recorded| content_reader_layers::content::visual::RecordedMod {
@@ -186,6 +279,44 @@ fn load_sprawl(
     })
 }
 
+pub const EARLY_PENDING_PARTS: &[&str] = &[
+    "icons and interface",
+    "unit models",
+    "aircraft",
+    "supply trains",
+    "map buildings",
+    "railway bridges",
+    "orders and arrows",
+    "weather effects",
+    "map names",
+    "map labels",
+    "unit counters",
+    "rivers",
+    "trees",
+    "urban sprawl",
+    "railways",
+    "map frame",
+    "tooltips",
+    "audio",
+];
+
+pub struct EarlyMap {
+    pub map: Arc<content_reader_map::map::MapData>,
+    pub strategic_regions: Arc<BTreeMap<u32, content_reader_regions::regions::StrategicRegion>>,
+    pub map_defines: MapDefines,
+    pub assets: Arc<viewer_world::scene_content::MapAssets>,
+    pub border_assets: Arc<BorderAssets>,
+    pub border_meshes: Arc<viewer_borders::borders::BorderMeshes>,
+    pub straits: Vec<StraitVertex>,
+    pub scene_textures: viewer_world::scene::TextureCache,
+    pub political_gpu: viewer_map_modes::political_gpu::Cache,
+    pub tables: Option<engine_executable::executable_tables::Tables>,
+    pub on: Arc<crate::on_reader::OnReader>,
+    pub branch: replay_data::BranchId,
+    pub hour: replay_data::Hour,
+    pub pending: &'static [&'static str],
+}
+
 pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
@@ -213,7 +344,7 @@ pub struct Content {
     pub uncovered_reads: content_reader_layers::content::UncoveredReads,
     pub audio: Option<Arc<viewer_audio::Source>>,
     pub source_path: PathBuf,
-    pub border_assets: BorderAssets,
+    pub border_assets: Arc<BorderAssets>,
     pub straits: Vec<StraitVertex>,
     pub strategic_regions: Arc<BTreeMap<u32, content_reader_regions::regions::StrategicRegion>>,
     pub naval_dominance: viewer_map_modes::naval_dominance::Content,
@@ -466,7 +597,7 @@ pub struct PreparedOverlay {
     raids: Batch,
     native_raids: raids::PreparedRaids,
     icons: OverlayCounters,
-    label_report: LabelReport,
+    label_report: Arc<LabelReport>,
     raid_report: raids::RaidReport,
     native_intel: intel_icons::PreparedIntel,
     intel: Batch,
@@ -925,13 +1056,13 @@ impl PreparedOverlay {
         time: f32,
     ) -> io::Result<(Batch, LabelReport, CounterReport, OverlayHits, raids::RaidReport)> {
         let mut batch = Batch::default();
-        let mut report = CounterReport::default();
+        let mut report = Arc::new(CounterReport::default());
         let mut hits = OverlayHits::default();
         self.draw_into(hour, camera, viewport, ui_scale, layers, time, &mut batch, &mut report, &mut hits)?;
         Ok((
             batch,
-            self.label_report.clone(),
-            report,
+            (*self.label_report).clone(),
+            (*report).clone(),
             hits,
             self.raid_report.clone(),
         ))
@@ -1052,7 +1183,7 @@ impl PreparedOverlay {
         layers: &OverlayLayers,
         time: f32,
         batch: &mut Batch,
-        report: &mut CounterReport,
+        report: &mut Arc<CounterReport>,
         hits: &mut OverlayHits,
     ) -> io::Result<()> {
         let display = &layers.counters;
@@ -1274,10 +1405,14 @@ impl PreparedOverlay {
         let intel_hits;
         (self.raids, raid_hits, self.raid_report) = raid_quads;
         (self.intel, intel_hits, self.intel_report) = intel_quads;
-        let (counters, counter_report) = self.icons.drawn();
-        report.assign(counter_report);
+        let (counters, counter_report) = self.icons.drawn_arc();
+        if !Arc::ptr_eq(report, counter_report) {
+            *report = Arc::clone(counter_report);
+        }
         let labels = label_view.drawn();
-        self.label_report.clone_from(label_view.report());
+        if !Arc::ptr_eq(&self.label_report, label_view.report_arc()) {
+            self.label_report = Arc::clone(label_view.report_arc());
+        }
         let raid_range = compose(
             batch,
             &OverlayParts {
@@ -1299,6 +1434,10 @@ impl PreparedOverlay {
     }
 
     pub fn label_report(&self) -> &LabelReport {
+        &self.label_report
+    }
+
+    pub fn label_report_arc(&self) -> &Arc<LabelReport> {
         &self.label_report
     }
 
@@ -1454,8 +1593,8 @@ pub fn same_quads(a: &[Quad], b: &[Quad]) -> bool {
 
 pub fn select_movement(
     scene: &mut viewer_world::scene::Scene,
-    device: &eframe::wgpu::Device,
-    queue: &eframe::wgpu::Queue,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
     content: &Content,
     frame: &DecodedFrame,
     ours: u32,
@@ -1542,7 +1681,7 @@ impl Content {
 
 impl Document {
     pub fn capture_mode(&self) -> replay_data::scope::CaptureMode {
-        self.playback.replay().capture_mode
+        self.playback.recording().capture_mode()
     }
 
     pub fn load(
@@ -1632,14 +1771,69 @@ impl Document {
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
     ) -> io::Result<Self> {
+        Self::load_opening(path, options, allow_unverified, initial, Opening::Source(&replay, source), visual_mods, texture_quality, visual_fallback, None)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
+    pub fn load_reading(
+        path: &Path,
+        on: &Arc<crate::on_reader::OnReader>,
+        options: &ResolveOptions,
+        allow_unverified: bool,
+        initial: &InitialHour,
+        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
+        texture_quality: u8,
+        visual_fallback: Option<VisualFallback<'_>>,
+    ) -> io::Result<Self> {
+        Self::load_opening(path, options, allow_unverified, initial, Opening::Reader(on), visual_mods, texture_quality, visual_fallback, None)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
+    pub fn load_reading_progressive(
+        path: &Path,
+        on: &Arc<crate::on_reader::OnReader>,
+        options: &ResolveOptions,
+        allow_unverified: bool,
+        initial: &InitialHour,
+        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
+        texture_quality: u8,
+        visual_fallback: Option<VisualFallback<'_>>,
+        on_early: impl FnOnce(EarlyMap) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::load_opening(
+            path,
+            options,
+            allow_unverified,
+            initial,
+            Opening::Reader(on),
+            visual_mods,
+            texture_quality,
+            visual_fallback,
+            Some(Box::new(on_early)),
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
+    fn load_opening(
+        path: &Path,
+        options: &ResolveOptions,
+        allow_unverified: bool,
+        initial: &InitialHour,
+        opening: Opening<'_>,
+        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
+        texture_quality: u8,
+        visual_fallback: Option<VisualFallback<'_>>,
+        mut on_early: Option<Box<dyn FnOnce(EarlyMap) + Send>>,
+    ) -> io::Result<Self> {
         let _startup = crate::perf_log::StartupSpan::new("document").with_loaders(path);
         let resolved = std::cell::RefCell::new({
             let _admission = crate::perf_log::StartupSpan::new("source_admission");
-            source.content(options)?
+            opening.content(options)?
         });
         let document = until_current(
             || {
                 loop {
+                    content_reader_layers::stop::check()?;
                     let mut current = Arc::clone(&resolved.borrow());
                     let valid = {
                         let _validation =
@@ -1648,7 +1842,7 @@ impl Document {
                             && current.layers.validate_generation().is_ok()
                     };
                     if !valid {
-                        current = source.refresh_content(options, &current)?;
+                        current = opening.refresh_content(options, &current)?;
                         *resolved.borrow_mut() = Arc::clone(&current);
                     }
                     let _generation = current.layers.enter_generation();
@@ -1658,22 +1852,23 @@ impl Document {
                         options,
                         allow_unverified,
                         initial,
-                        Arc::clone(&replay),
-                        source,
+                        opening,
                         Arc::clone(&current),
                         visual_mods,
                         texture_quality,
                         visual_fallback,
+                        &mut on_early,
                     );
                     let document = match document {
                         Ok(document) => document,
                         Err(error) => {
+                            content_reader_layers::stop::check()?;
                             let _validation =
                                 crate::perf_log::StartupSpan::new("failed_generation_validation");
                             if !current.layers.generation_is_current()
                                 || current.layers.validate_generation().is_err()
                             {
-                                let fresh = source.refresh_content(options, &current)?;
+                                let fresh = opening.refresh_content(options, &current)?;
                                 *resolved.borrow_mut() = fresh;
                                 continue;
                             }
@@ -1689,7 +1884,7 @@ impl Document {
                 let _stage = viewer_runtime::load_record::stage("document.revision_after_load");
                 let current = resolved.borrow();
                 let _generation = current.layers.enter_generation();
-                visual_revision_now(options, &replay, visual_mods)
+                visual_revision_now(options, opening.identity(), visual_mods)
             },
         )?;
         {
@@ -1706,29 +1901,27 @@ impl Document {
         options: &ResolveOptions,
         allow_unverified: bool,
         initial: &InitialHour,
-        replay: Arc<Replay>,
-        source: &dashboard_base::Source,
+        opening: Opening<'_>,
         resolved: Arc<content_reader_layers::content::ResolvedContent>,
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
+        on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
     ) -> io::Result<Self> {
-        let tables = dashboard_base::facts::recorded(&replay)
-            .ok()
-            .and_then(|pack| pack.tables().ok());
+        let tables = opening.tables();
         engine_executable::executable_tables::scope(tables, || {
             Self::load_shared_scoped(
                 path,
                 options,
                 allow_unverified,
                 initial,
-                replay,
-                source,
+                opening,
                 tables,
                 resolved,
                 visual_mods,
                 texture_quality,
                 visual_fallback,
+                on_early,
             )
         })
     }
@@ -1739,28 +1932,23 @@ impl Document {
         options: &ResolveOptions,
         allow_unverified: bool,
         initial: &InitialHour,
-        replay: Arc<Replay>,
-        source: &dashboard_base::Source,
+        opening: Opening<'_>,
         tables: Option<engine_executable::executable_tables::Tables>,
         resolved: Arc<content_reader_layers::content::ResolvedContent>,
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
+        on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
     ) -> io::Result<Self> {
         let _generation = content_reader_layers::content::Generation::inherit();
-        let mut warnings = dashboard_base::metadata::build_warnings(&replay);
-        warnings.extend(replay.compatibility_gaps());
-        warnings.extend(replay.warnings.iter().cloned());
-        if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = replay.partial() {
-            warnings.push(format!("Partial recording: {reason}"));
-        }
+        let mut warnings = opening.warnings();
         check_verification(
             "replay header",
-            &replay.identity.verification,
+            &opening.identity().verification,
             allow_unverified,
             &mut warnings,
         )?;
-        for session in &replay.sessions {
+        for session in opening.sessions() {
             check_verification(
                 &format!("session {}", session.id),
                 &session.identity.verification,
@@ -1768,7 +1956,7 @@ impl Document {
                 &mut warnings,
             )?;
         }
-        let language = &replay.identity.language;
+        let language = &opening.identity().language;
         let recorded_language = language.strip_prefix("l_").unwrap_or(language).to_owned();
         viewer_runtime::load_record::count("content loaded", 1, 0);
         let mut content = {
@@ -1781,8 +1969,8 @@ impl Document {
         let mut visual_revision = String::new();
         let mut fallback = None;
         if let Some(selected) = visual_mods.filter(|selected| !selected.is_empty()) {
-            let recorded: Vec<_> = replay
-                .identity
+            let recorded: Vec<_> = opening
+                .identity()
                 .mods
                 .iter()
                 .map(|recorded| content_reader_layers::content::visual::RecordedMod {
@@ -1849,6 +2037,7 @@ impl Document {
                 },
             }
         }
+        content_reader_layers::stop::check()?;
         let product_loader =
             map_products::loader::Loader::new(&content.layers).with_cache(&options.cache_dir);
         Self::load_product_content(
@@ -1858,8 +2047,7 @@ impl Document {
             initial,
             visual_mods,
             texture_quality,
-            replay,
-            source,
+            opening,
             &resolved,
             tables,
             content,
@@ -1869,6 +2057,7 @@ impl Document {
             visual_revision,
             fallback,
             uncovered_reads,
+            on_early,
         )
     }
 
@@ -1880,8 +2069,7 @@ impl Document {
         initial: &InitialHour,
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
-        replay: Arc<Replay>,
-        source: &dashboard_base::Source,
+        opening: Opening<'_>,
         resolved: &Arc<content_reader_layers::content::ResolvedContent>,
         tables: Option<engine_executable::executable_tables::Tables>,
         content: content_reader_layers::content::ResolvedContent,
@@ -1891,25 +2079,18 @@ impl Document {
         visual_revision: String,
         fallback: Option<crate::visual_fallback::Built>,
         uncovered_reads: content_reader_layers::content::UncoveredReads,
+        on_early: &mut Option<Box<dyn FnOnce(EarlyMap) + Send>>,
     ) -> io::Result<Self> {
         let serial = viewer_runtime::load_record::stage("content.serial");
-        let game_version = replay.identity.game_version.clone();
+        let game_version = opening.identity().game_version.clone();
         let content = Arc::new(content);
-        std::thread::scope(|prefix| {
-            let scripted_content = Arc::clone(&content);
-            let scripted_language = recorded_language.clone();
-            let h_scripted = content_reader_layers::parallel::spawn(prefix, move || {
-                let _startup = crate::perf_log::StartupSpan::new("document_scripted_text");
-                let _stage = viewer_runtime::load_record::stage("content.scripted");
-                Arc::new(dashboard_base::catalogue::read_scripted_content(
-                    scripted_content,
-                    scripted_language,
-                ))
-            });
-            let map = {
+        {
+            content_reader_layers::stop::check()?;
+            let map = Arc::new({
                 let _stage = viewer_runtime::load_record::stage("content.map");
                 product_loader.map()?
-            };
+            });
+            content_reader_layers::stop::check()?;
             let (terrain, default_map) = {
                 let _stage = viewer_runtime::load_record::stage("content.terrain");
                 product_loader.terrain()?
@@ -1919,13 +2100,10 @@ impl Document {
                     "Terrain content the game logs and reads past: {reason}."
                 ));
             }
+            content_reader_layers::stop::check()?;
             let defines = {
                 let _stage = viewer_runtime::load_record::stage("content.defines");
                 product_loader.defines()?
-            };
-            let audio = {
-                let _stage = viewer_runtime::load_record::stage("content.audio");
-                product_loader.audio(&defines, &options.user_dir, &mut warnings)
             };
             let art_defines = {
                 let _stage = viewer_runtime::load_record::stage("content.graphics_defines");
@@ -2025,13 +2203,33 @@ impl Document {
                 regions,
                 notes: region_notes,
             } = {
+                content_reader_layers::stop::check()?;
                 let _stage = viewer_runtime::load_record::stage("content.regions");
                 content_reader_regions::regions::read(&content.layers)?
             };
             warnings.extend(region_notes);
+            let regions = Arc::new(regions);
             drop(serial);
             let mut dag = content_reader_layers::parallel::dag::Dag::default();
             let layers = &content.layers;
+            let h_scripted = {
+                let scripted_content = Arc::clone(&content);
+                let scripted_language = recorded_language.clone();
+                dag.add(&[], move || {
+                    let _startup = crate::perf_log::StartupSpan::new("document_scripted_text");
+                    let _stage = viewer_runtime::load_record::stage("content.scripted");
+                    Ok(Arc::new(dashboard_base::catalogue::read_scripted_content(
+                        scripted_content,
+                        scripted_language,
+                    )))
+                })
+            };
+            let h_audio = dag.add(&[], || {
+                let _stage = viewer_runtime::load_record::stage("content.audio");
+                let mut notes = Vec::new();
+                let audio = product_loader.audio(&defines, &options.user_dir, &mut notes);
+                Ok((audio, notes))
+            });
             let h_assets = dag.add(&[], || {
                 let _stage = viewer_runtime::load_record::stage("wave1.assets");
                 let _startup = crate::perf_log::StartupSpan::new("document_assets");
@@ -2048,8 +2246,9 @@ impl Document {
                     texture_quality,
                     decode,
                 );
-                let (assets, sources, masks) = assets?;
-                Ok((assets, warnings, sources, masks))
+                let (mut assets, sources, masks) = assets?;
+                assets.post.volumes.set_regions(&map, &regions);
+                Ok((Arc::new(assets), warnings, sources, masks))
             });
             let h_icons = dag.add(&[], || {
                 let _stage = viewer_runtime::load_record::stage("wave1.icons");
@@ -2076,11 +2275,11 @@ impl Document {
                         if stack.shows_visual_mods() {
                             product_loader.localisation(stack, &recorded_language)
                         } else {
-                            let localisation = dashboard_base::content::localisation_for(
-                                source,
+                            let localisation = opening.localisation(
                                 options,
                                 allow_unverified,
                                 resolved,
+                                &recorded_language,
                             )?;
                             product_loader.record_shared_localisation(
                                 stack,
@@ -2132,7 +2331,7 @@ impl Document {
                 })?;
                 let states = content_reader_states::states::read(layers, &defines, &map.definitions)?;
                 let adjacencies = content_reader_map::adjacencies::read(layers)?;
-                Ok((border_assets, states, adjacencies))
+                Ok((Arc::new(border_assets), states, adjacencies))
             });
             let h_rail_reads = dag.add(&[], || -> io::Result<_> {
                 let _stage = viewer_runtime::load_record::stage("wave1.rail_reads");
@@ -2279,7 +2478,7 @@ impl Document {
             });
             let h_initial = dag.add(&[], || {
                 let _stage = viewer_runtime::load_record::stage("wave1.initial");
-                Self::initial_playback(replay, initial).map(std::sync::Mutex::new)
+                Self::initial_playback(opening.held(), initial).map(std::sync::Mutex::new)
             });
             let h_initial_flags = {
                 let playback = h_initial.clone();
@@ -2301,7 +2500,7 @@ impl Document {
                 })
             };
             let h_movement = {
-                let (defines, regions) = (&defines, &regions);
+                let (defines, regions) = (&defines, &*regions);
                 let h_icons = h_icons.clone();
                 let h_counters = h_counters.clone();
                 dag.add(&[h_icons.id(), h_counters.id()], move || {
@@ -2333,7 +2532,7 @@ impl Document {
                 })
             };
             let h_borders = {
-                let (map, regions) = (&map, &regions);
+                let (map, regions) = (&*map, &*regions);
                 let h_assets = h_assets.clone();
                 let h_borders_in = h_borders_in.clone();
                 dag.add(&[h_assets.id(), h_borders_in.id()], move || {
@@ -2347,9 +2546,9 @@ impl Document {
                     let (_, (states, _), adjacencies) = h_borders_in.read()?;
 
                     let topology =
-                        Topology::new(&map, states.definitions(), &regions, &adjacencies)?;
+                        Topology::new(map, states.definitions(), regions, &adjacencies)?;
                     let straits =
-                        strait_quads(&adjacencies, &map, &|province| !topology.is_water(province))?;
+                        strait_quads(&adjacencies, map, &|province| !topology.is_water(province))?;
                     let started = Instant::now();
                     let border_meshes = borders::build(
                         &ProvinceMap {
@@ -2362,7 +2561,7 @@ impl Document {
                         &heights,
                         map_defines.border_width,
                     )?;
-                    Ok((straits, border_meshes, started.elapsed()))
+                    Ok((straits, Arc::new(border_meshes), started.elapsed()))
                 })
             };
             let h_rivers = {
@@ -2431,7 +2630,7 @@ impl Document {
                 })
             };
             let h_sprawl = {
-                let (map, defines, art_defines) = (&map, &defines, &art_defines);
+                let (map, defines, art_defines) = (&*map, &defines, &art_defines);
                 let h_assets = h_assets.clone();
                 let h_rail_reads = h_rail_reads.clone();
                 dag.add(&[h_assets.id(), h_rail_reads.id()], move || {
@@ -2459,7 +2658,7 @@ impl Document {
                 })
             };
             let h_railgeom = {
-                let map = &map;
+                let map = &*map;
                 let h_assets = h_assets.clone();
                 let h_rail_reads = h_rail_reads.clone();
                 dag.add(&[h_assets.id(), h_rail_reads.id()], move || {
@@ -2470,7 +2669,7 @@ impl Document {
 
                     let started = Instant::now();
                     let rail_geometry = rail_layer::RailGeometry::new(
-                        &map,
+                        map,
                         &buildings_read,
                         &building_types,
                         &masks.rivers,
@@ -2515,8 +2714,70 @@ impl Document {
                     )
                 })
             };
+            content_reader_layers::stop::check()?;
             let products_stage = viewer_runtime::load_record::stage("products");
-            dag.run();
+            let political_gpu = viewer_map_modes::political_gpu::Cache::default();
+            let shared_textures = std::sync::OnceLock::<viewer_world::scene::TextureCache>::new();
+            if let (Opening::Reader(on), Some(send_early)) = (opening, on_early.take()) {
+                let on = Arc::clone(on);
+                let early_map = Arc::clone(&map);
+                let early_regions = Arc::clone(&regions);
+                let early_political = political_gpu.clone();
+                let early_textures = &shared_textures;
+                let t_assets = h_assets.clone();
+                let t_borders_in = h_borders_in.clone();
+                let t_borders = h_borders.clone();
+                let t_initial = h_initial.clone();
+                dag.run_with_milestone(&[h_assets.id(), h_borders.id(), h_initial.id()], move || {
+                    if content_reader_layers::stop::requested() {
+                        return;
+                    }
+                    let (
+                        Ok((assets, _, sources, _)),
+                        Ok((border_assets, _, _)),
+                        Ok((straits, border_meshes, _)),
+                        Ok(playback),
+                    ) = (
+                        t_assets.read(),
+                        t_borders_in.read(),
+                        t_borders.read(),
+                        t_initial.read(),
+                    ) else {
+                        return;
+                    };
+                    let (branch, hour) = {
+                        let playback = playback
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        (playback.branch(), playback.hour())
+                    };
+                    let scene_textures = viewer_world::scene::TextureCache::new(
+                        viewer_world::scene_content::SceneSources {
+                            reader: sources.reader.clone(),
+                            icon_images: Vec::new(),
+                        },
+                    );
+                    let _ = early_textures.set(scene_textures.clone());
+                    send_early(EarlyMap {
+                        map: early_map,
+                        strategic_regions: early_regions,
+                        map_defines,
+                        assets: Arc::clone(assets),
+                        border_assets: Arc::clone(border_assets),
+                        border_meshes: Arc::clone(border_meshes),
+                        straits: straits.clone(),
+                        scene_textures,
+                        political_gpu: early_political,
+                        tables,
+                        on,
+                        branch,
+                        hour,
+                        pending: EARLY_PENDING_PARTS,
+                    });
+                })?;
+            } else {
+                dag.run()?;
+            }
             drop(products_stage);
             content.layers.release_parsers(&[
                 "source bytes",
@@ -2526,7 +2787,7 @@ impl Document {
                 "palette bitmap decoding",
             ]);
             let (
-                mut assets,
+                assets,
                 notes,
                 mut scene_sources,
                 viewer_world::scene_content::LoadMasks { perm_snow, .. },
@@ -2629,7 +2890,6 @@ impl Document {
             warnings.extend(joined_warnings);
             let (states, state_conflicts) = states;
             warnings.extend(state_conflicts.into_iter().map(|(_, message)| message));
-            assets.post.volumes.set_regions(&map, &regions);
             let heights = HeightField {
                 width: assets.heightmap.width,
                 height: assets.heightmap.height,
@@ -2659,7 +2919,6 @@ impl Document {
             }
             let labels = h_label_content.take()?;
             let (straits, border_meshes, border_trace) = h_borders.take()?;
-            let border_meshes = Arc::new(border_meshes);
             let (river_mesh, river_trace, river_build, river_warning) = h_rivers.take()?;
             let (tree_field, tree_assets, tree_geometry, tree_build, notes) = h_trees.take()?;
             let mut wave2_warnings = notes;
@@ -2687,6 +2946,7 @@ impl Document {
             };
             h_initial_flags.take()?;
             warnings.extend(wave2_warnings);
+            content_reader_layers::stop::check()?;
             let _rest = viewer_runtime::load_record::stage("content.rest");
             raid_assets.trigger_content.terrain = movement.clone();
             let map_modes = {
@@ -2744,7 +3004,9 @@ impl Document {
                     },
                 )?)
             };
-            let scripted = content_reader_layers::parallel::join(h_scripted);
+            let scripted = h_scripted.take()?;
+            let (audio, audio_notes) = h_audio.take()?;
+            warnings.extend(audio_notes);
             let mut intel_assets = intel_icons::IntelAssets::load(&content.layers, &defines);
             intel_assets.scripted = Some(Arc::clone(&scripted));
             warnings.extend(intel_assets.warnings.iter().cloned());
@@ -2879,13 +3141,11 @@ impl Document {
                 recorded_language: recorded_language.clone(),
                 scripted: Arc::clone(&scripted),
             });
-            let map = Arc::new(map);
             let province_geometry = Arc::new(province_geometry);
             let state_name_keys = Arc::new(state_name_keys);
             let eta_cache = Arc::new(EtaCache::default());
             let vision_memo = Arc::new(Keyed::new(perspective::VISION_TABLES));
             let modifier_names = Arc::new(combat::modifier_text::name_index_cache());
-            let regions = Arc::new(regions);
             let counters = Arc::new(counters);
             let province_hover = Arc::new(province_hover);
             let counter_content =
@@ -3141,8 +3401,14 @@ impl Document {
                 rail_geometry,
                 rail_build,
                 orders: order_assets,
-                political_gpu: viewer_map_modes::political_gpu::Cache::default(),
-                scene_textures: viewer_world::scene::TextureCache::new(scene_sources),
+                political_gpu,
+                scene_textures: match shared_textures.into_inner() {
+                    Some(textures) => {
+                        textures.set_icon_sources(scene_sources.icon_images);
+                        textures
+                    }
+                    None => viewer_world::scene::TextureCache::new(scene_sources),
+                },
                 eta_cache,
                 order_memo: Recent::new(),
                 trade_route_memo: Recent::new(),
@@ -3158,13 +3424,16 @@ impl Document {
                 hour_fraction: initial.hour_fraction,
                 demilitarized_override: BTreeSet::new(),
             })
-        })
+        }
     }
 
-    pub fn from_content(content: Arc<Content>, replay: Arc<Replay>) -> io::Result<Self> {
+    pub fn from_content(content: Arc<Content>, held: crate::on_reader::Held) -> io::Result<Self> {
         Ok(Self {
             content,
-            playback: Playback::unloaded(replay)?,
+            playback: match held {
+                crate::on_reader::Held::Replay(replay) => Playback::unloaded(replay)?,
+                crate::on_reader::Held::Reader(on) => Playback::reading(on)?,
+            },
             hour_fraction: 0.0,
             demilitarized_override: BTreeSet::new(),
         })
@@ -3172,48 +3441,58 @@ impl Document {
 
     pub fn from_shared_content(
         content: Arc<Content>,
-        replay: Arc<Replay>,
+        held: crate::on_reader::Held,
         initial: &InitialHour,
     ) -> io::Result<Self> {
         Ok(Self {
             content,
-            playback: Self::initial_playback(replay, initial)?,
+            playback: Self::initial_playback(held, initial)?,
             hour_fraction: initial.hour_fraction,
             demilitarized_override: BTreeSet::new(),
         })
     }
 
-    fn initial_playback(replay: Arc<Replay>, initial: &InitialHour) -> io::Result<Playback> {
+    fn initial_playback(held: crate::on_reader::Held, initial: &InitialHour) -> io::Result<Playback> {
+        let replay = match held {
+            crate::on_reader::Held::Replay(replay) => replay,
+            crate::on_reader::Held::Reader(on) => {
+                let mut playback = Playback::reading(on)?;
+                let branch = initial.branch.unwrap_or_else(|| playback.branch());
+                let hour = match initial.hour {
+                    Some(hour) => hour,
+                    None => playback.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("unknown branch {branch}")))?.0,
+                };
+                playback.seek(branch, hour)?;
+                return Ok(playback);
+            }
+        };
         let mut playback = if initial.map_seed {
-            Playback::unloaded(replay)?
+            Playback::unloaded(Arc::clone(&replay))?
         } else {
-            Playback::shared(replay)?
+            Playback::shared(Arc::clone(&replay))?
         };
         if let Some(hour) = initial.hour {
             let branch = if let Some(branch) = initial.branch {
                 branch
             } else {
                 let mut candidates = Vec::new();
-                let main = playback
-                    .replay()
-                    .timelines()
-                    .map(|timelines| timelines.main);
+                let main = replay.timelines().map(|timelines| timelines.main);
                 const CAMPAIGN: &[replay_data::rows::TableId] = &[replay_data::rows::TableId::Campaign];
                 let tables = initial.map_seed.then_some(CAMPAIGN);
                 if let Some(main) = main
                     && matches!(
-                        playback.replay().seek_selected(main, hour, tables)?,
+                        replay.seek_selected(main, hour, tables)?,
                         SeekResult::Frame(_)
                     )
                 {
                     candidates.push(main);
                 }
-                for branch in &playback.replay().branches {
+                for branch in &replay.branches {
                     if Some(branch.id) == main || candidates.first() == main.as_ref() {
                         continue;
                     }
                     if matches!(
-                        playback.replay().seek_selected(branch.id, hour, tables)?,
+                        replay.seek_selected(branch.id, hour, tables)?,
                         SeekResult::Frame(_)
                     ) {
                         candidates.push(branch.id);
@@ -3440,7 +3719,7 @@ impl OverlayRows {
         let (started, cycles) = (std::time::Instant::now(), replay_frame::cpu::thread_cycles());
         let (value, missed) = replay_frame::frame::discovering(|| read(rows));
         if missed.is_empty() {
-            let spent = (started.elapsed().as_nanos() as u64, replay_frame::cpu::thread_cycles().saturating_sub(cycles));
+            let spent = (started.elapsed().as_nanos() as u64, replay_frame::cpu::cycles_since(cycles));
             self.spent.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((name, spent.0, spent.1));
             return value;
         }
@@ -3503,6 +3782,12 @@ impl OverlayAir {
 impl OverlayTables {
     pub fn warm_counter_flags(&self, assets: &counters::CounterAssets) {
         self.counters.warm_flags(assets);
+    }
+
+    pub fn prepared_naval_dominance_sources(
+        &self,
+    ) -> Option<Arc<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap>> {
+        self.counters.prepared_naval_dominance_sources()
     }
 
     pub fn naval_dominance_sources(
@@ -4628,11 +4913,20 @@ impl<'a> Hour<'a> {
             } else {
                 viewer_aircraft::radar_symbols::Field::default()
             });
-            let empty_air = OverlayAir {
-                selected: Arc::new(Vec::new()),
-                rows: 0,
-                orders: Arc::new(self.air_orders(ours, &[], &[])),
-                ranges: Arc::new(self.air_ranges(ours, &[])),
+            let empty_air = if need.by_key && !need.shown.bases && !need.shown.units {
+                OverlayAir {
+                    selected: Arc::new(Vec::new()),
+                    rows: 0,
+                    orders: Arc::default(),
+                    ranges: Arc::default(),
+                }
+            } else {
+                OverlayAir {
+                    selected: Arc::new(Vec::new()),
+                    rows: 0,
+                    orders: Arc::new(self.air_orders(ours, &[], &[])),
+                    ranges: Arc::new(self.air_ranges(ours, &[])),
+                }
             };
             (radar, empty_air)
         });
@@ -4922,7 +5216,7 @@ impl<'a> Hour<'a> {
                 let _cost = replay_frame::cpu::scope("viewer", Some("labels"));
                 labels.project(&label_at);
             }
-            let label_report = labels.report.clone();
+            let label_report = Arc::new(labels.report.clone());
             let label_anchor = |province| hour.labels.anchors.get(&province).copied();
             let native_intel = intel_icons::prepare(
                 &hour.icons.intel,
@@ -5295,7 +5589,7 @@ mod tests {
             hour_fraction: 0.0,
             map_seed: true,
         };
-        let mut playback = Document::initial_playback(replay, &initial).unwrap();
+        let mut playback = Document::initial_playback(crate::on_reader::Held::Replay(replay), &initial).unwrap();
         let frame = playback.frame().unwrap();
         assert_eq!((frame.branch, frame.hour), (1, 105));
         assert_eq!(frame.tables.iter().filter(|view| !view.is_not_selected()).count(), 8);

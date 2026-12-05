@@ -6,6 +6,7 @@ use super::{
     naming,
 };
 use dashboard_world::products::groups::MembershipRun;
+use game_model::war_overview;
 use dashboard_base::span::HourSpan;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -210,81 +211,42 @@ fn merge_groups(groups: Vec<&Observed>, native: &[Observed]) -> Observed {
     if groups.len() == 1 {
         return merged;
     }
-    let mut viewpoint: HashSet<String> = merged.data.viewpoint_side.iter().cloned().collect();
-    let mut opposing: HashSet<String> = merged.data.opposing_side.iter().cloned().collect();
+    let sides: Vec<(&[String], &[String])> = groups.iter().map(|group| (group.data.viewpoint_side.as_slice(), group.data.opposing_side.as_slice())).collect();
+    (merged.data.viewpoint_side, merged.data.opposing_side) = war_overview::merge_sides(&sides);
     let mut relations: HashSet<WarRelationKey> = merged.relations.iter().map(|r| r.identity.clone()).collect();
     for group in &groups[1..] {
-        merged.data.viewpoint_side.extend(group.data.viewpoint_side.iter().filter(|&tag| viewpoint.insert(tag.clone())).cloned());
-        merged.data.opposing_side.extend(group.data.opposing_side.iter().filter(|&tag| opposing.insert(tag.clone())).cloned());
         merged.relations.extend(group.relations.iter().filter(|r| relations.insert(r.identity.clone())).cloned());
     }
-    let size = |o: &WarObservation| o.viewpoint_side.len() + o.opposing_side.len();
-    let mut selected: Option<&WarObservation> = None;
-    for group in native.iter().map(|o| &o.data) {
-        if group.viewpoint_side == merged.data.viewpoint_side && group.opposing_side == merged.data.opposing_side {
-            return merged;
-        }
-        if selected.is_none_or(|best| size(group) > size(best))
-            && group.viewpoint_side.iter().all(|tag| viewpoint.contains(tag))
-            && group.opposing_side.iter().all(|tag| opposing.contains(tag))
-        {
-            selected = Some(group);
-        }
-    }
-    merged.data.contribution_group = selected.map(|group| [group.viewpoint_side.clone(), group.opposing_side.clone()]);
+    let selected = war_overview::contribution_group(
+        (merged.data.viewpoint_side.as_slice(), merged.data.opposing_side.as_slice()),
+        native.iter().map(|o| (o.data.viewpoint_side.as_slice(), o.data.opposing_side.as_slice())),
+    );
+    merged.data.contribution_group = selected.map(|index| [native[index].data.viewpoint_side.clone(), native[index].data.opposing_side.clone()]);
     merged
 }
 
+impl war_overview::OpenWar for OpenWar {
+    type Key = WarRelationKey;
+    fn id(&self) -> usize {
+        self.id
+    }
+    fn relations(&self) -> impl Iterator<Item = &WarRelationKey> {
+        self.relations.iter().map(|r| &r.identity)
+    }
+}
+
+impl war_overview::SeenGroup for Observed {
+    type Key = WarRelationKey;
+    fn relations(&self) -> impl Iterator<Item = &WarRelationKey> {
+        self.relations.iter().map(|r| &r.identity)
+    }
+    fn representative(&self) -> Option<&WarRelationKey> {
+        self.representative.as_ref()
+    }
+}
+
 fn assignment(wars: usize, open: &[OpenWar], current: &[Observed]) -> Vec<usize> {
-    let mut inverted: HashMap<&WarRelationKey, Vec<usize>> = HashMap::new();
-    for war in open {
-        for relation in &war.relations {
-            inverted.entry(&relation.identity).or_default().push(war.id);
-        }
-    }
-    let mut used = HashSet::new();
-    let mut continued: Vec<Option<usize>> = current
-        .iter()
-        .map(|observation| {
-            let mut counts = HashMap::<usize, usize>::new();
-            for relation in &observation.relations {
-                for &id in inverted.get(&relation.identity).into_iter().flatten() {
-                    if !used.contains(&id) {
-                        *counts.entry(id).or_default() += 1;
-                    }
-                }
-            }
-            let id = counts.into_iter().max_by(|(a, ac), (b, bc)| ac.cmp(bc).then(b.cmp(a))).map(|(id, _)| id)?;
-            used.insert(id);
-            Some(id)
-        })
-        .collect();
-    let mut held: HashMap<usize, HashSet<&WarRelationKey>> = HashMap::new();
-    for (observation, id) in current.iter().zip(&continued) {
-        if let Some(id) = id {
-            held.entry(*id).or_default().extend(observation.relations.iter().map(|r| &r.identity));
-        }
-    }
-    let mut new = wars;
-    for (index, observation) in current.iter().enumerate() {
-        if continued[index].is_some() {
-            continue;
-        }
-        let joined = observation.representative.as_ref().and_then(|named| {
-            held.iter()
-                .filter(|(_, relations)| relations.contains(named))
-                .map(|(&id, relations)| (id, observation.relations.iter().filter(|r| relations.contains(&r.identity)).count()))
-                .max_by(|(a, ac), (b, bc)| ac.cmp(bc).then(b.cmp(a)))
-                .map(|(id, _)| id)
-        });
-        let id = joined.unwrap_or_else(|| {
-            new += 1;
-            new - 1
-        });
-        continued[index] = Some(id);
-        held.entry(id).or_default().extend(observation.relations.iter().map(|r| &r.identity));
-    }
-    continued.into_iter().map(|id| id.expect("every group continues or starts a war")).collect()
+    war_overview::assignment(wars, open, current)
 }
 
 fn continue_wars(wars: &mut Vec<WarTimeline>, open: &[OpenWar], current: Vec<Observed>, previous: Option<i32>) -> Vec<OpenWar> {
@@ -342,9 +304,8 @@ pub(crate) struct Walk {
     previous: Option<i32>,
     previous_view: Option<(u32, u32)>,
     open: Vec<OpenWar>,
-    seen_caps: HashSet<(String, i32)>,
+    capitulations: war_overview::Capitulations<String>,
     dated_caps: HashMap<String, Vec<i32>>,
-    identity_since: HashMap<u32, (String, i32)>,
     pub warnings: BTreeSet<String>,
     last_frame: Option<i32>,
     held: Option<(Viewed, Vec<Observed>)>,
@@ -375,9 +336,8 @@ impl Walk {
             previous: None,
             previous_view: None,
             open: Vec::new(),
-            seen_caps: HashSet::new(),
+            capitulations: war_overview::Capitulations::default(),
             dated_caps: HashMap::new(),
-            identity_since: HashMap::new(),
             warnings: BTreeSet::new(),
             last_frame: first.checked_sub(1),
             held: None,
@@ -406,7 +366,7 @@ impl Walk {
             self.settle_open();
             self.previous = None;
             self.open.clear();
-            self.identity_since.clear();
+            self.capitulations.forget_identities();
         }
         self.last_frame = Some(hour);
         let (viewed, observed) = match seen.read {
@@ -418,7 +378,7 @@ impl Walk {
                 self.settle_open();
                 self.previous = None;
                 self.open.clear();
-                self.identity_since.clear();
+                self.capitulations.forget_identities();
                 self.held = None;
                 return;
             }
@@ -456,28 +416,20 @@ impl Walk {
         }
         if self.previous.is_none() || !identified {
             let countries = &viewed.countries;
-            self.identity_since.retain(|raw, _| countries.raw_to_slot.get(raw).is_some_and(|slot| countries.tags.contains_key(slot)));
-            for (&raw, &slot) in &countries.raw_to_slot {
-                let Some(tag) = countries.tags.get(&slot) else { continue };
-                let entry = self.identity_since.entry(raw).or_insert_with(|| (tag.clone(), hour));
-                if &entry.0 != tag || self.previous.is_none() {
-                    *entry = (tag.clone(), hour);
-                }
-            }
+            let held = countries.raw_to_slot.iter().filter_map(|(&raw, slot)| Some((raw, countries.tags.get(slot)?.clone())));
+            self.capitulations.identities(held, hour, self.previous.is_none());
             self.identified = Some(Arc::clone(countries));
         }
         match seen.capitulations {
             Ok(rows) => {
                 for &(country, capitulated) in rows {
-                    let Some((tag, since)) = self.identity_since.get(&country) else { continue };
-                    if capitulated < *since || capitulated > hour {
-                        self.warnings.insert(CAPITULATIONS_UNOBSERVED.into());
-                        continue;
+                    match self.capitulations.see(country, capitulated, hour) {
+                        war_overview::Capitulated::New(tag, capitulated) => self.dated_caps.entry(tag).or_default().push(capitulated),
+                        war_overview::Capitulated::Unobserved => {
+                            self.warnings.insert(CAPITULATIONS_UNOBSERVED.into());
+                        }
+                        war_overview::Capitulated::Again | war_overview::Capitulated::Unknown => {}
                     }
-                    if !self.seen_caps.insert((tag.clone(), capitulated)) {
-                        continue;
-                    }
-                    self.dated_caps.entry(tag.clone()).or_default().push(capitulated);
                 }
             }
             Err(()) => span(&mut self.reply.capitulations_unobserved, hour, hour),
@@ -557,7 +509,7 @@ impl Walk {
             for participant in &war.participants {
                 let Some(hours) = self.dated_caps.get(&participant.tag) else { continue };
                 let first = hours.partition_point(|h| *h < participant.first_hour);
-                for &hour in hours[first..].iter().take_while(|h| **h <= participant.last_hour) {
+                for &hour in hours[first..].iter().take_while(|&&h| war_overview::capitulated_during(participant.first_hour, participant.last_hour, h)) {
                     if attached.insert((participant.tag.clone(), hour)) {
                         war.capitulations.push(WarCapitulation { tag: participant.tag.clone(), hour });
                     }

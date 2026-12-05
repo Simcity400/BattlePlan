@@ -1,6 +1,6 @@
 use super::*;
 use dashboard_base::products::breakdown::{BreakdownAmount, BreakdownState};
-use replay_data::rows::CasualtyTotalRow;
+use replay_data::rows::{CasualtyLifetimeRow, CasualtyTotalRow};
 use replay_lanes::lanes::Step;
 
 fn key(a: Identity, b: Identity, start: i32) -> u128 {

@@ -1,5 +1,5 @@
 
-use eframe::wgpu;
+use wgpu;
 
 use viewer_gpu::gpu_contract::{sampler_entry, texture_entry};
 
@@ -147,6 +147,7 @@ pub(super) struct Pages {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     pub composite: wgpu::RenderPipeline,
+    pub layered: wgpu::RenderPipeline,
     _program: std::sync::Arc<Program>,
     pub pages: Vec<Page>,
 }
@@ -155,6 +156,7 @@ struct Program {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     composite: wgpu::RenderPipeline,
+    layered: wgpu::RenderPipeline,
 }
 
 const PAGE_SIDE: u32 = 2048;
@@ -176,6 +178,7 @@ impl Pages {
             layout: program.layout.clone(),
             sampler: program.sampler.clone(),
             composite: program.composite.clone(),
+            layered: program.layered.clone(),
             _program: program,
             pages: Vec::new(),
         }
@@ -352,7 +355,7 @@ impl Program {
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
-        let composite = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = |write_mask: wgpu::ColorWrites| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sprite fade composite"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -381,16 +384,17 @@ impl Program {
                         color: premultiplied,
                         alpha: premultiplied,
                     }),
-                    write_mask: wgpu::ColorWrites::COLOR,
+                    write_mask,
                 })],
             }),
             multiview_mask: None,
             cache: None,
         });
         Self {
+            composite: pipeline(wgpu::ColorWrites::COLOR),
+            layered: pipeline(wgpu::ColorWrites::ALL),
             layout,
             sampler,
-            composite,
         }
     }
 }

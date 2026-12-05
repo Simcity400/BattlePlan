@@ -1,5 +1,5 @@
 use super::*;
-use crate::products::peace::{PeaceCaptured, PeaceDates, PeaceObservation, PeaceTransferredState};
+use crate::products::peace::{PeaceCaptured, PeaceDates, PeaceObservation, PeaceTransferCountry, PeaceTransferredState};
 use dashboard_base::span::HourSpan;
 
 fn country(slot: u32, tag: &str, hour: i32) -> PeaceTransferCountry {

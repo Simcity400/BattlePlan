@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 use content_reader_gui::pdxshader::{Address, program::{Filter, Sampler, Stage}};
 use shader_pipeline::{
     ScalarKind, VertexInput, binding, gpu,

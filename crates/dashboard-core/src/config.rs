@@ -15,19 +15,35 @@ pub struct Config {
     pub older_game_dirs: Vec<PathBuf>,
 }
 
+const MISSING_GAME: &str = if cfg!(windows) {
+    "Choose the game folder that contains hoi4.exe."
+} else {
+    "Choose the game folder that contains hoi4.exe or hoi4."
+};
+
 impl Config {
     pub fn path() -> io::Result<PathBuf> {
-        Ok(
-            PathBuf::from(
-                std::env::var_os("APPDATA").ok_or_else(|| invalid("APPDATA is not set"))?,
-            )
-            .join("BattlePlan")
-            .join("content.json"),
-        )
+        Self::path_in(platform::process())
+    }
+
+    pub fn path_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+        Ok(folders.config()?.join("content.json"))
     }
 
     pub fn load() -> io::Result<Self> {
-        Self::load_from(&Self::path()?)
+        Self::load_in(platform::process())
+    }
+
+    pub fn load_in(folders: &platform::Folders) -> io::Result<Self> {
+        let path = Self::path_in(folders)?;
+        let config = Self::load_from(&path)?;
+        for folder in [&config.game_dir, &config.user_dir] {
+            if !folder.as_os_str().is_empty() && !folder.is_absolute() {
+                let shape = if cfg!(windows) { "not a full Windows path" } else { "not a full path on this system" };
+                return Err(invalid(format!("{}: the saved folder {} is {shape}; choose the folder again", path.display(), folder.display())));
+            }
+        }
+        Ok(config)
     }
 
     fn load_from(path: &Path) -> io::Result<Self> {
@@ -54,8 +70,12 @@ impl Config {
     }
 
     pub fn resolve_options(&self) -> io::Result<ResolveOptions> {
-        if !self.game_dir.join("hoi4.exe").is_file() {
-            return Err(invalid("Choose the game folder that contains hoi4.exe."));
+        self.resolve_options_in(platform::process())
+    }
+
+    pub fn resolve_options_in(&self, folders: &platform::Folders) -> io::Result<ResolveOptions> {
+        if content_reader_layers::GameExecutable::find(&self.game_dir).is_none() {
+            return Err(invalid(MISSING_GAME));
         }
         if !self.user_dir.is_dir() {
             return Err(invalid("This Paradox user folder doesn’t exist."));
@@ -63,20 +83,23 @@ impl Config {
         Ok(ResolveOptions {
             game_dir: self.game_dir.clone(),
             user_dir: self.user_dir.clone(),
-            cache_dir: Self::content_cache_dir()?,
+            cache_dir: Self::content_cache_dir_in(folders)?,
         })
     }
 
     pub fn content_cache_dir() -> io::Result<PathBuf> {
-        Ok(PathBuf::from(
-            std::env::var_os("LOCALAPPDATA").ok_or_else(|| invalid("LOCALAPPDATA is not set"))?,
-        )
-        .join("BattlePlan")
-        .join("viewer"))
+        Self::content_cache_dir_in(platform::process())
+    }
+
+    pub fn content_cache_dir_in(folders: &platform::Folders) -> io::Result<PathBuf> {
+        Ok(folders.cache()?.join("viewer"))
     }
 
     pub fn recording_library() -> io::Result<PathBuf> {
-        let library = replay_settings::recorder_settings::RecorderSettings::load()?.effective_save_folder();
+        let library = match replay_settings::recorder_settings::RecorderSettings::load()?.save_folder {
+            Some(folder) => folder,
+            None => platform::captures_dir()?,
+        };
         library.canonicalize()
     }
 }
@@ -110,6 +133,20 @@ mod tests {
             std::env::temp_dir().join(format!("hoi4-content-config-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&folder).unwrap();
         folder
+    }
+
+    #[test]
+    fn a_saved_folder_of_the_other_systems_shape_is_refused_before_it_is_probed() {
+        let root = folder();
+        let folders = platform::Folders::under(&root, &root);
+        let path = Config::path_in(&folders).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let foreign = if cfg!(windows) { "/home/player/.local/share/Paradox Interactive" } else { "C:/Profiles/player" };
+        std::fs::write(&path, serde_json::json!({ "game_dir": root, "user_dir": foreign }).to_string()).unwrap();
+        let refused = Config::load_in(&folders).expect_err("a path of the other system is refused").to_string();
+        assert!(refused.contains(foreign), "{refused}");
+        assert!(Config::load_from(&path).is_ok(), "a later save can still merge over it");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -152,7 +189,7 @@ mod tests {
         };
         assert_eq!(
             refusal(&folder, &folder),
-            "Choose the game folder that contains hoi4.exe."
+            super::MISSING_GAME
         );
         std::fs::write(game.join("hoi4.exe"), b"").unwrap();
         assert_eq!(

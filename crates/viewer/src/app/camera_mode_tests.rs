@@ -19,7 +19,6 @@ fn viewer() -> Viewer {
         None,
         Arc::new(Mutex::new(None)),
         None,
-        None,
     )
 }
 
@@ -135,4 +134,53 @@ fn third_person_walk_hands_over_rendered_orbit_eye_and_reports_unloaded_figure()
     assert!((eye[2] - rendered.eye()[2]).abs() < 1e-4);
     let free = rendered.free().unwrap();
     assert!((yaw - free.yaw).abs() < 1e-4 && (pitch - free.pitch).abs() < 1e-4);
+}
+
+#[test]
+fn releasing_viewer_input_clears_pointer_grab_and_held_keys_so_next_capture_grabs_again() {
+    let ctx = egui::Context::default();
+    let mut viewer = viewer();
+    viewer.set_camera_mode(CameraMode::Fly, true, &ctx);
+    assert_eq!(viewer.camera_mode(), (CameraMode::Fly, true));
+
+    let press_w = egui::Event::Key {
+        key: egui::Key::W,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let now = viewer.started;
+    let held = viewer.input.frame(crate::controls::Window {
+        events: &[press_w],
+        focused: true,
+        modifiers: egui::Modifiers::NONE,
+        now,
+    });
+    assert!(held.held(egui::Key::W));
+
+    viewer.input.capture();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| viewer.grab_pointer(ui.ctx()));
+    output.textures_delta.clear();
+    assert!(viewer.pointer_grabbed());
+    let grabbed = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .is_some_and(|root| root.commands.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::CursorGrab(egui::CursorGrab::Confined))));
+    assert!(grabbed, "initial capture sends CursorGrab::Confined");
+
+    viewer.release_input(&ctx);
+    assert!(!viewer.input.captured());
+    assert!(!viewer.input.active());
+    assert!(!viewer.pointer_grabbed());
+
+    viewer.input.capture();
+    let mut again = ctx.run_ui(egui::RawInput::default(), |ui| viewer.grab_pointer(ui.ctx()));
+    again.textures_delta.clear();
+    assert!(viewer.pointer_grabbed());
+    let regrabbed = again
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .is_some_and(|root| root.commands.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::CursorGrab(egui::CursorGrab::Confined))));
+    assert!(regrabbed, "after host release, recapturing sends CursorGrab::Confined again");
 }

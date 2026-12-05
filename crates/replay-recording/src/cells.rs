@@ -285,6 +285,7 @@ pub struct TableReader {
     log: Option<Box<LogRead>>,
     absent: bool,
     withheld_before: Option<(u32, String)>,
+    format: u16,
 }
 
 struct LogRead {
@@ -347,6 +348,7 @@ impl TableReader {
             restores: 0,
             absent,
             withheld_before,
+            format: recording.format(),
         })
     }
 
@@ -377,6 +379,10 @@ impl TableReader {
 
     pub fn run(&self) -> u32 {
         self.run
+    }
+
+    pub fn format(&self) -> u16 {
+        self.format
     }
 
     pub fn columns(&self) -> &[usize] {

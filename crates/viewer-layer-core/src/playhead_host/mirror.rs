@@ -13,6 +13,10 @@ fn unnamed(reason: u32) -> Box<str> {
 }
 use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 
+mod at_hour;
+
+pub use at_hour::{Marks, Names, Touched, Visited};
+
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";
 
@@ -166,6 +170,15 @@ impl Cells {
         }
     }
 
+    fn mask(&self) -> u64 {
+        match self {
+            Self::W1(_) => u64::from(u8::MAX),
+            Self::W2(_) => u64::from(u16::MAX),
+            Self::W4(_) => u64::from(u32::MAX),
+            Self::W8(_) | Self::Lists(_) => u64::MAX,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::W1(cells) => cells.len(),
@@ -259,6 +272,19 @@ struct Column {
 }
 
 impl Column {
+    fn holds(&self, slot: usize, value: &Value<'_>) -> bool {
+        if slot >= self.cells.len() {
+            return false;
+        }
+        match (self.standing(slot), value) {
+            (Some(Cell::Missing), Value::Missing) | (Some(Cell::Unrecorded), Value::Unrecorded) => true,
+            (Some(_), _) | (None, Value::Missing | Value::Unrecorded) => false,
+            (None, Value::List(bytes)) => matches!(&self.cells, Cells::Lists(cells) if cells[slot][..] == bytes[..]),
+            (None, Value::Number(bits)) => self.cells.raw(slot) == bits & self.cells.mask(),
+            (None, Value::Text(id)) => self.cells.raw(slot) == u64::from(*id),
+        }
+    }
+
     #[inline]
     fn set(&mut self, slot: usize, value: Value<'_>) {
         let (missing, unrecorded) = match value {
@@ -448,6 +474,7 @@ pub struct Mirror {
     #[cfg(any(test, feature = "test-support"))]
     moved: u64,
     listed: Option<HashMap<u64, u32, Keys>>,
+    rows_from: Option<Hour>,
 }
 
 impl Mirror {
@@ -514,6 +541,7 @@ impl Mirror {
             #[cfg(any(test, feature = "test-support"))]
             moved: 0,
             listed,
+            rows_from: None,
         }
     }
 
@@ -873,6 +901,47 @@ impl Mirror {
         None
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn differs_by_key(&self, other: &Self, kinds: &[Kind]) -> Option<String> {
+        let standing = |mirror: &Self| mirror.status().map(|status| if let Status::Unavailable { .. } = status { Status::Unavailable { reason: 0 } } else { status });
+        if standing(self) != standing(other) || self.reason() != other.reason() {
+            return Some(format!("its standing reads {:?} {:?} against {:?} {:?}", self.status(), self.reason(), other.status(), other.reason()));
+        }
+        if !matches!(self.status(), Some(Status::Complete | Status::Truncated { .. })) {
+            return None;
+        }
+        let keyed = |mirror: &Self| -> Result<std::collections::BTreeMap<u128, u32>, String> {
+            mirror.rows().map(|slot| mirror.key(slot).map(|key| (key, slot)).ok_or_else(|| format!("live slot {slot} has no key"))).collect()
+        };
+        let (mine, theirs) = match (keyed(self), keyed(other)) {
+            (Ok(mine), Ok(theirs)) => (mine, theirs),
+            (Err(why), _) | (_, Err(why)) => return Some(why),
+        };
+        if mine.keys().ne(theirs.keys()) {
+            return Some(format!("it holds live keys {:?} against {:?}", mine.keys().collect::<Vec<_>>(), theirs.keys().collect::<Vec<_>>()));
+        }
+        for (key, (&slot, &held)) in mine.keys().zip(mine.values().zip(theirs.values())) {
+            for column in other.columns.iter().map(|column| column.index) {
+                if !self.holds(column) {
+                    return Some(format!("it holds no column {column}"));
+                }
+                let kind = kinds.get(column).copied();
+                let differs = match kind {
+                    Some(Kind::U32List | Kind::U64List | Kind::Opaque) => self.list_cell(column, slot) != other.list_cell(column, held),
+                    Some(Kind::Bytes) => match (self.cell(column, slot), other.cell(column, held)) {
+                        (Cell::Value(mine), Cell::Value(theirs)) => self.string(mine as u32) != other.string(theirs as u32),
+                        (mine, theirs) => mine != theirs,
+                    },
+                    _ => self.cell(column, slot) != other.cell(column, held),
+                };
+                if differs {
+                    return Some(format!("key {key} column {column} reads {:?} against {:?}", self.owned(column, slot), other.owned(column, held)));
+                }
+            }
+        }
+        None
+    }
+
     pub fn status(&self) -> Option<Status> {
         (!self.gap).then_some(self.status.0)
     }
@@ -931,6 +1000,10 @@ impl Mirror {
 
     pub fn in_gap(&self) -> bool {
         self.gap
+    }
+
+    pub fn standing_in(&self) -> Option<Hour> {
+        self.rows_from.filter(|&from| self.head != Some(from))
     }
 
     pub fn head(&self) -> Option<Hour> {
@@ -999,7 +1072,7 @@ pub struct Split {
     pub asleep_rows: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Mirrors {
     tables: Vec<Option<Box<Mirror>>>,
     epoch: u64,
@@ -1010,8 +1083,16 @@ impl Mirrors {
         self.epoch
     }
 
+    pub(crate) fn set_epoch(&mut self, epoch: u64) {
+        self.epoch = epoch;
+    }
+
     pub fn get(&self, table: TableId) -> Option<&Mirror> {
         self.tables.get(table.index()).and_then(Option::as_deref)
+    }
+
+    pub(crate) fn get_mut(&mut self, table: TableId) -> Option<&mut Mirror> {
+        self.tables.get_mut(table.index()).and_then(Option::as_deref_mut)
     }
 
     pub fn insert(&mut self, mirror: Box<Mirror>) -> Option<Box<Mirror>> {
@@ -1032,6 +1113,10 @@ impl Mirrors {
 
     pub fn apply_timed(&mut self, step: &Step, spent: &mut Vec<(u64, u64)>, split: &mut Split, notes: &mut dyn Notes) {
         self.applying(step, Some((spent, split)), notes);
+    }
+
+    pub(crate) fn apply_noted(&mut self, step: &Step, notes: &mut dyn Notes) {
+        self.applying(step, None, notes);
     }
 
     fn applying(&mut self, step: &Step, mut spent: Option<(&mut Vec<(u64, u64)>, &mut Split)>, notes: &mut dyn Notes) {
@@ -1058,7 +1143,7 @@ impl Mirrors {
                     let took = started.elapsed().as_nanos() as u64;
                     let held = &mut spent[changes.table()];
                     held.0 += took;
-                    held.1 += now.saturating_sub(std::mem::replace(&mut mark, now));
+                    held.1 += replay_frame::cpu::cycles_between(std::mem::replace(&mut mark, now), now);
                     if awake {
                         (split.awake_ns, split.awake_sets) = (split.awake_ns + took, split.awake_sets + 1);
                     } else {

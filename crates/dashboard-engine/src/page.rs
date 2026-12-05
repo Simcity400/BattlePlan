@@ -1,0 +1,1135 @@
+use std::any::Any;
+use std::sync::{Arc, OnceLock};
+
+use scene_marks::{Fades, Patch, Point, Rect};
+use dataset::{Instance, Shape};
+use views::{Options, Program, Scope, Side, Stamped, View, ViewError, WindowSide};
+use widget_bars::Bars;
+use widget_core::body::{Action, Retry};
+use widget_core::{Body, Button, Ctx, Family, Intent, Mods, Nav, Panel};
+use widget_breakdown::Breakdown;
+use widget_card::Card;
+use widget_flow::Flow;
+use widget_heat::{HeatLanes, HeatMatrix};
+use widget_meter::Meters;
+use widget_table::TableFamily;
+use widget_time_chart::{ChartState, TimeChart, Zoom};
+use widget_timeline::Timeline;
+
+use crate::cadence::Clock;
+use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Progress, Reading, Request, SourceId, TimeBind, Wanted};
+use crate::hosted::{At as PerHour, BuiltProgram, Hosted, Sided, Spawn, Steps, Widget, WindowSided};
+use crate::live::{At, Question, Refusal, Reply};
+use crate::store::Read;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    Move(Point),
+    Leave,
+    Press(Point, Button),
+    Release(Point, Button),
+    Wheel { at: Point, delta: Point },
+    Key { nav: Nav, mods: Mods, time_ms: u64 },
+    Focus(bool),
+}
+
+pub struct Placement {
+    pub key: u64,
+    pub view: &'static View,
+    pub options: Options,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Handled {
+    pub intents: Vec<Intent>,
+    pub used: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageFrame {
+    pub requests: Vec<Request>,
+    pub damaged: Vec<Damage>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameStats {
+    pub requests: usize,
+    pub delivered: usize,
+    pub models: usize,
+    pub rebuilt: usize,
+    pub patch_bytes: usize,
+    pub restamps: usize,
+    pub retimes: u64,
+    pub placements_visited: usize,
+    pub placements_touched: usize,
+    pub projections: u64,
+    pub stepped: u64,
+    pub rows_projected: u64,
+    pub rows_stepped: u64,
+    pub rows_labeled: u64,
+    pub side_decisions: usize,
+    pub due_scans: usize,
+    pub refilters: usize,
+    pub refilter_moves: usize,
+    pub model_ns: u64,
+    pub build_ns: u64,
+    pub admitted: usize,
+    pub deferred: usize,
+    pub late: usize,
+    pub updated: usize,
+}
+
+impl FrameStats {
+    pub fn rows_visited(self) -> u64 {
+        self.rows_projected + self.rows_stepped + self.rows_labeled
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Participant {
+    Read { at: At, next: Option<At>, fraction: f32 },
+    Absent { hour: i32, missing: Missing },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outstanding {
+    Answer(i32),
+    Side(i32),
+    NextPose(i32),
+    Picture(i32),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rejected {
+    NotAsked,
+    Kind,
+    Another { asked: At, answered: At },
+    Generation { asked: u64, answered: u64 },
+    Late,
+    Superseded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExactState {
+    Settled,
+    Outstanding(Vec<(u64, Outstanding)>),
+    Cancelled,
+}
+
+pub const ONE_SOURCE_TWO_HOURS: &str = "Two widgets of this export frame read one source at different hours";
+
+struct Exactly {
+    generation: u64,
+    playing: bool,
+    participants: Vec<(u64, Participant)>,
+    asked: Vec<Question>,
+    cancelled: bool,
+    conflict: Vec<(u64, String)>,
+}
+
+pub struct Page {
+    exactly: Option<Exactly>,
+    engine: Engine,
+    widgets: Vec<Box<dyn Hosted>>,
+    times: Vec<TimeBind>,
+    due: Vec<(SourceId, Reading)>,
+    hidden: Vec<u64>,
+    reduced: bool,
+    sides: Vec<(SourceId, Sided)>,
+    window_sides: Vec<(SourceId, WindowSided)>,
+    beside_windows: bool,
+    refilter_all: bool,
+    budget: u64,
+    frames: u64,
+    pending: Vec<(u64, u64)>,
+    costs: Vec<(u64, u64)>,
+    spawn: Option<Spawn>,
+    measure: Option<crate::hosted::Measure>,
+}
+
+fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
+    match placement.view.program {
+        Program::Bars(_) | Program::BarsAt(_) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
+        Program::Table(program) => Widget::boxed(PerHour::<TableFamily>(program), placement, source),
+        Program::Meter(program) => Widget::boxed(PerHour::<Meters>(program), placement, source),
+        Program::Breakdown(program) => Widget::boxed(PerHour::<Breakdown>(program), placement, source),
+        Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source),
+        Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source),
+        Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source),
+        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>::zoomed(program, chart_zoom), placement, source),
+        Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
+        Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
+        Program::Log(program) => Widget::boxed(crate::hosted::Logs::new(program), placement, source),
+        Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
+        Program::Stamped(Stamped::Table(program)) => Widget::boxed(crate::hosted::Stamped::<TableFamily>(program), placement, source),
+        Program::Stamped(Stamped::Meter(program)) => Widget::boxed(crate::hosted::Stamped::<Meters>(program), placement, source),
+        Program::Stamped(Stamped::Breakdown(program)) => Widget::boxed(crate::hosted::Stamped::<Breakdown>(program), placement, source),
+        Program::Stamped(Stamped::Card(program)) => Widget::boxed(crate::hosted::Stamped::<Card>(program), placement, source),
+        Program::Stamped(Stamped::Flow(program)) => Widget::boxed(crate::hosted::Stamped::<Flow>(program), placement, source),
+        Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(crate::hosted::Stamped::<HeatMatrix>(program), placement, source),
+        Program::Stamped(Stamped::Log(program)) => Widget::boxed(crate::hosted::Logs::stamped(program), placement, source),
+    }
+}
+
+fn chart_zoom(state: &ChartState) -> Option<(i32, i32)> {
+    match state.zoom {
+        Some(Zoom::Window(a, z)) => Some((a, z)),
+        Some(Zoom::Whole) | None => None,
+    }
+}
+
+pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) -> Option<Scope> {
+    let trailing = view.program.trailing(options)?;
+    let px = match instance.descriptor.shape {
+        Shape::History | Shape::Log => 0,
+        Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
+    };
+    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE) });
+    Some(Scope { trailing, px, zoom: None, log })
+}
+
+type Sourced = (Instance, Option<Scope>, Vec<Instance>);
+
+fn kept_scope(scope: Scope, zoom: Option<(i32, i32)>, rows: Option<u32>, held: Option<Scope>) -> Scope {
+    let filter = held.and_then(|held| held.log).map(|ask| ask.filter);
+    let log = scope.log.map(|ask| views::LogAsk { offset: rows.unwrap_or(ask.offset), filter: filter.unwrap_or(ask.filter), ..ask });
+    Scope { zoom, log, ..scope }
+}
+
+fn effective_zoom(time: TimeBind, zoom: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    match time {
+        TimeBind::Range { from, to } => Some(zoom.map_or((from, to), |(a, z)| (a.max(from), z.min(to)))),
+        _ => zoom,
+    }
+}
+
+fn bound_scope(scope: Scope, time: TimeBind, zoom: Option<(i32, i32)>, rows: Option<u32>, held: Option<Scope>) -> Scope {
+    let trailing = match time {
+        TimeBind::Campaign | TimeBind::Range { .. } => None,
+        TimeBind::Follow | TimeBind::Pin(_) => scope.trailing,
+    };
+    kept_scope(Scope { trailing, ..scope }, effective_zoom(time, zoom), rows, held)
+}
+
+fn side_bind(time: TimeBind) -> TimeBind {
+    match time {
+        TimeBind::Follow => TimeBind::Follow,
+        TimeBind::Campaign => TimeBind::Campaign,
+        TimeBind::Pin(h) => TimeBind::Pin(h),
+        TimeBind::Range { to, .. } => TimeBind::Pin(to),
+    }
+}
+
+fn side_scope(instance: &Instance) -> Option<Scope> {
+    match instance.descriptor.shape {
+        Shape::Table | Shape::Series => None,
+        Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None }) }),
+    }
+}
+
+fn source_of(placement: &Placement) -> Result<Sourced, ViewError> {
+    placement.view.hosted()?;
+    let mut sources = placement.view.sources(&placement.options)?.into_iter();
+    let instance = sources.next().ok_or(ViewError::Dataset("no dataset"))?;
+    let scope = scope(placement.view, &placement.options, &instance, placement.rect);
+    Ok((instance, scope, sources.collect()))
+}
+
+pub const HOLD_FRAMES: u64 = 3;
+
+const OUTSIDE: &str = "The hour is outside the recording";
+const UNREASONED: &str = "The recording gives no reason";
+
+fn side(decision: &Decision) -> Option<Sided> {
+    let at = Some(decision.hour);
+    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None });
+    match &decision.body {
+        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| {
+            let next = decision.next.as_ref().and_then(Content::table).zip(decision.next_hour).map(|(state, hour)| (Side::Read(Arc::clone(state)), hour));
+            Sided { side: Side::Read(Arc::clone(state)), hour: at, next }
+        }),
+        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
+        Body::OutsideRecording { .. } => without(OUTSIDE),
+        Body::Unavailable { message } => without(message),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        _ => None,
+    }
+}
+
+fn window_side(decision: &Decision) -> Option<WindowSided> {
+    let at = Some(decision.hour);
+    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at });
+    match &decision.body {
+        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at }),
+        Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
+        Body::OutsideRecording { .. } => without(OUTSIDE),
+        Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
+        _ => None,
+    }
+}
+
+pub(crate) fn now() -> u64 {
+    platform::meter::precise_thread_ns()
+}
+
+fn update_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|at| format!("page-update {at}")).build().ok()
+    })
+    .as_ref()
+}
+
+impl Page {
+    pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
+        let mut engine = Engine::new();
+        engine.set_extent(extent);
+        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, beside_windows: false, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
+        page.arrange(placements)?;
+        Ok(page)
+    }
+
+    pub fn arrange(&mut self, placements: Vec<Placement>) -> Result<(), ViewError> {
+        let sources = placements.iter().map(source_of).collect::<Result<Vec<_>, _>>()?;
+        let old_times = std::mem::take(&mut self.times);
+        let mut old: Vec<Option<(Box<dyn Hosted>, TimeBind)>> = std::mem::take(&mut self.widgets).into_iter().zip(old_times).map(Some).collect();
+        for (placement, (instance, scope, beside)) in placements.into_iter().zip(sources) {
+            let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
+            let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
+            let (mut widget, time) = match kept {
+                Some((mut widget, time)) => {
+                    let zoom = widget.zoom();
+                    let rows = widget.rows();
+                    let held = self.engine.scope(widget.source());
+                    let source = self.engine.source_bound(instance, scope.map(|s| bound_scope(s, time, zoom, rows, held)), time);
+                    let moved = source != widget.source();
+                    widget.place(placement.rect, source);
+                    if let Some(reading) = self.engine.held(source).filter(|_| moved && !self.hidden.contains(&placement.key)) {
+                        widget.offer(reading);
+                    }
+                    (widget, time)
+                }
+                None => {
+                    let time = TimeBind::Follow;
+                    let source = self.engine.source_bound(instance, scope, time);
+                    let hidden = self.hidden.contains(&placement.key);
+                    let mut widget = host(placement, source);
+                    widget.set_spawn(self.spawn.clone());
+                    widget.set_measure(self.measure.clone());
+                    if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
+                        widget.offer(reading);
+                    }
+                    (widget, time)
+                }
+            };
+            let s_bind = side_bind(time);
+            let sides: Vec<SourceId> = beside
+                .into_iter()
+                .map(|instance| {
+                    let scope = side_scope(&instance);
+                    self.engine.source_bound(instance, scope, s_bind)
+                })
+                .collect();
+            widget.set_sides(sides);
+            self.widgets.push(widget);
+            self.times.push(time);
+        }
+        let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
+        self.hidden.retain(|key| keys.contains(key));
+        self.refilter_all = true;
+        self.settle();
+        Ok(())
+    }
+
+    fn settle(&mut self) {
+        let unseen: Vec<SourceId> = self.engine.live().filter(|&source| !self.widgets.iter().any(|w| w.source() == source || w.sides().contains(&source))).collect();
+        for source in unseen {
+            self.engine.release(source);
+        }
+        let engine = &self.engine;
+        self.due.retain(|(source, _)| engine.is_live(*source));
+        self.hush();
+    }
+
+    pub fn place(&mut self, widget: usize, rect: Rect) {
+        let source = self.widgets[widget].source();
+        let placement = self.widgets[widget].placement();
+        let time = self.times[widget];
+        let zoom = self.widgets[widget].zoom();
+        let rows = self.widgets[widget].rows();
+        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect).map(|s| bound_scope(s, time, zoom, rows, self.engine.scope(source)));
+        self.resource(widget, rect, scope);
+    }
+
+    fn resource(&mut self, widget: usize, rect: Rect, scope: Option<Scope>) {
+        let source = self.widgets[widget].source();
+        let time = self.times[widget];
+        if scope == self.engine.scope(source) {
+            self.widgets[widget].place(rect, source);
+            return;
+        }
+        let instance = self.engine.instance(source).clone();
+        let moved = self.engine.source_bound(instance, scope, time);
+        self.widgets[widget].place(rect, moved);
+        let shown = !self.hidden.contains(&self.widgets[widget].placement().key);
+        if let Some(reading) = self.engine.held(moved).filter(|_| shown) {
+            self.widgets[widget].offer(reading);
+        }
+        self.refilter_all = true;
+        self.settle();
+    }
+
+    pub fn set_time(&mut self, widget: usize, time: TimeBind) {
+        if self.times[widget] == time {
+            return;
+        }
+        self.times[widget] = time;
+        let old_source = self.widgets[widget].source();
+        let instance = self.engine.instance(old_source).clone();
+        let rect = self.widgets[widget].placement().rect;
+        let zoom = self.widgets[widget].zoom();
+        let rows = self.widgets[widget].rows();
+        let placement = self.widgets[widget].placement();
+        let scope = scope(placement.view, &placement.options, &instance, rect).map(|s| bound_scope(s, time, zoom, rows, self.engine.scope(old_source)));
+        let next_source = self.engine.source_bound(instance, scope, time);
+        let side_instances: Vec<Instance> = self.widgets[widget].sides().iter().map(|&s| self.engine.instance(s).clone()).collect();
+        let s_bind = side_bind(time);
+        let next_sides: Vec<SourceId> = side_instances
+            .into_iter()
+            .map(|inst| {
+                let scope = side_scope(&inst);
+                self.engine.source_bound(inst, scope, s_bind)
+            })
+            .collect();
+        self.widgets[widget].reset_source(next_source);
+        self.widgets[widget].set_sides(next_sides);
+        let shown = !self.hidden.contains(&self.widgets[widget].placement().key);
+        if let Some(reading) = self.engine.held(next_source).filter(|_| shown) {
+            self.widgets[widget].offer(reading);
+        }
+        self.refilter_all = true;
+        self.settle();
+    }
+
+    pub fn time(&self, widget: usize) -> TimeBind {
+        self.times[widget]
+    }
+
+    pub fn set_views(&mut self, widget: usize, views: Option<widget_core::ViewSwitch>) {
+        self.widgets[widget].set_views(views);
+    }
+
+    pub fn set_presentation(&mut self, widget: usize, presentation: crate::hosted::Presentation) {
+        self.widgets[widget].set_presentation(presentation);
+    }
+
+    pub fn activate(&mut self, widget: usize, cx: &Ctx<'_>, key: scene_marks::Key) -> Vec<Intent> {
+        let intents = self.widgets[widget].activate(cx, key);
+        if intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
+            self.retry(widget);
+        }
+        intents
+    }
+
+    pub fn show(&mut self, widget: usize, shown: bool) {
+        let key = self.widgets[widget].placement().key;
+        let was = !self.hidden.contains(&key);
+        if shown == was {
+            return;
+        }
+        if shown {
+            self.hidden.retain(|k| *k != key);
+            if let Some(reading) = self.engine.held(self.widgets[widget].source()) {
+                self.widgets[widget].offer(reading);
+            }
+        } else {
+            self.hidden.push(key);
+        }
+        self.refilter_all = true;
+        self.hush();
+    }
+
+    fn hush(&mut self) {
+        let live: Vec<SourceId> = self.engine.live().collect();
+        for source in live {
+            let own = self.widgets.iter().any(|w| w.source() == source);
+            let heard = self
+                .widgets
+                .iter()
+                .filter(|w| !self.hidden.contains(&w.placement().key))
+                .any(|w| w.source() == source || (own && w.sides().contains(&source)) || self.offered_beside(w.sides(), source));
+            self.engine.quiet(source, !heard);
+        }
+    }
+
+    fn offered_beside(&self, sides: &[SourceId], source: SourceId) -> bool {
+        let Some(at) = sides.iter().position(|&side| side == source) else { return false };
+        self.beside_windows || !sides[..=at].iter().any(|&side| side_scope(self.engine.instance(side)).is_some())
+    }
+
+    pub fn offer_beside_windows(&mut self, offered: bool) {
+        if self.beside_windows != offered {
+            self.beside_windows = offered;
+            self.hush();
+        }
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn len(&self) -> usize {
+        self.widgets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.widgets.is_empty()
+    }
+
+    pub fn rect(&self, widget: usize) -> Rect {
+        self.widgets[widget].placement().rect
+    }
+
+    pub fn hosted(&self, widget: usize) -> &dyn Hosted {
+        &*self.widgets[widget]
+    }
+
+    pub fn beside_of(&self, widget: usize, dataset: &dataset::Descriptor) -> Option<(&Side, Option<i32>)> {
+        let hosted = &self.widgets[widget];
+        let at = hosted.placement().view.sides().iter().position(|read| read.dataset.name == dataset.name)?;
+        let source = *hosted.sides().get(at)?;
+        self.held_side(source).map(|sided| (&sided.side, sided.hour))
+    }
+
+    pub fn panel_of<F: Family + 'static>(&self, widget: usize) -> Option<&Panel<F>> {
+        let panel: &dyn Any = self.widgets[widget].panel();
+        panel.downcast_ref()
+    }
+
+    pub fn panel(&self, widget: usize) -> &Panel<Bars> {
+        self.panel_of(widget).unwrap_or_else(|| panic!("widget {widget} ({}) is not a bars widget; read it through Page::hosted", self.widgets[widget].placement().view.id()))
+    }
+
+    pub fn lookahead(&self, widget: usize) -> Option<i32> {
+        self.widgets[widget].lookahead()
+    }
+
+    pub fn fraction(&self, widget: usize) -> f32 {
+        self.widgets[widget].fraction()
+    }
+
+    pub fn frame(&mut self, clock: &Clock) -> PageFrame {
+        let frame = self.engine.frame(clock);
+        self.due.extend(frame.due);
+        PageFrame { requests: frame.requests, damaged: frame.damaged }
+    }
+
+    pub fn wanted(&self) -> Wanted {
+        self.engine.wanted()
+    }
+
+    pub fn requests(&mut self, clock: &Clock) -> Vec<Request> {
+        self.frame(clock).requests
+    }
+
+    pub fn deliver(&mut self, delivery: Delivery) -> bool {
+        let source = delivery.request.source;
+        match self.engine.deliver(delivery) {
+            Delivered::Taken(due) => {
+                self.due.extend(due.into_iter().map(|r| (source, r)));
+                true
+            }
+            Delivered::Dropped => false,
+        }
+    }
+
+    pub fn repaired(&mut self, damage: &Damage) {
+        self.engine.repaired(damage);
+    }
+
+    pub fn bake_ended(&mut self) {
+        self.engine.bake_ended();
+    }
+
+    pub fn retry(&mut self, widget: usize) -> bool {
+        self.engine.retry(self.widgets[widget].source())
+    }
+
+    pub fn input(&mut self, widget: usize, cx: &Ctx<'_>, input: Input) -> Handled {
+        let handled = self.widgets[widget].input(cx, input);
+        if handled.intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
+            self.retry(widget);
+        }
+        let source = self.widgets[widget].source();
+        let zoom = effective_zoom(self.times[widget], self.widgets[widget].zoom());
+        if let Some(scope) = self.engine.scope(source).filter(|s| s.zoom != zoom && s.px > 0) {
+            let rect = self.widgets[widget].placement().rect;
+            self.resource(widget, rect, Some(Scope { zoom, ..scope }));
+        }
+        let (source, rows) = (self.widgets[widget].source(), self.widgets[widget].rows());
+        if let Some(scope) = self.engine.scope(source).filter(|s| rows.is_some() && s.log.as_ref().is_some_and(|ask| Some(ask.offset) != rows)) {
+            let rect = self.widgets[widget].placement().rect;
+            let zoom = scope.zoom;
+            self.resource(widget, rect, Some(kept_scope(scope, zoom, rows, None)));
+        }
+        handled
+    }
+
+    pub fn sources(&self) -> impl Iterator<Item = (SourceId, &dataset::Instance)> + '_ {
+        self.engine.live().map(|source| (source, self.engine.instance(source)))
+    }
+
+    pub fn set_extent(&mut self, extent: timeline::Span) {
+        self.engine.set_extent(extent);
+    }
+
+    pub fn set_outside(&mut self, outside: bool) {
+        self.engine.set_outside(outside);
+    }
+
+    pub fn set_late(&mut self, frames: u64) {
+        self.engine.set_late(frames);
+    }
+
+    pub fn set_budget(&mut self, ns: u64) {
+        self.budget = ns;
+    }
+
+    pub fn set_measure(&mut self, measure: Option<crate::hosted::Measure>) {
+        for widget in &mut self.widgets {
+            widget.set_measure(measure.clone());
+        }
+        self.measure = measure;
+    }
+
+    pub fn set_spawn(&mut self, spawn: Option<Spawn>) {
+        for widget in &mut self.widgets {
+            widget.set_spawn(spawn.clone());
+        }
+        self.spawn = spawn;
+    }
+
+    pub fn set_reduced(&mut self, reduced: bool) {
+        self.reduced = reduced;
+    }
+
+    pub fn set_progress(&mut self, instance: &Instance, progress: Progress) {
+        self.engine.set_progress(instance, progress);
+    }
+
+    pub fn set_waiting(&mut self, instance: &Instance, why: Option<std::sync::Arc<str>>) {
+        self.engine.set_waiting(instance, why);
+    }
+
+    pub fn progress(&mut self, store: &mut dyn Read) {
+        let mut instances: Vec<Instance> = Vec::new();
+        for (_, instance) in self.sources() {
+            if !instances.contains(instance) {
+                instances.push(instance.clone());
+            }
+        }
+        for instance in instances {
+            let progress = store.progress(&instance);
+            self.set_progress(&instance, progress);
+        }
+    }
+
+    pub fn read(&mut self, store: &mut dyn Read, clock: &Clock) -> (usize, usize) {
+        let requests = self.requests(clock);
+        let mut delivered = 0;
+        for request in &requests {
+            let delivery = store.read(self.engine.instance(request.source), request);
+            delivered += usize::from(self.deliver(delivery));
+        }
+        (requests.len(), delivered)
+    }
+
+    fn held_side(&self, source: SourceId) -> Option<&Sided> {
+        self.sides.binary_search_by_key(&source, |(held, _)| *held).ok().map(|at| &self.sides[at].1)
+    }
+
+    fn decide_sides(&mut self, playing: bool) -> (usize, Vec<SourceId>) {
+        let engine = &self.engine;
+        self.sides.retain(|(source, _)| engine.is_live(*source));
+        self.window_sides.retain(|(source, _)| engine.is_live(*source));
+        let mut wanted: Vec<SourceId> = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).flat_map(|w| w.sides().iter().copied()).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut changed = Vec::new();
+        for &source in &wanted {
+            let is_window = matches!(self.engine.instance(source).descriptor.shape, Shape::Log | Shape::History);
+            let decision = self.engine.decide(source, playing);
+            if is_window {
+                let Some(side) = window_side(&decision) else { continue };
+                match self.window_sides.binary_search_by_key(&source, |(held, _)| *held) {
+                    Ok(at) if self.window_sides[at].1.side.same(&side.side) => {
+                        self.window_sides[at].1.hour = side.hour;
+                    }
+                    Ok(at) => {
+                        self.window_sides[at].1 = side;
+                        changed.push(source);
+                    }
+                    Err(at) => {
+                        self.window_sides.insert(at, (source, side));
+                        changed.push(source);
+                    }
+                }
+                continue;
+            }
+            let Some(side) = side(&decision) else { continue };
+            match self.sides.binary_search_by_key(&source, |(held, _)| *held) {
+                Ok(at) if self.sides[at].1.side.same(&side.side) => {
+                    let held = &mut self.sides[at].1;
+                    held.hour = side.hour;
+                    held.next = side.next;
+                }
+                Ok(at) => {
+                    self.sides[at].1 = side;
+                    changed.push(source);
+                }
+                Err(at) => {
+                    self.sides.insert(at, (source, side));
+                    changed.push(source);
+                }
+            }
+        }
+        (wanted.len(), changed)
+    }
+
+    fn refilter(&mut self, changed: &[SourceId]) -> (usize, usize) {
+        let all = std::mem::take(&mut self.refilter_all);
+        let mut checked = 0usize;
+        let mut moved = Vec::new();
+        for (i, widget) in self.widgets.iter().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
+            let placement = widget.placement();
+            let Some(program) = placement.view.program.log() else { continue };
+            if !all && !widget.sides().iter().any(|source| changed.binary_search(source).is_ok()) {
+                continue;
+            }
+            let Some(scope) = self.engine.scope(widget.source()) else { continue };
+            checked += 1;
+            let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.held_side(*source).map(|sided| (read, sided.side.clone()))).unzip();
+            let wanted = views::log::asked(&program, &placement.options, &views::Beside::new(&reads, &sides));
+            if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
+                moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
+            }
+        }
+        let moves = moved.len();
+        for (widget, scope) in moved {
+            let rect = self.widgets[widget].placement().rect;
+            self.resource(widget, rect, Some(scope));
+        }
+        (checked, moves)
+    }
+
+    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, out: impl FnMut(usize, Patch)) -> FrameStats {
+        self.update_admitting(cx, clock, dt, fades, |_| true, out)
+    }
+
+    pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+        let motion = self.motion(clock);
+        let budget = self.budget;
+        self.update_with(motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
+    }
+
+    pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+        let Ctx { tokens, styles, revision, withheld, family, .. } = *cx;
+        let Pool { text, art } = pool;
+        let motion = self.motion(clock);
+        let workers = update_pool();
+        self.update_with(motion, dt, admit, out, |tasks, due, _| {
+            let run_one = |task: Task<'_>| {
+                let cx = Ctx { tokens, styles, text, art, revision, withheld, family };
+                task.widget.set_room(u64::MAX);
+                if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
+            };
+            let run_all = || tasks.into_par_iter().map(run_one).collect();
+            match workers {
+                Some(pool) => pool.install(run_all),
+                None => run_all(),
+            }
+        })
+    }
+
+    pub fn exact(&mut self, generation: u64, playing: bool, participants: Vec<(u64, Participant)>) {
+        self.exactly = Some(Exactly { generation, playing, participants, asked: Vec::new(), cancelled: false, conflict: Vec::new() });
+    }
+
+    pub fn exact_questions(&mut self) -> Vec<Question> {
+        let Some(frame) = self.exactly.as_mut() else { return Vec::new() };
+        let mut posed: Vec<(SourceId, Posed, Option<(At, Option<At>)>)> = Vec::new();
+        frame.conflict.clear();
+        for widget in &self.widgets {
+            let key = widget.placement().key;
+            let Some((_, participant)) = frame.participants.iter().find(|(at, _)| *at == key) else {
+                frame.conflict.push((key, crate::core::UNPOSED.to_owned()));
+                continue;
+            };
+            let (pose, ats) = match *participant {
+                Participant::Read { at, next, fraction } => (Posed::At(Pose { hour: at.hour, next: next.map(|n| n.hour), fraction }), Some((at, next))),
+                Participant::Absent { hour, missing } => (Posed::Absent { hour, missing }, None),
+            };
+            for source in std::iter::once(widget.source()).chain(widget.sides().iter().copied()) {
+                match posed.iter().find(|(held, _, _)| *held == source) {
+                    Some((_, held, held_ats)) if *held != pose || *held_ats != ats => frame.conflict.push((key, ONE_SOURCE_TWO_HOURS.to_owned())),
+                    Some(_) => {}
+                    None => posed.push((source, pose, ats)),
+                }
+            }
+        }
+        let poses: Vec<(SourceId, Posed)> = posed.iter().map(|(source, pose, _)| (*source, *pose)).collect();
+        let requests = self.engine.exact(&poses, frame.generation);
+        let questions: Vec<Question> = requests
+            .into_iter()
+            .filter_map(|request| {
+                let (_, _, ats) = posed.iter().find(|(source, _, _)| *source == request.source)?;
+                let (at, next) = (*ats)?;
+                let at = if request.hour == at.hour { at } else { next.filter(|next| next.hour == request.hour)? };
+                Some(Question { instance: self.engine.instance(request.source).clone(), request, at })
+            })
+            .collect();
+        frame.asked.extend(questions.iter().cloned());
+        questions
+    }
+
+    pub fn exact_answer(&mut self, question: &Question, reply: Reply) -> Result<(), Rejected> {
+        let Some(frame) = self.exactly.as_mut() else { return Err(Rejected::NotAsked) };
+        let Some(asked) = frame.asked.iter().position(|held| held == question) else { return Err(Rejected::NotAsked) };
+        let found = match reply {
+            Reply::Table(Ok(answer)) if question.request.window.is_none() => Ok((answer.at, answer.generation, Found::Reading { shows: answer.at.hour, quality: timeline::Quality::Exact, content: Content::Table(answer.state) })),
+            Reply::Window(Ok(answer)) if question.request.window.is_some() => Ok((answer.at, answer.generation, Found::Reading { shows: answer.at.hour, quality: timeline::Quality::Exact, content: Content::Window(answer.slice) })),
+            Reply::Table(Ok(_)) | Reply::Window(Ok(_)) => return Err(Rejected::Kind),
+            Reply::Table(Err(refusal)) | Reply::Window(Err(refusal)) => Err(refusal),
+        };
+        let found = match found {
+            Ok((answered, generation, found)) => {
+                if answered != question.at {
+                    return Err(Rejected::Another { asked: question.at, answered });
+                }
+                if generation != frame.generation {
+                    return Err(Rejected::Generation { asked: frame.generation, answered: generation });
+                }
+                found
+            }
+            Err(Refusal::Late) => return Err(Rejected::Late),
+            Err(Refusal::Superseded) => return Err(Rejected::Superseded),
+            Err(Refusal::Cancelled) => {
+                frame.cancelled = true;
+                frame.asked.remove(asked);
+                return Ok(());
+            }
+            Err(Refusal::Gap(gap)) => {
+                frame.asked.remove(asked);
+                return if self.engine.absent(&question.request, Missing::Gap { first: gap.first, last: gap.last }) { Ok(()) } else { Err(Rejected::NotAsked) };
+            }
+            Err(Refusal::Outside { first, last }) => {
+                frame.asked.remove(asked);
+                return if self.engine.absent(&question.request, Missing::Outside { first, last }) { Ok(()) } else { Err(Rejected::NotAsked) };
+            }
+            Err(refusal @ (Refusal::Beyond { .. } | Refusal::Refused { .. })) => crate::live::refusal_found(refusal).unwrap_or(Found::Nothing),
+        };
+        frame.asked.remove(asked);
+        if self.deliver(Delivery { request: question.request.clone(), found }) { Ok(()) } else { Err(Rejected::NotAsked) }
+    }
+
+    pub fn exact_update(&mut self, cx: &Ctx<'_>, dt: f32, interval: f32, reset: bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+        let playing = self.exactly.as_ref().is_some_and(|frame| frame.playing);
+        self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due, _| {
+            tasks
+                .into_iter()
+                .map(|task| {
+                    task.widget.set_room(u64::MAX);
+                    task.run(cx, Fades::NONE, due)
+                })
+                .collect()
+        })
+    }
+
+    pub fn exact_state(&self) -> ExactState {
+        let Some(frame) = self.exactly.as_ref() else { return ExactState::Outstanding(self.widgets.iter().map(|w| (w.placement().key, Outstanding::Failed(crate::core::UNPOSED.to_owned()))).collect()) };
+        if frame.cancelled {
+            return ExactState::Cancelled;
+        }
+        let mut out: Vec<(u64, Outstanding)> = frame.conflict.iter().map(|(key, why)| (*key, Outstanding::Failed(why.clone()))).collect();
+        for widget in &self.widgets {
+            let key = widget.placement().key;
+            let Some((_, participant)) = frame.participants.iter().find(|(at, _)| *at == key) else { continue };
+            let (hour, next) = match participant {
+                Participant::Read { at, next, .. } => (at.hour, next.map(|n| n.hour)),
+                Participant::Absent { hour, .. } => (*hour, None),
+            };
+            let mut drawn = match self.engine.exactly(widget.source()) {
+                Exact::Waiting(hour) => {
+                    out.push((key, Outstanding::Answer(hour)));
+                    continue;
+                }
+                Exact::Failed(why) => {
+                    out.push((key, Outstanding::Failed(why)));
+                    continue;
+                }
+                Exact::Settled { next } => next,
+            };
+            let mut sided = true;
+            for &side in widget.sides() {
+                match self.engine.exactly(side) {
+                    Exact::Waiting(hour) => out.push((key, Outstanding::Side(hour))),
+                    Exact::Failed(why) => out.push((key, Outstanding::Failed(why))),
+                    Exact::Settled { next } => {
+                        drawn &= next;
+                        continue;
+                    }
+                }
+                sided = false;
+            }
+            if !sided {
+                continue;
+            }
+            if let Some(outstanding) = widget.exact(hour, next.filter(|_| drawn)) {
+                out.push((key, outstanding));
+            }
+        }
+        if out.is_empty() { ExactState::Settled } else { ExactState::Outstanding(out) }
+    }
+
+    fn motion(&self, clock: &Clock) -> Motion {
+        let interval = match self.engine.cadence() {
+            Some(c) if clock.playing && clock.speed > 0.0 => (f64::from(c.stride) / clock.speed) as f32,
+            _ => f32::INFINITY,
+        };
+        Motion { playing: clock.playing, interval, reset: false }
+    }
+
+    fn update_with(&mut self, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)], u64) -> Vec<Done>) -> FrameStats {
+        let began = now();
+        let mut stats = FrameStats::default();
+        let Motion { playing, interval, reset } = motion;
+        let mut due = std::mem::take(&mut self.due);
+        due.sort_by(|(s, a), (t, b)| s.cmp(t).then_with(|| (b.generation, b.rank()).cmp(&(a.generation, a.rank()))));
+        let (side_decisions, changed) = self.decide_sides(playing);
+        stats.side_decisions = side_decisions;
+        let (refilters, refilter_moves) = self.refilter(&changed);
+        stats.refilters = refilters;
+        stats.refilter_moves = refilter_moves;
+        let frame = self.frames;
+        self.frames += 1;
+        let mut tasks = Vec::with_capacity(self.widgets.len());
+        for (index, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
+            let source = widget.source();
+            for at in 0..widget.sides().len() {
+                if let Ok(i) = self.sides.binary_search_by_key(&widget.sides()[at], |(held, _)| *held) {
+                    widget.beside(at, self.sides[i].1.clone());
+                }
+            }
+            for at in 0..widget.sides().len() {
+                if let Ok(i) = self.window_sides.binary_search_by_key(&widget.sides()[at], |(held, _)| *held) {
+                    widget.beside_window(at, self.window_sides[i].1.clone());
+                }
+            }
+            let decision = self.engine.decide(source, playing);
+            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing, reduced: self.reduced, reset };
+            let first = due.partition_point(|(s, _)| *s < source);
+            let readings = first..first + due[first..].partition_point(|(s, _)| *s == source);
+            let key = widget.placement().key;
+            let heavy = due[readings.clone()].iter().any(|(_, reading)| widget.takes(reading)) || !widget.settled(&decision);
+            let since = if heavy { self.pending.iter().find(|(held, _)| *held == key).map_or(frame, |(_, since)| *since) } else { frame };
+            let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
+            tasks.push(Task { index, key, widget, decision, readings, pose, admitted: admit(index), heavy, since, frame, estimate });
+        }
+        let done = build(tasks, &due, began);
+        let mut deferred: Vec<SourceId> = Vec::new();
+        for done in done {
+            match (done.heavy, done.deferred || done.waiting) {
+                (true, true) => {
+                    if done.deferred {
+                        deferred.push(done.source);
+                    }
+                    if !self.pending.iter().any(|(key, _)| *key == done.key) {
+                        self.pending.push((done.key, done.since));
+                    }
+                }
+                (true, false) => self.pending.retain(|(key, _)| *key != done.key),
+                (false, _) => {}
+            }
+            if done.heavy && !done.deferred {
+                match self.costs.iter_mut().find(|(key, _)| *key == done.key) {
+                    Some((_, cost)) => *cost = done.cost.max(*cost / 4 * 3),
+                    None => self.costs.push((done.key, done.cost)),
+                }
+            }
+            stats.deferred += usize::from(done.deferred);
+            stats.late += usize::from(done.late);
+            stats.placements_visited += 1;
+            stats.due_scans += done.offered;
+            stats.models += usize::from(done.built);
+            stats.rebuilt += usize::from(done.rebuilt);
+            stats.model_ns += done.model_ns;
+            stats.build_ns += done.build_ns;
+            stats.restamps += usize::from(done.restamped);
+            stats.admitted += usize::from(done.heavy && !done.deferred);
+            let bytes = done.patch.bytes();
+            stats.patch_bytes += bytes;
+            let delta = done.delta;
+            stats.projections += delta.projections;
+            stats.stepped += delta.stepped;
+            stats.retimes += delta.retimed;
+            stats.rows_projected += delta.rows_projected;
+            stats.rows_stepped += delta.rows_stepped;
+            stats.rows_labeled += delta.rows_labeled;
+            if delta.applied > 0 || done.rebuilt || done.restamped || bytes > 0 {
+                stats.placements_touched += 1;
+            }
+            if done.built || done.rebuilt || done.restamped || bytes > 0 || delta.applied > 0 || delta.posed > 0 || delta.offers > 0 || delta.projections > 0 || delta.retimed > 0 {
+                stats.updated += 1;
+            }
+            out(done.index, done.patch);
+        }
+        if !deferred.is_empty() {
+            deferred.sort_unstable();
+            let mut keep = Vec::new();
+            let mut drop_list = Vec::new();
+            for item in due {
+                if deferred.binary_search(&item.0).is_ok() {
+                    keep.push(item);
+                } else {
+                    drop_list.push(item);
+                }
+            }
+            self.due = keep;
+            if !drop_list.is_empty() {
+                crate::retire::drop_bg(drop_list);
+            }
+        } else if !due.is_empty() {
+            crate::retire::drop_bg(due);
+        }
+        let shown: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).filter(|key| !self.hidden.contains(key)).collect();
+        self.pending.retain(|(key, _)| shown.contains(key));
+        self.costs.retain(|(key, _)| shown.contains(key));
+        self.engine.presented();
+        stats
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Motion {
+    playing: bool,
+    interval: f32,
+    reset: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Pool<'a> {
+    pub text: &'a (dyn scene_marks::TextMeasure + Sync),
+    pub art: &'a (dyn widget_core::ArtAtlas + Sync),
+}
+
+struct Task<'a> {
+    index: usize,
+    key: u64,
+    widget: &'a mut Box<dyn Hosted>,
+    decision: Decision,
+    readings: std::ops::Range<usize>,
+    pose: widget_core::Clock,
+    admitted: bool,
+    heavy: bool,
+    since: u64,
+    frame: u64,
+    estimate: u64,
+}
+
+struct Done {
+    index: usize,
+    key: u64,
+    source: SourceId,
+    since: u64,
+    heavy: bool,
+    deferred: bool,
+    waiting: bool,
+    late: bool,
+    cost: u64,
+    patch: Patch,
+    offered: usize,
+    built: bool,
+    rebuilt: bool,
+    restamped: bool,
+    delta: crate::hosted::Work,
+    model_ns: u64,
+    build_ns: u64,
+}
+
+impl Task<'_> {
+    fn run(self, cx: &Ctx<'_>, fades: Fades, due: &[(SourceId, Reading)]) -> Done {
+        let Task { index, key, widget, decision, readings, pose, heavy, since, frame, .. } = self;
+        let before = widget.work();
+        let source = widget.source();
+        let t0 = now();
+        let offered = readings.len();
+        for (_, reading) in &due[readings] {
+            widget.offer(reading);
+        }
+        let built = widget.apply(decision);
+        let waiting = widget.waiting();
+        let late = waiting && widget.late(frame - since);
+        let t1 = now();
+        let rebuilt = widget.rebuild(cx, fades);
+        let t2 = now();
+        let restamped = widget.pose(cx, pose, fades);
+        let patch = widget.patch();
+        Done { index, key, source, since, heavy, deferred: false, waiting, late, cost: 0, patch, offered, built, rebuilt, restamped, delta: widget.work().delta(before), model_ns: t1.saturating_sub(t0), build_ns: t2.saturating_sub(t1) }
+    }
+
+    fn defer(self, cx: &Ctx<'_>) -> Done {
+        let Task { index, key, widget, pose, heavy, since, frame, .. } = self;
+        let before = widget.work();
+        let source = widget.source();
+        let late = widget.late(frame - since);
+        let rebuilt = late && widget.rebuild(cx, Fades::NONE);
+        if late {
+            widget.pose(cx, widget_core::Clock { fraction: 0.0, ..pose }, Fades::NONE);
+        }
+        let patch = widget.patch();
+        Done { index, key, source, since, heavy, deferred: true, waiting: false, late, cost: 0, patch, offered: 0, built: false, rebuilt, restamped: false, delta: widget.work().delta(before), model_ns: 0, build_ns: 0 }
+    }
+}
+
+fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnMut(Task<'a>) -> Done, mut defer: impl FnMut(Task<'a>) -> Done) -> Vec<Done> {
+    let (light, mut heavy): (Vec<Task<'a>>, Vec<Task<'a>>) = tasks.into_iter().partition(|task| !task.heavy);
+    heavy.sort_by_key(|task| (task.since, task.index));
+    let room = |task: &mut Task<'a>| task.widget.set_room(budget.saturating_sub(now().saturating_sub(began)));
+    let mut out: Vec<Done> = light
+        .into_iter()
+        .map(|mut task| {
+            if task.admitted {
+                room(&mut task);
+                run(task)
+            } else {
+                defer(task)
+            }
+        })
+        .collect();
+    let mut ran = 0usize;
+    let mut full = false;
+    for mut task in heavy {
+        if task.admitted && task.widget.in_flight() {
+            room(&mut task);
+            out.push(run(task));
+            continue;
+        }
+        full |= ran > 0 && now().saturating_sub(began).saturating_add(task.estimate) > budget;
+        if !task.admitted || full {
+            out.push(defer(task));
+        } else {
+            room(&mut task);
+            ran += 1;
+            let began = now();
+            let mut done = run(task);
+            done.cost = now().saturating_sub(began);
+            out.push(done);
+        }
+    }
+    out
+}

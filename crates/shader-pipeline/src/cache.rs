@@ -95,13 +95,27 @@ pub struct Cache {
     warning: Option<String>,
 }
 
+static PERSISTED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+
+pub fn persist_in(folders: &platform::Folders) {
+    PERSISTED.get_or_init(|| {
+        folders.cache().map(|root| root.join("shader-cache").join("v2")).map_err(|error| error.to_string())
+    });
+}
+
+static UNCHOSEN: std::sync::Once = std::sync::Once::new();
+
 impl Default for Cache {
     fn default() -> Self {
-        let root = std::env::var_os("LOCALAPPDATA")
-            .map(|root| PathBuf::from(root).join("BattlePlan/shader-cache/v2"));
-        let mut cache = Self::new(root, Arc::new(Runtime::default()));
-        if cache.root.is_none() {
-            let warning = "LOCALAPPDATA is unset: compiled shaders are not persisted".to_owned();
+        let Some(root) = PERSISTED.get() else {
+            UNCHOSEN.call_once(|| {
+                eprintln!("shader cache: this process chose no folder for compiled shaders, so they are compiled again on every run");
+            });
+            return Self::new(None, Arc::new(Runtime::default()));
+        };
+        let mut cache = Self::new(root.as_ref().ok().cloned(), Arc::new(Runtime::default()));
+        if let Err(unset) = root {
+            let warning = format!("{unset}: compiled shaders are not persisted");
             cache.warn(warning.clone());
             cache.warning = Some(warning);
         }
@@ -291,6 +305,11 @@ pub(crate) mod tests {
             b"gfx/FX/common.fxh" => format!("Code [[ {include} ]]\n").into_bytes(),
             _ => Vec::new(),
         })).unwrap()
+    }
+
+    #[test]
+    fn a_default_cache_persists_nowhere_until_an_application_chooses_the_user_cache() {
+        assert_eq!(Cache::default().root, None);
     }
 
     #[test]

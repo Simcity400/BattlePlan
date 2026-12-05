@@ -1,0 +1,1026 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::definitions::Definitions;
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::Facts;
+use dataset::rows::{Population, reason};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, enemy_killed_men, history_division, history_list, history_ordinal, manpower_sum, unidentified_awards};
+use replay_data::rows::{DivisionEventRow, DivisionManpowerContributor, NameOperands, TableId};
+use views::{Choices, OptionKind, OptionSpec, Unset};
+use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
+use widget_core::{Fixed, Format, Text, TextValue, Value};
+
+use crate::division_log::event_status;
+use crate::division_name;
+use crate::template::{self, NO_TEMPLATE};
+
+pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that last owned the division (its expeditionary owner when lent)").label("Country");
+pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that last owned the division").label("Flag");
+pub const TEMPLATE: ColumnSpec = ColumnSpec::new("template", CellKind::Text, "The division's template name").label("Template");
+pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while the division is active on the map, 0 once removed or no longer observed").label("Active");
+pub const REMOVED: ColumnSpec = ColumnSpec::new("removed", CellKind::Text, "Why the division left service when removed, or not applicable while active").label("Status");
+pub const LAST_SEEN: ColumnSpec = ColumnSpec::new("last-seen", CellKind::Value, "The last game hour a removed division was observed on the map; not applicable while active").label("Last seen");
+pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "The division's recorded medal total").label("Medals").unit("medals");
+pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Manpower-normalised division experience, fixed-point with five decimals").label("Experience").decimals(5);
+pub const LEVEL: ColumnSpec = ColumnSpec::new("level", CellKind::Value, "Zero-based experience level from NMilitary.UNIT_EXP_LEVELS").label("Level");
+pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name").label("Experience level");
+pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "Casualties taken by the division as shown on its panel").label("Casualties taken").unit("men");
+pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men killed by the division in recorded battles, rounded to whole men").label("Enemy killed").unit("men");
+pub const AWARDS: ColumnSpec = ColumnSpec::new("awards", CellKind::Text, "Summary of the division's identified medals and counts").label("Honours");
+
+pub const COLUMNS: [ColumnSpec; 15] = [NAME, ART, COUNTRY, FLAG, TEMPLATE, SERVING, REMOVED, LAST_SEEN, MEDALS, EXPERIENCE, LEVEL, LEVEL_NAME, CASUALTIES, KILLED, AWARDS];
+
+pub static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
+    name: "land.division-choices",
+    version: 1,
+    title: "Division choices",
+    shape: Shape::Table,
+    key: "One row per revealed division observed up to this hour in the branch, keyed by its recorded 64-bit id, carrying its latest name, counter, country, active status and service summary figures",
+    columns: &COLUMNS,
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "The hour is refused, naming why, while Divisions is not complete or who holds each tag is not known; missing DivisionStatus, DivisionHistory, DivisionLandInputs, DivisionKills, templates or lexical tokens withhold only the affected cells",
+};
+
+const LINKS: usize = 2;
+const DIVISIONS: usize = 3;
+const STATUS: usize = 4;
+const LAND_INPUTS: usize = 5;
+const HISTORY: usize = 6;
+const KILLS: usize = 7;
+const TEMPLATES: usize = 8;
+const ICONS: usize = 9;
+const EVENTS: usize = 10;
+const LEXICAL: usize = 11;
+
+const DIVISION_FIELDS: [&str; 4] = ["roster_owner", "expeditionary_owner", "template", "reveal_skip"];
+const STATUS_FIELDS: [&str; 4] = ["name", "naming", "experience", "career_counter"];
+const HISTORY_FIELDS: [&str; 6] = ["available", "reason", "amount", "medal_token", "medal_definition", "medal_enabled"];
+const KILL_FIELDS: [&str; 2] = ["killed_raw", "incomplete_from"];
+const ICON_FIELDS: [&str; 3] = ["priority_unit", "priority_unit_name", "custom_icon"];
+const EVENT_FIELDS: [&str; 2] = ["disposition", "cause"];
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &DIVISION_CHOICES_DESC,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
+        Input { table: TableId::Divisions, columns: &DIVISION_FIELDS, keyed: true },
+        Input { table: TableId::DivisionStatus, columns: &STATUS_FIELDS, keyed: true },
+        Input { table: TableId::DivisionLandInputs, columns: &["manpower"], keyed: true },
+        Input { table: TableId::DivisionHistory, columns: &HISTORY_FIELDS, keyed: false },
+        Input { table: TableId::DivisionKills, columns: &KILL_FIELDS, keyed: true },
+        Input { table: TableId::DivisionTemplates, columns: &["name", "name_key"], keyed: true },
+        Input { table: TableId::DivisionTemplateIcons, columns: &ICON_FIELDS, keyed: true },
+        Input { table: TableId::DivisionEvents, columns: &EVENT_FIELDS, keyed: false },
+        Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+    ],
+    stored: Stored::Chain,
+    seed: Seed::BranchStart,
+    series: false,
+    open: |_, facts| fold::lent(DivisionChoices::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+};
+
+pub static DIVISION_CHOICES: Choices = Choices {
+    dataset: &DIVISION_CHOICES_DESC,
+    key: "",
+    label: NAME.key,
+    art: Some(ART.key),
+    group: Some(COUNTRY.key),
+    choose: "Choose a division",
+    find: "Find a division",
+    unset: Unset::Choose,
+};
+
+pub const DIVISION_OPTION: OptionSpec = OptionSpec {
+    name: "division",
+    label: "Division",
+    kind: OptionKind::Row(&DIVISION_CHOICES),
+};
+
+const ACTIVE_STATUS: &str = "Division is active on the map";
+const REMOVED_UNKNOWN: &str = "Division is no longer on the map; removal cause was not recorded";
+const NO_OWNER: &str = "No slot holds the division's country at this hour";
+const CASUALTIES_MISSING: &str = "The division's casualties taken were not recorded at this hour";
+const EXPERIENCE_MISSING: &str = "The division's experience was not recorded at this hour";
+const MANPOWER_MISSING: &str = "The division's manpower was not recorded at this hour";
+const HISTORY_UNREAD: &str = "The division's history was not read at this hour";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveDivision {
+    owner: u32,
+    template: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SummaryMedals {
+    Held(i64),
+    Refused(Arc<str>),
+}
+
+type AwardEntry = (Option<i32>, Option<i32>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Remembered {
+    name: TextValue,
+    art: Cell,
+    country: TextValue,
+    flag: Cell,
+    template: TextValue,
+    serving: i64,
+    removed: TextValue,
+    last_seen: Value,
+    medals: Value,
+    experience: Value,
+    level: Value,
+    level_name: TextValue,
+    casualties: Value,
+    killed: Value,
+    awards: TextValue,
+}
+
+impl Remembered {
+    fn cells(&self) -> Vec<Cell> {
+        vec![
+            Cell::Text(self.name.clone()),
+            self.art.clone(),
+            Cell::Text(self.country.clone()),
+            self.flag.clone(),
+            Cell::Text(self.template.clone()),
+            Cell::Value(Value::known(Fixed::integer(i128::from(self.serving)))),
+            Cell::Text(self.removed.clone()),
+            Cell::Value(self.last_seen.clone()),
+            Cell::Value(self.medals.clone()),
+            Cell::Value(self.experience.clone()),
+            Cell::Value(self.level.clone()),
+            Cell::Text(self.level_name.clone()),
+            Cell::Value(self.casualties.clone()),
+            Cell::Value(self.killed.clone()),
+            Cell::Text(self.awards.clone()),
+        ]
+    }
+}
+
+const SCALARS: u8 = handover::OWN;
+const ACTIVE: u8 = handover::OWN + 1;
+const MEDALS_PART: u8 = handover::OWN + 2;
+const AWARDS_PART: u8 = handover::OWN + 3;
+const REMOVALS: u8 = handover::OWN + 4;
+const REMEMBERED: u8 = handover::OWN + 5;
+
+fn put_active(div: &ActiveDivision, w: &mut Writer) {
+    w.u64(u64::from(div.owner));
+    w.u64(div.template);
+}
+
+fn active_of(r: &mut Reader<'_>) -> Result<ActiveDivision, CodecError> {
+    let owner = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+    Ok(ActiveDivision { owner, template: r.u64()? })
+}
+
+fn put_medals(medals: &SummaryMedals, w: &mut Writer) {
+    match medals {
+        SummaryMedals::Held(amount) => {
+            w.u8(0);
+            w.i64(*amount);
+        }
+        SummaryMedals::Refused(why) => {
+            w.u8(1);
+            w.str(why);
+        }
+    }
+}
+
+fn medals_of(r: &mut Reader<'_>) -> Result<SummaryMedals, CodecError> {
+    Ok(match r.u8()? {
+        0 => SummaryMedals::Held(r.i64()?),
+        1 => SummaryMedals::Refused(r.str()?),
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_i32(w: &mut Writer, value: &i32) {
+    w.i64(i64::from(*value));
+}
+
+fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_awards(awards: &BTreeMap<u32, AwardEntry>, w: &mut Writer) {
+    w.usize(awards.len());
+    for (&ordinal, (token, definition)) in awards {
+        w.u64(u64::from(ordinal));
+        w.opt(token, put_i32);
+        w.opt(definition, put_i32);
+    }
+}
+
+fn awards_of(r: &mut Reader<'_>) -> Result<BTreeMap<u32, AwardEntry>, CodecError> {
+    let entries = r.list(|r| {
+        let ordinal = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+        let token = r.opt(i32_of)?;
+        let definition = r.opt(i32_of)?;
+        Ok((ordinal, (token, definition)))
+    })?;
+    Ok(entries.into_iter().collect())
+}
+
+fn put_removal(removal: &TextValue, w: &mut Writer) {
+    removal.encode(w);
+}
+
+fn removal_of(r: &mut Reader<'_>) -> Result<TextValue, CodecError> {
+    TextValue::decode(r)
+}
+
+fn put_remembered(row: &Remembered, w: &mut Writer) {
+    row.name.encode(w);
+    row.art.encode(w);
+    row.country.encode(w);
+    row.flag.encode(w);
+    row.template.encode(w);
+    w.i64(row.serving);
+    row.removed.encode(w);
+    row.last_seen.encode(w);
+    row.medals.encode(w);
+    row.experience.encode(w);
+    row.level.encode(w);
+    row.level_name.encode(w);
+    row.casualties.encode(w);
+    row.killed.encode(w);
+    row.awards.encode(w);
+}
+
+fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
+    Ok(Remembered {
+        name: TextValue::decode(r)?,
+        art: Cell::decode(r)?,
+        country: TextValue::decode(r)?,
+        flag: Cell::decode(r)?,
+        template: TextValue::decode(r)?,
+        serving: r.i64()?,
+        removed: TextValue::decode(r)?,
+        last_seen: Value::decode(r)?,
+        medals: Value::decode(r)?,
+        experience: Value::decode(r)?,
+        level: Value::decode(r)?,
+        level_name: TextValue::decode(r)?,
+        casualties: Value::decode(r)?,
+        killed: Value::decode(r)?,
+        awards: TextValue::decode(r)?,
+    })
+}
+
+pub struct DivisionChoices {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    shown: Shown<u64>,
+    active: Kept<u64, ActiveDivision>,
+    by_template: HashMap<u64, BTreeSet<u64>>,
+    medals: Kept<u64, SummaryMedals>,
+    awards: Kept<u64, BTreeMap<u32, AwardEntry>>,
+    removals: Kept<u64, TextValue>,
+    remembered: Kept<u64, Remembered>,
+    link: usize,
+    division: [usize; 4],
+    status: [usize; 4],
+    manpower: usize,
+    history: [usize; 6],
+    kills: [usize; 2],
+    template: [usize; 2],
+    icon: [usize; 3],
+    event: [usize; 2],
+    literal: usize,
+    refused: bool,
+    seen: u64,
+    last_lit_hour: Option<i32>,
+    told: handover::Scalars,
+    keyed: Keyed,
+}
+
+const TEMPLATE_NAMED: u8 = 0;
+const TEMPLATE_UNREAD: u8 = 1;
+const NO_ICON: u8 = 0;
+const NO_FLAG: u8 = 0;
+const NO_TAG: u8 = 0;
+const AWARDS_HELD: u8 = 0;
+const AWARDS_UNREAD: u8 = 1;
+
+fn name_fallback(template: &TextValue, id: u64) -> Option<String> {
+    Some(match template.text() {
+        Some(t) => format!("{} (#{id})", t.as_str()),
+        None => format!("Division #{id}"),
+    })
+}
+
+fn icon_art(key: &NameKey) -> Option<Cell> {
+    match key.list() {
+        [NameKey::Code(NO_ICON)] => Some(Cell::Empty),
+        [NameKey::Id(priority), NameKey::Bytes(unit), NameKey::Id(custom)] => Some(template::counter(*priority as i64, unit, *custom as i64).map_or(Cell::Empty, Cell::Art)),
+        _ => None,
+    }
+}
+
+fn reading(key: &NameKey) -> Option<Result<i64, String>> {
+    match key {
+        NameKey::Id(value) => Some(Ok(*value as i64)),
+        NameKey::Recorded(why) => Some(Err(why.to_string())),
+        _ => None,
+    }
+}
+
+fn reading_key(value: &Result<i64, String>) -> NameKey {
+    match value {
+        Ok(value) => NameKey::Id(*value as u64),
+        Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
+    }
+}
+
+fn awards_unread(why: &str) -> NameKey {
+    NameKey::List(vec![NameKey::Code(AWARDS_UNREAD), NameKey::Recorded(Arc::from(why))])
+}
+
+fn awards_text(names: &Names, key: &NameKey) -> Option<TextValue> {
+    let (total, held) = match key.list() {
+        [NameKey::Code(AWARDS_UNREAD), NameKey::Recorded(why)] => return Some(TextValue::NotRecorded(reason(why))),
+        [NameKey::Code(AWARDS_HELD), NameKey::Id(total), NameKey::List(held)] => (*total as i64, held),
+        _ => return None,
+    };
+    if total <= 0 {
+        return Some(template::known("No medals"));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut partial_why: Option<String> = None;
+    let mut identified = 0u32;
+    for entry in held {
+        let [award, NameKey::Id(count)] = entry.list() else { return None };
+        let count = u32::try_from(*count).ok()?;
+        identified = identified.saturating_add(count);
+        let label = match award {
+            NameKey::Spelling(spelling) => match names.text(spelling) {
+                TextValue::Known(t) => t.as_str().to_owned(),
+                TextValue::Partial { text, reason, .. } => {
+                    partial_why.get_or_insert_with(|| reason.as_str().to_owned());
+                    text.as_str().to_owned()
+                }
+                TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) => {
+                    partial_why.get_or_insert_with(|| r.as_str().to_owned());
+                    spelling.to_string()
+                }
+            },
+            NameKey::List(unread) => {
+                let [NameKey::Recorded(why), NameKey::Id(token)] = unread.as_slice() else { return None };
+                partial_why.get_or_insert_with(|| why.to_string());
+                format!("Medal #{token}")
+            }
+            _ => return None,
+        };
+        if count > 1 {
+            parts.push(format!("{label} \u{00d7}{count}"));
+        } else {
+            parts.push(label);
+        }
+    }
+    if let Some(rest) = i32::try_from(total).ok().and_then(|t| unidentified_awards(t, identified)) {
+        partial_why.get_or_insert_with(|| "Some awards in the recorded medal total could not be identified".to_owned());
+        parts.push(format!("{rest} unidentified"));
+    }
+    if parts.is_empty() {
+        return Some(TextValue::NotRecorded(reason(partial_why.as_deref().unwrap_or("Medal details were not recorded"))));
+    }
+    let joined = parts.join(", ");
+    Some(match (Text::new(joined), partial_why) {
+        (Ok(text), None) => TextValue::Known(text),
+        (Ok(text), Some(why)) => TextValue::Partial { text, reason: reason(&why), bound: widget_core::Bound::Partial },
+        (Err(_), why) => TextValue::NotRecorded(reason(why.as_deref().unwrap_or("Medal summary is blank"))),
+    })
+}
+
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
+    let (names, definitions) = (&*facts.names, &*facts.definitions);
+    let id: u64 = row.parse().ok()?;
+    let [army, template_key, icon, flag, experience, manpower, awards] = key?.list() else { return None };
+    let template_name = match template_key.list() {
+        [NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name), NameKey::Bytes(key)] => template::name(names, tag.text(), Some(&**name), Some(&**key)),
+        [NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
+        _ => return None,
+    };
+    let name = division_name::text_or_partial(division_name::army_name(definitions, division_name::ArmyName::of_key(army)?), || name_fallback(&template_name, id));
+    let flag = match flag {
+        NameKey::Code(NO_FLAG) => Cell::Empty,
+        NameKey::Recorded(tag) => {
+            let [_, _, art] = facts.identities.at(tag, asked).cells();
+            art
+        }
+        _ => return None,
+    };
+    let manpower = reading(manpower)?.and_then(|men| i32::try_from(men).map_err(|_| "Division manpower is out of range".to_owned()));
+    let (_, _, level_name) = division_name::resolve_experience(reading(experience)?, manpower, definitions, names);
+    Some(Named::Cells(vec![Cell::Text(name), icon_art(icon)?, flag, Cell::Text(template_name), Cell::Text(level_name), Cell::Text(awards_text(names, awards)?)]))
+}
+
+impl DivisionChoices {
+    pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        let columns = COLUMNS
+            .iter()
+            .map(|c| match c.key {
+                "experience" => Column::new(c.key, c.label).format(Format::Amount),
+                _ if matches!(c.kind, CellKind::Value) => Column::new(c.key, c.label).format(Format::Integer),
+                _ => Column::new(c.key, c.label),
+            })
+            .collect();
+        Self {
+            names,
+            definitions,
+            shown: Shown::new(columns),
+            active: Kept::new(),
+            by_template: HashMap::new(),
+            medals: Kept::new(),
+            awards: Kept::new(),
+            removals: Kept::new(),
+            remembered: Kept::new(),
+            link: fold::column(TableId::CountryLinks, "canonical_slot"),
+            division: DIVISION_FIELDS.map(|f| fold::column(TableId::Divisions, f)),
+            status: STATUS_FIELDS.map(|f| fold::column(TableId::DivisionStatus, f)),
+            manpower: fold::column(TableId::DivisionLandInputs, "manpower"),
+            history: HISTORY_FIELDS.map(|f| fold::column(TableId::DivisionHistory, f)),
+            kills: KILL_FIELDS.map(|f| fold::column(TableId::DivisionKills, f)),
+            template: ["name", "name_key"].map(|f| fold::column(TableId::DivisionTemplates, f)),
+            icon: ICON_FIELDS.map(|f| fold::column(TableId::DivisionTemplateIcons, f)),
+            event: EVENT_FIELDS.map(|f| fold::column(TableId::DivisionEvents, f)),
+            literal: fold::column(TableId::LexicalTokens, "literal"),
+            refused: false,
+            seen: u64::MAX,
+            last_lit_hour: None,
+            told: handover::Scalars::default(),
+            keyed: Keyed::default(),
+        }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.bool(self.refused);
+            w.opt(&self.last_lit_hour, put_i32);
+        })
+    }
+
+    fn settle_kept(&mut self) {
+        self.active.settle();
+        self.medals.settle();
+        self.awards.settle();
+        self.removals.settle();
+        self.remembered.settle();
+        self.keyed.settle();
+    }
+
+    fn read_division(&self, table: &In<'_>, slot: u32) -> Option<ActiveDivision> {
+        if table.number(self.division[3], slot).unwrap_or(0) != 0 {
+            return None;
+        }
+        let roster = table.number(self.division[0], slot).unwrap_or(0);
+        let expeditionary = table.number(self.division[1], slot).unwrap_or(0);
+        let owner = u32::try_from(if i32::try_from(expeditionary).unwrap_or(0) > 0 { expeditionary } else { roster }).unwrap_or(0);
+        let template = u64::try_from(table.number(self.division[2], slot).unwrap_or(0)).unwrap_or(0);
+        Some(ActiveDivision { owner, template })
+    }
+
+    fn read_summary(&self, table: &In<'_>, slot: u32) -> SummaryMedals {
+        if table.number(self.history[0], slot).unwrap_or(0) == 0 {
+            let why = table
+                .text(self.history[1], slot)
+                .map(String::from_utf8_lossy)
+                .filter(|w| !w.is_empty())
+                .map_or_else(|| "The game gave no history for this division".to_owned(), |w| w.into_owned());
+            return SummaryMedals::Refused(Arc::from(why));
+        }
+        SummaryMedals::Held(table.number(self.history[2], slot).unwrap_or(0))
+    }
+
+    fn read_award(&self, table: &In<'_>, slot: u32) -> Option<AwardEntry> {
+        if table.number(self.history[5], slot).unwrap_or(0) == 0 {
+            return None;
+        }
+        let token = table.number(self.history[3], slot).and_then(|v| i32::try_from(v).ok());
+        let def = table.number(self.history[4], slot).and_then(|v| i32::try_from(v).ok());
+        Some((token, def))
+    }
+
+    fn set_active(&mut self, id: u64, next: Option<ActiveDivision>) -> bool {
+        let old = self.active.get(&id).copied();
+        if old == next {
+            return false;
+        }
+        match next {
+            Some(div) => self.active.insert(id, div),
+            None => self.active.remove(&id),
+        };
+        if let Some(prev) = old
+            && let Some(set) = self.by_template.get_mut(&prev.template)
+        {
+            set.remove(&id);
+            if set.is_empty() {
+                self.by_template.remove(&prev.template);
+            }
+        }
+        if let Some(div) = next {
+            self.by_template.entry(div.template).or_default().insert(id);
+            self.removals.remove(&id);
+        }
+        true
+    }
+
+    fn set_summary(&mut self, id: u64, next: Option<SummaryMedals>) -> bool {
+        match next {
+            Some(m) => {
+                if self.medals.get(&id) == Some(&m) {
+                    return false;
+                }
+                self.medals.insert(id, m);
+                true
+            }
+            None => self.medals.remove(&id).is_some(),
+        }
+    }
+
+    fn set_award(&mut self, id: u64, ordinal: u32, next: Option<AwardEntry>) -> bool {
+        match next {
+            Some(entry) => {
+                if self.awards.get(&id).and_then(|map| map.get(&ordinal)) == Some(&entry) {
+                    return false;
+                }
+                self.awards.get_or_insert_with(id, BTreeMap::new).insert(ordinal, entry);
+                true
+            }
+            None => {
+                if !self.awards.get(&id).is_some_and(|map| map.contains_key(&ordinal)) {
+                    return false;
+                }
+                let Some(map) = self.awards.get_mut(&id) else { return false };
+                map.remove(&ordinal);
+                if map.is_empty() {
+                    self.awards.remove(&id);
+                }
+                true
+            }
+        }
+    }
+
+    fn resolve_owner<'a>(&self, owner: u32, links: &In<'_>, held: &'a Holders) -> Option<(u32, &'a dataset::fold::Country)> {
+        let holding = held.holding();
+        if let Some(found) = holding.slots_of_id(owner).filter(|&slot| holding.held(slot)).find_map(|slot| Some((slot, held.country(slot)?))) {
+            return Some(found);
+        }
+        if links.complete()
+            && let Some(row) = links.find(u128::from(owner))
+            && let Some(slot) = links.number(self.link, row).and_then(|s| u32::try_from(s).ok())
+            && holding.held(slot)
+            && let Some(country) = held.country(slot)
+        {
+            return Some((slot, country));
+        }
+        None
+    }
+
+    fn awards_key(&self, id: u64, total: i64, lexical: &In<'_>) -> NameKey {
+        let mut grouped: BTreeMap<(Option<i32>, i32), u32> = BTreeMap::new();
+        let mut order: Vec<(Option<i32>, i32)> = Vec::new();
+        if let Some(entries) = self.awards.get(&id).filter(|_| total > 0) {
+            for &(token, def) in entries.values() {
+                let Some(token) = token else { continue };
+                let key = (def, token);
+                let count = grouped.entry(key).or_insert(0);
+                if *count == 0 {
+                    order.push(key);
+                }
+                *count = count.saturating_add(1);
+            }
+        }
+        let held = order
+            .into_iter()
+            .map(|key| {
+                let token = key.1 as u32;
+                let award = match template::literal(lexical, self.literal, token) {
+                    Ok(spelling) => NameKey::Spelling(Arc::from(spelling)),
+                    Err(why) => NameKey::List(vec![NameKey::Recorded(Arc::from(why)), NameKey::Id(u64::from(token))]),
+                };
+                NameKey::List(vec![award, NameKey::Id(u64::from(grouped[&key]))])
+            })
+            .collect();
+        NameKey::List(vec![NameKey::Code(AWARDS_HELD), NameKey::Id(total as u64), NameKey::List(held)])
+    }
+
+    fn update_row(&mut self, id: u64, held: &Holders, at: &Hour<'_>, force_write: bool) {
+        let Some(active) = self.active.get(&id).copied() else {
+            let Some(prev) = self.remembered.get(&id) else {
+                return;
+            };
+            let removed = self.removals.get(&id).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(REMOVED_UNKNOWN)));
+            let last_seen = if prev.serving != 0 {
+                match self.last_lit_hour {
+                    Some(h) => Value::known(Fixed::integer(i128::from(h))),
+                    None => Value::known(Fixed::integer(i128::from(at.hour))),
+                }
+            } else {
+                prev.last_seen.clone()
+            };
+            let changed = prev.serving != 0 || prev.removed != removed || prev.last_seen != last_seen;
+            if changed && let Some(prev) = self.remembered.get_mut(&id) {
+                prev.serving = 0;
+                prev.removed = removed;
+                prev.last_seen = last_seen;
+            }
+            if (changed || force_write)
+                && let Some(prev) = self.remembered.get(&id)
+            {
+                self.shown.set(id, RowKey::new(id.to_string()), prev.cells());
+            }
+            return;
+        };
+        let (links, status, land_inputs, history, kills, templates, icons, lexical) = (
+            at.input(LINKS),
+            at.input(STATUS),
+            at.input(LAND_INPUTS),
+            at.input(HISTORY),
+            at.input(KILLS),
+            at.input(TEMPLATES),
+            at.input(ICONS),
+            at.input(LEXICAL),
+        );
+        let placed = self.resolve_owner(active.owner, &links, held);
+        let (country, flag, owner_tag, flag_key) = match placed {
+            Some((slot, country)) => (
+                match &country.cells[3] {
+                    Cell::Text(tv) => tv.clone(),
+                    _ => TextValue::NotRecorded(reason(NO_OWNER)),
+                },
+                country.cells[2].clone(),
+                template::tag(held, slot),
+                match country.key.as_str().split_once('#') {
+                    Some((tag, _)) if !tag.is_empty() => NameKey::Recorded(Arc::from(tag)),
+                    _ => NameKey::Code(NO_FLAG),
+                },
+            ),
+            None => (TextValue::NotRecorded(reason(NO_OWNER)), Cell::Empty, None, NameKey::Code(NO_FLAG)),
+        };
+        let unread_template = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(Arc::from(why))]));
+        let (template_name, template_key) = match templates.find(u128::from(active.template)) {
+            Some(slot) => {
+                let (name, key) = (templates.text(self.template[0], slot), templates.text(self.template[1], slot));
+                let tag = owner_tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)));
+                let template_key = NameKey::List(vec![NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name.unwrap_or_default().into()), NameKey::Bytes(key.unwrap_or_default().into())]);
+                (template::name(&self.names, owner_tag, name, key), template_key)
+            }
+            None if templates.complete() => unread_template(NO_TEMPLATE),
+            None => unread_template(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates))),
+        };
+        let icon_key = icons.find(u128::from(active.template)).map_or(NameKey::List(vec![NameKey::Code(NO_ICON)]), |slot| {
+            NameKey::List(vec![
+                NameKey::Id(icons.number(self.icon[0], slot).unwrap_or(0) as u64),
+                NameKey::Bytes(icons.text(self.icon[1], slot).unwrap_or_default().into()),
+                NameKey::Id(icons.number(self.icon[2], slot).unwrap_or(-1) as u64),
+            ])
+        });
+        let art = icon_art(&icon_key).unwrap_or(Cell::Empty);
+
+        let status_slot = status.find(u128::from(id)).filter(|&slot| status.witnessed(slot));
+        let army = match status_slot {
+            Some(slot) => division_name::army_name_of(id, status.opaque::<Option<Vec<u8>>>(self.status[0], slot), status.opaque::<Option<NameOperands>>(self.status[1], slot)),
+            None => division_name::ArmyName::Resolved(Err(if status.complete() {
+                "The division's status was not read at this hour".to_owned()
+            } else {
+                format!("The division's status is not known at this hour: {}", status.refusal(TableId::DivisionStatus))
+            })),
+        };
+        let army_key = army.key();
+        let name = division_name::text_or_partial(division_name::army_name(&self.definitions, army), || name_fallback(&template_name, id));
+        let casualties = match status_slot {
+            Some(slot) => status.number(self.status[3], slot).map_or_else(|| Value::NotRecorded(reason(CASUALTIES_MISSING)), |n| Value::known(Fixed::integer(i128::from(n)))),
+            None if status.complete() => Value::NotRecorded(reason(CASUALTIES_MISSING)),
+            None => Value::NotRecorded(reason(&format!("The division's casualties are not known at this hour: {}", status.refusal(TableId::DivisionStatus)))),
+        };
+        let experience_raw = match status_slot {
+            Some(slot) => status.number(self.status[2], slot).ok_or_else(|| EXPERIENCE_MISSING.to_owned()),
+            None if status.complete() => Err(EXPERIENCE_MISSING.to_owned()),
+            None => Err(format!("The division's experience is not known at this hour: {}", status.refusal(TableId::DivisionStatus))),
+        };
+        let manpower_read = match land_inputs.find(u128::from(id)).filter(|&slot| land_inputs.witnessed(slot)) {
+            Some(slot) => match land_inputs.opaque::<Vec<DivisionManpowerContributor>>(self.manpower, slot) {
+                Some(Ok(parts)) => Ok(manpower_sum(parts.into_iter().map(|part| part.amount))),
+                Some(Err(why)) => Err(format!("Division manpower is unreadable: {why}")),
+                None => Err(MANPOWER_MISSING.to_owned()),
+            },
+            None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
+            None => Err(format!("The division's manpower is not known at this hour: {}", land_inputs.refusal(TableId::DivisionLandInputs))),
+        };
+        let experience_key = reading_key(&experience_raw);
+        let manpower_key = reading_key(&manpower_read.clone().map(i64::from));
+        let (experience, level, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
+        let (medals, awards_key) = if !history.complete() {
+            let why = format!("Division history is not known at this hour: {}", history.refusal(TableId::DivisionHistory));
+            (Value::NotRecorded(reason(&why)), awards_unread(&why))
+        } else {
+            match self.medals.get(&id) {
+                Some(SummaryMedals::Held(amount)) => (Value::known(Fixed::integer(i128::from(*amount))), self.awards_key(id, *amount, &lexical)),
+                Some(SummaryMedals::Refused(why)) => (Value::NotRecorded(reason(why)), awards_unread(why)),
+                None => (Value::NotRecorded(reason(HISTORY_UNREAD)), awards_unread(HISTORY_UNREAD)),
+            }
+        };
+        let awards = awards_text(&self.names, &awards_key).unwrap_or_else(|| TextValue::NotRecorded(reason(HISTORY_UNREAD)));
+        let row = RowKey::new(id.to_string());
+        self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, experience_key, manpower_key, awards_key]));
+
+        let killed = if kills.complete() {
+            match kills.find(u128::from(id)) {
+                None => Value::known(Fixed::integer(0)),
+                Some(slot) if kills.number(self.kills[1], slot).is_some() => Value::NotRecorded(reason(game_model::division_career::KILLS_UNKNOWN)),
+                Some(slot) => Value::known(Fixed::integer(i128::from(enemy_killed_men(kills.number(self.kills[0], slot).unwrap_or(0))))),
+            }
+        } else {
+            Value::NotRecorded(reason(&format!("Enemy killed is not known at this hour: {}", kills.refusal(TableId::DivisionKills))))
+        };
+
+        let next = Remembered {
+            name,
+            art,
+            country,
+            flag,
+            template: template_name,
+            serving: 1,
+            removed: TextValue::NotApplicable(reason(ACTIVE_STATUS)),
+            last_seen: Value::NotApplicable(reason(ACTIVE_STATUS)),
+            medals,
+            experience,
+            level,
+            level_name,
+            casualties,
+            killed,
+            awards,
+        };
+        let changed = self.remembered.get(&id) != Some(&next);
+        if changed || force_write {
+            self.shown.set(id, row, next.cells());
+            self.remembered.insert(id, next);
+        }
+    }
+
+    fn refuse(&mut self, why: &str) {
+        self.shown.clear();
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why)));
+        self.refused = true;
+    }
+}
+
+impl Fold for DivisionChoices {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let held = at.holders();
+        let holding = held.holding();
+        let (holders, divisions, history, events) = (at.input(0), at.input(DIVISIONS), at.input(HISTORY), at.input(EVENTS));
+        let mut dirty: BTreeSet<u64> = BTreeSet::new();
+
+        if divisions.complete() {
+            if divisions.whole && !divisions.resumed {
+                let old_ids: Vec<u64> = self.active.keys().copied().collect();
+                self.active.clear();
+                self.by_template.clear();
+                for (slot, key) in divisions.rows() {
+                    if let Some(div) = self.read_division(&divisions, slot) {
+                        self.set_active(key as u64, Some(div));
+                    }
+                }
+                dirty.extend(old_ids);
+                dirty.extend(self.active.keys().copied());
+            } else {
+                for &(_, key) in divisions.deleted() {
+                    if self.set_active(key as u64, None) {
+                        dirty.insert(key as u64);
+                    }
+                }
+                for (slot, key) in divisions.touched() {
+                    let next = self.read_division(&divisions, slot);
+                    if self.set_active(key as u64, next) {
+                        dirty.insert(key as u64);
+                    }
+                }
+            }
+        }
+
+        if history.complete() {
+            if history.whole && !history.resumed {
+                self.medals.clear();
+                self.awards.clear();
+                for (slot, key) in history.rows() {
+                    let id = history_division(key);
+                    match history_list(key) {
+                        HISTORY_SUMMARY => {
+                            self.medals.insert(id, self.read_summary(&history, slot));
+                        }
+                        HISTORY_AWARDS => {
+                            if let Some(a) = self.read_award(&history, slot) {
+                                self.awards.get_or_insert_with(id, BTreeMap::new).insert(history_ordinal(key), a);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                for &(_, key) in history.deleted() {
+                    let id = history_division(key);
+                    match history_list(key) {
+                        HISTORY_SUMMARY if self.set_summary(id, None) => {
+                            dirty.insert(id);
+                        }
+                        HISTORY_AWARDS if self.set_award(id, history_ordinal(key), None) => {
+                            dirty.insert(id);
+                        }
+                        _ => {}
+                    }
+                }
+                for (slot, key) in history.touched() {
+                    let id = history_division(key);
+                    match history_list(key) {
+                        HISTORY_SUMMARY if self.set_summary(id, Some(self.read_summary(&history, slot))) => {
+                            dirty.insert(id);
+                        }
+                        HISTORY_AWARDS if self.set_award(id, history_ordinal(key), self.read_award(&history, slot)) => {
+                            dirty.insert(id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if events.complete() {
+            let candidates: Vec<(u32, u128)> = if events.whole { events.rows() } else { events.touched() };
+            for (slot, key) in candidates {
+                let kind = (key >> 96) as u8;
+                let row_hour = (key >> 64) as u32 as i32;
+                if row_hour != at.hour || kind == DivisionEventRow::CREATED || kind == DivisionEventRow::VANISHED {
+                    continue;
+                }
+                let id = key as u64;
+                let status = event_status(kind, events.number(self.event[0], slot), events.number(self.event[1], slot));
+                if self.removals.get(&id) != Some(&status) {
+                    self.removals.insert(id, status);
+                }
+                dirty.insert(id);
+            }
+        }
+
+        for input in [STATUS, LAND_INPUTS, KILLS] {
+            let table = at.input(input);
+            for (_, key) in table.touched().into_iter().chain(table.deleted().iter().copied()) {
+                dirty.insert(key as u64);
+            }
+        }
+        for input in [TEMPLATES, ICONS] {
+            let table = at.input(input);
+            for (_, key) in table.touched().into_iter().chain(table.deleted().iter().copied()) {
+                dirty.extend(self.by_template.get(&(key as u64)).into_iter().flatten().copied());
+            }
+        }
+
+        let why = holding
+            .refused()
+            .map(str::to_owned)
+            .or_else(|| (!divisions.complete()).then(|| format!("Divisions are not known at this hour: {}", divisions.refusal(TableId::Divisions))));
+        if let Some(why) = why {
+            if !self.refused || divisions.moved || holders.moved {
+                self.refuse(&why);
+            }
+            return;
+        }
+
+        let was_refused = self.refused;
+        let links = at.input(LINKS);
+        let lexical = at.input(LEXICAL);
+        let moved = (LINKS..=LEXICAL).any(|input| {
+            let table = at.input(input);
+            table.whole || table.moved
+        });
+        if !moved && !lexical.quiet() && !self.awards.is_empty() {
+            let touched: BTreeSet<i32> = lexical.deleted().iter().map(|&(_, k)| k as i32).chain(lexical.touched().into_iter().map(|(_, k)| k as i32)).collect();
+            for (&id, entries) in self.awards.iter() {
+                if entries.values().any(|&(token, _)| token.is_some_and(|t| touched.contains(&t))) {
+                    dirty.insert(id);
+                }
+            }
+        }
+        let all = was_refused || moved || !links.quiet() || held.renamed() || holding.version() != self.seen;
+        self.seen = holding.version();
+        if self.refused {
+            self.shown.refuse(None);
+            self.refused = false;
+        }
+        if all {
+            dirty.extend(self.active.keys().copied());
+            dirty.extend(self.remembered.keys().copied());
+        }
+        for id in dirty {
+            self.update_row(id, held, at, was_refused);
+        }
+        self.last_lit_hour = Some(at.hour);
+        self.shown.populate(Population::default());
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.active.clear();
+        self.by_template.clear();
+        self.medals.clear();
+        self.awards.clear();
+        self.seen = u64::MAX;
+        self.refuse(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
+        self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.settle_kept();
+        self.shown.settle()
+
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out)
+            && self.active.export(ACTIVE, out, put_active)
+            && self.medals.export(MEDALS_PART, out, put_medals)
+            && self.awards.export(AWARDS_PART, out, put_awards)
+            && self.removals.export(REMOVALS, out, put_removal)
+            && self.remembered.export(REMEMBERED, out, put_remembered)
+            && self.keyed.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, REMOVALS, REMEMBERED, handover::KEYS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the division choices' loose fields are not one record".to_owned());
+        };
+        let (refused, last_lit_hour) = handover::read("division choices' fields", bytes, |r| Ok((r.bool()?, r.opt(i32_of)?)))?;
+        self.refused = refused;
+        self.last_lit_hour = last_lit_hour;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.active.import(ACTIVE, records, active_of)?;
+        self.medals.import(MEDALS_PART, records, medals_of)?;
+        self.awards.import(AWARDS_PART, records, awards_of)?;
+        self.removals.import(REMOVALS, records, removal_of)?;
+        self.remembered.import(REMEMBERED, records, remembered_of)?;
+        self.keyed.import(records)?;
+        self.by_template.clear();
+        for (&id, div) in self.active.iter() {
+            self.by_template.entry(div.template).or_default().insert(id);
+        }
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let active = self.active.changed(ACTIVE, out, put_active);
+        let medals = self.medals.changed(MEDALS_PART, out, put_medals);
+        let awards = self.awards.changed(AWARDS_PART, out, put_awards);
+        let removals = self.removals.changed(REMOVALS, out, put_removal);
+        let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
+        let keyed = self.keyed.changed(out);
+        scalars && shown && active && medals && awards && removals && remembered && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+}

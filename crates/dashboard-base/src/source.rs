@@ -12,7 +12,7 @@ use std::{
 
 use content_reader_layers::content::diagnostics::{self, Diagnostics};
 use content_reader_layers::{ResolveOptions, content::ResolvedContent};
-use replay::campaign::Replay;
+use replay::campaign::{Replay, timelines::Choices};
 
 use crate::{
     ReplayMetadata,
@@ -45,9 +45,23 @@ struct RecordedMount(Option<(Weak<ResolvedContent>, Arc<Presented>)>);
 struct ContentCache {
     bound: Option<(ResolveOptions, Arc<ResolvedContent>)>,
     held: Vec<(ResolveOptions, Weak<ResolvedContent>)>,
+    playing: Vec<(ResolveOptions, Arc<Mutex<()>>)>,
 }
 
 impl ContentCache {
+    fn gate(&mut self, options: &ResolveOptions) -> Arc<Mutex<()>> {
+        if let Some((_, gate)) = self.playing.iter().find(|(held, _)| same_folders(held, options)) {
+            return Arc::clone(gate);
+        }
+        let gate = Arc::new(Mutex::new(()));
+        self.playing.push((options.clone(), Arc::clone(&gate)));
+        gate
+    }
+
+    fn ungate(&mut self, options: &ResolveOptions) {
+        self.playing.retain(|(held, _)| !same_folders(held, options));
+    }
+
     fn find(&self, options: &ResolveOptions) -> Option<Arc<ResolvedContent>> {
         match &self.bound {
             Some((old, content)) if same_folders(old, options) => Some(Arc::clone(content)),
@@ -133,7 +147,18 @@ fn recorded(replay: &Arc<Replay>) -> Recorded {
 impl Source {
     pub fn open(key: SourceKey, path: PathBuf, cancelled: &AtomicBool) -> io::Result<Self> {
         metadata::check_cancel(cancelled)?;
-        let replay = Arc::new(Replay::open_timelines(&path).map_err(refuse_older)?);
+        let replay = Replay::open_timelines(&path);
+        Self::opened(key, path, replay, cancelled)
+    }
+
+    pub fn open_choosing(key: SourceKey, path: PathBuf, choices: &Choices, cancelled: &AtomicBool) -> io::Result<Self> {
+        metadata::check_cancel(cancelled)?;
+        let replay = Replay::open_timelines_choosing(&path, choices);
+        Self::opened(key, path, replay, cancelled)
+    }
+
+    fn opened(key: SourceKey, path: PathBuf, replay: io::Result<Replay>, cancelled: &AtomicBool) -> io::Result<Self> {
+        let replay = Arc::new(replay.map_err(refuse_older)?);
         metadata::check_cancel(cancelled)?;
         let (facts, tables) = recorded(&replay);
         engine_executable::executable_tables::scope(tables, || {
@@ -456,27 +481,52 @@ impl Source {
         })
     }
 
+    fn content_cache(&self) -> io::Result<std::sync::MutexGuard<'_, ContentCache>> {
+        let waited = crate::stamps::began();
+        let cache = self.content.lock().map_err(|error| io::Error::other(error.to_string()))?;
+        crate::stamps::ended_over("content: cache wait", waited, std::time::Duration::from_millis(1));
+        Ok(cache)
+    }
+
+    fn played(&self, options: &ResolveOptions) -> io::Result<Option<Arc<ResolvedContent>>> {
+        let gate = self.content_cache()?.gate(options);
+        let waited = crate::stamps::began();
+        let _playing = gate.lock().unwrap_or_else(|error| error.into_inner());
+        crate::stamps::ended_over("content: play wait", waited, std::time::Duration::from_millis(1));
+        if self.content_cache()?.find(options).is_some() {
+            return Ok(None);
+        }
+        let began = crate::stamps::began();
+        let content = {
+            let _memory = engine_allocation::labels::enter(
+                engine_allocation::labels::Owner::RUN,
+                engine_allocation::labels::Kind::Content,
+            );
+            self.play(options).map(Arc::new)
+        };
+        crate::stamps::ended(if options.game_dir.as_os_str().is_empty() { "content: play recorded" } else { "content: play installed" }, began);
+        let mut cache = self.content_cache()?;
+        cache.ungate(options);
+        let content = content?;
+        cache.bind(options, &content);
+        Ok(Some(content))
+    }
+
     pub fn content(&self, options: &ResolveOptions) -> io::Result<Arc<ResolvedContent>> {
         loop {
-            let (content, rebind) = {
-                let mut cache = self.content.lock().map_err(|error| io::Error::other(error.to_string()))?;
-                match cache.find(options) {
-                    Some(content) => {
-                        let rebind = !cache.bound.as_ref().is_some_and(|(_, bound)| Arc::ptr_eq(bound, &content));
-                        (content, rebind)
-                    }
-                    None => {
-                        let content = {
-                            let _memory = engine_allocation::labels::enter(
-                                engine_allocation::labels::Owner::RUN,
-                                engine_allocation::labels::Kind::Content,
-                            );
-                            Arc::new(self.play(options)?)
-                        };
-                        cache.bind(options, &content);
-                        (content, false)
-                    }
-                }
+            let found = {
+                let cache = self.content_cache()?;
+                cache.find(options).map(|content| {
+                    let rebind = !cache.bound.as_ref().is_some_and(|(_, bound)| Arc::ptr_eq(bound, &content));
+                    (content, rebind)
+                })
+            };
+            let (content, rebind) = match found {
+                Some(found) => found,
+                None => match self.played(options)? {
+                    Some(content) => (content, false),
+                    None => continue,
+                },
             };
             if content.layers.admit_generation().is_err() {
                 return self.refresh_content(options, &content);

@@ -1,0 +1,101 @@
+use dataset::State;
+use dataset::rows::reason;
+use views::common::COUNTRY;
+use views::series::{self, HOLDERS, LABELS, Lines, Look, Names, PART_OPTIONS, Parts};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use widget_bars::{BarsBuilder, BarsModel, Who};
+use widget_core::model::{Paint, Valid};
+use widget_core::{Format, NumberFormat, TextValue, Value};
+use widget_time_chart::TimeChartModel;
+
+use crate::fuel_branches::{ABSENT, FUEL_BRANCHES, SHARE};
+use crate::fuel_consumers::{FUEL_CONSUMERS, RECEIVED, REQUESTED, consumer_key};
+use crate::trade_view::chosen_slot;
+
+pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
+pub const DETAIL: &str = "economy:fuel-branch";
+pub const NONE_REQUESTED: &str = "No fuel requested";
+const NO_NAME: &str = "Branch name not recorded";
+const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
+pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+
+fn fuel_format(options: &Options) -> Format {
+    match options.count(FUEL_DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0) {
+        0 => Format::Integer,
+        d => Format::Number(NumberFormat::new(d)),
+    }
+}
+
+fn figure(state: &State, row: usize, column: usize) -> Value {
+    state.table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_A_VALUE)))
+}
+
+fn branch_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let (slot, country) = chosen_slot(options, beside, PROMPT)?;
+    let t = &state.table;
+    let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));
+    let (name, paint, requested, received) = (col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(REQUESTED)?, col(RECEIVED)?);
+    let mut b = BarsBuilder::race(hour, "Received", fuel_format(options));
+    b.unit("per day");
+    if let Some(why) = &population.refused {
+        b.warn(why.as_str());
+    }
+    let mut shown = 0;
+    for (at, row) in t.rows().iter().enumerate() {
+        let Some(index) = row.key.as_str().strip_prefix("branch#").and_then(|index| index.parse::<u32>().ok()) else { continue };
+        let Some(consumer) = t.position(&consumer_key(slot, index)) else { continue };
+        let named = t.cell(at, name).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
+        let who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
+        let need = figure(state, consumer, requested);
+        let bar = b.row(consumer_key(slot, index).as_str(), who, figure(state, consumer, received));
+        if need.measured().is_none_or(|need| !need.is_zero()) {
+            bar.target(need);
+        }
+        shown += 1;
+    }
+    b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
+    widget_bars::linked(b.build().map_err(|e| e.to_string())?, DETAIL, |_| true).map_err(|e| e.to_string())
+}
+
+pub static BARS_VIEW: View = View {
+    kind: "fuel-branches",
+    view: "bars",
+    title: "Fuel by branch",
+    group: "Economy",
+    label: "Bars",
+    family: Family::Bars,
+    reads: &[Read { dataset: &FUEL_CONSUMERS, params: &[] }, LABELS],
+    options: &[COUNTRY, FUEL_DECIMALS],
+    choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
+    program: Program::Stamped(views::Stamped::Bars(branch_bars)),
+};
+
+fn look() -> Look {
+    Look { measure: "Received share", format: Format::Percent2, decimals: SHARE.decimals, step: true, absent: ABSENT }
+}
+
+const PARTS: Parts = Parts::lines(Names::Labels(&FUEL_CONSUMERS));
+
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    widget_time_chart::linked(series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)?, DETAIL, options.country(COUNTRY.name)).map_err(|e| e.to_string())
+}
+
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(&look(), &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
+}
+
+pub static TIME_VIEW: View = View {
+    kind: "fuel-branches",
+    view: "time",
+    title: "Fuel by branch",
+    group: "Economy",
+    label: "Over time",
+    family: Family::TimeChart,
+    reads: &[Read { dataset: &FUEL_BRANCHES, params: &[] }, HOLDERS, Read { dataset: &FUEL_CONSUMERS, params: &[] }],
+    options: PART_OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
+    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+};

@@ -1,5 +1,5 @@
 use crate::playhead_host::mirror::Mirrors;
-use eframe::wgpu;
+use wgpu;
 use playhead::Step;
 use replay_columnar::state::Kind;
 use replay_data::{Hour, rows::TableId};
@@ -76,10 +76,24 @@ pub struct Gpu<'a> {
     pub whole: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UploadReceipt {
+    pub uploads: u64,
+    pub bytes: u64,
+    pub draws: u64,
+    pub instances: u64,
+    pub carried: bool,
+}
+
 pub trait Installs: Send {
     fn name(&self) -> &'static str;
 
     fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>, composed: u64) -> io::Result<()>;
+
+    fn install_counted(&mut self, through: Option<Hour>, composed: u64) -> io::Result<UploadReceipt> {
+        let _ = (through, composed);
+        Ok(UploadReceipt::default())
+    }
 
     fn shown(&self) -> Option<Hour>;
 
@@ -239,6 +253,10 @@ pub trait Layer: Send {
         let _ = (step, mirrors, into);
     }
 
+    fn moving(&self) -> Option<Moving> {
+        None
+    }
+
     fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> io::Result<()>;
 
     fn stage(&mut self) -> io::Result<()> {
@@ -248,6 +266,10 @@ pub trait Layer: Send {
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         let _ = gpu;
         Ok(())
+    }
+
+    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
+        Ok(UploadReceipt::default())
     }
 
     fn timed(&self) -> bool {
@@ -451,6 +473,7 @@ pub enum Published {
 
 pub struct Fed<P> {
     handed: Option<Hour>,
+    handed_step: Option<u64>,
     applied: Option<Hour>,
     composed: Option<Hour>,
     early: VecDeque<(Option<Hour>, viewer_runtime::landed::Landed<P>)>,
@@ -461,7 +484,7 @@ pub struct Fed<P> {
 
 impl<P> Default for Fed<P> {
     fn default() -> Self {
-        Self { handed: None, applied: None, composed: None, early: VecDeque::new(), taken: false, stamp: None, due: Due::default() }
+        Self { handed: None, handed_step: None, applied: None, composed: None, early: VecDeque::new(), taken: false, stamp: None, due: Due::default() }
     }
 }
 
@@ -471,7 +494,7 @@ impl<P> Fed<P> {
     }
 
     pub fn compose(&mut self, hour: Option<Hour>) {
-        (self.handed, self.applied, self.composed, self.taken, self.stamp) = (None, None, hour, false, None);
+        (self.handed, self.handed_step, self.applied, self.composed, self.taken, self.stamp) = (None, None, None, hour, false, None);
         self.early.clear();
         self.due.set(None);
     }
@@ -479,10 +502,13 @@ impl<P> Fed<P> {
     pub fn hand<'a>(&mut self, steps: &'a [Arc<Step>]) -> Vec<&'a Arc<Step>> {
         let mut out = Vec::with_capacity(steps.len());
         for step in steps {
-            if step.first() > step.last() {
-                out.push(step);
-            } else if self.handed.is_none_or(|handed| step.last() > handed) {
-                self.handed = Some(step.last());
+            let id = step.delivery_id();
+            let dup = self.handed_step == Some(id);
+            if step.first() > step.last() || (!dup && self.handed.is_none_or(|handed| step.last() >= handed)) {
+                if step.first() <= step.last() {
+                    self.handed = Some(step.last());
+                }
+                self.handed_step = Some(id);
                 out.push(step);
             }
         }
@@ -509,6 +535,7 @@ impl<P> Fed<P> {
         let through = self.through();
         self.early.retain(|(stamp, _)| *stamp <= through);
         self.handed = through;
+        self.handed_step = None;
     }
 
     pub fn applied_unpublished(&mut self, step: &Step) {
@@ -759,9 +786,10 @@ impl Dirty {
         self.list.first().map(|&(_, frame)| frame)
     }
 
-    pub fn settle(&mut self, mut each: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+    pub fn settle_bounded(&mut self, limit: usize, mut each: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+        let target = self.list.len().min(limit);
         let mut done = 0;
-        while done < self.list.len() {
+        while done < target {
             let (entity, _) = self.list[done];
             self.marked[entity as usize / 64] &= !(1 << (entity % 64));
             done += 1;
@@ -769,6 +797,11 @@ impl Dirty {
         }
         self.list.drain(..done);
         Ok(())
+    }
+
+    pub fn settle(&mut self, each: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+        let limit = viewer_runtime::frame_budget::layer_entity_limit().unwrap_or(usize::MAX);
+        self.settle_bounded(limit, each)
     }
 
     pub fn clear(&mut self) {
@@ -874,6 +907,13 @@ impl<T> Copy for Num<T> {}
 pub struct Text {
     pub table: TableId,
     pub column: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Moving {
+    pub table: TableId,
+    pub province: usize,
+    pub unit: fn(u64) -> viewer_runtime::unit_handle::Unit,
 }
 
 pub fn moved_provinces(

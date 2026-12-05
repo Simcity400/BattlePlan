@@ -11,6 +11,8 @@ use std::{
     time::Instant,
 };
 
+#[cfg_attr(not(test), expect(dead_code, reason = "standalone viewer fixed-turn driver invoked by qualification tests and awaiting Package 1 runner hookup"))]
+pub(crate) mod fixed_turn;
 pub(crate) mod flight;
 pub(crate) mod paced;
 pub(crate) mod proof;
@@ -224,6 +226,15 @@ fn lock(output: &Path) -> io::Result<Locks> {
         std::process::id()
     )?;
     Ok(locks)
+}
+
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn commit() -> Option<String> {
+    git(&["rev-parse", "HEAD"])
 }
 
 fn hash(path: &Path) -> io::Result<String> {
@@ -623,14 +634,15 @@ fn run(request: Request, window: Window) -> io::Result<()> {
     fs::create_dir(output)?;
     let output = fs::canonicalize(output)?;
     let _locks = lock(&output)?;
-    let mut config = dashboard_core::config::Config::load()?;
+    let user = platform::Folders::from_env();
+    let mut config = dashboard_core::config::Config::load_in(&user)?;
     if let Some(path) = &options.game_dir {
         config.game_dir = path.clone();
     }
     if let Some(path) = &options.user_dir {
         config.user_dir = path.clone();
     }
-    let mut resolve = config.resolve_options()?;
+    let mut resolve = config.resolve_options_in(&user)?;
     resolve.cache_dir = output.join("cache/content");
     fs::create_dir_all(&resolve.cache_dir)?;
     let local = output.join("cache/local");
@@ -641,10 +653,8 @@ fn run(request: Request, window: Window) -> io::Result<()> {
         Some(seed) => Some(copy_tree(Path::new(&seed), &output.join("cache"))?),
         None => None,
     };
-    unsafe {
-        std::env::set_var("LOCALAPPDATA", local);
-        std::env::set_var("APPDATA", roaming);
-    }
+    platform::enter(platform::Folders::under(&roaming, &local))?;
+    shader_pipeline::cache::persist_in(platform::process());
     let lean = schedule.lean;
     if !lean {
         cpu::enable();
@@ -695,9 +705,9 @@ fn run(request: Request, window: Window) -> io::Result<()> {
     report["setup_and_teardown_seconds"] =
         json!(setup.elapsed().as_secs_f64() - report["wall_seconds"].as_f64().unwrap());
     report["recording"] = json!({"path":recording,"sha256":hash(&recording)?});
-    report["commit"] = json!(option_env!("BATTLEPLAN_PLAYBACK_COST_COMMIT"));
-    report["baseline_main_commit"] = json!(option_env!("BATTLEPLAN_PLAYBACK_COST_MAIN"));
-    report["build_dirty"] = json!(option_env!("BATTLEPLAN_PLAYBACK_COST_DIRTY").map(|v| v == "true"));
+    report["commit"] = json!(commit());
+    report["baseline_main_commit"] = json!(git(&["merge-base", "HEAD", "origin/main"]));
+    report["build_dirty"] = json!(git(&["status", "--porcelain", "--untracked-files=normal"]).map(|status| !status.is_empty()));
     let exe = std::env::current_exe()?;
     report["executable"] = json!({"path":exe,"sha256":hash(&exe)?});
     report["command"] = json!(

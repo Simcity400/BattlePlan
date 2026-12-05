@@ -83,8 +83,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.any == 'true'
     name: ${{ matrix.name }}
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-latest","rust":"windows-latest"}')[matrix.group] }}
-    timeout-minutes: ${{ fromJSON('{"linux":30,"windows":60,"rust":90}')[matrix.group] }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-latest","rust":"windows-latest","rust-linux":"ubuntu-24.04"}')[matrix.group] }}
+    timeout-minutes: ${{ fromJSON('{"linux":30,"windows":60,"rust":90,"rust-linux":90}')[matrix.group] }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +112,8 @@ jobs:
           cache: npm
       - if: matrix.needs_node
         run: npm ci --no-audit --no-fund
+      - if: matrix.needs_apt
+        run: tools/linux-setup.sh --packages
       - if: matrix.needs_rust || matrix.needs_toolchain
         run: rustup toolchain install
       - if: matrix.needs_rust

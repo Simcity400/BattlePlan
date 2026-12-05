@@ -15,7 +15,7 @@ use std::{
 use viewer_foundation::tooltip_text::Tooltip;
 
 pub trait RosterSamples {
-    fn first_hour(&self, branch: BranchId) -> Option<Hour>;
+    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour>;
     fn eligible(&self, branch: BranchId, hour: Hour, slot: u32) -> Result<bool, String>;
 }
 
@@ -91,6 +91,11 @@ pub fn sample_hour(hour: Hour) -> bool {
 
 pub trait SampleSource: Send + Sync {
     fn span(&self, branch: BranchId, hour: Hour, superseded: &dyn Fn() -> bool) -> Result<Span, String>;
+
+    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Option<Hour>> {
+        let _ = (branch, hour);
+        None
+    }
 }
 
 struct Blocks(Arc<Replay>);
@@ -162,7 +167,7 @@ impl SampleSource for Columnar {
     }
 }
 
-fn roster(decoded: &DecodedFrame) -> Result<Roster, String> {
+pub fn roster(decoded: &DecodedFrame) -> Result<Roster, String> {
     let rows = decoded
         .complete::<tables::AirDailyRoster>()
         .map_err(|error| error.to_string())?;
@@ -175,7 +180,7 @@ fn roster(decoded: &DecodedFrame) -> Result<Roster, String> {
 const KEPT: usize = 8;
 
 pub struct Sampler {
-    replay: Arc<Replay>,
+    replay: Option<Arc<Replay>>,
     columnar: Option<Arc<Natives>>,
     source: Box<dyn SampleSource>,
     hours: Mutex<BTreeMap<(BranchId, Hour), Sample>>,
@@ -186,7 +191,7 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    pub fn new(replay: Arc<Replay>, source: Box<dyn SampleSource>) -> Self {
+    pub fn new(replay: Option<Arc<Replay>>, source: Box<dyn SampleSource>) -> Self {
         Self::with(replay, None, source)
     }
 
@@ -195,10 +200,10 @@ impl Sampler {
             Some(natives) => Box::new(Columnar { replay: Arc::clone(&replay), natives: Arc::clone(natives), cursor: OnceLock::new() }),
             None => Box::new(Blocks(Arc::clone(&replay))),
         };
-        Self::with(replay, columnar, source)
+        Self::with(Some(replay), columnar, source)
     }
 
-    fn with(replay: Arc<Replay>, columnar: Option<Arc<Natives>>, source: Box<dyn SampleSource>) -> Self {
+    fn with(replay: Option<Arc<Replay>>, columnar: Option<Arc<Natives>>, source: Box<dyn SampleSource>) -> Self {
         Self {
             replay,
             columnar,
@@ -211,8 +216,8 @@ impl Sampler {
         }
     }
 
-    pub fn replay(&self) -> &Arc<Replay> {
-        &self.replay
+    pub fn replay(&self) -> Option<&Arc<Replay>> {
+        self.replay.as_ref()
     }
 
     pub fn columnar(&self) -> Option<&Arc<Natives>> {
@@ -301,13 +306,11 @@ impl Sampler {
 struct Asking<'a>(&'a Sampler, &'a dyn Fn() -> bool);
 
 impl RosterSamples for Asking<'_> {
-    fn first_hour(&self, branch: BranchId) -> Option<Hour> {
-        self.0
-            .replay
-            .branches
-            .iter()
-            .find(|start| start.id == branch)
-            .map(|start| start.first_hour)
+    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour> {
+        match self.0.source.first_hour(branch, hour) {
+            Some(first) => first,
+            None => self.0.replay.as_ref()?.branches.iter().find(|start| start.id == branch).map(|start| start.first_hour),
+        }
     }
 
     fn eligible(&self, branch: BranchId, hour: Hour, slot: u32) -> Result<bool, String> {
@@ -329,7 +332,7 @@ impl RosterHistory {
     pub fn visited(&self, branch: BranchId, pass: Hour, slot: u32) -> Result<bool, String> {
         let asking = Asking(&self.0, &|| false);
         let first = asking
-            .first_hour(branch)
+            .first_hour(branch, pass)
             .ok_or_else(|| format!("branch {branch} is not recorded"))?;
         if pass <= first {
             return Ok(false);
@@ -772,7 +775,7 @@ fn visiting_pass(
     slot: u32,
 ) -> Result<Option<Hour>, String> {
     let first = samples
-        .first_hour(branch)
+        .first_hour(branch, hour)
         .ok_or_else(|| format!("branch {branch} is not recorded"))?;
     derive::visiting_pass(hour, first, |pass| {
         derive::pass_visited(
@@ -832,7 +835,7 @@ pub(super) mod tests {
 
     struct Fixture(BTreeMap<Hour, bool>);
     impl RosterSamples for Fixture {
-        fn first_hour(&self, branch: BranchId) -> Option<Hour> {
+        fn first_hour(&self, branch: BranchId, _: Hour) -> Option<Hour> {
             (branch == 1).then_some(24)
         }
         fn eligible(&self, _: BranchId, hour: Hour, slot: u32) -> Result<bool, String> {

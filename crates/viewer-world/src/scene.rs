@@ -44,10 +44,13 @@ pub use player::PlayerModel;
 pub mod input;
 pub use input::SceneInput;
 
+#[path = "scene_parts.rs"]
+pub mod parts;
+
 #[cfg(any(test, feature = "test-support"))]
 use super::scene_faults as failure_tests;
 
-use eframe::wgpu;
+use wgpu;
 
 use viewer_borders::{
     border_pass::{BorderAssets, BorderFrame, BorderPass, BorderStage},
@@ -365,6 +368,7 @@ pub struct Scene {
     unit_gates: Option<UnitGates>,
     pub unit_history: viewer_unit_history::unit_history::History,
     player: Option<player::Player>,
+    pending: BTreeSet<parts::Part>,
 }
 
 #[derive(Clone, Copy)]
@@ -645,7 +649,8 @@ impl SceneTextures {
     }
 }
 
-pub struct TextureCache(std::sync::Mutex<Uploads>);
+#[derive(Clone)]
+pub struct TextureCache(Arc<std::sync::Mutex<Uploads>>);
 
 struct DeviceUpload {
     device: wgpu::Device,
@@ -702,11 +707,19 @@ impl Uploads {
 impl TextureCache {
     pub fn new(sources: SceneSources) -> Self {
         let SceneSources { reader, icon_images } = sources;
-        Self(std::sync::Mutex::new(Uploads {
+        Self(Arc::new(std::sync::Mutex::new(Uploads {
             reader,
             icon_sources: icon_images.into(),
             entries: Vec::new(),
-        }))
+        })))
+    }
+
+    pub fn set_icon_sources(&self, icon_images: Vec<viewer_gpu::textures::GuiSource>) {
+        let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        uploads.icon_sources = icon_images.into();
+        for entry in &mut uploads.entries {
+            entry.icons = std::sync::Weak::new();
+        }
     }
 
     pub fn uploaded_icons(&self, device: &wgpu::Device) -> Option<Arc<IconTextures>> {
@@ -741,8 +754,19 @@ impl TextureCache {
             .find(|entry| &entry.device == device)
             .and_then(|entry| entry.terrain.upgrade())
         {
+            let icons = uploads.icons_for(device, queue)?;
+            if Arc::ptr_eq(&shared.icon_textures, &icons) {
+                viewer_runtime::load_record::count("scene textures reused", 1, 0);
+                return Ok(shared);
+            }
+            let mut rebound = (*shared).clone();
+            rebound.icon_textures = icons;
+            let rebound = Arc::new(rebound);
+            let entry = uploads.entry_mut(device);
+            entry.icons = Arc::downgrade(&rebound.icon_textures);
+            entry.terrain = Arc::downgrade(&rebound);
             viewer_runtime::load_record::count("scene textures reused", 1, 0);
-            return Ok(shared);
+            return Ok(rebound);
         }
         viewer_runtime::load_record::count("scene textures read", 1, 0);
         let (sources, warnings) = uploads.reader.read(&assets.heightmap)?;
@@ -1069,6 +1093,7 @@ impl Scene {
                 samples,
             ),
             weather_effects: None,
+            pending: BTreeSet::new(),
             encode_lane: viewer_scene_base::lane::Lane::new("map encode"),
             models_lane: viewer_scene_base::lane::Lane::new("map models encode"),
             beside_lane: viewer_scene_base::lane::Lane::new("map step beside"),
@@ -1199,48 +1224,65 @@ impl Scene {
 
     pub fn warm_pipelines(&mut self, device: &wgpu::Device) {
         use viewer_terrain::terrain_shader::Mode;
-        let high = self.graphics.high_gfx_shaders;
-        self.compiled_terrain
-            .warm(device, &[Mode::Underwater, Mode::Receiver, Mode::Lit(high)]);
-        if self.graphics.water {
-            self.water.warm(device, high, self.graphics.water_reflections);
-        }
-        if let Some(rivers) = self.rivers.as_ref().filter(|_| self.graphics.rivers) {
-            rivers.warm(device, high);
-        }
-        if let Some(railways) = self.railways.as_ref().filter(|_| self.graphics.rails()) {
-            railways.warm(device);
-        }
-        if let Some(trees) = &self.trees {
-            trees.warm(device, high);
-        }
-        if self.graphics.sky && self.sky.is_none() {
-            self.sky = Some(sky_pipeline(
-                device,
-                &self.sky_effect,
-                self.graphics.samples,
-            ));
-        }
-        if let Some(text) = &self.animated_text {
-            text.warm();
-        }
-        if let Some(weather) = &mut self.weather_effects {
-            weather.warm(device);
-        }
-        let (map, samples) = (self.map_size, self.graphics.samples);
-        for pass in [
-            self.native_map_frame.as_ref(),
-            self.sprawl.as_ref(),
-            self.map_buildings.as_ref(),
-            self.bridges.as_ref(),
-            self.unit_models.as_ref(),
-            self.aircraft.as_ref().map(|(pass, ..)| pass),
-            self.trains.as_ref().map(|(pass, ..)| pass),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            pass.warm_pipelines(device, map, samples);
+        use content_reader_layers::parallel::spawn;
+        let graphics = &self.graphics;
+        let high = graphics.high_gfx_shaders;
+        let (map, samples) = (self.map_size, graphics.samples);
+        let Self {
+            compiled_terrain,
+            water,
+            rivers,
+            railways,
+            trees,
+            sky,
+            sky_effect,
+            animated_text,
+            weather_effects,
+            native_map_frame,
+            sprawl,
+            map_buildings,
+            bridges,
+            unit_models,
+            aircraft,
+            trains,
+            ..
+        } = self;
+        let models = [
+            native_map_frame.as_mut(),
+            sprawl.as_mut(),
+            map_buildings.as_mut(),
+            bridges.as_mut(),
+            unit_models.as_mut(),
+            aircraft.as_mut().map(|(pass, ..)| pass),
+            trains.as_mut().map(|(pass, ..)| pass),
+        ];
+        let built_sky = std::thread::scope(|scope| {
+            spawn(scope, move || compiled_terrain.warm(device, &[Mode::Underwater, Mode::Receiver, Mode::Lit(high)]));
+            if graphics.water {
+                spawn(scope, move || water.warm(device, high, graphics.water_reflections));
+            }
+            if let Some(rivers) = rivers.as_mut().filter(|_| graphics.rivers) {
+                spawn(scope, move || rivers.warm(device, high));
+            }
+            if let Some(railways) = railways.as_mut().filter(|_| graphics.rails()) {
+                spawn(scope, move || railways.warm(device));
+            }
+            if let Some(trees) = trees.as_mut() {
+                spawn(scope, move || trees.warm(device, high));
+            }
+            if let Some(text) = animated_text.as_mut() {
+                spawn(scope, move || text.warm());
+            }
+            if let Some(weather) = weather_effects.as_mut() {
+                spawn(scope, move || weather.warm(device));
+            }
+            for pass in models.into_iter().flatten() {
+                spawn(scope, move || pass.warm_pipelines(device, map, samples));
+            }
+            (graphics.sky && sky.is_none()).then(|| sky_pipeline(device, sky_effect, samples))
+        });
+        if let Some(built) = built_sky {
+            *sky = Some(built);
         }
     }
 
@@ -1677,6 +1719,9 @@ impl Scene {
         assets: &OrderAssets,
         parts: [Option<&OrderField>; viewer_aircraft::order_pass::ORDER_PARTS],
     ) -> io::Result<viewer_aircraft::order_pass::OrderUpload> {
+        if self.awaits(parts::Part::Orders) {
+            return Ok(Default::default());
+        }
         Self::install_orders(
             OrderParts {
                 orders: &mut self.orders,

@@ -20,7 +20,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use eframe::wgpu;
+use wgpu;
 
 use map_display_data::landscape::{Draw, ModeLayer, Source, Style};
 use super::map_mode::POLITICAL;
@@ -135,8 +135,8 @@ pub fn check_device(device: &wgpu::Device) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
-pub struct Cache(Mutex<Vec<(wgpu::Device, Weak<Static>)>>);
+#[derive(Clone, Default)]
+pub struct Cache(Arc<Mutex<Vec<(wgpu::Device, Weak<Static>)>>>);
 
 pub struct Inputs<'a> {
     pub map: ProvinceMap<'a>,

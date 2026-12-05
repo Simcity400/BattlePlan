@@ -21,6 +21,7 @@ fn invalid(what: impl Into<String>) -> io::Error {
 }
 
 fn main() -> ExitCode {
+    shader_pipeline::cache::persist_in(platform::process());
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),

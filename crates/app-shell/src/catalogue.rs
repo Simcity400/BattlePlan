@@ -1,0 +1,749 @@
+use std::sync::Arc;
+
+use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef, When};
+use widget_core::icons::Icon;
+
+const SIZE: Size = Size { w: 4, h: 10 };
+const MIN: Size = Size { w: 3, h: 6 };
+
+fn option(spec: &views::OptionSpec) -> OptionEntry {
+    let kind = match spec.kind.plain() {
+        views::OptionKind::Choice { choices, default } => OptionKind::Choice { choices: choices.iter().map(|(name, _)| (*name).to_owned()).collect(), default: default.to_owned() },
+        views::OptionKind::Toggle { default } => OptionKind::Toggle { default },
+        views::OptionKind::Count { min, max, default } => OptionKind::Count { min, max, default },
+        views::OptionKind::Number { min, max } => OptionKind::Number { min, max },
+        views::OptionKind::Country => OptionKind::Country,
+        views::OptionKind::Countries => OptionKind::Countries,
+        views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
+        views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
+        views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
+    };
+    let when = spec.kind.when().map(|when| When {
+        option: when.option.to_owned(),
+        is: match when.is {
+            views::Is::Equal(value) => Is::Choices(vec![value.to_owned()]),
+            views::Is::OneOf(values) => Is::Choices(values.iter().map(|value| (*value).to_owned()).collect()),
+            views::Is::On => Is::Toggle(true),
+            views::Is::Off => Is::Toggle(false),
+        },
+    });
+    OptionEntry { name: spec.name.to_owned(), label: spec.label.to_owned(), single_country: kind == OptionKind::Country, kind, when }
+}
+
+fn unset(choices: &views::Choices) -> Unset {
+    match choices.unset {
+        views::Unset::Follow(_) | views::Unset::Scoped(views::Scoped { follow: Some(_), .. }) => Unset::Follow,
+        views::Unset::Choose | views::Unset::Scoped(views::Scoped { follow: None, .. }) => Unset::Choose,
+        views::Unset::Every => Unset::Every,
+    }
+}
+
+pub fn choices(view: &ViewRef, option: &str) -> Option<(&'static views::OptionSpec, &'static views::Choices)> {
+    let spec = find(view)?.options.iter().find(|spec| spec.name == option)?;
+    Some((spec, spec.kind.choices()?))
+}
+
+pub fn view_ref(view: &views::View) -> ViewRef {
+    ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }
+}
+
+const CATEGORIES: &[(&str, &[&str])] = &[
+    ("Overview", &["map", "event-feed", "scoreboard", "game-score", "eapm", "campaign-clock"]),
+    (
+        "Politics",
+        &[
+            "national-focus",
+            "ruling-party",
+            "stability",
+            "political-power",
+            "political-power-spending-breakdown",
+            "political-power-spending",
+            "command-power",
+            "command-power-spending",
+            "national-spirits",
+            "spirit-history",
+            "idea-timeline",
+            "balance-of-power",
+            "next-elections",
+            "event-choices",
+            "decisions",
+            "governments-in-exile",
+            "civil-wars",
+        ],
+    ),
+    (
+        "Diplomacy",
+        &[
+            "factions",
+            "subjects",
+            "wars",
+            "world-tension",
+            "autonomy",
+            "peace-deals",
+            "territory-transfers",
+            "war-goals",
+            "war-contribution",
+            "faction-goals",
+            "faction-upgrades",
+            "faction-pooled-strength",
+            "diplomatic-relations",
+            "volunteers",
+            "diplomatic-pacts",
+            "territory-breakdown",
+            "faction-strength",
+        ],
+    ),
+    (
+        "Economy",
+        &[
+            "factories",
+            "equipment-produced",
+            "production-lines",
+            "production-spending",
+            "equipment-stockpile",
+            "equipment-designs",
+            "resource-balance",
+            "trade-flows",
+            "fuel",
+            "construction-spending",
+            "construction-log",
+            "fuel-branches",
+            "lend-lease-balance",
+            "lend-lease-agreements",
+            "market-ledger",
+            "international-market",
+            "production-licences",
+            "industrial-organisations",
+            "convoy-health",
+            "dockyard-spending",
+            "military-factory-spending",
+        ],
+    ),
+    ("Research", &["active-research", "research", "special-projects", "nuclear-arsenal", "doctrine-mastery"]),
+    (
+        "Army",
+        &[
+            "army-size",
+            "casualties",
+            "land-battles",
+            "casualties-between",
+            "supply-health",
+            "generals",
+            "general-career",
+            "casualties-breakdown",
+            "equipment-losses",
+            "division-log",
+            "experience",
+            "army-losses-by-month",
+            "training-queue",
+            "division-equipment",
+            "division-template",
+            "most-decorated-divisions",
+            "division-service-record",
+        ],
+    ),
+    ("Air", &["air-force-size", "air-kills-losses", "air-superiority", "bombing-damage", "bombing-damage-breakdown", "aces", "air-missions", "air-statistics", "weather-by-region"]),
+    ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "minefields", "dockyards-and-repairs", "refits"]),
+    ("Occupation", &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"]),
+    ("Intelligence", &["agency-comparison", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
+];
+
+const VIEW_ORDER: &[(&str, &[&str])] = &[
+    ("air-force-size", &["race", "lines", "mix"]),
+    ("air-kills-losses", &["butterfly", "paired", "lines", "breakdown"]),
+    ("air-superiority", &["region", "timeline", "timeline-sides"]),
+    ("army-size", &["race", "lines", "mix", "breakdown"]),
+    ("autonomy", &["meters", "lines"]),
+    ("casualties", &["butterfly", "race"]),
+    ("casualties-between", &["matrix", "opponents"]),
+    ("construction-spending", &["parts", "default", "mosaic"]),
+    ("decryption", &["ciphers", "matrix"]),
+    ("division-equipment", &["equipment", "template"]),
+    ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
+    ("eapm", &["graph", "table"]),
+    ("equipment-produced", &["race", "lines"]),
+    ("equipment-stockpile", &["bars", "time"]),
+    ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
+    ("faction-strength", &["race", "lines"]),
+    ("factories", &["race", "lines", "mix"]),
+    ("fuel-branches", &["bars", "time"]),
+    ("game-score", &["table", "race", "lines"]),
+    ("general-career", &["timeline", "dossier"]),
+    ("international-market", &["contracts", "requests", "inventory"]),
+    ("military-factory-spending", &["parts", "ring", "mosaic", "months"]),
+    ("naval-losses", &["race", "lines", "mix"]),
+    ("naval-supremacy", &["shares", "timeline"]),
+    ("navy-size", &["race", "lines", "mix"]),
+    ("nuclear-arsenal", &["race", "lines", "mix"]),
+    ("occupation-reserve-manpower", &["main", "breakdown"]),
+    ("occupation-trend", &["race", "lines", "mix"]),
+    ("political-power-spending-breakdown", &["parts", "default", "mosaic"]),
+    ("production-spending", &["parts", "default", "mosaic"]),
+    ("raid-tally", &["race", "lines"]),
+    ("resource-balance", &["bars", "time"]),
+    ("special-projects", &["live", "history"]),
+    ("territory", &["race", "lines", "share"]),
+    ("trade-flows", &["flow", "table", "matrix"]),
+    ("war-contribution", &["sides", "measure"]),
+    ("wars", &["gantt", "countries"]),
+    ("who-spies-on-whom", &["matrix", "pairs"]),
+    ("world-tension", &["tension", "race", "lines", "events"]),
+];
+
+const CATEGORY_ICONS: &[(&str, Icon)] = &[
+    ("Overview", Icon::Grid),
+    ("Politics", Icon::Parliament),
+    ("Diplomacy", Icon::Handshake),
+    ("Economy", Icon::Factory),
+    ("Research", Icon::Flask),
+    ("Army", Icon::Helmet),
+    ("Air", Icon::Plane),
+    ("Navy", Icon::Anchor),
+    ("Occupation", Icon::Flag),
+    ("Intelligence", Icon::Eye),
+];
+
+const KIND_ICONS: &[(&str, Icon)] = &[
+    ("map", Icon::Globe),
+    ("event-feed", Icon::Clock),
+    ("scoreboard", Icon::Table),
+    ("game-score", Icon::Grid),
+    ("eapm", Icon::ChartLine),
+    ("campaign-clock", Icon::Clock),
+    ("national-focus", Icon::Target),
+    ("ruling-party", Icon::Palette),
+    ("stability", Icon::ChartLine),
+    ("political-power", Icon::ChartLine),
+    ("political-power-spending-breakdown", Icon::Sunburst),
+    ("political-power-spending", Icon::ChartLine),
+    ("command-power", Icon::ChartLine),
+    ("command-power-spending", Icon::ChartLine),
+    ("national-spirits", Icon::Star),
+    ("spirit-history", Icon::History),
+    ("idea-timeline", Icon::Layers),
+    ("balance-of-power", Icon::ChartLine),
+    ("next-elections", Icon::Ballot),
+    ("event-choices", Icon::Ballot),
+    ("decisions", Icon::Ballot),
+    ("governments-in-exile", Icon::Flag),
+    ("civil-wars", Icon::FlagTorn),
+    ("factions", Icon::Shield),
+    ("subjects", Icon::Hierarchy),
+    ("wars", Icon::Shield),
+    ("world-tension", Icon::ChartLine),
+    ("autonomy", Icon::Link),
+    ("peace-deals", Icon::Dove),
+    ("territory-transfers", Icon::Flows),
+    ("war-goals", Icon::Handshake),
+    ("war-contribution", Icon::Swords),
+    ("faction-goals", Icon::Globe),
+    ("faction-upgrades", Icon::History),
+    ("faction-pooled-strength", Icon::Layers),
+    ("diplomatic-relations", Icon::Handshake),
+    ("volunteers", Icon::Flows),
+    ("diplomatic-pacts", Icon::Link),
+    ("territory-breakdown", Icon::Sunburst),
+    ("faction-strength", Icon::Shield),
+    ("factories", Icon::Factory),
+    ("equipment-produced", Icon::Layers),
+    ("production-lines", Icon::Grid),
+    ("production-spending", Icon::Sunburst),
+    ("equipment-stockpile", Icon::Grid),
+    ("equipment-designs", Icon::Layers),
+    ("resource-balance", Icon::Layers),
+    ("trade-flows", Icon::Flows),
+    ("fuel", Icon::ChartLine),
+    ("construction-spending", Icon::Sunburst),
+    ("construction-log", Icon::Hammer),
+    ("fuel-branches", Icon::Droplet),
+    ("lend-lease-balance", Icon::ChartBars),
+    ("lend-lease-agreements", Icon::Link),
+    ("market-ledger", Icon::History),
+    ("international-market", Icon::Globe),
+    ("production-licences", Icon::Factory),
+    ("industrial-organisations", Icon::Factory),
+    ("convoy-health", Icon::Anchor),
+    ("dockyard-spending", Icon::Sunburst),
+    ("military-factory-spending", Icon::Sunburst),
+    ("active-research", Icon::Flask),
+    ("research", Icon::Flask),
+    ("special-projects", Icon::Flask),
+    ("nuclear-arsenal", Icon::Target),
+    ("doctrine-mastery", Icon::Flask),
+    ("army-size", Icon::Shield),
+    ("casualties", Icon::Target),
+    ("land-battles", Icon::Swords),
+    ("casualties-between", Icon::Target),
+    ("supply-health", Icon::Shield),
+    ("generals", Icon::Star),
+    ("general-career", Icon::History),
+    ("casualties-breakdown", Icon::Sunburst),
+    ("equipment-losses", Icon::Sunburst),
+    ("division-log", Icon::Shield),
+    ("experience", Icon::ChartLine),
+    ("army-losses-by-month", Icon::ChartLine),
+    ("training-queue", Icon::Person),
+    ("division-equipment", Icon::Cube),
+    ("division-template", Icon::Grid),
+    ("most-decorated-divisions", Icon::Star),
+    ("division-service-record", Icon::Medal),
+    ("air-force-size", Icon::Layers),
+    ("air-kills-losses", Icon::Target),
+    ("air-superiority", Icon::Plane),
+    ("bombing-damage", Icon::Target),
+    ("bombing-damage-breakdown", Icon::Sunburst),
+    ("aces", Icon::Person),
+    ("air-missions", Icon::ChartLine),
+    ("air-statistics", Icon::Plane),
+    ("weather-by-region", Icon::Cloud),
+    ("navy-size", Icon::Flows),
+    ("naval-losses", Icon::Shield),
+    ("naval-battles", Icon::Anchor),
+    ("ships-sunk", Icon::Ship),
+    ("naval-supremacy", Icon::Anchor),
+    ("minefields", Icon::Anchor),
+    ("dockyards-and-repairs", Icon::Cube),
+    ("refits", Icon::Cube),
+    ("territory", Icon::Map),
+    ("occupied-states", Icon::Globe),
+    ("occupation-trend", Icon::Globe),
+    ("occupation-reserve-manpower", Icon::Flag),
+    ("agency-comparison", Icon::Shield),
+    ("decryption", Icon::Lock),
+    ("who-spies-on-whom", Icon::Target),
+    ("operatives-roster", Icon::Shield),
+    ("espionage-log", Icon::Eye),
+    ("raid-tally", Icon::Target),
+    ("raid-log", Icon::Target),
+    ("intel-network-coverage", Icon::Eye),
+];
+
+pub fn category_icon(category: &str) -> Icon {
+    CATEGORY_ICONS.iter().find(|(name, _)| *name == category).map_or(Icon::Layout, |(_, icon)| *icon)
+}
+
+pub fn page_icon(page: &PageId) -> Icon {
+    CATEGORY_ICONS.iter().find(|(name, _)| page_id(name) == *page).map_or(Icon::Layout, |(_, icon)| *icon)
+}
+
+pub fn kind_icon(kind: &str) -> Icon {
+    KIND_ICONS.iter().find(|(name, _)| *name == kind).map_or(Icon::Grid, |(_, icon)| *icon)
+}
+
+pub fn icon(view: &ViewRef) -> Icon {
+    if view.kind == "eapm" && view.view == "table" {
+        return Icon::Table;
+    }
+    kind_icon(&view.kind)
+}
+
+fn category<'a>(kind: &str, group: &'a str) -> &'a str {
+    CATEGORIES.iter().find(|(_, kinds)| kinds.contains(&kind)).map_or(group, |(name, _)| *name)
+}
+
+type Place<'a> = (usize, &'a str, usize, &'a str, usize, &'a str, &'a str, &'a str);
+
+fn place<'a>(kind: &'a str, group: &'a str, title: &'a str, label: &'a str, view: &'a str) -> Place<'a> {
+    let group = category(kind, group);
+    let named = CATEGORIES.iter().position(|(name, _)| *name == group);
+    let rank = named.and_then(|at| CATEGORIES[at].1.iter().position(|known| *known == kind)).unwrap_or(usize::MAX);
+    let order = VIEW_ORDER.iter().find(|(known, _)| *known == kind).and_then(|(_, views)| views.iter().position(|known| *known == view)).unwrap_or(usize::MAX);
+    (named.unwrap_or(CATEGORIES.len()), group, rank, title, order, label, kind, view)
+}
+
+pub fn view_label(view: &views::View) -> &'static str {
+    if view.label.is_empty() { view.title } else { view.label }
+}
+
+static KIN: std::sync::LazyLock<std::collections::HashMap<&'static str, Vec<&'static views::View>>> = std::sync::LazyLock::new(|| {
+    let mut kin: std::collections::HashMap<&'static str, Vec<&'static views::View>> = std::collections::HashMap::new();
+    for view in catalogue::views() {
+        kin.entry(view.kind).or_default().push(view);
+    }
+    for views in kin.values_mut() {
+        views.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
+    }
+    kin
+});
+
+pub fn kin(kind: &str) -> Vec<&'static views::View> {
+    KIN.get(kind).cloned().unwrap_or_default()
+}
+
+pub fn switch(view: &ViewRef, title: &str) -> Option<widget_core::ViewSwitch> {
+    let kin = kin(&view.kind);
+    let current = kin.iter().position(|other| other.view == view.view)?;
+    (kin.len() > 1).then(|| widget_core::ViewSwitch {
+        label: format!("{title} view"),
+        choices: kin.iter().map(|other| view_label(other).to_owned()).collect(),
+        current: u16::try_from(current).unwrap_or(u16::MAX),
+    })
+}
+
+pub const MAP_TITLE: &str = "Campaign map";
+
+pub fn map_view() -> ViewRef {
+    ViewRef { kind: "map".to_owned(), view: "default".to_owned() }
+}
+
+pub fn is_map(view: &ViewRef) -> bool {
+    *view == map_view()
+}
+
+fn map_entry() -> ViewEntry {
+    ViewEntry {
+        view: map_view(),
+        title: MAP_TITLE.to_owned(),
+        category: category("map", "Overview").to_owned(),
+        min: Size { w: 3, h: 8 },
+        size: Size { w: 7, h: 11 },
+        options: Vec::new(),
+        times: vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
+        map: true,
+    }
+}
+
+pub fn build() -> Catalogue {
+    let mut ordered: Vec<&'static views::View> = catalogue::views().collect();
+    ordered.sort_by_key(|view| place(view.kind, view.group, view.title, view.label, view.view));
+    let views: Vec<ViewEntry> = std::iter::once(map_entry())
+        .chain(ordered.into_iter()
+        .map(|view| ViewEntry {
+            view: view_ref(view),
+            title: view.title.to_owned(),
+            category: category(view.kind, view.group).to_owned(),
+            min: MIN,
+            size: SIZE,
+            options: view.options.iter().map(option).collect(),
+            times: time_kinds(view),
+            map: false,
+        }))
+        .collect();
+    let columns = app_state::layout::COLUMNS / SIZE.w;
+    let mut pages: Vec<DefaultPage> = Vec::new();
+    for entry in views.iter().filter(|entry| !entry.map) {
+        let at = match pages.iter().position(|page| page.label == entry.category) {
+            Some(at) => at,
+            None => {
+                pages.push(DefaultPage { id: page_id(&entry.category), label: entry.category.clone(), views: Vec::new() });
+                pages.len() - 1
+            }
+        };
+        let page = &mut pages[at];
+        let n = u16::try_from(page.views.len()).unwrap_or(u16::MAX);
+        page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y: n / columns * SIZE.h, w: SIZE.w, h: SIZE.h }));
+    }
+    Catalogue { views, presets: crate::presets::static_presets(), pages }
+}
+
+const RANGED: &[&str] = &[
+    "air-force-size", "air-kills-losses", "air-superiority-timeline", "apm-graph", "apm-table", "army-losses-by-month", "army-size", "autonomy", "balance-of-power",
+    "bombing-damage", "campaign-clock", "casualties", "civil-wars", "command-power", "construction-log", "convoy-health", "decisions", "decryption",
+    "diplomatic-pacts", "division-log", "dockyard-spending", "equipment-produced", "equipment-stockpile", "espionage-log", "event-choices", "event-feed",
+    "experience", "faction-strength", "faction-upgrades", "factions", "factories", "fuel-branches", "fuel", "game-score", "idea-timeline", "land-battles",
+    "lend-lease-balance", "market-ledger", "military-factory-spending", "naval-battles", "naval-losses", "naval-supremacy", "navy-size", "nuclear-arsenal",
+    "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "production-spending", "raid-log", "raid-tally", "resource-balance",
+    "ruling-party", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
+    "weather-by-region", "world-tension",
+];
+
+const FOLLOW_AND_PIN: &[&str] = &[
+    "agency-comparison", "air-missions", "air-superiority-region", "command-power-spending", "diplomatic-relations", "equipment-designs", "faction-goals",
+    "faction-pooled-strength", "governments-in-exile", "industrial-organisations", "international-market", "lend-lease-agreements", "next-elections",
+    "operatives-roster", "political-power-spending", "production-licences", "production-lines", "scoreboard", "territory-transfers", "war-goals",
+];
+
+fn old_kind(view: &views::View) -> &str {
+    match (view.kind, view.view) {
+        ("air-superiority", "region") => "air-superiority-region",
+        ("air-superiority", _) => "air-superiority-timeline",
+        ("eapm", "graph") => "apm-graph",
+        ("eapm", _) => "apm-table",
+        ("admirals", _) => "generals",
+        (kind, _) => kind,
+    }
+}
+
+fn spans_time(program: views::Program) -> bool {
+    matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
+}
+
+pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
+    let kind = old_kind(view);
+    let mut kinds = vec![TimeKind::Follow];
+    if !FOLLOW_AND_PIN.contains(&kind) {
+        kinds.push(TimeKind::Campaign);
+    }
+    kinds.push(TimeKind::Pin);
+    if RANGED.contains(&kind) || spans_time(view.program) {
+        kinds.push(TimeKind::Range);
+    }
+    kinds
+}
+
+fn page_id(group: &str) -> PageId {
+    PageId(group.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-"))
+}
+
+pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
+    catalogue::views()
+        .filter_map(|view| {
+            let why = match options(view, &std::collections::BTreeMap::new()) {
+                Err(why) => Some(why),
+                Ok(options) => match view.sources(&options) {
+                    Err(error) => Some(error.to_string()),
+                    Ok(sources) if sources.is_empty() => Some(NO_SOURCE.to_owned()),
+                    Ok(_) => None,
+                },
+            };
+            why.map(|why| (view_ref(view), why))
+        })
+        .collect()
+}
+
+pub const NO_SOURCE: &str = "This view reads no recorded table, so the dashboard can’t host it.";
+
+pub fn find(view: &ViewRef) -> Option<&'static views::View> {
+    catalogue::view(&view.kind, &view.view)
+}
+
+pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, time: app_state::layout::TimeMode) -> std::borrow::Cow<'_, std::collections::BTreeMap<String, OptionValue>> {
+    let recent = matches!(given.get(views::chart::PLAYBACK), Some(OptionValue::Choice(mode)) if mode == views::chart::RECENT);
+    if !recent || time == app_state::layout::TimeMode::Follow {
+        return std::borrow::Cow::Borrowed(given);
+    }
+    let mut grown = given.clone();
+    grown.insert(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::GROW.to_owned()));
+    std::borrow::Cow::Owned(grown)
+}
+
+pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<String, OptionValue>) -> Result<views::Options, String> {
+    let given = given.iter().map(|(name, value)| {
+        let value = match value {
+            OptionValue::Choice(choice) => views::OptionValue::Choice(Arc::from(choice.as_str())),
+            OptionValue::Toggle(on) => views::OptionValue::Toggle(*on),
+            OptionValue::Count(count) => views::OptionValue::Count(*count),
+            OptionValue::Number(number) => views::OptionValue::Number(*number),
+            OptionValue::Country(country) => views::OptionValue::Country(country.as_deref().map(Arc::from)),
+            OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
+            OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
+            OptionValue::Rows(keys) => views::OptionValue::Rows(keys.iter().map(|key| Arc::from(key.as_str())).collect()),
+        };
+        (name.clone(), value)
+    });
+    view.options(given).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CATEGORIES, VIEW_ORDER, category, place};
+
+    #[test]
+    fn a_recent_window_applies_only_while_the_widget_follows_playback_and_every_view_offering_it_names_its_length() {
+        use app_state::layout::{OptionKind, OptionValue, TimeMode};
+        let recent: std::collections::BTreeMap<String, OptionValue> = [(views::chart::PLAYBACK.to_owned(), OptionValue::Choice(views::chart::RECENT.to_owned()))].into();
+        assert_eq!(*super::while_following(&recent, TimeMode::Follow), recent, "following playback keeps the recent window");
+        for time in [TimeMode::Campaign, TimeMode::Pin(40), TimeMode::Range { from: 10, to: 40 }] {
+            assert_eq!(super::while_following(&recent, time)[views::chart::PLAYBACK], OptionValue::Choice(views::chart::GROW.to_owned()), "{time:?} shows every hour, as the old app did");
+        }
+        let built = super::build();
+        let mut offered = 0;
+        for entry in &built.views {
+            let named = |name: &str| entry.options.iter().find(|option| option.name == name);
+            let names: std::collections::BTreeSet<&str> = entry.options.iter().map(|option| option.name.as_str()).collect();
+            assert_eq!(names.len(), entry.options.len(), "{:?} names each of its options once", entry.view);
+            if let Some(follow) = named(views::chart::PLAYBACK) {
+                offered += 1;
+                assert!(matches!(&follow.kind, OptionKind::Choice { choices, .. } if choices.len() == 2), "{:?}", entry.view);
+                assert!(matches!(named("days").map(|days| &days.kind), Some(OptionKind::Count { min: 7, max: 3650, default: Some(_) })), "{:?} names its window length", entry.view);
+                let view = super::find(&entry.view).unwrap();
+                let options = super::options(view, &std::collections::BTreeMap::new()).unwrap();
+                assert_eq!(view.program.trailing(&options).flatten().is_some(), options.choice(views::chart::PLAYBACK) == views::chart::RECENT, "{:?} reads its recent window from its own options", entry.view);
+            }
+            for bound in [views::chart::FROM.name, views::chart::TO.name] {
+                if let Some(option) = named(bound) {
+                    assert!(matches!(option.kind, OptionKind::Number { .. }), "{:?} {bound}", entry.view);
+                }
+            }
+        }
+        assert!(offered >= 10, "the time charts offer the follow mode: {offered}");
+    }
+
+    #[test]
+    fn every_group_has_its_own_default_page_in_the_old_apps_category_order() {
+        let built = super::build();
+        let mut groups: Vec<&str> = CATEGORIES.iter().map(|(name, _)| *name).filter(|name| built.views.iter().any(|entry| entry.category == *name)).collect();
+        let others: std::collections::BTreeSet<&str> = built.views.iter().map(|entry| entry.category.as_str()).filter(|group| !CATEGORIES.iter().any(|(name, _)| name == group)).collect();
+        groups.extend(others);
+        assert_eq!(built.pages.iter().map(|page| page.label.as_str()).collect::<Vec<_>>(), groups, "the old app's categories in its order, then every other group by name");
+        for page in &built.pages {
+            let places: Vec<_> = page
+                .views
+                .iter()
+                .map(|(view, _)| {
+                    assert!(built.views.iter().any(|entry| entry.view == *view && entry.category == page.label), "{} holds only its own group's views", page.label);
+                    let found = super::find(view).unwrap_or_else(|| panic!("{} places a view of the catalogue", page.label));
+                    place(found.kind, found.group, found.title, found.label, found.view)
+                })
+                .collect();
+            assert!(places.is_sorted(), "{}: its views follow the old order of their kinds, then their names", page.label);
+            let cells: std::collections::BTreeSet<(u16, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
+            assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
+        }
+        assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.iter().filter(|entry| !entry.map).count(), "every view is placed once");
+        let maps: Vec<_> = built.views.iter().filter(|entry| entry.map).collect();
+        assert_eq!(maps.iter().map(|entry| (&entry.view, entry.category.as_str())).collect::<Vec<_>>(), [(&super::map_view(), "Overview")], "the campaign map tile is offered once, under Overview");
+        assert!(!built.pages.iter().flat_map(|page| &page.views).any(|(view, _)| super::is_map(view)), "a default page makes no map: the map is loaded only where the user places it");
+    }
+
+    #[test]
+    fn each_view_offers_its_old_widget_s_time_modes_and_date_range_where_the_old_app_did() {
+        use app_state::layout::TimeKind::{Campaign, Follow, Pin, Range};
+        let built = super::build();
+        let times = |kind: &str, view: &str| built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).map(|entry| entry.times.clone()).unwrap_or_else(|| panic!("{kind}/{view} is catalogued"));
+        for (kind, view) in [("army-size", "race"), ("army-size", "mix"), ("casualties", "butterfly"), ("casualties", "race"), ("air-force-size", "race"), ("air-kills-losses", "paired"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("navy-size", "race"), ("naval-losses", "mix"), ("naval-supremacy", "shares"), ("territory", "race"), ("territory", "share"), ("occupation-trend", "race"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix"), ("raid-tally", "race")] {
+            assert_eq!(times(kind, view), [Follow, Campaign, Pin, Range], "{kind}/{view}: the old time menu offered Date range");
+        }
+        for (kind, view) in [("agency-comparison", "default"), ("air-missions", "default"), ("operatives-roster", "default"), ("air-superiority", "region")] {
+            assert_eq!(times(kind, view), [Follow, Pin], "{kind}/{view}: the old time menu offered Live and Pinned only");
+        }
+        assert_eq!(times("aces", "default"), [Follow, Campaign, Pin], "the old Aces had no Date range");
+        assert_eq!(times("general-career", "timeline"), [Follow, Campaign, Pin, Range], "a view that draws a stretch of time keeps its range: Pin as widget opens one");
+        for entry in &built.views {
+            assert_eq!(entry.times[0], Follow, "{:?}: the old app's default time was Live", entry.view);
+        }
+    }
+
+    #[test]
+    fn the_picker_heads_its_groups_in_the_default_pages_order_and_lists_every_view_of_a_widget_as_its_own_entry() {
+        let built = super::build();
+        let pages: Vec<&str> = built.pages.iter().map(|page| page.label.as_str()).collect();
+        let heads = |query: &str| crate::arrange::picker_groups(&built, query).into_iter().map(|(group, _)| group).collect::<Vec<_>>();
+        assert_eq!(heads(""), pages, "the picker's headings follow the old app's category order, as the default pages do");
+        let narrowed = heads("s");
+        assert!(narrowed.len() < pages.len() || narrowed == pages);
+        assert!(narrowed.iter().map(|group| pages.iter().position(|page| page == group).unwrap()).is_sorted(), "a search keeps that order: {narrowed:?}");
+        let listed: Vec<&app_state::layout::ViewRef> = crate::arrange::picker_groups(&built, "").into_iter().flat_map(|(_, entries)| entries.into_iter().map(|entry| &entry.view)).collect();
+        let mut kinds: Vec<&str> = catalogue::views().map(|view| view.kind).collect();
+        kinds.dedup();
+        let mut multi = 0;
+        for kind in kinds {
+            let kin = super::kin(kind);
+            if kin.len() > 1 {
+                multi += 1;
+                for view in kin {
+                    assert_eq!(listed.iter().filter(|listed| ***listed == super::view_ref(view)).count(), 1, "{} is its own picker entry", view.id());
+                }
+            }
+        }
+        assert!(multi > 0, "the catalogue holds widgets with more than one view");
+        for (kind, order) in VIEW_ORDER {
+            let kin = super::kin(kind);
+            let named: Vec<&str> = kin.iter().map(|view| view.view).filter(|view| order.contains(view)).collect();
+            assert!(named.iter().map(|view| order.iter().position(|known| known == view)).is_sorted(), "{kind}: the views the old app had keep its order: {named:?}");
+            assert!(kin.iter().skip(named.len()).all(|view| !order.contains(&view.view)), "{kind}: a view the old app did not have follows them");
+            let picked: Vec<&str> = listed.iter().filter(|listed| listed.kind == *kind).map(|listed| listed.view.as_str()).collect();
+            let owned: Vec<String> = crate::arrange::own_views(kind).into_iter().map(|(view, _)| view.view).collect();
+            assert_eq!(picked, kin.iter().map(|view| view.view).collect::<Vec<_>>(), "{kind}: the picker lists the views in the switch's order");
+            assert_eq!(owned, picked, "{kind}: the View tab lists them in that order too");
+        }
+        let factories: Vec<&str> = super::kin("factories").iter().map(|view| view.view).collect();
+        assert_eq!(factories, ["race", "lines", "mix", "country"], "Factories reads Race, Lines, Mix as the old app did, then the view it did not have");
+        assert_eq!(listed.len(), built.views.len(), "every view is listed once");
+    }
+
+    #[test]
+    fn every_catalogue_kind_and_category_has_an_assigned_icon() {
+        for (group, kinds) in CATEGORIES {
+            assert!(super::CATEGORY_ICONS.iter().any(|(name, _)| name == group), "{group} has a category icon");
+            for kind in *kinds {
+                assert!(super::KIND_ICONS.iter().any(|(name, _)| name == kind), "{kind} has a widget icon");
+            }
+        }
+        let built = super::build();
+        for entry in &built.views {
+            assert!(
+                super::KIND_ICONS.iter().any(|(name, _)| *name == entry.view.kind),
+                "{} is listed in KIND_ICONS",
+                entry.view.kind
+            );
+            let _ = super::icon(&entry.view);
+        }
+    }
+
+    #[test]
+    fn the_page_order_does_not_depend_on_the_order_views_register_in() {
+        let registered = [
+            ("zeta", "Logistics", "Zeta", "Lines", "lines"),
+            ("army-size", "Army", "Army size", "Table", "table"),
+            ("nuclear-arsenal", "World", "Nuclear arsenal", "Lines", "lines"),
+            ("navy-size", "Naval", "Navy size", "Lines", "lines"),
+            ("unlisted", "Army", "Bridges", "Table", "table"),
+            ("casualties", "Army", "Casualties", "Lines", "lines"),
+            ("alpha", "Engineering", "Alpha", "Lines", "lines"),
+            ("army-size", "Army", "Army size", "Lines", "lines"),
+            ("game-score", "World", "Game score", "Table", "table"),
+            ("army-size", "Army", "Army size", "Race", "race"),
+        ];
+        let order = |views: &[(&'static str, &'static str, &'static str, &'static str, &'static str)]| {
+            let mut sorted = views.to_vec();
+            sorted.sort_by_key(|(kind, group, title, label, view)| place(kind, group, title, label, view));
+            sorted.into_iter().map(|(kind, group, _, label, _)| (category(kind, group), kind, label)).collect::<Vec<_>>()
+        };
+        let mut reversed = registered;
+        reversed.reverse();
+        assert_eq!(order(&registered), order(&reversed), "the same pages whichever batch registers first");
+        assert_eq!(
+            order(&registered),
+            [
+                ("Overview", "game-score", "Table"),
+                ("Research", "nuclear-arsenal", "Lines"),
+                ("Army", "army-size", "Race"),
+                ("Army", "army-size", "Lines"),
+                ("Army", "army-size", "Table"),
+                ("Army", "casualties", "Lines"),
+                ("Army", "unlisted", "Table"),
+                ("Navy", "navy-size", "Lines"),
+                ("Engineering", "alpha", "Lines"),
+                ("Logistics", "zeta", "Lines"),
+            ],
+            "a kind the old app knew joins its old category in the old order with its views in their old order, a view the old app did not name follows by name, a kind it did not know follows by name, and a group it did not name follows the named ones by name"
+        );
+    }
+    #[test]
+    fn an_option_shown_by_another_leaves_the_menu_exactly_when_the_view_stops_reading_it() {
+        use app_state::layout::{Catalogue, OptionValue};
+        let built = super::build();
+        let mut rules = 0;
+        for view in catalogue::views() {
+            let entry = built.view(&super::view_ref(view)).unwrap_or_else(|| panic!("{} is catalogued", view.id()));
+            for (at, spec) in view.options.iter().enumerate() {
+                let Some(when) = spec.kind.when() else { continue };
+                let changed = match spec.default_value() {
+                    views::OptionValue::Toggle(on) => OptionValue::Toggle(!on),
+                    views::OptionValue::Choice(chosen) => match spec.kind.plain() {
+                        views::OptionKind::Choice { choices, .. } => OptionValue::Choice(choices.iter().map(|(name, _)| *name).find(|name| **name != *chosen).unwrap_or_else(|| panic!("{}: {} offers a second choice", view.id(), spec.name)).to_owned()),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let by = view.options[..at].iter().find(|by| by.name == when.option).unwrap_or_else(|| panic!("{}: {} names an option before it", view.id(), spec.name));
+                let values: Vec<OptionValue> = match by.kind.plain() {
+                    views::OptionKind::Choice { choices, .. } => choices.iter().map(|(name, _)| OptionValue::Choice((*name).to_owned())).collect(),
+                    _ => vec![OptionValue::Toggle(false), OptionValue::Toggle(true)],
+                };
+                for value in values {
+                    rules += 1;
+                    let given = std::collections::BTreeMap::from([(by.name.to_owned(), value.clone()), (spec.name.to_owned(), changed.clone())]);
+                    let menu = Catalogue::shown(entry, &given).iter().any(|option| option.name == spec.name);
+                    let read = super::options(view, &given).unwrap_or_else(|why| panic!("{}: {why}", view.id())).get(spec.name) != Some(&spec.default_value());
+                    assert_eq!(menu, read, "{}: with {} = {value:?}, {} is in the menu exactly when the view reads its value", view.id(), by.name, spec.name);
+                }
+            }
+        }
+        let race = built.view(&app_state::layout::ViewRef { kind: "naval-losses".into(), view: "race".into() }).expect("the naval losses race is catalogued");
+        let shown = |count: &str| Catalogue::shown(race, &std::collections::BTreeMap::from([("kind".to_owned(), OptionValue::Choice(count.to_owned()))])).iter().any(|option| option.name == "split");
+        assert_eq!((shown("ships"), shown("convoys"), shown("both")), (false, false, true), "Split bars by kind is offered only while Count is Ships and convoys (V141.07)");
+        assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
+    }
+}

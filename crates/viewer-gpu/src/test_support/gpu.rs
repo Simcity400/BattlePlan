@@ -3,14 +3,14 @@ use std::sync::MutexGuard;
 
 pub fn device() -> (
     MutexGuard<'static, ()>,
-    eframe::wgpu::Device,
-    eframe::wgpu::Queue,
+    wgpu::Device,
+    wgpu::Queue,
 ) {
     let serial = test_support_serial();
     let instance = shader_pipeline::gpu::instance();
-    let adapter = pollster::block_on(
-        instance.request_adapter(&eframe::wgpu::RequestAdapterOptions::default()),
-    )
+    let adapter = pollster::block_on(wgpu::util::initialize_adapter_from_env_or_default(
+        &instance, None,
+    ))
     .unwrap();
     println!("native shader GPU: {:?}", adapter.get_info());
     let (device, queue) =
@@ -19,20 +19,20 @@ pub fn device() -> (
 }
 
 pub fn render_with(
-    device: &eframe::wgpu::Device,
-    queue: &eframe::wgpu::Queue,
-    draw: impl FnOnce(&mut eframe::wgpu::RenderPass<'_>),
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
 ) -> Vec<u8> {
     render_sized(device, queue, [16, 16], draw)
 }
 
 pub fn render_sized(
-    device: &eframe::wgpu::Device,
-    queue: &eframe::wgpu::Queue,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
     size: [u32; 2],
-    draw: impl FnOnce(&mut eframe::wgpu::RenderPass<'_>),
+    draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
 ) -> Vec<u8> {
-    use eframe::wgpu;
+    use wgpu;
     let row = size[0] as usize * 4;
     let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
     let target = device.create_texture(&wgpu::TextureDescriptor {

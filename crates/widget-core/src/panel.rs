@@ -1,0 +1,722 @@
+use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene, Stamp};
+
+use crate::body::{Body, Failure, Retry, Subject};
+use crate::ctx::Ctx;
+use std::collections::VecDeque;
+
+use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Previous, Rest};
+use crate::model::Valid;
+use crate::frame::{self, FrameContent, FrameControl, FrameLayout};
+use crate::out::{Out, Picture, Target, hit_key};
+use crate::pose::{Clock, Pose};
+use crate::states;
+use crate::tooltip::Tooltip;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Env {
+    revision: u64,
+    art: u64,
+}
+
+struct Zoomed {
+    revision: u64,
+    zoom: f32,
+    tokens: scene_style::Tokens,
+    styles: scene_style::FamilyStyles,
+}
+
+fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_style::FamilyStyles)> {
+    if zoom == 1.0 || !zoom.is_finite() || zoom <= 0.0 {
+        return None;
+    }
+    let scale = scene_style::Scale::new(cx.tokens.scale.factor() * zoom).ok()?;
+    let theme = scene_style::Theme::built_in(cx.tokens.mode).with_appearance(&cx.tokens.appearance);
+    let mut tokens = scene_style::Tokens::resolve(&theme, scale).typed(cx.tokens.typography);
+    tokens.colour = cx.tokens.colour;
+    tokens.series = cx.tokens.series.clone();
+    tokens.sequential = cx.tokens.sequential.clone();
+    tokens.diverging = cx.tokens.diverging.clone();
+    let styles = scene_style::FamilyStyles::at(scale);
+    Some((tokens, styles))
+}
+
+pub struct Measure<F: Family> {
+    frame: FrameContent,
+    size: (f32, f32),
+    state: F::State,
+    zoom: f32,
+}
+
+impl<F: Family> Measure<F> {
+    pub fn measure(&self, model: &F::Model, cx: &Ctx<'_>) {
+        let zoomed = zoomed_pair(cx, self.zoom);
+        let body_cx = match &zoomed {
+            Some((tokens, styles)) => Ctx { tokens, styles, ..*cx },
+            None => *cx,
+        };
+        let body = frame::layout(&self.frame, self.size.0, self.size.1, true, cx).body;
+        let layout = F::layout(model, None, &self.state, body, &body_cx);
+        F::marks(model, &layout, &self.state, &body_cx, &mut Out::new());
+    }
+}
+
+struct Laid<F: Family> {
+    layout: F::Layout,
+    state: F::State,
+    body: Rect,
+    inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>,
+}
+
+struct Press<T> {
+    target: Option<Target<T>>,
+    lost: bool,
+}
+
+struct Presses<T> {
+    primary: Option<Press<T>>,
+    secondary: Option<Press<T>>,
+}
+
+impl<T> Presses<T> {
+    const NONE: Presses<T> = Presses { primary: None, secondary: None };
+
+    fn of(&mut self, b: Button) -> &mut Option<Press<T>> {
+        match b {
+            Button::Primary => &mut self.primary,
+            Button::Secondary => &mut self.secondary,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct FrameInputs {
+    content: FrameContent,
+    size: (f32, f32),
+    shows: bool,
+    hover: Option<FrameControl>,
+    lit: bool,
+}
+
+pub struct Panel<F: Family> {
+    frame: FrameContent,
+    body: Body,
+    fault: Option<Body>,
+    subject: Subject,
+    size: (f32, f32),
+    zoom: f32,
+    zoomed: Option<Zoomed>,
+    model: Option<Valid<F::Model>>,
+    next: Option<Valid<F::Model>>,
+    state: F::State,
+    scene: Scene,
+    pose: Pose,
+    out: Out<F::Target>,
+    env: Option<Env>,
+    frame_inputs: Option<FrameInputs>,
+    frame_stamp: Stamp,
+    frame_layout: Option<FrameLayout>,
+    laid: Option<Laid<F>>,
+    retired: VecDeque<Valid<F::Model>>,
+    hover: Option<FrameControl>,
+    pressed: Presses<F::Target>,
+    pointer: Option<Point>,
+    focused: bool,
+    under: Option<Target<F::Target>>,
+    picked: u64,
+    dirty: bool,
+    rested: Option<Rested>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Rested {
+    fraction: f32,
+    interval: f32,
+    playing: bool,
+    reduced: bool,
+}
+
+impl<F: Family> Panel<F> {
+    pub fn new(frame: FrameContent, subject: Subject, size: (f32, f32)) -> Self {
+        Self {
+            frame,
+            body: Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false },
+            fault: None,
+            subject,
+            size,
+            zoom: 1.0,
+            zoomed: None,
+            model: None,
+            next: None,
+            state: F::State::default(),
+            scene: Scene::new(),
+            pose: Pose::new(),
+            out: Out::new(),
+            env: None,
+            frame_inputs: None,
+            frame_stamp: Stamp::fresh(),
+            frame_layout: None,
+            laid: None,
+            retired: VecDeque::new(),
+            hover: None,
+            pressed: Presses::NONE,
+            pointer: None,
+            focused: false,
+            under: None,
+            picked: 0,
+            dirty: true,
+            rested: None,
+        }
+    }
+
+    pub fn next(&self) -> Option<&Valid<F::Model>> {
+        self.next.as_ref()
+    }
+
+    pub fn set_model(&mut self, model: Valid<F::Model>, next: Option<Valid<F::Model>>) -> Option<Valid<F::Model>> {
+        let old = self.model.replace(model);
+        let old_next = std::mem::replace(&mut self.next, next);
+        self.dirty = true;
+        match (&mut self.laid, old) {
+            (Some(laid), Some(old)) if laid.inputs.is_none() => {
+                laid.inputs = Some((old, old_next));
+                None
+            }
+            (_, old) => old,
+        }
+    }
+
+    fn retire(&mut self, inputs: Option<(Valid<F::Model>, Option<Valid<F::Model>>)>) {
+        if let Some((m, _)) = inputs {
+            self.retired.push_back(m);
+        }
+    }
+
+    pub fn frame(&self) -> &FrameContent {
+        &self.frame
+    }
+
+    pub fn body(&self) -> &Body {
+        self.fault.as_ref().unwrap_or(&self.body)
+    }
+
+    pub fn subject(&self) -> &Subject {
+        &self.subject
+    }
+
+    pub fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.zoomed = None;
+            if let Some(laid) = self.laid.take() {
+                self.retire(laid.inputs);
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn ensure_zoom(&mut self, cx: &Ctx<'_>) {
+        if self.zoom == 1.0 {
+            self.zoomed = None;
+            return;
+        }
+        let valid = self.zoomed.as_ref().is_some_and(|z| z.revision == cx.revision && z.zoom == self.zoom);
+        if !valid {
+            self.zoomed = zoomed_pair(cx, self.zoom).map(|(tokens, styles)| Zoomed { revision: cx.revision, zoom: self.zoom, tokens, styles });
+        }
+    }
+
+    pub fn set_subject(&mut self, subject: Subject) {
+        if self.subject != subject {
+            self.subject = subject;
+            self.dirty = true;
+        }
+    }
+
+    pub fn clear_model(&mut self) -> Option<Valid<F::Model>> {
+        self.pressed = Presses::NONE;
+        self.fault = None;
+        if self.model.is_none() && self.next.is_none() {
+            return None;
+        }
+        let pending = match self.laid.take() {
+            Some(Laid { inputs: Some(shown), .. }) => {
+                self.retire(Some(shown));
+                self.model.take()
+            }
+            Some(Laid { inputs: None, .. }) => {
+                let shown = self.model.take().map(|m| (m, None));
+                self.retire(shown);
+                None
+            }
+            None => self.model.take(),
+        };
+        self.next = None;
+        self.out.forget();
+        self.dirty = true;
+        pending
+    }
+
+    pub fn set_body(&mut self, body: Body) {
+        if self.body != body {
+            self.body = body;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_frame(&mut self, frame: FrameContent) {
+        if self.frame != frame {
+            self.frame = frame;
+            self.dirty = true;
+        }
+    }
+
+    pub fn resize(&mut self, size: (f32, f32)) {
+        if self.size != size {
+            self.size = size;
+            self.dirty = true;
+        }
+    }
+
+    pub fn retime(&mut self, hour: i32, next: Option<i32>) -> bool {
+        let Some(laid) = self.laid.as_ref().filter(|l| l.inputs.is_none()) else { return false };
+        let Some(model) = self.model.as_ref().filter(|_| next.is_some() == self.next.is_some()) else { return false };
+        let Some(now) = F::retime(model, &laid.layout, hour) else { return false };
+        let ahead = match (self.next.as_ref(), next) {
+            (Some(n), Some(h)) => match F::retime(n, &laid.layout, h) {
+                Some(delta) => Some(delta),
+                None => return false,
+            },
+            _ => None,
+        };
+        if self.model.as_mut().is_none_or(|m| m.apply(&now).is_err()) {
+            return false;
+        }
+        if let (Some(n), Some(delta)) = (self.next.as_mut(), ahead)
+            && n.apply(&delta).is_err()
+        {
+            self.next = None;
+            self.dirty = true;
+        }
+        self.scene.set_clock(hour);
+        self.rested = None;
+        true
+    }
+
+    pub fn model(&self) -> Option<&Valid<F::Model>> {
+        self.model.as_ref()
+    }
+
+    pub fn measuring(&self) -> Measure<F> {
+        Measure { frame: self.frame.clone(), size: self.size, state: self.state.clone(), zoom: self.zoom }
+    }
+
+    pub fn state(&self) -> &F::State {
+        &self.state
+    }
+
+    pub fn set_state(&mut self, state: F::State) {
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+    }
+
+    pub fn layout(&self) -> Option<&F::Layout> {
+        self.laid.as_ref().map(|l| &l.layout)
+    }
+
+    pub fn picture(&self) -> &Picture<F::Target> {
+        self.out.picture()
+    }
+
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    pub fn needs_rebuild(&self, cx: &Ctx<'_>) -> bool {
+        self.dirty || self.env != Some(Env { revision: cx.revision, art: cx.art.revision() })
+    }
+
+    pub fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
+        let env = Env { revision: cx.revision, art: cx.art.revision() };
+        if !self.dirty && self.env == Some(env) {
+            return false;
+        }
+        self.dirty = false;
+        self.rested = None;
+        self.fault = None;
+        let _within = crate::missing::within(&self.subject.subject);
+        if self.env != Some(env) {
+            self.env = Some(env);
+            self.out.forget();
+            if let Some(laid) = self.laid.take() {
+                self.retire(laid.inputs);
+            }
+            self.frame_inputs = None;
+        }
+        self.ensure_zoom(cx);
+        let body_cx = match &self.zoomed {
+            Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
+            None => *cx,
+        };
+        self.out.begin();
+        let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
+        let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
+        let shows = state_body.shows_picture();
+        let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
+            f.content == self.frame && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit()
+        });
+        if !unchanged || self.frame_layout.is_none() {
+            self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, shows, cx));
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows, hover: self.hover, lit: self.lit() });
+            self.frame_stamp = Stamp::fresh();
+        }
+        let fl = self.frame_layout.as_ref().expect("frame layout");
+        let (content, hover, lit) = (&self.frame, self.hover, self.lit());
+        self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
+        let body = fl.body;
+        self.out.begin_body(states::opacity(state_body, &body_cx));
+        match (&self.model, shows) {
+            (Some(model), true) => {
+                let model: &F::Model = model;
+                let layout = match self.laid.take() {
+                    Some(Laid { layout, state, body: laid_body, inputs }) => {
+                        let (m, n) = match &inputs {
+                            Some((m, n)) => (&**m, n.as_deref()),
+                            None => (model, self.next.as_deref()),
+                        };
+                        let previous = Previous { model: m, next: n, state: &state, body: laid_body, layout };
+                        let layout = F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous);
+                        if let Some((m, _)) = inputs {
+                            self.retired.push_back(m);
+                        }
+                        layout
+                    }
+                    None => F::layout(model, self.next.as_deref(), &self.state, body, &body_cx),
+                };
+                let settled = F::settle(model, &layout, &self.state);
+                let layout = if settled == self.state {
+                    layout
+                } else {
+                    let before = std::mem::replace(&mut self.state, settled);
+                    let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
+                    F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
+                };
+                F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
+                self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
+            }
+            _ => {
+                let text = state_body.text(&self.subject);
+                states::marks(state_body, &text, body, &body_cx, &mut self.out);
+                if let Some(laid) = self.laid.take() {
+                    self.retire(laid.inputs);
+                }
+            }
+        }
+        self.scene.reconcile_from(&mut self.out.b, fades);
+        let faults = self.scene.faults();
+        if !faults.is_empty() {
+            let detail = faults.to_string();
+            let failed = Body::Failed {
+                failure: Failure { reason: Some(format!("Scene fault: {detail}")), detail },
+                retry: Retry::Render,
+            };
+            if let Some(laid) = self.laid.take() {
+                self.retire(laid.inputs);
+            }
+            self.out.forget();
+            self.out.begin();
+            self.frame_layout = Some(frame::layout(&self.frame, self.size.0, self.size.1, false, cx));
+            self.frame_inputs = Some(FrameInputs { content: self.frame.clone(), size: self.size, shows: false, hover: self.hover, lit: self.lit() });
+            self.frame_stamp = Stamp::fresh();
+            let fl = self.frame_layout.as_ref().expect("frame layout");
+            let (content, hover, lit) = (&self.frame, self.hover, self.lit());
+            self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
+            self.out.begin_body(states::opacity(&failed, cx));
+            let text = failed.text(&self.subject);
+            states::marks(&failed, &text, fl.body, cx, &mut self.out);
+            self.scene.reconcile_from(&mut self.out.b, Fades::NONE);
+            self.scene.preserve_faults(faults);
+            self.fault = Some(failed);
+        }
+        for press in [&mut self.pressed.primary, &mut self.pressed.secondary].into_iter().flatten().filter(|p| !p.lost) {
+            if let Some(t) = &press.target {
+                let key = hit_key(t);
+                press.lost = !self.scene.hit_keys().any(|k| k == key);
+            }
+        }
+        let (targets, live) = (self.out.target_count(), self.scene.hit_keys().count());
+        if targets > live + live {
+            let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
+            self.out.retain_targets(|k| live.contains(k));
+        }
+        true
+    }
+
+    pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> bool {
+        let rest = Rested { fraction: clock.fraction, interval: clock.interval, playing: clock.playing, reduced: clock.reduced };
+        if !clock.reset && self.rested == Some(rest) && self.scene.is_settled() {
+            return false;
+        }
+        self.scene.advance(clock.dt);
+        let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
+        self.rested = (!moved && self.scene.is_settled()).then_some(rest);
+        let epoch = self.scene.pick_epoch();
+        if epoch == self.picked {
+            return true;
+        }
+        self.picked = epoch;
+        let Some(at) = self.pointer else { return true };
+        let over = self.pick(at);
+        self.under = over.as_ref().map(|h| h.target.clone());
+        self.set_hover(match over.as_ref().map(|h| &h.target) {
+            Some(Target::Frame(c)) => Some(*c),
+            _ => None,
+        });
+        let Some((model, layout)) = self.shown() else { return true };
+        let before = F::hover(&self.state);
+        let hover = F::rest(model, layout, &before, &Rest { at, over: over.and_then(body) });
+        if hover != before {
+            self.state = F::hovered(&self.state, hover);
+            self.dirty = true;
+        }
+        true
+    }
+
+    pub fn patch(&mut self) -> Patch {
+        self.scene.patch()
+    }
+
+    pub fn patch_into(&mut self, patch: &mut Patch) {
+        self.scene.patch_into(patch);
+    }
+
+    pub fn recycle(&mut self) -> Option<Valid<F::Model>> {
+        self.retired.pop_front()
+    }
+
+    pub fn semantics(&self) -> Vec<Node> {
+        self.scene.semantics()
+    }
+
+    pub fn pick(&self, at: Point) -> Option<Hit<Target<F::Target>>> {
+        let hit = self.scene.pick(at)?;
+        Some(Hit { target: self.out.picture().target(hit.key)?, rect: hit.rect, local: hit.local })
+    }
+
+    pub fn over(&self, at: Point) -> Option<Target<F::Target>> {
+        self.pick(at).map(|h| h.target)
+    }
+
+    fn posed(&self, target: &F::Target) -> Option<Rect> {
+        let key = hit_key(&Target::Body(target.clone()));
+        let under = self.pointer.and_then(|at| self.scene.pick(at)).filter(|h| h.key == key);
+        under.map(|h| h.rect).or_else(|| self.scene.extent(key))
+    }
+
+    fn shown(&self) -> Option<(&F::Model, &F::Layout)> {
+        let laid = self.laid.as_ref()?;
+        let model = match &laid.inputs {
+            Some((m, _)) => m,
+            None => self.model.as_ref()?,
+        };
+        Some((&**model, &laid.layout))
+    }
+
+    pub(crate) fn unsettled(&self) -> Option<(F::State, F::State)> {
+        let (model, layout) = self.shown()?;
+        let again = F::settle(model, layout, &self.state);
+        (again != self.state).then(|| (self.state.clone(), again))
+    }
+
+    pub(crate) fn pointer(&self) -> Option<Point> {
+        self.pointer
+    }
+
+    pub(crate) fn picked_epoch(&self) -> u64 {
+        self.picked
+    }
+
+    pub fn drawn(&self) -> Vec<crate::fact::Drawn> {
+        let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| F::drawn(model, layout));
+        d.sort();
+        d
+    }
+
+    pub fn tooltip(&self) -> Option<Tooltip> {
+        let (model, layout) = self.shown()?;
+        let target = F::pointed(model, &self.state, layout)?;
+        let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
+        Some(Tooltip { pinned: F::pinned(&self.state, &target), ..tip })
+    }
+
+    fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
+        self.ensure_zoom(cx);
+        let body_cx = match &self.zoomed {
+            Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
+            None => *cx,
+        };
+        let Some((model, layout)) = self.shown() else { return Vec::new() };
+        let (state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
+        let intents = if intents.iter().any(|intent| matches!(intent, Intent::OpenDetail(open) if open.source.is_none())) {
+            let source = match &input {
+                Input::Press { over: Some(hit), .. } | Input::Release { over: Some(hit), .. } => Some(hit.rect),
+                _ => F::pointed(model, &self.state, layout).and_then(|target| self.posed(&target)),
+            };
+            intents
+                .into_iter()
+                .map(|intent| match (intent, source) {
+                    (Intent::OpenDetail(open), Some(rect)) if open.source.is_none() => Intent::OpenDetail(open.from(rect)),
+                    (intent, _) => intent,
+                })
+                .collect()
+        } else {
+            intents
+        };
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+        intents
+    }
+
+    fn set_hover(&mut self, hover: Option<FrameControl>) {
+        if self.hover != hover {
+            self.hover = hover;
+            self.dirty = true;
+        }
+    }
+
+    fn lit(&self) -> bool {
+        self.pointer.is_some() || self.focused
+    }
+
+    pub fn pointer_move(&mut self, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
+        self.dirty |= self.pointer.is_none();
+        let over = self.pick(at);
+        self.pointer = Some(at);
+        self.picked = self.scene.pick_epoch();
+        self.moved(cx, at, over)
+    }
+
+    fn moved(&mut self, cx: &Ctx<'_>, at: Point, over: Option<Hit<Target<F::Target>>>) -> Vec<Intent> {
+        self.under = over.as_ref().map(|h| h.target.clone());
+        self.set_hover(match over.as_ref().map(|h| &h.target) {
+            Some(Target::Frame(c)) => Some(*c),
+            _ => None,
+        });
+        self.body_input(cx, Input::Move { at, over: over.and_then(body) })
+    }
+
+    pub fn pointer_leave(&mut self, cx: &Ctx<'_>) -> Vec<Intent> {
+        self.dirty |= self.pointer.is_some();
+        self.set_hover(None);
+        self.pressed = Presses::NONE;
+        self.pointer = None;
+        self.under = None;
+        self.body_input(cx, Input::Leave)
+    }
+
+    pub fn press(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
+        let over = self.pick(at);
+        *self.pressed.of(button) = Some(Press { target: over.as_ref().map(|h| h.target.clone()), lost: false });
+        match over {
+            Some(Hit { target: Target::Body(_), .. }) | None => self.body_input(cx, Input::Press { at, over: over.and_then(body), button }),
+            Some(_) => Vec::new(),
+        }
+    }
+
+    pub fn release(&mut self, cx: &Ctx<'_>, at: Point, button: Button) -> Vec<Intent> {
+        let over = self.pick(at);
+        let pressed = self.pressed.of(button).take().filter(|p| !p.lost).and_then(|p| p.target);
+        let primary = button == Button::Primary;
+        let secondary = button == Button::Secondary;
+        match over.as_ref().map(|h| &h.target) {
+            Some(Target::Frame(FrameControl::Icon)) if secondary && pressed == Some(Target::Frame(FrameControl::Icon)) => vec![Intent::Menu {
+                at: Some((at.x.round() as i32, at.y.round() as i32)),
+                subject: Some(std::sync::Arc::from("icon")),
+                hour: None,
+            }],
+            Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![match *c {
+                FrameControl::View(i) => Intent::SetView(i),
+                other => Intent::Control(other),
+            }],
+            Some(Target::Action(a)) if primary && pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
+            Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
+            _ => self.body_input(cx, Input::Release { at, over: None, button }),
+        }
+    }
+
+    pub fn wheel(&mut self, cx: &Ctx<'_>, at: Point, delta: Point) -> Vec<Intent> {
+        self.body_input(cx, Input::Wheel { at, delta })
+    }
+
+    pub fn key(&mut self, cx: &Ctx<'_>, nav: Nav, mods: Mods, time_ms: u64) -> Vec<Intent> {
+        if self.shown().is_none() {
+            if nav == Nav::Activate && !mods.ctrl && !mods.alt {
+                let state_body = self.body();
+                if !state_body.shows_picture() {
+                    let text = state_body.text(&self.subject);
+                    if let Some(action) = text.actions.iter().find(|a| a.primary()).or_else(|| text.actions.first()) {
+                        return vec![Intent::State(action.clone())];
+                    }
+                }
+            }
+            return Vec::new();
+        }
+        self.body_input(cx, Input::Key { nav, mods, time_ms })
+    }
+
+    pub fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
+        if let Some(target) = self.out.picture().target(key) {
+            return match target {
+                Target::Frame(FrameControl::View(i)) => vec![Intent::SetView(i)],
+                Target::Frame(other) => vec![Intent::Control(other)],
+                Target::Action(action) => vec![Intent::State(action)],
+                Target::Body(_) => {
+                    let Some(rect) = self.scene.extent(key) else { return Vec::new() };
+                    self.click_at(cx, rect.centre())
+                }
+            };
+        }
+        let Some(rect) = self.scene.semantics().into_iter().find(|node| node.key == key && !node.bounds.is_empty()).map(|node| node.bounds) else {
+            return Vec::new();
+        };
+        self.click_at(cx, rect.centre())
+    }
+
+    fn click_at(&mut self, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
+        let mut intents = self.press(cx, at, Button::Primary);
+        intents.extend(self.release(cx, at, Button::Primary));
+        intents
+    }
+
+    pub fn focus(&mut self, cx: &Ctx<'_>, on: bool) -> Vec<Intent> {
+        self.dirty |= self.focused != on;
+        self.focused = on;
+        if !on {
+            self.pressed = Presses::NONE;
+        }
+        self.body_input(cx, Input::Focus { on })
+    }
+
+    pub fn body_rect(&self) -> Option<Rect> {
+        self.frame_layout.as_ref().map(|l| l.body)
+    }
+}
+
+fn body<T>(hit: Hit<Target<T>>) -> Option<Hit<T>> {
+    match hit.target {
+        Target::Body(target) => Some(Hit { target, rect: hit.rect, local: hit.local }),
+        _ => None,
+    }
+}

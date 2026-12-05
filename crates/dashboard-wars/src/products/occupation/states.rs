@@ -483,6 +483,10 @@ fn decision_through(frame: &DecodedFrame, content: &Content, definition: &Law, i
                 accounted = true;
                 through = through.min(war_relation_clock_through(frame));
             }
+            Key::Rows(read) if read.table == TableId::WarRelations => {
+                accounted = true;
+                through = through.min(war_relation_clock_through(frame));
+            }
             Key::World(Query::IndustrialOrganisationFlags(_)) => return frame.hour,
             Key::World(Query::Flag(kind, id, name)) => flag_queries.push((*kind, *id, name.as_slice())),
             _ => {}
@@ -1146,6 +1150,10 @@ impl AtHour for OccupiedStates {
 
     fn advance(frame: &DecodedFrame, _params: &Self::Params, at: &At<'_, Self::Context>, edits: &Edits, _live: &dashboard_follow::live::Live, data: &mut dashboard_base::products::at_hour::Held<'_>) -> io::Result<bool> {
         Ok(data["missing"].is_null() && structure_holds(frame, edits) && law_stands(at.context, frame, edits))
+    }
+
+    fn advance_reply(frame: &DecodedFrame, _params: &Self::Params, at: &At<'_, Self::Context>, edits: &Edits, _live: &dashboard_follow::live::Live, reply: &mut Self::Reply, _finish: &dashboard_base::products::Finish) -> io::Result<bool> {
+        Ok(reply.missing.is_none() && structure_holds(frame, edits) && law_stands(at.context, frame, edits))
     }
 
     fn context(source: &Source, load: &LoadContext) -> io::Result<Self::Context> {

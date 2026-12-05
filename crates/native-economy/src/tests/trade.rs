@@ -1,0 +1,286 @@
+use std::sync::Arc;
+
+use dataset::testing::{Campaign, recording, snapshot};
+use dataset::{Names, Registration};
+use replay_data::rows::{LexicalTokenRow, Recorded, ResourceDefinitionRow, TableId, TagHolderRow, TradeFlowRow};
+use timeline::Span;
+use views::{Beside, OptionValue, Program, Side};
+use widget_core::model::Cell;
+use widget_core::{Direction, Fixed, TextValue, Value};
+use widget_flow::col as flow_col;
+use widget_heat::{Entry, MatrixModel};
+
+use super::*;
+use crate::trade::{COL_DELIVERED, DATASET, NOT_RECORDED, TRADE};
+use crate::trade_view::{FLOW_VIEW, MATRIX_VIEW, NO_COUNTRY, TABLE_VIEW};
+
+const FLOWS_GONE: u32 = 10;
+const DEFS_GONE: u32 = 12;
+const TOKENS_GONE: u32 = 13;
+const AMOUNT_MOVED: u32 = 4;
+
+fn trade_facts() -> Facts {
+    let mut base = facts();
+    let mut names = Names::default();
+    names.insert("PRODUCTION_MATERIALS_ZQ_AMBER", "Zeqq Amber");
+    names.insert("PRODUCTION_MATERIALS_ZQ_COBALT", "Zeqq Cobalt");
+    base.names = Arc::new(names);
+    base
+}
+
+fn deal(seller_slot: u32, seller: u32, buyer_slot: u32, buyer: u32, resource: u32, delivered: Recorded<i64>) -> TradeFlowRow {
+    TradeFlowRow { seller_slot, seller, buyer_slot, buyer, resource, delivered, ..Default::default() }
+}
+
+fn trade_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(hour));
+        if hour != DEFS_GONE {
+            snapshot(synthetic, TableId::ResourceDefinitions, &[
+                ResourceDefinitionRow { id: 1, token: 10, active: 1, factory_cost: 0 },
+                ResourceDefinitionRow { id: 2, token: 11, active: 1, factory_cost: 0 },
+                ResourceDefinitionRow { id: 3, token: 12, active: 1, factory_cost: 0 },
+                ResourceDefinitionRow { id: 4, token: 13, active: 1, factory_cost: 0 },
+            ]);
+        }
+        if hour != TOKENS_GONE {
+            snapshot(synthetic, TableId::LexicalTokens, &[
+                LexicalTokenRow { token: 10, literal: b"zq_amber".to_vec() },
+                LexicalTokenRow { token: 11, literal: b"zq_cobalt".to_vec() },
+                LexicalTokenRow { token: 12, literal: b"zq_amber".to_vec() },
+            ]);
+        }
+        if hour != FLOWS_GONE {
+            let amber = if hour >= AMOUNT_MOVED { 750_000 } else { 500_000 };
+            let none = TagHolderRow::NONE;
+            snapshot(synthetic, TableId::TradeFlows, &[
+                deal(0, KRR, 1, MNN, 1, Recorded::Value(amber)),
+                deal(0, 1_000, 1, MNN, 1, Recorded::Value(100_000)),
+                deal(0, KRR, 1, MNN, 2, Recorded::Value(250_000)),
+                deal(1, MNN, 0, KRR, 1, Recorded::Value(200_000)),
+                deal(1, MNN, 0, KRR, 3, Recorded::Value(100_000)),
+                deal(2, PQQ, 0, KRR, 4, Recorded::NotRecorded),
+                deal(2, PQQ, 0, KRR, 5, Recorded::Value(400_000)),
+                deal(1, MNN, 2, PQQ, 2, Recorded::Value(0)),
+                deal(0, KRR, 0, KRR, 1, Recorded::Value(100_000)),
+                deal(none, UNLINKED, 0, KRR, 1, Recorded::Value(50_000)),
+            ]);
+        }
+    });
+    Campaign { facts: trade_facts(), recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: Default::default() }
+}
+
+fn baked_countries(campaign: &Campaign) -> BTreeMap<i32, State> {
+    let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
+}
+
+#[test]
+fn trade_flows_aggregate_deals_by_slot_pair_with_resource_parts_refusals_and_gaps() {
+    let campaign = trade_campaign();
+    let instance = TRADE.instance(TRADE.defaults());
+    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+
+    let h0 = at(&states, 0);
+    assert_eq!(h0.missing, None);
+    assert_eq!(h0.population.unplaced, 1, "the unlinked trade deal is withheld and counted");
+    assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 trade deal")));
+
+    for slot in ["0", "1", "2"] {
+        assert_eq!(cell(h0, slot, "to"), &Cell::Empty);
+        assert_eq!(cell(h0, slot, COL_DELIVERED), &Cell::Value(Value::Zero));
+    }
+    assert!(h0.table.position(&RowKey::from("0>0")).is_none(), "self-trade is omitted");
+
+    let labels: Vec<(&str, &str)> = h0.table.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| (&*c.key, &*c.label)).collect();
+    assert_eq!(labels, [
+        ("part:zq_amber", "Zeqq Amber"),
+        ("part:zq_cobalt", "Zeqq Cobalt"),
+        ("part:zq_amber#2", "Zeqq Amber (2)"),
+        ("part:resource:4", "Resource 4"),
+        ("part:resource:5", "Resource 5"),
+    ]);
+
+    assert_eq!(cell(h0, "0>1", COL_DELIVERED), &value(850_000, 5), "deals sharing a slot pair and resource sum before totalling");
+    assert_eq!(cell(h0, "0>1", "part:zq_amber"), &value(600_000, 5));
+    assert_eq!(cell(h0, "0>1", "part:zq_cobalt"), &value(250_000, 5));
+    assert_eq!(cell(h0, "0>1", "part:zq_amber#2"), &Cell::Value(Value::Zero), "an absent resource on a complete hour is zero, not missing");
+
+    assert_eq!(cell(h0, "1>0", COL_DELIVERED), &value(300_000, 5));
+    assert_eq!(cell(h0, "1>0", "part:zq_amber"), &value(200_000, 5));
+    assert_eq!(cell(h0, "1>0", "part:zq_amber#2"), &value(100_000, 5));
+
+    assert!(says(cell(h0, "2>0", COL_DELIVERED), NOT_RECORDED), "an unrecorded deal withholds the pair total");
+    assert!(says(cell(h0, "2>0", "part:resource:4"), NOT_RECORDED));
+    assert_eq!(cell(h0, "2>0", "part:resource:5"), &value(400_000, 5));
+
+    assert_eq!(cell(h0, "1>2", COL_DELIVERED), &Cell::Value(Value::Zero));
+    assert_eq!(cell(h0, "1>2", "part:zq_cobalt"), &Cell::Value(Value::Zero));
+
+    assert_eq!(cell(at(&states, AMOUNT_MOVED), "0>1", "part:zq_amber"), &value(850_000, 5));
+    assert_eq!(cell(at(&states, AMOUNT_MOVED), "0>1", COL_DELIVERED), &value(1_100_000, 5));
+
+    let refused = at(&states, FLOWS_GONE);
+    assert!(refused.missing.as_deref().is_some_and(|why| why.starts_with("Trade flows are not known at this hour")));
+    assert!(refused.table.is_empty());
+    assert_eq!(cell(at(&states, FLOWS_GONE + 1), "0>1", COL_DELIVERED), &value(1_100_000, 5));
+
+    let no_defs = at(&states, DEFS_GONE);
+    assert_eq!(no_defs.missing, None);
+    assert_eq!(cell(no_defs, "0>1", "part:resource:1"), &value(850_000, 5), "missing definitions never reuse stale names from earlier hours");
+
+    let no_tokens = at(&states, TOKENS_GONE);
+    assert_eq!(no_tokens.missing, None);
+    assert_eq!(cell(no_tokens, "0>1", "part:resource:1"), &value(850_000, 5), "missing lexical tokens never reuse stale spellings from earlier hours");
+    assert_eq!(cell(at(&states, TOKENS_GONE + 1), "0>1", "part:zq_amber"), &value(850_000, 5));
+
+    assert!(at(&states, 21).missing.is_some() && at(&states, 21).table.is_empty(), "a gap refuses the hour");
+    assert_eq!(cell(at(&states, 23), "0>1", COL_DELIVERED), &value(1_100_000, 5));
+}
+
+#[test]
+fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_missing_missing() {
+    let campaign = trade_campaign();
+    let instance = TRADE.instance(TRADE.defaults());
+    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let countries = baked_countries(&campaign);
+    let Program::Stamped(views::Stamped::Flow(program)) = FLOW_VIEW.program else { panic!("trade-flows/flow is a flow view") };
+    let options = FLOW_VIEW.options(Vec::new()).unwrap();
+
+    let h0 = at(&states, 0);
+    let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
+    let beside = Beside::new(FLOW_VIEW.beside(), &sides);
+    let model = program(&options, h0, &h0.population, &beside, 0).unwrap();
+
+    let node_name = |key: &str| {
+        let r = model.nodes.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no node {key}"));
+        model.nodes.cell(r, model.nodes.column(flow_col::NAME).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
+    };
+    assert_eq!(node_name("l:0").as_deref(), Some("Korr Republic"));
+    assert_eq!(node_name("r:1").as_deref(), Some("Menn Directorate"));
+    assert_eq!(node_name("l:2").as_deref(), Some("Peqq Freeholds"));
+
+    let edge = |from: &str, to: &str, col: &str| {
+        let r = model.edges.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from}->{to}"));
+        model.edges.cell(r, model.edges.column(col).unwrap()).value().cloned().unwrap()
+    };
+    assert_eq!(edge("l:0", "r:1", flow_col::AMOUNT), Value::known(Fixed::from_i64(850_000, 5).unwrap()));
+    assert_eq!(edge("l:0", "r:1", &flow_col::part("part:zq_amber")), Value::known(Fixed::from_i64(600_000, 5).unwrap()));
+    assert!(matches!(edge("l:2", "r:0", flow_col::AMOUNT), Value::NotRecorded(why) if why.as_str() == NOT_RECORDED));
+    assert!(matches!(edge("l:2", "r:0", &flow_col::part("part:resource:4")), Value::NotRecorded(why) if why.as_str() == NOT_RECORDED));
+    assert_eq!(edge("l:2", "r:0", &flow_col::part("part:resource:5")), Value::known(Fixed::from_i64(400_000, 5).unwrap()));
+    assert_eq!(edge("l:1", "r:2", flow_col::AMOUNT), Value::Zero);
+
+    let refused = at(&states, FLOWS_GONE);
+    assert!(program(&options, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
+    assert_eq!((FLOW_VIEW.kind, FLOW_VIEW.view, FLOW_VIEW.group, FLOW_VIEW.label), ("trade-flows", "flow", "Economy", "Flow"));
+}
+
+#[test]
+fn trade_table_view_shows_signed_net_by_partner_and_resource_for_the_chosen_country() {
+    let campaign = trade_campaign();
+    let instance = TRADE.instance(TRADE.defaults());
+    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let countries = baked_countries(&campaign);
+    let Program::Stamped(views::Stamped::Table(program)) = TABLE_VIEW.program else { panic!("trade-flows/table is a table view") };
+
+    let h0 = at(&states, 0);
+    let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
+    let beside = Beside::new(TABLE_VIEW.beside(), &sides);
+
+    let unbound = TABLE_VIEW.options(Vec::new()).unwrap();
+    assert_eq!(program(&unbound, h0, &h0.population, &beside, 0).unwrap_err(), NO_COUNTRY);
+
+    let unknown = TABLE_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
+    assert!(program(&unknown, h0, &h0.population, &beside, 0).unwrap_err().contains("No country holds ZZZ"));
+
+    let krr = TABLE_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
+    let model = program(&krr, h0, &h0.population, &beside, 0).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["partner", "part:zq_amber", "part:zq_cobalt", "part:zq_amber#2", "part:resource:4", "part:resource:5", "net"]);
+    assert_eq!(model.spec().sort, Some((u16::try_from(model.column("net").unwrap()).unwrap(), Direction::Descending)));
+    assert!(model.spec().warnings.iter().any(|w| w.contains("1 trade deal")), "unlinked trade deals stay warned");
+
+    let val = |row_key: &str, col: &str| -> Value {
+        let r = model.rows().position(&RowKey::from(row_key)).unwrap_or_else(|| panic!("missing row {row_key}"));
+        model.rows().cell(r, model.column(col).unwrap()).value().cloned().unwrap_or_else(|| panic!("expected Value at {row_key}/{col}"))
+    };
+    assert_eq!(val("MNN#1", "part:zq_amber"), Value::known(Fixed::from_i64(-400_000, 5).unwrap()));
+    assert_eq!(val("MNN#1", "part:zq_cobalt"), Value::known(Fixed::from_i64(-250_000, 5).unwrap()));
+    assert_eq!(val("MNN#1", "part:zq_amber#2"), Value::known(Fixed::from_i64(100_000, 5).unwrap()));
+    assert_eq!(val("MNN#1", "net"), Value::known(Fixed::from_i64(-550_000, 5).unwrap()));
+    assert!(matches!(val("PQQ#2", "part:resource:4"), Value::NotRecorded(why) if why.as_str() == NOT_RECORDED));
+    assert_eq!(val("PQQ#2", "part:resource:5"), Value::known(Fixed::from_i64(400_000, 5).unwrap()));
+    assert!(matches!(val("PQQ#2", "net"), Value::NotRecorded(why) if why.as_str() == NOT_RECORDED));
+
+    let pqq = TABLE_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("PQQ"))))]).unwrap();
+    let pqq_model = program(&pqq, h0, &h0.population, &beside, 0).unwrap();
+    let pqq_keys: Vec<&str> = pqq_model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(pqq_keys[1..], ["partner", "part:resource:4", "part:resource:5", "net"], "unused resources for the chosen country are omitted");
+    let krr_row = pqq_model.rows().position(&RowKey::from("KRR#0")).unwrap();
+    assert_eq!(pqq_model.rows().cell(krr_row, pqq_model.column("part:resource:5").unwrap()).value(), Some(&Value::known(Fixed::from_i64(-400_000, 5).unwrap())));
+    let mnn_row = pqq_model.rows().position(&RowKey::from("MNN#1")).unwrap();
+    assert_eq!(pqq_model.rows().cell(mnn_row, pqq_model.column("net").unwrap()).value(), Some(&Value::Zero));
+
+    let refused = at(&states, FLOWS_GONE);
+    assert!(program(&krr, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
+    assert_eq!((TABLE_VIEW.kind, TABLE_VIEW.view, TABLE_VIEW.group, TABLE_VIEW.label), ("trade-flows", "table", "Economy", "Table"));
+}
+
+fn matrix_entry<'a>(model: &'a MatrixModel, row: &str, col: &str) -> &'a Entry {
+    let r = model.rows.position(&RowKey::from(row)).unwrap_or_else(|| panic!("missing matrix row {row}"));
+    let cells_col = model.rows.column("cells").unwrap();
+    let absent_col = model.rows.column("absent").unwrap();
+    let entries = model.rows.get(r, cells_col).unwrap().entries();
+    if let Ok(i) = entries.binary_search_by(|(k, _)| (**k).cmp(col)) {
+        return &entries[i].1;
+    }
+    model.rows.get(r, absent_col).unwrap().entry().unwrap()
+}
+
+#[test]
+fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_deals() {
+    let campaign = trade_campaign();
+    let instance = TRADE.instance(TRADE.defaults());
+    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let countries = baked_countries(&campaign);
+    let Program::Stamped(views::Stamped::HeatMatrix(program)) = MATRIX_VIEW.program else { panic!("trade-flows/matrix is a heat matrix view") };
+
+    let h0 = at(&states, 0);
+    let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
+    let beside = Beside::new(MATRIX_VIEW.beside(), &sides);
+    assert!(MATRIX_VIEW.beside().iter().all(|read| read.dataset.name != dataset::factories::FACTORIES.name), "the matrix ranks by trade and reads no factories");
+
+    let all = MATRIX_VIEW.options(Vec::new()).unwrap();
+    let model = program(&all, h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(matrix_entry(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(850_000, 5).unwrap())));
+    assert_eq!(matrix_entry(&model, "MNN#1", "KRR#0"), &Entry::Value(Value::known(Fixed::from_i64(300_000, 5).unwrap())));
+    assert_eq!(matrix_entry(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::Zero), "an unlisted pair on a complete hour is zero trade, not missing");
+    assert!(matches!(matrix_entry(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(why)) if why.as_str() == NOT_RECORDED));
+
+    let top2 = MATRIX_VIEW.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let ranked = program(&top2, h0, &h0.population, &beside, 0).unwrap();
+    let keys: Vec<&str> = ranked.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["KRR#0", "MNN#1"], "the two countries with the most trade a day, imports and exports together");
+    let top1 = MATRIX_VIEW.options([("top".to_owned(), OptionValue::Count(Some(1)))]).unwrap();
+    let first = program(&top1, h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(first.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["KRR#0"], "a tie in trade goes to the lower slot");
+
+    let with_unheld = MATRIX_VIEW.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("ZZZ")]))]).unwrap();
+    let unheld_model = program(&with_unheld, h0, &h0.population, &beside, 0).unwrap();
+    assert!(matches!(matrix_entry(&unheld_model, "KRR#0", "unheld:ZZZ"), Entry::Value(Value::NotRecorded(why)) if why.as_str().contains("No country holds")));
+
+    let refused = at(&states, FLOWS_GONE);
+    assert!(program(&all, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
+    assert_eq!((MATRIX_VIEW.kind, MATRIX_VIEW.view, MATRIX_VIEW.group, MATRIX_VIEW.label), ("trade-flows", "matrix", "Economy", "Matrix"));
+}
+
+#[test]
+fn economy_trade_stored_bytes_and_version_pin() {
+    let campaign = trade_campaign();
+    let registration = Registration::Chain(&DATASET);
+    let instance = TRADE.instance(TRADE.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "5990 bytes cc00813b12328582aa93dd993967255e202b86dd87a884923e42cf9c7b3b0460");
+}

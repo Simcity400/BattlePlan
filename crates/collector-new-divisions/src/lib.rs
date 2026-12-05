@@ -6,6 +6,9 @@ use collector_projection::table_conversion;
 #[cfg(test)]
 use collector_test_support as _;
 
+#[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub mod instances;
 pub mod new_divisions;
 
 #[cfg(test)]

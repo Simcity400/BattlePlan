@@ -3,7 +3,7 @@
 usage: python tools/check-patterns.py --against REF [--head REV]
        python tools/check-patterns.py --count [--head REV]
 
-Rules, over first-party files (vendor/ and fuzz/ are not read):
+Rules, over first-party files (vendor/ is not read):
 - test-clock: test code that sleeps or reads the wall clock. Rust `thread::sleep`, `Instant::now`
   and `SystemTime::now` in test code; `setTimeout` or `setInterval` in a JS or TS `*.test.*`
   file; `Start-Sleep` or `::Sleep(` in a PowerShell `*.tests.ps1` file.
@@ -221,13 +221,16 @@ def cfg_value(predicate, test_features=("test-support",)):
 
 
 def item_end(code, at, *, skip_generics=False):
-    """The end of the item starting at `at`, after its attributes: its `;` or closing brace."""
+    """The end of the item starting at `at`, after its attributes: its `;` or closing brace. A
+    field, an argument or a field of a literal ends where the block or list around it closes."""
     depth, angles = 0, 0
     index = at
     while index < len(code):
         char = code[index]
         if char in "([":
             depth += 1
+        elif not depth and char in ")]}":
+            return index
         elif char in ")]":
             depth -= 1
         elif skip_generics and not depth and char == "<":
@@ -1560,7 +1563,7 @@ def git(*args):
 
 def read(name):
     """Whether a rule reads the file: first-party Rust, family/widget TS, JS and TS tests, PowerShell tests."""
-    if name.startswith(("vendor/", "fuzz/")):
+    if name.startswith("vendor/"):
         return False
     return name.endswith(".rs") or is_family_or_widget(name) or bool(JS_TEST.search(name) or PS_TEST.search(name))
 

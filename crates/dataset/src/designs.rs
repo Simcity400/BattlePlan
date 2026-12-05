@@ -1,0 +1,1015 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use game_model::equipment_names::{NamingCountry, naming_country, variant_suffix, with_suffix};
+use replay_data::rows::TableId;
+use widget_core::model::Cell;
+use widget_core::{Art, Text, TextValue};
+
+use crate::art::{self, EquipmentIcon};
+use crate::definitions::{Continent, ContinentFact, Definitions, IconDesigner, IconOwner, IconPlace, Picture, RecordedIcon, VariantIconQuery};
+use crate::fold::{self, Holder, Holders, Hour, In, Input};
+use crate::keyed::NameKey;
+use crate::names::Names;
+use crate::rows::reason;
+use crate::variant_icons::{self, HourFacts, Variant};
+
+const VARIANT_FIELDS: [&str; 10] = ["equipment_token", "creator_link", "origin_link", "append_variant_name", "display_name", "variant_name", "icon_active", "icon_kind", "icon", "classifier_flags"];
+
+pub const INPUTS: [Input; 12] = [
+    Input { table: TableId::VariantDefinitions, columns: &VARIANT_FIELDS, keyed: true },
+    Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+    Input { table: TableId::CountryAppearance, columns: &["name_tag"], keyed: false },
+    Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
+    variant_icons::INPUTS[0],
+    variant_icons::INPUTS[1],
+    variant_icons::INPUTS[2],
+    variant_icons::INPUTS[3],
+    variant_icons::INPUTS[4],
+    variant_icons::INPUTS[5],
+    variant_icons::INPUTS[6],
+    variant_icons::INPUTS[7],
+];
+
+const DEFINITIONS: usize = 0;
+const LEXICAL: usize = 1;
+const APPEARANCE: usize = 2;
+const LINKS: usize = 3;
+const ICONS: usize = 4;
+
+pub const NOT_NAMED: &str = "The recording does not name this design at this hour";
+
+pub fn no_picture(equipment: &str) -> String {
+    format!("No picture in the installed interface matches this design's recorded icon, nor equipment {equipment}'s fallback sprite names or graphics pools at this hour")
+}
+
+fn usable(entry: &str) -> bool {
+    !entry.is_empty() && !entry.contains('\0')
+}
+
+fn text(value: &str) -> TextValue {
+    Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
+}
+
+fn not_recorded(why: &str) -> TextValue {
+    TextValue::NotRecorded(reason(why))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Design {
+    pub name: TextValue,
+    pub art: Art,
+}
+
+impl Design {
+    fn missing(why: &str) -> Self {
+        Design { name: not_recorded(why), art: art::equipment(EquipmentIcon::Unresolved(why), "Equipment") }
+    }
+
+    pub fn name_cell(&self) -> Cell {
+        Cell::Text(self.name.clone())
+    }
+
+    pub fn art_cell(&self) -> Cell {
+        Cell::Art(self.art.clone())
+    }
+}
+
+fn shown_text(value: &TextValue) -> Option<&str> {
+    match value {
+        TextValue::Known(text) | TextValue::Partial { text, .. } => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn suffixed(base: TextValue, suffix: &str) -> TextValue {
+    match base {
+        TextValue::Known(text) => Text::new(with_suffix(text.as_str(), suffix)).map_or(TextValue::Known(text), TextValue::Known),
+        TextValue::Partial { text, reason, bound } => TextValue::Partial { text: Text::new(with_suffix(text.as_str(), suffix)).unwrap_or(text), reason, bound },
+        other => other,
+    }
+}
+
+pub struct Changed {
+    pub all: bool,
+    pub variants: Vec<u64>,
+}
+
+pub struct Designs {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    first: usize,
+    variant: [usize; 10],
+    literal: usize,
+    name_tag: usize,
+    link: usize,
+    originals: Result<HashMap<u32, Vec<u8>>, String>,
+    icon_columns: variant_icons::Columns,
+    facts: Result<HourFacts, String>,
+    memo: HashMap<u64, (Design, DesignQuery)>,
+    resolved: HashMap<DesignQuery, Design>,
+    by_lexical: HashMap<u32, Vec<u64>>,
+    by_slot: HashMap<u32, Vec<u64>>,
+    unlinked: HashSet<u64>,
+    stale: bool,
+}
+
+impl Designs {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>, first: usize) -> Self {
+        Self {
+            names,
+            definitions,
+            first,
+            variant: VARIANT_FIELDS.map(|field| fold::column(TableId::VariantDefinitions, field)),
+            literal: fold::column(TableId::LexicalTokens, "literal"),
+            name_tag: fold::column(TableId::CountryAppearance, "name_tag"),
+            link: fold::column(TableId::CountryLinks, "canonical_slot"),
+            originals: Ok(HashMap::new()),
+            icon_columns: variant_icons::Columns::default(),
+            facts: Err("The hour's country facts for equipment icons are not read yet".to_owned()),
+            memo: HashMap::new(),
+            resolved: HashMap::new(),
+            by_lexical: HashMap::new(),
+            by_slot: HashMap::new(),
+            unlinked: HashSet::new(),
+            stale: true,
+        }
+    }
+
+    fn input<'a>(&self, at: &Hour<'a>, which: usize) -> In<'a> {
+        at.input(self.first + which)
+    }
+
+    pub fn forget(&mut self) {
+        self.memo.clear();
+        self.by_lexical.clear();
+        self.by_slot.clear();
+        self.unlinked.clear();
+        self.stale = true;
+    }
+
+    pub fn changes(&mut self, at: &Hour<'_>, holders_changed: bool) -> Changed {
+        let (definitions, lexical, appearance, links) = (self.input(at, DEFINITIONS), self.input(at, LEXICAL), self.input(at, APPEARANCE), self.input(at, LINKS));
+        let changed = |input: &In<'_>| input.whole || input.moved || !input.quiet();
+        let was_stale = self.stale;
+        let mut dirty_slots: Option<HashSet<u32>> = Some(HashSet::new());
+        let originals_changed = if was_stale || changed(&appearance) || changed(&links) {
+            let next = self.originals(&appearance, &links);
+            let differed = was_stale || next != self.originals;
+            if differed && !was_stale {
+                match (&self.originals, &next) {
+                    (Ok(a), Ok(b)) => {
+                        if let Some(slots) = dirty_slots.as_mut() {
+                            for (&slot, val) in a {
+                                if b.get(&slot) != Some(val) {
+                                    slots.insert(slot);
+                                }
+                            }
+                            for (&slot, val) in b {
+                                if a.get(&slot) != Some(val) {
+                                    slots.insert(slot);
+                                }
+                            }
+                        }
+                    }
+                    _ => dirty_slots = None,
+                }
+            }
+            self.originals = next;
+            differed
+        } else {
+            false
+        };
+        let tables = self.icon_tables(at);
+        let facts_changed = if was_stale
+            || match &self.facts {
+                Ok(held) => held.relevant_change(&tables, &self.icon_columns),
+                Err(_) => changed(&links) || lexical.whole || lexical.moved || tables.changed(),
+            }
+        {
+            let next = HourFacts::read(&tables, &self.icon_columns);
+            let differed = was_stale || next != self.facts;
+            if differed && !was_stale {
+                match (&self.facts, &next) {
+                    (Ok(a), Ok(b)) => match a.changed_slots(b) {
+                        Some(changed) => {
+                            if let Some(slots) = dirty_slots.as_mut() {
+                                slots.extend(changed);
+                            }
+                        }
+                        None => dirty_slots = None,
+                    },
+                    _ => dirty_slots = None,
+                }
+            }
+            self.facts = next;
+            differed
+        } else {
+            false
+        };
+        let lexical_moved = lexical.whole || lexical.moved;
+        let hard_all = was_stale || lexical_moved || definitions.whole || definitions.moved;
+        let soft_all = originals_changed || facts_changed || holders_changed;
+        self.stale = false;
+        if hard_all {
+            self.memo.clear();
+            self.by_lexical.clear();
+            self.by_slot.clear();
+            self.unlinked.clear();
+            return Changed { all: true, variants: Vec::new() };
+        }
+        let mut variants: Vec<u64> = definitions.deleted().iter().map(|&(_, key)| key as u64).chain(definitions.touched().into_iter().map(|(_, key)| key as u64)).collect();
+        if !lexical.quiet() {
+            for (_, key) in lexical.deleted().iter().copied().chain(lexical.touched()) {
+                if let Some(hit) = self.by_lexical.get(&(key as u32)) {
+                    variants.extend(hit.iter().copied());
+                }
+            }
+        }
+        if soft_all {
+            let Some(holders) = at.try_holders() else {
+                self.memo.clear();
+                self.by_lexical.clear();
+                self.by_slot.clear();
+                self.unlinked.clear();
+                return Changed { all: true, variants: Vec::new() };
+            };
+            if holders_changed {
+                if holders.whole() || holders.renamed() {
+                    dirty_slots = None;
+                } else if let Some(slots) = dirty_slots.as_mut() {
+                    slots.extend(holders.changed().iter().copied());
+                }
+            }
+            let candidates: Vec<u64> = match dirty_slots {
+                None => self.memo.keys().copied().collect(),
+                Some(slots) => {
+                    let mut list = if changed(&links) || facts_changed { self.unlinked.iter().copied().collect() } else { Vec::new() };
+                    for slot in slots {
+                        if let Some(hit) = self.by_slot.get(&slot) {
+                            list.extend(hit.iter().copied());
+                        }
+                    }
+                    list.sort_unstable();
+                    list.dedup();
+                    list
+                }
+            };
+            for variant in candidates {
+                let (next_query, _, _) = self.query(at, holders, variant);
+                if self.memo.get(&variant).is_some_and(|(_, old)| *old != next_query) {
+                    variants.push(variant);
+                }
+            }
+        }
+        variants.sort_unstable();
+        variants.dedup();
+        for variant in &variants {
+            self.memo.remove(variant);
+        }
+        Changed { all: false, variants }
+    }
+
+    fn icon_tables<'a>(&self, at: &Hour<'a>) -> variant_icons::Tables<'a> {
+        let icon = |which: usize| self.input(at, ICONS + which);
+        variant_icons::Tables {
+            links: self.input(at, LINKS),
+            lexical: self.input(at, LEXICAL),
+            countries: icon(0),
+            appearance: icon(1),
+            reserved: icon(2),
+            parties: icon(3),
+            politics: icon(4),
+            factions: icon(5),
+            members: icon(6),
+            states: icon(7),
+        }
+    }
+
+    fn originals(&self, appearance: &In<'_>, links: &In<'_>) -> Result<HashMap<u32, Vec<u8>>, String> {
+        if !appearance.complete() {
+            return Err(format!("{}, so the equipment creator's original tag is unknown", appearance.refusal(TableId::CountryAppearance)));
+        }
+        if !links.complete() {
+            return Err(format!("{}, so the equipment creator's original tag is unknown", links.refusal(TableId::CountryLinks)));
+        }
+        let mut rows = appearance.rows();
+        rows.sort_unstable_by_key(|&(_, key)| key);
+        let mut originals = HashMap::with_capacity(rows.len());
+        for (slot, key) in rows {
+            if let Some(canonical) = links.find(key).and_then(|at| links.number(self.link, at)) {
+                originals.insert(canonical as u32, appearance.text(self.name_tag, slot).unwrap_or_default().to_vec());
+            }
+        }
+        Ok(originals)
+    }
+
+    pub fn slot(&self, at: &Hour<'_>, raw: u32) -> Result<u32, String> {
+        linked(&self.input(at, LINKS), self.link, raw)
+    }
+
+    pub fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> Design {
+        self.held(at, holders, variant).0.clone()
+    }
+
+    pub fn design_keyed(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, NameKey) {
+        let (design, query) = self.held(at, holders, variant);
+        (design.clone(), query.key())
+    }
+
+    fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &(Design, DesignQuery) {
+        if !self.memo.contains_key(&variant) {
+            let (query, token, slots) = self.query(at, holders, variant);
+            let design = match self.resolved.get(&query) {
+                Some(design) => design.clone(),
+                None => {
+                    let design = design_of(&self.names, &self.definitions, &query);
+                    self.resolved.insert(query.clone(), design.clone());
+                    design
+                }
+            };
+            if let Some(token) = token {
+                let list = self.by_lexical.entry(token).or_default();
+                if !list.contains(&variant) {
+                    list.push(variant);
+                }
+            }
+            match slots {
+                Some((a, b)) => {
+                    for slot in a.into_iter().chain(b) {
+                        let list = self.by_slot.entry(slot).or_default();
+                        if !list.contains(&variant) {
+                            list.push(variant);
+                        }
+                    }
+                }
+                None => {
+                    self.unlinked.insert(variant);
+                }
+            }
+            self.memo.insert(variant, (design, query));
+        }
+        &self.memo[&variant]
+    }
+
+    fn query(&self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>) {
+        let definitions = self.input(at, DEFINITIONS);
+        if !definitions.complete() {
+            return (DesignQuery::Missing(definitions.refusal(TableId::VariantDefinitions)), None, None);
+        }
+        let Some(slot) = definitions.find(u128::from(variant)) else { return (DesignQuery::Missing(NOT_NAMED.to_owned()), None, None) };
+        let number = |field: usize| definitions.number(self.variant[field], slot).unwrap_or(0);
+        let bytes = |field: usize| definitions.text(self.variant[field], slot).unwrap_or_default();
+        let name = self.name(at, holders, &definitions, slot);
+        let token = number(0) as u32;
+        let creator = number(1) as u32;
+        let origin = number(2) as u32;
+        let links = self.input(at, LINKS);
+        let resolve_slot = |raw: u32| -> Result<Option<u32>, ()> {
+            if (raw as i32) <= 0 {
+                Ok(None)
+            } else {
+                linked(&links, self.link, raw).map(Some).map_err(|_| ())
+            }
+        };
+        let slots = match (resolve_slot(creator), resolve_slot(origin)) {
+            (Ok(a), Ok(b)) => Some((a, b)),
+            _ => None,
+        };
+        let facts = Variant { id: variant, creator, origin, active: number(6) as u8, kind: number(7) as u32, icon: bytes(8), flags: number(9) as u64 };
+        (DesignQuery::Read { name, picture: self.picture(at, token, &facts) }, Some(token), slots)
+    }
+
+    fn picture(&self, at: &Hour<'_>, token: u32, variant: &Variant<'_>) -> Picked {
+        let entry = || variant_icons::recorded_icon(variant.id, variant.active, variant.kind, variant.icon);
+        let equipment = match self.token(at, token) {
+            Ok(equipment) => equipment,
+            Err(why) => return Picked::Unasked { why, entry: entry() },
+        };
+        match self.facts.as_ref() {
+            Ok(facts) => Picked::Asked(Box::new(variant_icons::query(facts, variant, &equipment))),
+            Err(why) => Picked::Unasked { why: format!("The hour's country facts for equipment icons are unknown: {why}"), entry: entry() },
+        }
+    }
+
+    fn name(&self, at: &Hour<'_>, holders: &Holders, definitions: &In<'_>, slot: u32) -> NameQuery {
+        let number = |field: usize| definitions.number(self.variant[field], slot).unwrap_or(0);
+        let bytes = |field: usize| definitions.text(self.variant[field], slot).unwrap_or_default();
+        let own = bytes(4);
+        let base = if own.is_empty() {
+            let token = match self.token(at, number(0) as u32) {
+                Ok(token) => token,
+                Err(why) => return NameQuery::Failed(why),
+            };
+            match self.naming_tag(at, holders, number(1) as u32, number(2) as u32) {
+                Ok(tag) => Base::Localised { tag, token },
+                Err(why) => return NameQuery::Failed(why),
+            }
+        } else {
+            match std::str::from_utf8(own) {
+                Ok(own) => Base::Own(own.to_owned()),
+                Err(_) => return NameQuery::Failed("The design's own name is not UTF-8".to_owned()),
+            }
+        };
+        let Ok(suffix) = std::str::from_utf8(bytes(5)) else { return NameQuery::Failed("The design's variant name is not UTF-8".to_owned()) };
+        NameQuery::Made { base, append: number(3) != 0, suffix: suffix.to_owned() }
+    }
+
+    fn token(&self, at: &Hour<'_>, token: u32) -> Result<String, String> {
+        let lexical = self.input(at, LEXICAL);
+        if !lexical.complete() {
+            return Err(lexical.refusal(TableId::LexicalTokens));
+        }
+        let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|literal| !literal.is_empty());
+        let literal = literal.ok_or_else(|| format!("Lexical tokens lack equipment type token {token}"))?;
+        std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "The equipment type token is not UTF-8".to_owned())
+    }
+
+    fn naming_tag(&self, at: &Hour<'_>, holders: &Holders, creator: u32, origin: u32) -> Result<Option<String>, String> {
+        let links = self.input(at, LINKS);
+        match naming_country(creator, origin) {
+            NamingCountry::Origin(raw) => tag_of(holders, linked(&links, self.link, raw)?).map(Some),
+            NamingCountry::Creator(0) => Ok(None),
+            NamingCountry::Creator(raw) => {
+                let slot = linked(&links, self.link, raw)?;
+                let originals = self.originals.as_ref().map_err(Clone::clone)?;
+                match originals.get(&slot) {
+                    Some(tag) if !tag.is_empty() => std::str::from_utf8(tag).map(|tag| Some(tag.to_owned())).map_err(|_| "The equipment creator's original tag is not UTF-8".to_owned()),
+                    Some(_) => tag_of(holders, slot).map(Some),
+                    None => Err(format!("Country appearance lacks the equipment creator's row (country slot {slot})")),
+                }
+            }
+        }
+    }
+}
+
+fn linked(links: &In<'_>, column: usize, raw: u32) -> Result<u32, String> {
+    if !links.complete() {
+        return Err(links.refusal(TableId::CountryLinks));
+    }
+    links.find(u128::from(raw)).and_then(|slot| links.number(column, slot)).and_then(|slot| u32::try_from(slot).ok()).ok_or_else(|| format!("Country {raw} has no country link at this hour"))
+}
+
+fn tag_of(holders: &Holders, slot: u32) -> Result<String, String> {
+    match holders.holding().holder(slot) {
+        Some(Holder::One { tag, .. }) => Ok(tag.to_owned()),
+        Some(Holder::Many(tags)) => Err(format!("Slot {slot} holds {} at this hour, so the equipment's naming country is not one tag", tags.join(" and "))),
+        None => Err(format!("No country holds slot {slot} at this hour, so the equipment's naming country has no tag")),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DesignQuery {
+    Missing(String),
+    Read { name: NameQuery, picture: Picked },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NameQuery {
+    Failed(String),
+    Made { base: Base, append: bool, suffix: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Base {
+    Own(String),
+    Localised { tag: Option<String>, token: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Picked {
+    Asked(Box<VariantIconQuery>),
+    Unasked { why: String, entry: RecordedIcon },
+}
+
+fn localised(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
+    if let Some(tag) = tag
+        && let Ok(Some(name)) = names.get(&format!("{tag}_{token}"))
+        && let Ok(name) = Text::new(name)
+    {
+        return TextValue::Known(name);
+    }
+    names.text(token)
+}
+
+impl NameQuery {
+    fn text(&self, names: &Names) -> TextValue {
+        match self {
+            NameQuery::Failed(why) => not_recorded(why),
+            NameQuery::Made { base, append, suffix } => {
+                let base = match base {
+                    Base::Own(own) => text(own),
+                    Base::Localised { tag, token } => localised(names, tag.as_deref(), token),
+                };
+                match variant_suffix(*append, suffix) {
+                    Some(suffix) => suffixed(base, suffix),
+                    None => base,
+                }
+            }
+        }
+    }
+}
+
+pub fn design_of(names: &Names, definitions: &Definitions, query: &DesignQuery) -> Design {
+    let (name, picked) = match query {
+        DesignQuery::Missing(why) => return Design::missing(why),
+        DesignQuery::Read { name, picture } => (name.text(names), picture),
+    };
+    let short = shown_text(&name).unwrap_or("Equipment").to_owned();
+    let (picture, entry) = match picked {
+        Picked::Asked(query) => (definitions.variant_icon(query).map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry),
+        Picked::Unasked { why, entry } => (Err(why.clone()), entry),
+    };
+    let art = match picture {
+        Ok(Ok(Picture::Sprite(name))) => art::equipment(EquipmentIcon::Sprite(&name), short),
+        Ok(Ok(Picture::Path(path))) => art::equipment(EquipmentIcon::Path(&path), short),
+        Ok(Err(none)) => art::equipment(EquipmentIcon::Unresolved(&none), short),
+        Err(why) => match entry {
+            RecordedIcon::Sprite(name) if usable(name) => art::equipment(EquipmentIcon::Sprite(name), short),
+            RecordedIcon::Path(path) if usable(path) => art::equipment(EquipmentIcon::Path(path), short),
+            _ => art::equipment(EquipmentIcon::Unresolved(&why), short),
+        },
+    };
+    Design { name, art }
+}
+
+pub fn design_of_key(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Design> {
+    DesignQuery::of_key(key).map(|query| design_of(names, definitions, &query))
+}
+
+const MISSING: u8 = 0;
+const READ: u8 = 1;
+const OK: u8 = 0;
+const ERR: u8 = 1;
+
+fn words(text: &str) -> NameKey {
+    NameKey::Recorded(Arc::from(text))
+}
+
+fn word(key: &NameKey) -> Option<String> {
+    match key {
+        NameKey::Recorded(text) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+fn optional(key: Option<NameKey>) -> NameKey {
+    NameKey::List(key.into_iter().collect())
+}
+
+fn optional_of<T>(key: &NameKey, read: impl FnOnce(&NameKey) -> Option<T>) -> Option<Option<T>> {
+    match key {
+        NameKey::List(keys) => match keys.as_slice() {
+            [] => Some(None),
+            [held] => read(held).map(Some),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn result<T>(value: &Result<T, String>, put: impl FnOnce(&T) -> NameKey) -> NameKey {
+    match value {
+        Ok(value) => NameKey::List(vec![NameKey::Code(OK), put(value)]),
+        Err(why) => NameKey::List(vec![NameKey::Code(ERR), words(why)]),
+    }
+}
+
+fn result_of<T>(key: &NameKey, read: impl FnOnce(&NameKey) -> Option<T>) -> Option<Result<T, String>> {
+    match key.list() {
+        [NameKey::Code(OK), held] => read(held).map(Ok),
+        [NameKey::Code(ERR), why] => word(why).map(Err),
+        _ => None,
+    }
+}
+
+fn flag(value: bool) -> NameKey {
+    NameKey::Code(u8::from(value))
+}
+
+fn flag_of(key: &NameKey) -> Option<bool> {
+    match key {
+        NameKey::Code(0) => Some(false),
+        NameKey::Code(1) => Some(true),
+        _ => None,
+    }
+}
+
+fn number(value: u32) -> NameKey {
+    NameKey::Id(u64::from(value))
+}
+
+fn number_of(key: &NameKey) -> Option<u32> {
+    key.id().and_then(|id| u32::try_from(id).ok())
+}
+
+fn entry_key(entry: &RecordedIcon) -> NameKey {
+    match entry {
+        RecordedIcon::Pool => NameKey::List(vec![NameKey::Code(0)]),
+        RecordedIcon::Sprite(name) => NameKey::List(vec![NameKey::Code(1), words(name)]),
+        RecordedIcon::Path(path) => NameKey::List(vec![NameKey::Code(2), words(path)]),
+        RecordedIcon::Inactive => NameKey::List(vec![NameKey::Code(3)]),
+        RecordedIcon::Refused(why) => NameKey::List(vec![NameKey::Code(4), words(why)]),
+    }
+}
+
+fn entry_of(key: &NameKey) -> Option<RecordedIcon> {
+    Some(match key.list() {
+        [NameKey::Code(0)] => RecordedIcon::Pool,
+        [NameKey::Code(1), name] => RecordedIcon::Sprite(word(name)?),
+        [NameKey::Code(2), path] => RecordedIcon::Path(word(path)?),
+        [NameKey::Code(3)] => RecordedIcon::Inactive,
+        [NameKey::Code(4), why] => RecordedIcon::Refused(word(why)?),
+        _ => return None,
+    })
+}
+
+fn continent_key(continent: &Continent) -> NameKey {
+    match continent {
+        Continent::Known(token) => NameKey::List(vec![NameKey::Code(0), optional(token.as_deref().map(words))]),
+        Continent::OfState(state) => NameKey::List(vec![NameKey::Code(1), number(*state)]),
+        Continent::Unknown(why) => NameKey::List(vec![NameKey::Code(2), words(why)]),
+    }
+}
+
+fn continent_of(key: &NameKey) -> Option<Continent> {
+    Some(match key.list() {
+        [NameKey::Code(0), token] => Continent::Known(optional_of(token, word)?),
+        [NameKey::Code(1), state] => Continent::OfState(number_of(state)?),
+        [NameKey::Code(2), why] => Continent::Unknown(word(why)?),
+        _ => return None,
+    })
+}
+
+fn fact_key(fact: &ContinentFact) -> NameKey {
+    let (code, value) = match fact {
+        ContinentFact::Token(value) => (0, value),
+        ContinentFact::State(value) => (1, value),
+        ContinentFact::Slot(value) => (2, value),
+    };
+    NameKey::List(vec![NameKey::Code(code), number(*value)])
+}
+
+fn fact_of(key: &NameKey) -> Option<ContinentFact> {
+    Some(match key.list() {
+        [NameKey::Code(0), value] => ContinentFact::Token(number_of(value)?),
+        [NameKey::Code(1), value] => ContinentFact::State(number_of(value)?),
+        [NameKey::Code(2), value] => ContinentFact::Slot(number_of(value)?),
+        _ => return None,
+    })
+}
+
+fn place_key(place: &Result<Option<IconPlace>, String>) -> NameKey {
+    result(place, |place| {
+        optional(place.as_ref().map(|place| {
+            NameKey::List(vec![
+                words(&place.tag),
+                NameKey::List(place.faction_tags.iter().map(|tag| words(tag)).collect()),
+                continent_key(&place.capital_continent),
+                optional(place.continent_fact.as_ref().map(fact_key)),
+            ])
+        }))
+    })
+}
+
+fn place_of(key: &NameKey) -> Option<Result<Option<IconPlace>, String>> {
+    result_of(key, |held| {
+        optional_of(held, |place| {
+            let [tag, faction_tags, capital_continent, continent_fact] = place.list() else { return None };
+            let NameKey::List(faction_tags) = faction_tags else { return None };
+            Some(IconPlace {
+                tag: word(tag)?,
+                faction_tags: faction_tags.iter().map(word).collect::<Option<_>>()?,
+                capital_continent: continent_of(capital_continent)?,
+                continent_fact: optional_of(continent_fact, fact_of)?,
+            })
+        })
+    })
+}
+
+fn icon_key(query: &VariantIconQuery) -> NameKey {
+    let designer = result(&query.designer, |designer| {
+        optional(designer.as_ref().map(|designer| NameKey::List(vec![place_key(&designer.place), optional(designer.ideology.as_deref().map(words)), words(&designer.culture)])))
+    });
+    let owner = result(&query.owner, |owner| {
+        optional(owner.as_ref().map(|owner| {
+            NameKey::List(vec![
+                place_key(&owner.place),
+                result(&owner.tag, |tag| words(tag)),
+                result(&owner.technology_tag, |tag| words(tag)),
+                result(&owner.culture_2d, |culture| optional(culture.as_deref().map(words))),
+            ])
+        }))
+    });
+    NameKey::List(vec![words(&query.equipment), entry_key(&query.entry), flag(query.capital), designer, owner])
+}
+
+fn icon_of(key: &NameKey) -> Option<VariantIconQuery> {
+    let [equipment, entry, capital, designer, owner] = key.list() else { return None };
+    let designer = result_of(designer, |held| {
+        optional_of(held, |designer| {
+            let [place, ideology, culture] = designer.list() else { return None };
+            Some(IconDesigner { place: place_of(place)?, ideology: optional_of(ideology, word)?, culture: word(culture)? })
+        })
+    })?;
+    let owner = result_of(owner, |held| {
+        optional_of(held, |owner| {
+            let [place, tag, technology_tag, culture_2d] = owner.list() else { return None };
+            Some(IconOwner { place: place_of(place)?, tag: result_of(tag, word)?, technology_tag: result_of(technology_tag, word)?, culture_2d: result_of(culture_2d, |culture| optional_of(culture, word))? })
+        })
+    })?;
+    Some(VariantIconQuery { equipment: word(equipment)?, entry: entry_of(entry)?, capital: flag_of(capital)?, designer, owner })
+}
+
+impl DesignQuery {
+    pub fn key(&self) -> NameKey {
+        match self {
+            DesignQuery::Missing(why) => NameKey::List(vec![NameKey::Code(MISSING), words(why)]),
+            DesignQuery::Read { name, picture } => {
+                let name = match name {
+                    NameQuery::Failed(why) => NameKey::List(vec![NameKey::Code(ERR), words(why)]),
+                    NameQuery::Made { base, append, suffix } => {
+                        let base = match base {
+                            Base::Own(own) => NameKey::List(vec![NameKey::Code(0), words(own)]),
+                            Base::Localised { tag, token } => NameKey::List(vec![NameKey::Code(1), optional(tag.as_deref().map(words)), words(token)]),
+                        };
+                        NameKey::List(vec![NameKey::Code(OK), base, flag(*append), words(suffix)])
+                    }
+                };
+                let picture = match picture {
+                    Picked::Asked(query) => NameKey::List(vec![NameKey::Code(0), icon_key(query)]),
+                    Picked::Unasked { why, entry } => NameKey::List(vec![NameKey::Code(1), words(why), entry_key(entry)]),
+                };
+                NameKey::List(vec![NameKey::Code(READ), name, picture])
+            }
+        }
+    }
+
+    pub fn of_key(key: &NameKey) -> Option<DesignQuery> {
+        Some(match key.list() {
+            [NameKey::Code(MISSING), why] => DesignQuery::Missing(word(why)?),
+            [NameKey::Code(READ), name, picture] => {
+                let name = match name.list() {
+                    [NameKey::Code(ERR), why] => NameQuery::Failed(word(why)?),
+                    [NameKey::Code(OK), base, append, suffix] => {
+                        let base = match base.list() {
+                            [NameKey::Code(0), own] => Base::Own(word(own)?),
+                            [NameKey::Code(1), tag, token] => Base::Localised { tag: optional_of(tag, word)?, token: word(token)? },
+                            _ => return None,
+                        };
+                        NameQuery::Made { base, append: flag_of(append)?, suffix: word(suffix)? }
+                    }
+                    _ => return None,
+                };
+                let picture = match picture.list() {
+                    [NameKey::Code(0), query] => Picked::Asked(Box::new(icon_of(query)?)),
+                    [NameKey::Code(1), why, entry] => Picked::Unasked { why: word(why)?, entry: entry_of(entry)? },
+                    _ => return None,
+                };
+                DesignQuery::Read { name, picture }
+            }
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use replay_columnar::manifest::Status;
+    use replay_data::rows::{CountryAppearanceRow, CountryLinkRow, CountryRow, FactionMemberRow, FactionRow, LexicalTokenRow, PoliticalPartyRow, PoliticsRow, Recorded, StateRow, TagNameRow, VariantDefinitionRow};
+    use replay_recording::cells::TableReader;
+    use widget_core::model::Paint;
+
+    use super::*;
+    use crate::fold::HOLDER_TABLES;
+    use crate::testing::{holder, recording, snapshot};
+    use crate::definitions::{Continent, ContinentFact, Decision, DefinitionSource, Focus, Goal, Hasher, IconDesigner, IconOwner, IconPlace, Idea, LeaderTrait, Operation, TokenOf, VariantIconQuery};
+    use crate::{Identities, Identity};
+
+    const KRR: u32 = 100;
+    const MNN: u32 = 101;
+    const PQQ: u32 = 102;
+    const TWIN: u32 = 103;
+
+    const SUFFIXED: u64 = 1001;
+    const OWN_NAME: u64 = 1002;
+    const ORIGIN: u64 = 1003;
+    const NO_TOKEN: u64 = 1004;
+    const UNDEFINED: u64 = 1005;
+    const ORIGINAL_TAG: u64 = 1006;
+    const NO_APPEARANCE: u64 = 1007;
+    const RENAMED: u32 = 3;
+    const HOURS: u32 = 5;
+
+    type Read = (Changed, Vec<(u64, Design)>);
+
+    fn names() -> Names {
+        let mut names = Names::default();
+        names.insert("zq_rifle_kit", "Zeqq rifle kit");
+        names.insert("KRR_zq_rifle_kit", "Korr pattern rifle");
+        names.insert("PQQ_zq_rifle_kit", "Peqq pattern rifle");
+        names.insert("zq_field_gun", "Zeqq field gun");
+        names
+    }
+
+    fn variants(hour: u32) -> Vec<VariantDefinitionRow> {
+        let own = if hour >= RENAMED { "Lancer II" } else { "Lancer" };
+        vec![
+            VariantDefinitionRow { id: SUFFIXED, equipment_token: 7, creator_link: KRR, append_variant_name: 1, variant_name: b"Mk 2".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_rifle".to_vec(), ..Default::default() },
+            VariantDefinitionRow { id: OWN_NAME, equipment_token: 7, creator_link: KRR, display_name: own.as_bytes().to_vec(), icon_active: 1, icon_kind: 1, icon: b".".to_vec(), ..Default::default() },
+            VariantDefinitionRow { id: ORIGIN, equipment_token: 8, creator_link: KRR, origin_link: PQQ, icon_active: 0, ..Default::default() },
+            VariantDefinitionRow { id: NO_TOKEN, equipment_token: 9, creator_link: KRR, icon_active: 0, ..Default::default() },
+            VariantDefinitionRow { id: ORIGINAL_TAG, equipment_token: 7, creator_link: MNN, icon_active: 0, ..Default::default() },
+            VariantDefinitionRow { id: NO_APPEARANCE, equipment_token: 7, creator_link: PQQ, icon_active: 0, ..Default::default() },
+        ]
+    }
+
+    fn designs_by_hour(twin_rows: bool) -> Vec<Read> {
+        designs_with(twin_rows, false, Arc::new(Definitions::default()))
+    }
+
+    const CONTINENT: u32 = 31;
+    const CAPITAL: u32 = 7;
+
+    fn designs_with(twin_rows: bool, icon_facts: bool, definitions: Arc<Definitions>) -> Vec<Read> {
+        let held = recording(1, |synthetic, hour| {
+            snapshot(synthetic, TableId::TagNames, &["KRR", "MNN", "PQQ"].iter().zip(0..).map(|(tag, number)| TagNameRow { number, tag: tag.as_bytes().to_vec() }).collect::<Vec<_>>());
+            snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN), holder("PQQ", 2, 2, PQQ)]);
+            let mut links = vec![CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }, CountryLinkRow { id: PQQ, canonical_slot: 2 }];
+            let mut appearance = vec![CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, name_tag: b"KRR".to_vec(), ..Default::default() }];
+            if twin_rows {
+                links.push(CountryLinkRow { id: TWIN, canonical_slot: 1 });
+                appearance.push(CountryAppearanceRow { country: TWIN, name_tag: b"PQQ".to_vec(), ..Default::default() });
+            }
+            if icon_facts {
+                appearance[0] = CountryAppearanceRow { country: KRR, graphical_culture: b"zq_west_gfx".to_vec(), graphical_culture_2d: b"zq_west_2d".to_vec(), original_tag_reference: Recorded::Value(Some(0)), ..Default::default() };
+                snapshot(synthetic, TableId::Countries, &[("KRR", KRR, 0), ("MNN", MNN, 1), ("PQQ", PQQ, 2)].map(|(tag, id, canonical_slot)| CountryRow { id, canonical_slot, tag: tag.as_bytes().to_vec(), ..Default::default() }));
+                snapshot(synthetic, TableId::PoliticalParties, &[
+                    PoliticalPartyRow { country: KRR, id: 1, is_ruling: 1, token: b"zq_red".to_vec(), ..Default::default() },
+                    PoliticalPartyRow { country: KRR, id: 2, is_ruling: 0, token: b"zq_blue".to_vec(), ..Default::default() },
+                ]);
+                snapshot(synthetic, TableId::Politics, &[(KRR, CAPITAL as i32), (MNN, 0), (PQQ, 0)].map(|(country, capital)| PoliticsRow { country, capital, ..Default::default() }));
+                snapshot(synthetic, TableId::Factions, &[FactionRow { id: 9, ..Default::default() }]);
+                snapshot(synthetic, TableId::FactionMembers, &[FactionMemberRow { country: KRR, faction: 9, ordinal: 0 }, FactionMemberRow { country: MNN, faction: 9, ordinal: 1 }]);
+                snapshot(synthetic, TableId::States, &[StateRow { id: CAPITAL, continent: Recorded::Value(Some(CONTINENT)), ..Default::default() }]);
+            }
+            snapshot(synthetic, TableId::CountryLinks, &links);
+            snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_rifle_kit".to_vec() }, LexicalTokenRow { token: 8, literal: b"zq_field_gun".to_vec() }, LexicalTokenRow { token: CONTINENT, literal: b"Zq_North".to_vec() }]);
+            snapshot(synthetic, TableId::CountryAppearance, &appearance);
+            snapshot(synthetic, TableId::VariantDefinitions, &variants(hour));
+        });
+        let inputs: Vec<Input> = HOLDER_TABLES.into_iter().chain(INPUTS).collect();
+        let mut readers: Vec<TableReader> = inputs
+            .iter()
+            .map(|input| {
+                let columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+                let mut reader = TableReader::new(&held, 0, input.table, Some(&columns)).unwrap();
+                if input.keyed {
+                    reader.index_keys();
+                }
+                reader.seek(&held, 0).unwrap();
+                reader
+            })
+            .collect();
+        let map: Vec<usize> = (0..readers.len()).collect();
+        let mut before: Vec<Option<Status>> = vec![None; readers.len()];
+        let mut identities = Identities::default();
+        identities.known(0, 1_000);
+        for (index, tag) in (0..).zip(["KRR", "MNN", "PQQ"]) {
+            identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(tag).unwrap()), paint: Paint::Series(index), art: None });
+        }
+        let mut holders = Holders::default();
+        let mut designs = Designs::new(Arc::new(names()), Arc::clone(&definitions), HOLDER_TABLES.len());
+        let mut out = Vec::new();
+        for hour in 0..HOURS {
+            if hour > 0 {
+                for reader in &mut readers {
+                    assert!(reader.step(&held).unwrap());
+                }
+            }
+            let at = Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before);
+            holders.update(&at.input(0), &at.input(1), at.hour, &identities);
+            let changed = designs.changes(&at, hour == 0);
+            let read = [SUFFIXED, OWN_NAME, ORIGIN, NO_TOKEN, UNDEFINED, ORIGINAL_TAG, NO_APPEARANCE].map(|variant| {
+                let (design, key) = designs.design_keyed(&at, &holders, variant);
+                assert_eq!(design_of_key(&names(), &definitions, &NameKey::of(&key.bytes()).unwrap()).as_ref(), Some(&design), "design {variant} at hour {hour} reads back from its stored key");
+                (variant, design)
+            });
+            out.push((changed, read.to_vec()));
+            for (b, r) in before.iter_mut().zip(&readers) {
+                *b = Some(r.status());
+            }
+        }
+        out
+    }
+
+    fn design(hour: &Read, variant: u64) -> &Design {
+        &hour.1.iter().find(|(id, _)| *id == variant).unwrap().1
+    }
+
+    fn known(text: &str) -> TextValue {
+        TextValue::Known(Text::new(text).unwrap())
+    }
+
+    fn unresolved(design: &Design, part: &str) -> bool {
+        matches!(art::parse(&design.art.handle), Ok(art::Handle::Equipment(EquipmentIcon::Unresolved(why))) if why.contains(part))
+    }
+
+    fn says(value: &TextValue, part: &str) -> bool {
+        matches!(value, TextValue::NotRecorded(why) if why.as_str().contains(part))
+    }
+
+    #[test]
+    fn a_design_is_named_by_its_own_name_or_its_naming_countrys_localisation_and_never_by_the_generic_name_when_that_country_is_unknown() {
+        let hours = designs_by_hour(false);
+        let h0 = &hours[0];
+        assert_eq!(design(h0, SUFFIXED).name, known("Korr pattern rifle Mk 2"), "the creator's tag picks the localised name, and the variant name is appended");
+        assert_eq!(design(h0, SUFFIXED).art, art::equipment(EquipmentIcon::Sprite("GFX_zq_rifle"), "Korr pattern rifle Mk 2"));
+        assert_eq!(design(h0, OWN_NAME).name, known("Lancer"), "a design's own name wins");
+        assert!(unresolved(design(h0, OWN_NAME), "country facts for equipment icons are unknown"), "a pool icon without the hour's country facts is a named placeholder: {:?}", design(h0, OWN_NAME).art);
+        assert!(says(&design(h0, UNDEFINED).name, "does not name this design"));
+        assert_eq!(design(h0, UNDEFINED).art, art::equipment(EquipmentIcon::Unresolved(NOT_NAMED), "Equipment"));
+        assert_eq!(design(h0, ORIGINAL_TAG).name, known("Korr pattern rifle"), "the creator's original tag names the design");
+        assert!(says(&design(h0, NO_TOKEN).name, "Lexical tokens lack equipment type token 9"));
+        assert_eq!(design(h0, ORIGIN).name, known("Zeqq field gun"), "an origin without its own localisation falls back to the generic name");
+        assert!(unresolved(design(h0, ORIGIN), "country facts for equipment icons are unknown"), "{:?}", design(h0, ORIGIN).art);
+        assert!(says(&design(h0, NO_APPEARANCE).name, "Country appearance lacks the equipment creator's row"), "never the generic name when the naming country is unknown");
+
+        assert!(h0.0.all);
+        let renamed = &hours[RENAMED as usize];
+        assert_eq!((renamed.0.all, renamed.0.variants.as_slice()), (false, [OWN_NAME].as_slice()), "a changed definition names only its own design as changed");
+        assert_eq!(design(&hours[RENAMED as usize - 1], OWN_NAME).name, known("Lancer"));
+        assert_eq!(design(renamed, OWN_NAME).name, known("Lancer II"), "a changed design definition is read again");
+    }
+
+    #[test]
+    fn of_two_appearance_rows_naming_one_slot_the_higher_country_id_gives_the_original_tag() {
+        let hours = designs_by_hour(true);
+        assert_eq!(design(&hours[0], ORIGINAL_TAG).name, known("Peqq pattern rifle"), "country {TWIN} outranks {MNN} for slot 1");
+    }
+
+    struct Pictures(std::sync::Mutex<Vec<(u64, VariantIconQuery)>>);
+
+    impl DefinitionSource for Pictures {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn variant_icon(&self, query: &VariantIconQuery) -> Result<Option<Picture>, String> {
+            let mut asked = self.0.lock().unwrap();
+            let variant = match (&query.entry, query.equipment.as_str()) {
+                (RecordedIcon::Pool, _) => OWN_NAME,
+                (RecordedIcon::Sprite(_), _) => SUFFIXED,
+                (_, "zq_field_gun") => ORIGIN,
+                _ => 0,
+            };
+            asked.push((variant, query.clone()));
+            Ok(match (&query.entry, &query.designer) {
+                (RecordedIcon::Pool, Ok(Some(designer))) if designer.ideology.as_deref() == Some("zq_red") => Some(Picture::Sprite("GFX_zq_rifle_red_west".to_owned())),
+                (RecordedIcon::Sprite(name), _) => Some(Picture::Sprite(name.clone())),
+                _ => None,
+            })
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"pictures");
+        }
+    }
+
+    #[test]
+    fn a_pool_icon_is_chosen_from_the_creators_recorded_ideology_culture_faction_and_capital_continent_at_the_hour() {
+        let pictures = Arc::new(Pictures(std::sync::Mutex::new(Vec::new())));
+        let definitions = Arc::new(Definitions::with_source(Arc::clone(&pictures) as Arc<dyn DefinitionSource>));
+        let hours = designs_with(false, true, definitions);
+        let h0 = &hours[0];
+        assert_eq!(design(h0, OWN_NAME).art, art::equipment(EquipmentIcon::Sprite("GFX_zq_rifle_red_west"), "Lancer"), "the content's answer for the recorded facts is drawn");
+        assert_eq!(design(h0, SUFFIXED).art, art::equipment(EquipmentIcon::Sprite("GFX_zq_rifle"), "Korr pattern rifle Mk 2"));
+        assert!(unresolved(design(h0, ORIGIN), "zq_field_gun"), "no picture in the content is a named placeholder naming the equipment: {:?}", design(h0, ORIGIN).art);
+        let place = IconPlace {
+            tag: "KRR".to_owned(),
+            faction_tags: vec!["KRR".to_owned(), "MNN".to_owned()],
+            capital_continent: Continent::Known(Some("zq_north".to_owned())),
+            continent_fact: Some(ContinentFact::Token(CONTINENT)),
+        };
+        let asked = pictures.0.lock().unwrap();
+        let (_, pool) = asked.iter().find(|(variant, _)| *variant == OWN_NAME).expect("the pool design was asked about");
+        assert_eq!(
+            *pool,
+            VariantIconQuery {
+                equipment: "zq_rifle_kit".to_owned(),
+                entry: RecordedIcon::Pool,
+                capital: false,
+                designer: Ok(Some(IconDesigner { place: Ok(Some(place.clone())), ideology: Some("zq_red".to_owned()), culture: "zq_west_gfx".to_owned() })),
+                owner: Ok(Some(IconOwner { place: Ok(Some(place)), tag: Ok("KRR".to_owned()), technology_tag: Ok("KRR".to_owned()), culture_2d: Ok(Some("zq_west_2d".to_owned())) })),
+            },
+            "the creator's ruling party, graphical culture, faction roster in member order and capital continent are read from the hour's tables"
+        );
+        let (_, origin) = asked.iter().find(|(variant, _)| *variant == ORIGIN).expect("the fallback design was asked about");
+        assert_eq!(origin.entry, RecordedIcon::Inactive);
+        assert_eq!(origin.designer, Ok(None), "only a pool entry asks about its designer");
+        assert!(matches!(&origin.owner, Ok(Some(owner)) if owner.tag.as_deref() == Ok("PQQ") && owner.culture_2d.as_ref().is_err_and(|why| why.contains("PQQ has no recorded appearance"))), "the fallback names the origin country, and its missing appearance is named: {:?}", origin.owner);
+    }
+}

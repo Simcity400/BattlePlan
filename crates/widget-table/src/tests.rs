@@ -1,0 +1,3261 @@
+
+
+use proptest::prelude::*;
+use scene_marks::{Fades, Point, Rect, Role, Scene, Tween};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+use widget_core::model::{Codec, Model, Paint, RowKey};
+use widget_core::testing::MonoMeasure;
+use widget_core::tooltip::TipValue;
+use widget_core::value::{Bound, Direction, Reason};
+use widget_core::{Art, Button, Clock, Ctx, Family, Fixed, Format, Input, Intent, Mods, Nav, NumberFormat, Out, Picture, Pose, Target, Text, TextValue, Value};
+
+use crate::*;
+
+mod facts;
+mod reading;
+mod refused;
+
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn count() {
+        let _ = ALLOCATIONS.try_with(|c| c.set(c.get() + 1));
+    }
+
+    pub fn take() -> usize {
+        ALLOCATIONS.with(|c| c.replace(0))
+    }
+
+    struct Counting;
+
+    // SAFETY: every call is forwarded unchanged to the system allocator; the wrapper only counts, on the calling thread.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count();
+            // SAFETY: the caller's contract for `alloc` is passed through to the system allocator.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            count();
+            // SAFETY: the caller's contract for `alloc_zeroed` is passed through to the system allocator.
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            count();
+            // SAFETY: `ptr` came from this allocator, which hands out the system allocator's blocks.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: `ptr` came from this allocator, which hands out the system allocator's blocks.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+}
+
+struct Kit {
+    tokens: Tokens,
+    styles: FamilyStyles,
+    text: MonoMeasure,
+}
+
+impl Kit {
+    fn new() -> Self {
+        Kit { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+    }
+
+    fn cx(&self) -> Ctx<'_> {
+        Ctx::new(&self.tokens, &self.styles, &self.text, 0)
+    }
+}
+
+struct Drawn {
+    layout: TableLayout,
+    scene: Scene,
+    picture: Picture<TableTarget>,
+    patch: scene_marks::Patch,
+}
+
+fn draw(kit: &Kit, model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect) -> Drawn {
+    let cx = kit.cx();
+    let layout = TableFamily::layout(model, next, state, body, &cx);
+    let mut out = Out::new();
+    TableFamily::marks(model, &layout, state, &cx, &mut out);
+    let (build, picture) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    Pose::new().apply(&picture, &Clock::still(0.0), &kit.tokens, &mut scene);
+    let patch = scene.patch();
+    Drawn { layout, scene, picture, patch }
+}
+
+fn known(v: i64) -> Value {
+    Value::known(Fixed::integer(i128::from(v)))
+}
+
+fn reason(r: &str) -> Reason {
+    Reason::new(r).unwrap()
+}
+
+fn glyphs(t: &scene_marks::ShapedText) -> String {
+    t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()
+}
+
+fn texts(p: &Placed) -> Vec<String> {
+    p.all_marks().filter_map(|(_, m)| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect()
+}
+
+fn body(w: f32, h: f32) -> Rect {
+    Rect::new(0.0, 0.0, w, h)
+}
+
+fn scoreboard(hour: i32, rows: &[(&str, &str, Value, Value)]) -> TableModel {
+    let mut t = TableBuilder::new(hour);
+    let country = t.who("country", "Country").pinned().widest(&["United Kingdom"]).id();
+    let factories = t.figure("factories", "Factories", Format::Integer).bars().id();
+    let divisions = t.figure("divisions", "Divisions", Format::Integer).absent(reason("Army not recorded")).id();
+    t.sort(factories, Direction::Descending).ranked().title("Scoreboard");
+    for (i, (tag, name, f, d)) in rows.iter().enumerate() {
+        let who = Who::named(name).paint(Paint::Series(i as u8)).art(Art::new(format!("flag:{tag}"), *tag));
+        t.row(tag).who(country, who).value(factories, f.clone()).value(divisions, d.clone()).country(tag);
+    }
+    t.build().unwrap().into_model()
+}
+
+fn event_feed(hour: i32, events: &[(&str, i32, &str, &str, bool)]) -> TableModel {
+    let mut t = TableBuilder::log(hour, Some(256));
+    let date = t.date("date", "Date").id();
+    let kind = t.mark("kind", "").id();
+    let country = t.who("country", "Country").id();
+    let event = t.text("event", "Event").width(Width::Wide).id();
+    let open = t.action("open", "").id();
+    for (key, at, tag, title, live) in events {
+        let r = t.row(key).at(date, *at).mark(kind, MarkCell::Glyph(Glyph::Place)).who(country, Who::named(tag)).label(event, title).detail("event", key);
+        let r = if *live { r.live() } else { r };
+        r.action(open, "View");
+    }
+    t.build().unwrap().into_model()
+}
+
+fn sorted_names(model: &TableModel, state: &TableState) -> Vec<String> {
+    sorted_keys(model, state).iter().map(|k| k.as_str().to_owned()).collect()
+}
+
+fn five() -> TableModel {
+    five_at(10)
+}
+
+fn five_at(hour: i32) -> TableModel {
+    scoreboard(
+        hour,
+        &[
+            ("GER", "German Reich", known(293), known(120)),
+            ("USA", "United States", Value::partial(Fixed::integer(300), reason("1 state unread"), Bound::Partial), known(80)),
+            ("LUX", "Luxembourg", Value::Zero, known(1)),
+            ("TIB", "Tibet", Value::NotRecorded(reason("Country unread")), known(4)),
+            ("FRA", "France", known(293), Value::NotApplicable(reason("No army"))),
+        ],
+    )
+}
+
+#[test]
+fn sorting_puts_missing_last_breaks_ties_by_name_and_shares_ranks() {
+    let kit = Kit::new();
+    let m = five();
+    let state = TableState::default();
+    assert_eq!(sorted_names(&m, &state), ["USA", "FRA", "GER", "LUX", "TIB"]);
+    let d = draw(&kit, &m, None, &state, body(700.0, 400.0));
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "Tibet's unread factories withhold every rank");
+    let read = scoreboard(10, &[("GER", "German Reich", known(293), known(120)), ("USA", "United States", Value::partial(Fixed::integer(300), reason("1 state unread"), Bound::Partial), known(80)), ("LUX", "Luxembourg", Value::Zero, known(1)), ("TIB", "Tibet", Value::NotApplicable(reason("No industry")), known(4)), ("FRA", "France", known(293), Value::NotApplicable(reason("No army")))]);
+    let d = draw(&kit, &read, None, &state, body(700.0, 400.0));
+    let ranks: Vec<(String, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str().to_owned(), p.rank)).collect();
+    assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)], "with every contender read, ties share a rank");
+    let up = TableState { sort: Some(("factories".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(sorted_names(&m, &up), ["LUX", "FRA", "GER", "USA", "TIB"], "ascending keeps missing last too");
+}
+
+#[test]
+fn a_missing_value_prints_its_state_and_never_a_digit() {
+    let kit = Kit::new();
+    let m = five();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let shown = |row: &str, fact: &str| reading.iter().find(|x| &*x.subject == row && x.fact == fact).map(|x| x.shown);
+    assert_eq!(shown("TIB", "factories"), Some(widget_core::Shown::Missing), "an unread figure is shown as missing");
+    let tib = d.layout.placed(&RowKey::from("TIB")).unwrap();
+    assert!(!cell_of(tib, 2).printed.chars().any(|c| c.is_ascii_digit()), "and prints no digit");
+    assert_eq!(shown("LUX", "factories"), Some(widget_core::Shown::Exact));
+    let lux = d.layout.placed(&RowKey::from("LUX")).unwrap();
+    assert_eq!(cell_of(lux, 2).printed, "0", "zero prints as 0");
+    let fra = d.layout.placed(&RowKey::from("FRA")).unwrap();
+    let cell = fra.cells().find(|c| c.column == 3).unwrap();
+    assert_eq!(cell.spoken, "\u{2014}");
+    assert_eq!(cell_of(tib, 2).printed, "\u{2014}", "a missing figure is a dash");
+    let usa = d.layout.placed(&RowKey::from("USA")).unwrap();
+    let cell = usa.cells().find(|c| c.column == 2).unwrap();
+    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("300", "300"), "a partial figure is a plain number");
+}
+
+#[test]
+fn a_row_without_a_cell_is_refused_unless_the_column_says_why() {
+    let mut t = TableBuilder::new(1);
+    let a = t.figure("a", "A", Format::Integer).id();
+    let _b = t.figure("b", "B", Format::Integer).id();
+    t.row("x").value(a, known(1));
+    assert_eq!(t.build().unwrap_err(), BuildError::MissingCell { row: RowKey::from("x"), column: "b".into() });
+    let mut t = TableBuilder::new(1);
+    let a = t.figure("a", "A", Format::Integer).id();
+    t.row("x").value(a, known(1));
+    t.row("x").value(a, known(2));
+    assert_eq!(t.build().unwrap_err(), BuildError::DuplicateKey(RowKey::from("x")));
+    let mut t = TableBuilder::new(1);
+    let n = t.text("n", "Name").id();
+    t.row("x").label(n, "  ");
+    assert!(matches!(t.build(), Err(BuildError::BlankText { .. })));
+    let mut t = TableBuilder::new(1);
+    let n = t.text("n", "Name").id();
+    t.row("x").label(n, "X").parent("ghost");
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::UnknownParent { .. }))));
+    let mut t = TableBuilder::new(1);
+    let n = t.text("n", "Name").id();
+    t.row("a").label(n, "A").parent("b");
+    t.row("b").label(n, "B").parent("a");
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::Cycle(_)))));
+}
+
+#[test]
+fn integers_beyond_two_to_the_fifty_third_sort_exactly() {
+    let big = Fixed::integer(1i128 << 60);
+    let one_more = Fixed::integer((1i128 << 60) + 1);
+    let m = scoreboard(1, &[("A", "A", Value::known(big), known(1)), ("B", "B", Value::known(one_more), known(1))]);
+    assert_eq!(sorted_names(&m, &TableState::default()), ["B", "A"]);
+}
+
+#[test]
+fn a_header_click_sorts_text_ascending_numbers_descending_and_flips_on_a_second_click() {
+    let kit = Kit::new();
+    let m = five();
+    let cx = kit.cx();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let click = |state: &TableState, l: &TableLayout, target: TableTarget| {
+        let at = Point::new(1.0, 1.0);
+        let (s, _) = TableFamily::reduce(&m, l, state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+        TableFamily::reduce(&m, l, &s, &Input::Release { at, over: Some(widget_core::Hit { target: target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx).0
+    };
+    let s = click(&TableState::default(), &d.layout, TableTarget::Head("country".into()));
+    assert_eq!(s.sort, Some(("country".into(), Direction::Ascending)));
+    assert_eq!(sorted_names(&m, &s), ["FRA", "GER", "LUX", "TIB", "USA"]);
+    let s = click(&s, &d.layout, TableTarget::Head("country".into()));
+    assert_eq!(s.sort, Some(("country".into(), Direction::Descending)));
+    let s = click(&s, &d.layout, TableTarget::Head("divisions".into()));
+    assert_eq!(s.sort, Some(("divisions".into(), Direction::Descending)));
+    assert_eq!(sorted_names(&m, &s).last().map(String::as_str), Some("FRA"), "not applicable sorts last");
+}
+
+#[test]
+fn a_column_with_a_sort_key_sorts_by_the_key_and_shows_its_text() {
+    let kit = Kit::new();
+    let build = |sorted: bool| {
+        let mut t = TableBuilder::new(1);
+        let name = t.who("name", "Country").pinned().id();
+        let key = t.figure("level-key", "Level key", Format::Integer).hidden().keep().id();
+        let level = t.text("level", "Level");
+        let level = if sorted { level.sort_by(key) } else { level }.id();
+        t.sort(level, Direction::Descending);
+        for (k, shown, by) in [("A", "0.3", known(30)), ("B", "0.25", known(25)), ("C", "1.05", known(105)), ("D", "0.5", Value::NotRecorded(reason("Level unread")))] {
+            t.row(k).who(name, Who::named(k)).label(level, shown).value(key, by);
+        }
+        t.build().unwrap().into_model()
+    };
+    let as_text = build(false);
+    assert_eq!(sorted_names(&as_text, &TableState::default()), ["C", "B", "D", "A"], "without a key the shown text sorts as text, so 0.25 passes 0.3");
+    let m = build(true);
+    assert_eq!(sorted_names(&m, &TableState::default()), ["C", "A", "B", "D"], "the key sorts, and an unread key sorts last");
+    let up = TableState { sort: Some(("level".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(sorted_names(&m, &up), ["B", "A", "C", "D"]);
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    assert!(d.layout.fit.cols.iter().all(|c| c.column != 2), "the key column is never drawn");
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "an unread key withholds every rank");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("B"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Level") && tip.rows.iter().all(|r| r.label != "Level key"), "nor listed in a row's tooltip");
+    let mut t = TableBuilder::new(1);
+    let a = t.figure("a", "A", Format::Integer).id();
+    let b = t.text("b", "B").sort_by(a).id();
+    let c = t.text("c", "C").sort_by(b).id();
+    t.row("x").value(a, known(1)).label(b, "x").label(c, "y");
+    assert_eq!(t.build().unwrap_err(), BuildError::Invalid(Invalid::Sort), "a key that is itself sorted by another column is refused");
+}
+
+#[test]
+fn a_missing_picture_is_a_placeholder_that_says_nothing_about_why() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("name", "Operative").pinned().id();
+    t.row("a").who(name, Who::named("Ash Vole").art(Art::missing("Portrait", "No single character is linked")));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(500.0, 200.0));
+    assert!(d.picture.wants.art.is_empty(), "a missing picture is never asked for");
+    let row = d.layout.placed(&RowKey::from("a")).unwrap();
+    assert!(row.cells().all(|c| !c.spoken.contains("picture not available")), "{:?}", row.cells().map(|c| c.spoken.clone()).collect::<Vec<_>>());
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("a"))).unwrap();
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
+}
+
+#[test]
+fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_them() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("name", "Country").pinned().id();
+    let cols: Vec<_> = (0..6).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).priority(i as u16 + 1).id()).collect();
+    t.sort(cols[0], Direction::Descending);
+    let mut r = t.row("A").who(name, Who::named("Arvenia"));
+    for c in &cols {
+        r = r.value(*c, known(1));
+    }
+    let m = t.build().unwrap().into_model();
+    let narrow = draw(&kit, &m, None, &TableState::default(), body(420.0, 200.0));
+    let shown: Vec<usize> = narrow.layout.fit.cols.iter().map(|c| c.column).collect();
+    assert!(shown.contains(&1) && shown.contains(&2), "pinned and sorted columns stay: {shown:?}");
+    assert!(!narrow.layout.fit.hidden.is_empty());
+    let mut hidden = narrow.layout.fit.hidden.clone();
+    hidden.sort_unstable();
+    assert_eq!(*hidden.last().unwrap(), 7, "the lowest priority hides first");
+    let cx = kit.cx();
+    let natural: f32 = (1..m.columns().len()).map(|c| crate::fit::natural(&m, c, Some(2), &cx)).sum::<f32>() + crate::fit::rank_width(&m, &crate::choices::Choices::default(), &cx.styles.table).0;
+    let room = natural + natural;
+    let wide = draw(&kit, &m, None, &TableState::default(), body(room, 200.0));
+    assert!(wide.layout.fit.hidden.is_empty());
+    let total: f32 = wide.layout.fit.rank_w + wide.layout.fit.cols.iter().map(|c| c.width).sum::<f32>();
+    assert!((total - room).abs() < 1e-3, "spare width is given out: {total} of {room}");
+    let tip = tooltip(&m, &narrow.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Column 5"), "a hidden column's value stays in the tooltip");
+}
+
+#[test]
+fn column_widths_do_not_move_while_values_change() {
+    let kit = Kit::new();
+    let a = five();
+    let b = scoreboard(11, &[("GER", "German Reich", known(9_999_999), known(1)), ("USA", "United States", known(1), known(1))]);
+    let la = draw(&kit, &a, None, &TableState::default(), body(700.0, 400.0)).layout;
+    let lb = draw(&kit, &b, None, &TableState::default(), body(700.0, 400.0)).layout;
+    let w = |l: &TableLayout| l.fit.cols.iter().map(|c| (c.column, c.x, c.width)).collect::<Vec<_>>();
+    assert_eq!(w(&la), w(&lb));
+}
+
+fn tree() -> TableModel {
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").id();
+    let n = t.figure("n", "Divisions", Format::Integer).id();
+    t.sort(n, Direction::Descending);
+    t.row("inf").label(name, "Infantry").value(n, known(40));
+    t.row("inf/a").label(name, "Infantry 1936").value(n, known(30)).parent("inf");
+    t.row("inf/b").label(name, "Infantry 1939").value(n, known(10)).parent("inf");
+    t.row("arm").label(name, "Armour").value(n, known(12)).open();
+    t.row("arm/a").label(name, "Panzer").value(n, known(12)).parent("arm");
+    t.row("mar").label(name, "Marines").value(n, known(3));
+    t.build().unwrap().into_model()
+}
+
+#[test]
+fn tree_rows_follow_their_parent_open_by_toggle_and_keep_product_order() {
+    let kit = Kit::new();
+    let m = tree();
+    let state = TableState::default();
+    assert_eq!(sorted_names(&m, &state), ["inf", "arm", "arm/a", "mar"]);
+    let d = draw(&kit, &m, None, &state, body(600.0, 400.0));
+    let arm = d.layout.placed(&RowKey::from("arm/a")).unwrap();
+    assert_eq!(arm.level, 2);
+    let cx = kit.cx();
+    let toggle = TableTarget::Toggle(RowKey::from("inf"));
+    let press = Input::Press { at: Point::new(1.0, 1.0), over: Some(widget_core::Hit { target: toggle.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary };
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &state, &press, &cx);
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at: Point::new(1.0, 1.0), over: Some(widget_core::Hit { target: toggle, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    assert_eq!(sorted_names(&m, &s), ["inf", "inf/a", "inf/b", "arm", "arm/a", "mar"]);
+    let d2 = draw(&kit, &m, None, &s, body(600.0, 400.0));
+    let nodes = d2.scene.semantics();
+    let inf = nodes.iter().find(|n| n.role == Role::Row && n.name.contains("Infantry") && !n.name.contains('1')).unwrap();
+    assert!(inf.value.as_ref().unwrap().spoken.contains("expanded"));
+    let child = nodes.iter().find(|n| n.role == Role::Row && n.name.contains("Infantry 1936")).unwrap();
+    assert!(child.value.as_ref().unwrap().spoken.contains("level 2"));
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert_eq!(table.grid, Some(scene_marks::Grid::Table { rows: 6, columns: 2, tree: true }), "an expandable table is a tree grid that counts every row");
+    assert_eq!(inf.grid, Some(scene_marks::Grid::Row { index: 0, level: Some(1), expanded: Some(true) }), "an open parent says its level and that it is expanded");
+    assert_eq!(child.grid, Some(scene_marks::Grid::Row { index: 1, level: Some(2), expanded: None }), "a leaf child says its level and has no expanded state");
+    let marines = nodes.iter().find(|n| n.role == Role::Row && n.name.contains("Marines")).unwrap();
+    assert_eq!(marines.grid, Some(scene_marks::Grid::Row { index: 5, level: None, expanded: None }), "a row outside the tree is a plain row with its position");
+    let mut s = s;
+    s.list.focus = Some(TableTarget::Row(RowKey::from("inf/a")));
+    let (s, _) = TableFamily::reduce(&m, &d2.layout, &s, &Input::Key { nav: Nav::Left, mods: Mods::default(), time_ms: 0 }, &cx);
+    assert_eq!(s.list.focus, Some(TableTarget::Row(RowKey::from("inf"))), "left on a child focuses its parent");
+    let (s, _) = TableFamily::reduce(&m, &d2.layout, &s, &Input::Key { nav: Nav::Left, mods: Mods::default(), time_ms: 0 }, &cx);
+    assert_eq!(sorted_names(&m, &s), ["inf", "arm", "arm/a", "mar"], "left on an open parent closes it");
+}
+
+#[test]
+fn groups_order_by_their_declared_order_then_label_with_a_header_line_each() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let score = t.figure("s", "Score", Format::Integer).id();
+    t.sort(score, Direction::Descending);
+    let axis = t.group("axis", TextValue::Known(Text::new("Axis").unwrap()), 1);
+    let allies = t.group("allies", TextValue::Known(Text::new("Allies").unwrap()), 0);
+    t.row("GER").who(name, Who::named("German Reich")).value(score, known(10)).group(axis);
+    t.row("ITA").who(name, Who::named("Italy")).value(score, known(20)).group(axis);
+    t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).group(allies);
+    t.row("SWE").who(name, Who::named("Sweden")).value(score, known(50));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
+    let order: Vec<LineId> = d.layout.placed.iter().map(|p| p.id.clone()).collect();
+    let group = |g: Option<&str>| LineId::Group { pane: 0, group: g.map(Into::into) };
+    let row = |k: &str| LineId::Row(RowKey::from(k));
+    assert_eq!(order, [group(Some("allies")), row("ENG"), group(Some("axis")), row("ITA"), row("GER"), group(None), row("SWE")]);
+    assert_eq!(d.layout.placed[2].name, "Axis, 2 rows", "the group head says its label and counts its members");
+}
+
+#[test]
+fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_gaps() {
+    let kit = Kit::new();
+    let day = cells::hours_per_day();
+    let base = 60_759_360;
+    let events = [("e1", base, "GER", "War declared", false), ("e2", base + 2, "ITA", "Joins", false), ("e3", base + day * 3, "FRA", "Falls", false), ("e4", base + day * 3 + 1, "GER", "Live", true)];
+    let mut m = event_feed(base + day * 4, &events);
+    let mut spec = m.spec().clone();
+    spec.gaps = vec![model::Gap { first: base + day, last: base + day + 5, reason: reason("Collector stopped") }].into();
+    m.spec.0 = spec;
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
+    let order: Vec<LineId> = d.layout.placed.iter().map(|p| p.id.clone()).collect();
+    let row = |k: &str| LineId::Row(RowKey::from(k));
+    assert_eq!(order, [row("e4"), row("e3"), LineId::Gap { pane: 0, first: base + day }, row("e2"), row("e1")]);
+    let date = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cells().find(|c| c.column == 1).cloned().unwrap();
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let drew_date = |k: &str| reading.iter().any(|x| &*x.subject == k && x.fact == "date");
+    assert!(drew_date("e2") && !drew_date("e1"), "a repeated day prints once");
+    assert_eq!(date("e1").printed, widget_core::date::format_day(base), "the cell prints the day");
+    assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
+    let gap = &d.layout.placed[2];
+    assert!(gap.name.starts_with("Recording gap · ") && !gap.name.contains("Collector stopped"), "{}", gap.name);
+    let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
+    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording gap", None));
+    let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
+    assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
+}
+
+#[test]
+fn a_bounded_log_tail_appends_and_changes_state_with_a_small_delta() {
+    let base = 60_759_360;
+    let mk = |n: usize, changed: bool| {
+        let events: Vec<(String, i32, &str, String, bool)> = (0..n).map(|i| (format!("e{i}"), base + i as i32, "GER", if changed && i == 3 { "Ended".to_owned() } else { format!("Event {i}") }, false)).collect();
+        let refs: Vec<(&str, i32, &str, &str, bool)> = events.iter().map(|(k, h, t, e, l)| (k.as_str(), *h, *t, e.as_str(), *l)).collect();
+        event_feed(base + n as i32, &refs)
+    };
+    let a = mk(40, false);
+    let b = mk(41, true);
+    let d = a.diff(&b);
+    let bytes = d.to_bytes();
+    assert!(bytes.len() < 400, "{} bytes", bytes.len());
+    let mut c = a;
+    c.change(&TableModelDelta::from_bytes(&bytes).unwrap()).unwrap();
+    assert_eq!(c, b);
+}
+
+#[test]
+fn panes_lay_out_side_by_side_with_their_own_totals_and_titles() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let score = t.figure("s", "Contribution", Format::Integer).bars().id();
+    t.sort(score, Direction::Descending);
+    let left = t.pane("allies", TextValue::Known(Text::new("Allies").unwrap()), None);
+    let right = t.pane("axis", TextValue::Known(Text::new("Axis").unwrap()), Some(Art::new("flag:GER", "GER")));
+    t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).pane(left);
+    t.row("FRA").who(name, Who::named("France")).value(score, known(9)).pane(left);
+    t.row("ally-total").who(name, Who::named("Allies")).value(score, known(14)).pane(left).total();
+    t.row("GER").who(name, Who::named("German Reich")).value(score, known(12)).pane(right);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(800.0, 400.0));
+    assert_eq!(d.layout.panes.len(), 2);
+    assert!(d.layout.panes[1].x > d.layout.panes[0].x + d.layout.panes[0].width);
+    let in_left: Vec<&str> = d.layout.placed.iter().filter(|p| p.pane == 0).map(|p| p.key.as_str()).collect();
+    assert_eq!(in_left, ["ally-total", "FRA", "ENG"]);
+    let total = d.layout.placed(&RowKey::from("ally-total")).unwrap();
+    assert_eq!(total.rank, 0);
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == "Axis"));
+}
+
+#[test]
+fn flags_and_art_ask_for_themselves_and_draw_the_named_placeholder() {
+    let kit = Kit::new();
+    let m = five();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    assert!(d.picture.wants.art.iter().any(|a| &**a == "flag:GER"));
+}
+
+#[test]
+fn hit_testing_returns_the_cell_and_the_header_under_the_point() {
+    let kit = Kit::new();
+    let m = five();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let p = &d.layout.placed[0];
+    let col = d.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+    let at = Point::new(col.x + f32::midpoint(col.width, 0.0), d.layout.rows_top + p.top + f32::midpoint(p.height, 0.0));
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Cell(p.key.clone(), "factories".into()))));
+    let h = d.layout.head.unwrap();
+    let at = Point::new(col.x + f32::midpoint(col.width, 0.0), f32::midpoint(h.y0, h.y1));
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head("factories".into()))));
+}
+
+#[test]
+fn the_mirror_is_a_real_table_with_headers_rows_and_cells_that_speak_their_hour() {
+    let kit = Kit::new();
+    let m = five();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let nodes = d.scene.semantics();
+    assert_eq!(nodes.iter().filter(|n| n.role == Role::Table).count(), 1);
+    let heads: Vec<&str> = nodes.iter().filter(|n| n.role == Role::ColumnHeader).map(|n| n.name.as_str()).collect();
+    assert_eq!(heads, ["Country", "Factories", "Divisions"]);
+    let sorted = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name == "Factories").unwrap();
+    assert_eq!(sorted.value.as_ref().unwrap().spoken, "sorted descending");
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert!(table.value.is_none(), "Tibet's unread factories withhold the ranks without a sentence about it");
+    let ger = nodes.iter().find(|n| n.role == Role::Row && n.name == "German Reich").unwrap();
+    assert_eq!(ger.value.as_ref().unwrap().spoken, "");
+    let cells: Vec<_> = nodes.iter().filter(|n| n.role == Role::Cell && n.bounds.y0 >= ger.bounds.y0 - 1e-3 && n.bounds.y1 <= ger.bounds.y1 + 1e-3).collect();
+    assert_eq!(cells.len(), 3);
+    assert!(cells.iter().all(|c| c.hour == Some(10)));
+    assert!(cells.iter().any(|c| c.value.as_ref().unwrap().printed == "293"));
+}
+
+#[test]
+fn the_tooltip_and_the_mirror_share_one_date_presenter() {
+    let kit = Kit::new();
+    let base = 60_759_360;
+    let m = event_feed(base + 5, &[("e1", base + 3, "GER", "War", false)]);
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let p = d.layout.placed(&RowKey::from("e1")).unwrap();
+    let printed = p.cells().find(|c| c.column == 1).unwrap().spoken.clone();
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("e1"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure(printed.clone())), "{printed} in {:?}", tip.rows);
+    assert_eq!(tip.hour, Some(base + 3), "a log row's tooltip names its own hour");
+}
+
+#[test]
+fn a_pending_name_reads_as_loading_in_print_speech_and_tooltip() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let v = t.figure("v", "Value", Format::Integer).id();
+    t.sort(v, Direction::Descending);
+    t.row("X").who(name, Who::new(TextValue::Pending(reason("Identity loading")))).value(v, known(3));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(500.0, 200.0));
+    let p = &d.layout.placed[0];
+    assert!(texts(p).iter().any(|t| t.starts_with('\u{2026}')), "{:?}", texts(p));
+    assert_eq!(p.name, "Loading");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X"))).unwrap();
+    assert_eq!(tip.rows[0].value, TipValue::Pending("Identity loading".into()));
+}
+
+#[test]
+fn activating_rows_navigates_and_ctrl_c_copies_the_exact_value() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let base = 60_759_360;
+    let m = event_feed(base + 5, &[("e1", base + 3, "GER", "War", false)]);
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let state = TableState::default();
+    let at = Point::new(1.0, 1.0);
+    let target = TableTarget::Cell(RowKey::from("e1"), "open".into());
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    let (s, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    assert_eq!(intents, vec![Intent::OpenDetail(widget_core::family::Open::new("event", "e1"))]);
+    let withheld = ["event"];
+    let held_back = cx.withholding(&withheld);
+    let (pressed, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &held_back);
+    let (_, offered) = TableFamily::reduce(&m, &d.layout, &pressed, &Input::Release { at, over: Some(widget_core::Hit { target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &held_back);
+    assert_eq!(offered, Vec::new(), "a row whose window the app cannot open here does not open it");
+    let s = TableState { cell: Some("event".into()), ..s };
+    let (_, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 }, &cx);
+    assert_eq!(intents, vec![Intent::Copy { text: "War".into() }]);
+    let s5 = five();
+    let d5 = draw(&kit, &s5, None, &TableState::default(), body(700.0, 300.0));
+    let mut st = TableState { cell: Some("factories".into()), ..TableState::default() };
+    st.list.focus = Some(TableTarget::Row(RowKey::from("USA")));
+    let (_, intents) = TableFamily::reduce(&s5, &d5.layout, &st, &Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 }, &cx);
+    assert_eq!(intents, vec![Intent::Copy { text: "300".into() }]);
+}
+
+#[test]
+fn keyboard_moves_between_cells_and_rows() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = five();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let key = |s: &TableState, nav: Nav| TableFamily::reduce(&m, &d.layout, s, &Input::Key { nav, mods: Mods::default(), time_ms: 0 }, &cx).0;
+    let s = key(&TableState::default(), Nav::Down);
+    assert_eq!(s.list.focus, Some(TableTarget::Row(RowKey::from("USA"))));
+    let s = key(&s, Nav::Right);
+    assert_eq!(s.cell, Some("country".into()));
+    let s = key(&s, Nav::Right);
+    assert_eq!(s.cell, Some("factories".into()));
+    let s = key(&s, Nav::Down);
+    assert_eq!((s.list.focus.clone(), s.cell.clone()), (Some(TableTarget::Row(RowKey::from("FRA"))), Some("factories".into())));
+    let s = key(&s, Nav::End);
+    assert_eq!(s.list.focus, Some(TableTarget::Row(RowKey::from("TIB"))));
+}
+
+fn big(n: usize, hour: i32, bump: Option<(usize, i64)>) -> TableModel {
+    let mut t = TableBuilder::new(hour);
+    let name = t.who("c", "Country").pinned().id();
+    let cols: Vec<_> = (0..5).map(|k| t.figure(&format!("v{k}"), &format!("Value {k}"), Format::Integer).bars().id()).collect();
+    t.sort(cols[0], Direction::Descending).ranked();
+    for i in 0..n {
+        let mut r = t.row(&format!("C{i:04}")).who(name, Who::named(&format!("Country {i}")).paint(Paint::Series((i % 20) as u8)).art(Art::new(format!("flag:{}", i % 20), "XX")));
+        for (k, c) in cols.iter().enumerate() {
+            let mut v = ((n - i) * 7 + k * 3) as i64;
+            if let Some((row, to)) = bump
+                && row == i
+                && k == 0
+            {
+                v = to;
+            }
+            r = r.value(*c, known(v));
+        }
+    }
+    t.build().unwrap().into_model()
+}
+
+#[test]
+fn fifteen_hundred_rows_place_and_speak_only_the_visible_window() {
+    let kit = Kit::new();
+    let m = big(1500, 1, None);
+    let mut state = TableState::default();
+    state.list.scroll = 20_000.0;
+    let d = draw(&kit, &m, None, &state, body(800.0, 500.0));
+    assert!(d.layout.placed.len() < 40, "{}", d.layout.placed.len());
+    let rows = d.scene.semantics().into_iter().filter(|n| n.role == Role::Row).count();
+    assert_eq!(rows, d.layout.placed.iter().filter(|p| !p.ghost).count());
+    assert!(d.layout.placed[0].line > 0);
+    assert_eq!(widget_core::Rows::len(&d.layout.rows(&m)), 1500);
+    let nodes = d.scene.semantics();
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert_eq!(table.grid, Some(scene_marks::Grid::Table { rows: 1500, columns: 6, tree: false }), "the table counts every row, not only the placed window");
+    for p in d.layout.placed.iter().filter(|p| !p.ghost) {
+        let row = nodes.iter().find(|n| n.role == Role::Row && n.name == p.name).unwrap();
+        assert_eq!(row.grid, Some(scene_marks::Grid::Row { index: p.line as u32, level: None, expanded: None }), "{} says its place among all rows", p.name);
+    }
+}
+
+#[test]
+fn a_paged_logs_rows_count_and_place_the_rows_it_does_not_hold() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(200, None);
+    let date = t.date("date", "Date").id();
+    let event = t.text("event", "Event").id();
+    for i in 0..10 {
+        t.row(&format!("e{i}")).at(date, 100 + i).label(event, &format!("e{i}"));
+    }
+    t.paged(100, 200);
+    let m = t.build().unwrap().into_model();
+    let mut state = TableState::default();
+    state.list.scroll = 1_000_000.0;
+    let d = draw(&kit, &m, None, &state, body(800.0, 400.0));
+    let nodes = d.scene.semantics();
+    let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
+    assert_eq!(table.grid, Some(scene_marks::Grid::Table { rows: 310, columns: 2, tree: false }), "the hundred newer and two hundred older rows the window does not hold are counted");
+    let indexes: Vec<u32> = nodes
+        .iter()
+        .filter_map(|n| match n.grid {
+            Some(scene_marks::Grid::Row { index, .. }) => Some(index),
+            _ => None,
+        })
+        .collect();
+    assert!(!indexes.is_empty() && indexes.iter().all(|i| (100..110).contains(i)), "a held row's place counts the newer rows above it: {indexes:?}");
+}
+
+#[test]
+fn a_top_n_cut_keeps_one_row_past_the_edge_unseen_so_entering_rows_glide_in() {
+    let kit = Kit::new();
+    let m = big(30, 1, None);
+    let state = TableState { top: Some(5), ..TableState::default() };
+    let d = draw(&kit, &m, None, &state, body(800.0, 500.0));
+    let real: Vec<_> = d.layout.placed.iter().filter(|p| !p.ghost).collect();
+    assert_eq!(real.len(), 5);
+    assert_eq!(d.layout.placed.iter().filter(|p| p.ghost).count(), 1);
+    assert_eq!(d.scene.semantics().iter().filter(|n| n.role == Role::Row).count(), 5);
+}
+
+
+#[test]
+fn a_one_cell_change_patches_a_few_hundred_bytes() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let a = big(28, 1, None);
+    let b = big(28, 1, Some((10, 175)));
+    let state = TableState::default();
+    let mut scene = Scene::new();
+    let mut step = |m: &TableModel| {
+        let l = TableFamily::layout(m, None, &state, body(900.0, 1200.0), &cx);
+        let mut out = Out::new();
+        TableFamily::marks(m, &l, &state, &cx, &mut out);
+        scene.reconcile(out.finish().0, Fades::NONE);
+        scene.patch().bytes()
+    };
+    step(&a);
+    assert_eq!(step(&a), 0);
+    let bytes = step(&b);
+    assert!(bytes <= 2048, "one changed value patched {bytes} bytes");
+}
+
+#[test]
+fn the_model_round_trips_through_its_codec() {
+    let m = five();
+    assert_eq!(TableModel::from_bytes(&m.to_bytes()).unwrap(), m);
+    let l = event_feed(5, &[("e1", 3, "GER", "War", true)]);
+    assert_eq!(TableModel::from_bytes(&l.to_bytes()).unwrap(), l);
+    assert!(m.diff(&m).is_empty());
+    assert!(m.diff(&m).to_bytes().len() <= 4);
+}
+
+#[test]
+fn a_paged_log_scrolls_over_the_rows_it_does_not_hold_and_says_which_row_is_at_the_top() {
+    let kit = Kit::new();
+    let held: Vec<(String, i32)> = (0..10).map(|i| (format!("e{i}"), 100 + i)).collect();
+    let mut t = TableBuilder::log(200, None);
+    let date = t.date("date", "Date").id();
+    let event = t.text("event", "Event").id();
+    for (key, at) in &held {
+        t.row(key).at(date, *at).label(event, key);
+    }
+    t.paged(100, 200);
+    let m = t.build().unwrap().into_model();
+    assert_eq!(TableModel::from_bytes(&m.to_bytes()).unwrap(), m, "the window's place travels with the model");
+    let top = draw(&kit, &m, None, &TableState::default(), body(800.0, 400.0));
+    let base = top.layout.panes[0].geo.base;
+    assert!(top.layout.extent >= 310.0 * base, "the scroll extent holds every row of the log, held or not: {} for rows of {base}", top.layout.extent);
+    assert!(top.layout.placed.iter().all(|p| p.top >= 100.0 * base), "the newer rows above the window are not held, so every held row sits below them: {:?}", top.layout.placed.iter().map(|p| p.top).collect::<Vec<_>>());
+    let mut state = TableState::default();
+    state.list.scroll = 100.0 * base;
+    let at = draw(&kit, &m, None, &state, body(800.0, 400.0));
+    assert!(at.layout.placed.iter().any(|p| (100.0 * base..100.0 * base + at.layout.viewport).contains(&p.top)), "scrolled past the hundred newer rows, the held rows are in view");
+    let settled = <TableFamily as widget_core::Family>::settle(&m, &at.layout, &state);
+    assert_eq!(settled.seen, Some(100), "the table says which row of the log is at the top, so its window can be asked for");
+    let unpaged = <TableFamily as widget_core::Family>::settle(&event_feed(5, &[("e1", 3, "GER", "War", true)]), &at.layout, &state);
+    assert_eq!(unpaged.seen, None, "a table that holds its whole log asks for nothing");
+}
+
+#[test]
+fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
+    let kit = Kit::new();
+    let at = widget_core::date::engine_hour(widget_core::date::GameDate { year: 2000, month: 7, day: 3, hour: 9 }).unwrap();
+    let whole = widget_core::date::format_day(at);
+    let mut t = TableBuilder::log(at, None);
+    let date = t.date("date", "Date").id();
+    let kind = t.text("kind", "Kind").id();
+    let countries = t.flags("countries", "Countries").id();
+    let event = t.who("event", "Event").id();
+    t.row("e1").at(date, at).label(kind, "Decision removed").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision")).open();
+    t.row("e1/0").parent("e1").at(date, at).label(kind, "Option chosen").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Option"));
+    t.row("e2").at(date, at - 24).label(kind, "Decision selected").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(410.0, 400.0));
+    for (key, day) in [("e1", whole.clone()), ("e1/0", whole), ("e2", widget_core::date::format_day(at - 24))] {
+        let row = d.layout.placed(&RowKey::from(key)).unwrap();
+        let drawn: Vec<String> = marks_of(row, 1).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
+        assert_eq!(drawn, [day], "row {key} draws its whole date beside the tree's chevron lanes");
+    }
+}
+
+#[test]
+fn every_cell_kind_draws_and_speaks() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("who", "Who").id();
+    let out_of = t.figure_as("of", "Of", Format::Integer, Kind::OutOf).id();
+    let track = t.figure_as("track", "Track", Format::Integer, Kind::Track).id();
+    let share = t.figure_as("share", "Share", Format::WholePercent, Kind::Share).id();
+    let two = t.figure_as("two", "Two-way", Format::Integer, Kind::TwoWay).id();
+    let shade = t.figure_as("shade", "Shaded", Format::Integer, Kind::Shaded).id();
+    let skill = t.figure_as("skill", "Skill", Format::Integer, Kind::Skill).icon(Art::new("icon:skill", "S")).id();
+    let flags = t.flags("flags", "Flags").id();
+    let icons = t.icons("icons", "Traits").id();
+    let win = t.win_rate("win", "Won–lost").id();
+    let net = t.stock("net", "Net", Format::Integer, StockForm::Net).id();
+    let sum = t.stock("sum", "Sum", Format::Integer, StockForm::Sum).id();
+    let bal = t.stock("bal", "Balance", Format::Integer, StockForm::Balance).id();
+    let status = t.status("status", "Status").id();
+    let pair = t.pair("pair", "Battles", Format::Integer, ("Won", "Lost")).id();
+    let mark = t.mark("mark", "").id();
+    let act = t.action("act", "").id();
+    t.scroll_when_narrow().sort(track, Direction::Descending);
+    let stock = Stock { produced: known(10), need: known(14), balance: known(-4), share: Fixed::new(-3, 1).ok(), ai: false };
+    t.row("r")
+        .who(who, Who::named("Arvenia"))
+        .figure(out_of, Figure::of(known(3)).out_of(known(20)))
+        .figure(track, Figure::of(known(40)).bar(Value::known(Fixed::new(4, 1).unwrap())))
+        .figure(share, Figure::of(Value::known(Fixed::new(25, 0).unwrap())).bar(Value::known(Fixed::new(25, 2).unwrap())))
+        .value(two, known(-7))
+        .value(shade, known(3))
+        .value(skill, known(4))
+        .flags(flags, vec![Who::named("A").art(Art::new("flag:A", "A")), Who::named("B")])
+        .icons(icons, vec![Icon { art: Art::new("icon:t", "T"), name: Text::new("Brave").unwrap(), count: Some(2) }])
+        .win_rate(win, known(5), known(2))
+        .stock(net, stock.clone())
+        .stock(sum, stock.clone())
+        .stock(bal, stock)
+        .status(status, Status { word: TextValue::Known(Text::new("Running").unwrap()), mark: StatusMark::Dot, tone: Tone::Positive })
+        .pair(pair, known(3), known(1), vec![Segment { share: Fixed::new(75, 2).unwrap(), paint: Paint::Series(1), hatched: false }, Segment { share: Fixed::new(25, 2).unwrap(), paint: Paint::Series(2), hatched: false }])
+        .mark(mark, MarkCell::Glyph(Glyph::Helmet))
+        .action(act, "Open");
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 200.0));
+    let p = &d.layout.placed[0];
+    let spoken: Vec<(usize, String)> = p.cells().map(|c| (c.column, c.spoken.clone())).collect();
+    assert_eq!(p.cells().count(), m.columns().len() - 1, "{spoken:?}");
+    let s = |c: usize| p.cells().find(|x| x.column == c).unwrap().printed.clone();
+    assert_eq!(s(out_of.index()), "3 / 20");
+    assert_eq!(s(two.index()), "\u{2212}7");
+    assert_eq!(s(shade.index()), "+3");
+    assert_eq!(s(win.index()), "5\u{2013}2");
+    assert_eq!(s(pair.index()), "Won 3, Lost 1");
+    assert_eq!(s(sum.index()), "10 \u{2212} 14 = \u{2212}4");
+    let narrow = draw(&kit, &m, None, &TableState::default(), body(600.0, 200.0));
+    assert!(narrow.layout.max_scroll_x > 0.0, "scroll mode keeps every column");
+    assert!(narrow.layout.fit.hidden.is_empty());
+}
+
+fn arb_value() -> impl Strategy<Value = Value> {
+    prop_oneof![
+        4 => (-5_000_000i64..5_000_000).prop_map(known),
+        1 => Just(Value::Zero),
+        1 => Just(Value::NotRecorded(Reason::new("Not recorded here").unwrap())),
+        1 => Just(Value::NotApplicable(Reason::new("No navy").unwrap())),
+        1 => Just(Value::Pending(Reason::new("Reading").unwrap())),
+        1 => (0i64..1000).prop_map(|v| Value::partial(Fixed::integer(i128::from(v)), Reason::new("2 days unread").unwrap(), Bound::AtLeast)),
+        1 => (0i64..1000, 0u8..3).prop_map(|(v, s)| Value::partial(Fixed::new(i128::from(v), s).unwrap(), Reason::new("partial").unwrap(), Bound::Partial)),
+    ]
+}
+
+#[derive(Clone, Debug)]
+struct Spec {
+    rows: Vec<(Value, Value, String, Option<usize>, bool)>,
+    grouped: bool,
+    ranked: bool,
+    density: u8,
+    descending: bool,
+}
+
+fn arb_spec(max: usize) -> impl Strategy<Value = Spec> {
+    (prop::collection::vec((arb_value(), arb_value(), "[A-Za-zÀ-ÿ ]{0,18}", prop::option::of(0usize..6), any::<bool>()), 0..max), any::<bool>(), any::<bool>(), 0u8..3, any::<bool>())
+        .prop_map(|(rows, grouped, ranked, density, descending)| Spec { rows, grouped, ranked, density, descending })
+}
+
+fn model_of(s: &Spec) -> TableModel {
+    let mut t = TableBuilder::new(7);
+    let name = t.who("c", "Country").pinned().id();
+    let a = t.figure("a", "Alpha", Format::Integer).bars().id();
+    let b = t.figure("b", "Beta", Format::Number(NumberFormat::new(1))).id();
+    t.sort(a, if s.descending { Direction::Descending } else { Direction::Ascending });
+    if s.ranked {
+        t.ranked();
+    }
+    t.density([scene_style::Density::Compact, scene_style::Density::Normal, scene_style::Density::Comfortable][usize::from(s.density)]);
+    let groups: Vec<GroupId> = if s.grouped { (0..3).map(|g| t.group(&format!("g{g}"), TextValue::Known(Text::new(format!("Group {g}")).unwrap()), g)).collect() } else { Vec::new() };
+    let keys: Vec<String> = (0..s.rows.len()).map(|i| format!("R{i}")).collect();
+    for (i, (va, vb, nm, parent, art)) in s.rows.iter().enumerate() {
+        let who = if nm.trim().is_empty() { Who::new(TextValue::NotRecorded(reason("Name unread"))) } else { Who::named(nm) };
+        let who = if *art { who.art(Art::new(format!("flag:{i}"), "XX")) } else { who };
+        let mut r = t.row(&keys[i]).who(name, who.paint(Paint::Series((i % 20) as u8))).value(a, va.clone()).value(b, vb.clone());
+        if let Some(p) = parent.filter(|&p| p < i) {
+            r = r.parent(&keys[p]);
+        }
+        if let Some(g) = groups.get(i % 3).filter(|_| i % 4 == 1) {
+            r.group(*g);
+        }
+    }
+    t.build().unwrap().into_model()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn any_model_at_any_size_lays_out_and_draws_the_same_bytes(s in arb_spec(60), w in 1.0f32..1800.0, h in 1.0f32..1200.0, scroll in 0.0f32..4000.0) {
+        let kit = Kit::new();
+        let m = model_of(&s);
+        let mut state = TableState::default();
+        state.list.scroll = scroll;
+        let a = draw(&kit, &m, None, &state, body(w, h));
+        let b = draw(&kit, &model_of(&s), None, &state, body(w, h));
+        prop_assert_eq!(&a.patch, &b.patch);
+    }
+
+    #[test]
+    fn a_missing_value_is_never_drawn_as_a_figure(s in arb_spec(40)) {
+        let kit = Kit::new();
+        let m = model_of(&s);
+        let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 3000.0));
+        let reading = TableFamily::drawn(&m, &d.layout);
+        for p in d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
+            let row = m.rows.position(&p.key).unwrap();
+            for c in [2usize, 3] {
+                let v = m.rows.cell(row, c).value().unwrap();
+                if v.measured().is_none() {
+                    let cell = p.cells().find(|x| x.column == c).unwrap();
+                    prop_assert!(!cell.printed.chars().any(|ch| ch.is_ascii_digit()), "{:?} printed {:?}", v, cell.printed);
+                    let key = &m.columns()[c].key;
+                    let shown = reading.iter().find(|x| x.subject == p.key.0 && x.fact == **key).map(|x| x.shown);
+                    prop_assert!(matches!(shown, Some(widget_core::Shown::Missing | widget_core::Shown::Withheld)), "column {} is reported as {:?} for {:?}", c, shown, v);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sorting_is_a_total_stable_order_with_missing_last(s in arb_spec(60)) {
+        let m = model_of(&s);
+        let state = TableState::default();
+        let keys = sorted_keys(&m, &state);
+        let again = sorted_keys(&model_of(&s), &state);
+        prop_assert_eq!(&keys, &again);
+        let dir = if s.descending { Direction::Descending } else { Direction::Ascending };
+        let ordered = order::fresh(&m, None, &std::collections::BTreeMap::new());
+        let roots: Vec<usize> = ordered.lines.iter().filter(|l| l.is_row() && l.level == 1).map(|l| l.row as usize).collect();
+        let groups: Vec<Option<u16>> = roots.iter().map(|&r| m.rows.info(r).group).collect();
+        for w in roots.windows(2).zip(groups.windows(2)) {
+            let ((x, y), (gx, gy)) = ((w.0[0], w.0[1]), (w.1[0], w.1[1]));
+            if gx != gy {
+                continue;
+            }
+            let (vx, vy) = (m.rows.cell(x, 2).value().unwrap(), m.rows.cell(y, 2).value().unwrap());
+            prop_assert!(vx.compare(vy, dir) != std::cmp::Ordering::Greater, "{:?} before {:?}", vx, vy);
+            if vx.measured().is_none() {
+                prop_assert!(vy.measured().is_none(), "a missing value sorted above a measured one");
+            }
+        }
+    }
+
+    #[test]
+    fn the_visible_window_is_the_right_slice_for_any_scroll(n in 0usize..400, scroll in 0.0f32..20_000.0, h in 60.0f32..900.0) {
+        let kit = Kit::new();
+        let m = big(n.max(1), 1, None);
+        let mut state = TableState::default();
+        state.list.scroll = scroll;
+        let d = draw(&kit, &m, None, &state, body(800.0, h));
+        let keys = sorted_keys(&m, &state);
+        let l = &d.layout;
+        let lines: Vec<usize> = l.placed.iter().map(|p| p.line).collect();
+        for w in lines.windows(2) {
+            prop_assert_eq!(w[1], w[0] + 1);
+        }
+        for p in &l.placed {
+            prop_assert_eq!(&p.key, &keys[p.line]);
+        }
+        let first = lines.first().copied().unwrap_or(0);
+        let last = lines.last().copied().unwrap_or(0);
+        let geo = &l.panes[0].geo;
+        for i in 0..keys.len() {
+            let top = geo.top(i) - l.scroll;
+            let visible = top + geo.height(i) > 0.0 && top < l.viewport;
+            if visible {
+                prop_assert!(i >= first && i <= last, "line {} visible but not placed ({}..={})", i, first, last);
+            }
+        }
+    }
+
+    #[test]
+    fn every_visible_row_has_one_row_node_whose_cells_speak_their_printed_values(s in arb_spec(40)) {
+        let kit = Kit::new();
+        let m = model_of(&s);
+        let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 4000.0));
+        let nodes = d.scene.semantics();
+        for p in d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
+            let rows: Vec<_> = nodes.iter().filter(|n| n.role == Role::Row && (n.bounds.y0 - (d.layout.rows_top + p.top - d.layout.scroll)).abs() < 0.5 && n.name == p.name).collect();
+            prop_assert_eq!(rows.len(), 1, "row {:?}", p.key);
+            let row = m.rows.position(&p.key).unwrap();
+            for c in [2usize, 3] {
+                let f = compose(&m, row, c, None);
+                let cell = p.cells().find(|x| x.column == c).unwrap();
+                let value = f.item(Field::Value).unwrap().text();
+                prop_assert_eq!(&cell.printed, &value.drawn);
+                prop_assert_eq!(&cell.spoken, &f.speech());
+            }
+        }
+    }
+
+    #[test]
+    fn hit_testing_returns_the_cell_under_the_point(s in arb_spec(30), fx in 0.02f32..0.98) {
+        let kit = Kit::new();
+        let m = model_of(&s);
+        let w = 900.0;
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 2000.0));
+        let x = w * fx;
+        let col = d.layout.fit.cols.iter().find(|c| x >= c.x && x < c.x + c.width);
+        for p in d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row && !p.ghost) {
+            let y = d.layout.rows_top + p.top - d.layout.scroll + f32::midpoint(p.height, 0.0);
+            if y >= d.layout.rows_top + d.layout.viewport {
+                continue;
+            }
+            let got = d.scene.hit(Point::new(x, y)).and_then(|k| d.picture.target(k));
+            match (col, got) {
+                (Some(c), Some(Target::Body(TableTarget::Cell(k, gc)))) => {
+                    prop_assert_eq!(&k, &p.key);
+                    prop_assert_eq!(m.column(&gc), Some(c.column));
+                }
+                (_, Some(Target::Body(TableTarget::Toggle(k) | TableTarget::Row(k)))) => prop_assert_eq!(&k, &p.key),
+                (_, other) => prop_assert!(false, "nothing hit at {:?}: {:?}", p.key, other),
+            }
+        }
+    }
+
+    #[test]
+    fn a_one_cell_change_patches_a_small_bounded_number_of_bytes(n in 2usize..60, at in 0usize..60, v in 1i64..900) {
+        let kit = Kit::new();
+        let cx = kit.cx();
+        let at = at % n;
+        let a = big(n, 1, None);
+        let b = big(n, 1, Some((at, v)));
+        let state = TableState::default();
+        let size = body(900.0, 1400.0);
+        let mut scene = Scene::new();
+        let mut c = a.clone();
+        let mut step = |m: &TableModel| {
+            let l = TableFamily::layout(m, None, &state, size, &cx);
+            let mut out = Out::new();
+            TableFamily::marks(m, &l, &state, &cx, &mut out);
+            scene.reconcile(out.finish().0, Fades::NONE);
+            (scene.patch().bytes(), scene.record_count(), l)
+        };
+        step(&c);
+        let (unchanged, _, laid_before) = step(&c);
+        prop_assert_eq!(unchanged, 0);
+        let before = sorted_keys(&c, &state);
+        let max_before = order::scales(&c, &[2], None)[0].max;
+        let was = c.clone();
+        c.change(&a.diff(&b)).unwrap();
+        let (bytes, records, laid_after) = step(&c);
+        let after = sorted_keys(&c, &state);
+        let moved = before.iter().zip(&after).filter(|(x, y)| x != y).count();
+        let rescaled = if order::scales(&c, &[2], None)[0].max == max_before { 0 } else { n };
+        let digits = |m: &TableModel| m.rows.cell(at, 2).value().and_then(Value::measured).map(|f| f.to_string().len());
+        let shifted = if digits(&a) == digits(&b) { 0 } else { records * 4 };
+        let cost = |m: &TableModel, l: &TableLayout, others: &TableLayout| {
+            let mut out = Out::new();
+            TableFamily::marks(m, l, &state, &cx, &mut out);
+            let all = out.finish().0;
+            let mut rest = l.clone();
+            rest.placed.retain(|p| others.placed.iter().any(|q| q.key == p.key));
+            let mut out = Out::new();
+            TableFamily::marks(m, &rest, &state, &cx, &mut out);
+            let kept = out.finish().0;
+            let (records, marks) = (all.record_count() - kept.record_count(), all.mark_count() - kept.mark_count());
+            let rows = l.placed.len() - rest.placed.len();
+            (records, records + records / 4 + 2 * marks + 2 * rows)
+        };
+        let (entered_records, entered_order) = cost(&c, &laid_after, &laid_before);
+        let (_, left_order) = cost(&was, &laid_before, &laid_after);
+        let entering = entered_records * 64 + (entered_order + left_order) * 4;
+        let bound = 1024 + moved * 320 + rescaled * 64 + shifted + entering;
+        prop_assert!(bytes <= bound, "one changed value patched {} bytes; {} rows moved, {} bars rescaled, {} bytes for rows entering and leaving the placed window", bytes, moved, rescaled, entering);
+        prop_assert_eq!(after, sorted_keys(&b, &state));
+    }
+
+    #[test]
+    fn a_model_delta_takes_any_table_to_any_other(a in arb_spec(30), b in arb_spec(30)) {
+        let (ma, mb) = (model_of(&a), model_of(&b));
+        let d = ma.diff(&mb);
+        let back = TableModelDelta::from_bytes(&d.to_bytes()).unwrap();
+        prop_assert_eq!(&back, &d);
+        let mut c = ma;
+        c.change(&back).unwrap();
+        prop_assert_eq!(&c, &mb);
+        prop_assert_eq!(sorted_keys(&c, &TableState::default()), sorted_keys(&mb, &TableState::default()));
+        prop_assert_eq!(TableModel::from_bytes(&mb.to_bytes()).unwrap(), mb);
+    }
+}
+
+fn arb_choices() -> impl Strategy<Value = Choices> {
+    (0usize..6, prop::collection::vec(any::<bool>(), 3), prop::collection::vec(prop::option::of(40u16..=1000), 3), prop::option::of(any::<bool>()), 0usize..4, 0usize..4, prop::option::of(any::<bool>())).prop_map(
+        |(arrangement, hide, widths, names, density, bars, rank)| {
+            let keys = ["c", "a", "b"];
+            let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+            let order: Vec<std::sync::Arc<str>> = orders[arrangement].iter().map(|&k| std::sync::Arc::from(keys[k])).collect();
+            let columns = keys
+                .iter()
+                .enumerate()
+                .map(|(k, key)| (std::sync::Arc::from(*key), ColumnChoice { shown: hide[k].then_some(false), names: if k == 0 { names } else { None }, width: widths[k] }))
+                .collect();
+            Choices {
+                density: [Some(scene_style::Density::Compact), Some(scene_style::Density::Normal), Some(scene_style::Density::Comfortable), None][density],
+                bars: [Some(BarsMode::Off), Some(BarsMode::Sorted), Some(BarsMode::All), None][bars],
+                rank,
+                order: order.into(),
+                columns: std::sync::Arc::new(columns),
+            }
+        },
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_widgets_choices_never_change_a_cells_value_and_never_clip_a_figure(s in arb_spec(30), choices in arb_choices()) {
+        let kit = Kit::new();
+        let m = model_of(&s);
+        let plain = draw(&kit, &m, None, &TableState::default(), body(3000.0, 4000.0));
+        let state = TableState { choices: std::sync::Arc::new(choices.clone()), ..TableState::default() };
+        let chosen = draw(&kit, &m, None, &state, body(3000.0, 4000.0));
+        let shown: Vec<usize> = chosen.layout.fit.cols.iter().map(|c| c.column).collect();
+        prop_assert_eq!(&shown, &choices.visible(&m), "the columns shown are the chosen ones in the chosen order");
+        prop_assert!(!shown.is_empty(), "the first column can never be hidden");
+        for p in chosen.layout.placed.iter().filter(|p| p.kind == PlacedKind::Row) {
+            let q = plain.layout.placed(&p.key).unwrap();
+            for cell in p.cells() {
+                let before = cell_of(q, cell.column);
+                prop_assert_eq!(&cell.printed, &before.printed, "column {} of {:?} printed another value", cell.column, p.key);
+                prop_assert_eq!(&cell.spoken, &before.spoken, "column {} of {:?} spoke another value", cell.column, p.key);
+            }
+            for c in [2usize, 3].into_iter().filter(|c| shown.contains(c)) {
+                for mark in marks_of(p, c) {
+                    if let Mark::Text { text, .. } = mark {
+                        prop_assert!(!text.truncated, "a figure in column {} of {:?} was cut at width {:?}", c, p.key, chosen.layout.fit.cols.iter().find(|x| x.column == c).map(|x| x.width));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn row_height_bars_and_rank_follow_the_widgets_choices() {
+    let kit = Kit::new();
+    let st = &kit.styles.table;
+    let m = big(12, 1, None);
+    let with = |choices: Choices| draw(&kit, &m, None, &TableState { choices: std::sync::Arc::new(choices), ..TableState::default() }, body(900.0, 600.0)).layout;
+    let plain = with(Choices::default());
+    assert_eq!(plain.panes[0].geo.base, st.row_height.get(scene_style::Density::Normal));
+    assert!(plain.fit.rank_w > 0.0 && plain.fit.cols.iter().any(|c| c.bars), "the view's own defaults: ranked, bars on every column");
+    let comfortable = with(Choices { density: Some(scene_style::Density::Comfortable), ..Choices::default() });
+    assert_eq!(comfortable.panes[0].geo.base, st.row_height.get(scene_style::Density::Comfortable));
+    assert_eq!(comfortable.density, scene_style::Density::Comfortable);
+    let quiet = with(Choices { bars: Some(BarsMode::Off), rank: Some(false), ..Choices::default() });
+    assert!(quiet.fit.cols.iter().all(|c| !c.bars), "bars off draws no bar behind any figure");
+    assert_eq!(quiet.fit.rank_w, 0.0, "the rank column is hidden");
+    let sorted = with(Choices { bars: Some(BarsMode::Sorted), ..Choices::default() });
+    let bars: Vec<usize> = sorted.fit.cols.iter().filter(|c| c.bars).map(|c| c.column).collect();
+    assert_eq!(bars, [2], "only the sorted column keeps its bars");
+    let unranked = tree();
+    let ranked = draw(&kit, &unranked, None, &TableState { choices: std::sync::Arc::new(Choices { rank: Some(true), ..Choices::default() }), ..TableState::default() }, body(600.0, 400.0)).layout;
+    assert!(ranked.fit.rank_w > 0.0, "a table the view leaves unranked shows its rank when chosen");
+}
+
+#[test]
+fn dragging_a_headers_edge_sets_its_columns_width_and_a_figure_column_never_narrows_past_its_figures() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = big(6, 1, None);
+    let state = TableState::default();
+    let d = draw(&kit, &m, None, &state, body(1200.0, 400.0));
+    let col = d.layout.fit.cols.iter().find(|c| c.column == 2).unwrap().clone();
+    let fitted = col.width - col.lead - col.trail;
+    let edge = TableTarget::Edge(m.columns()[2].key.clone());
+    let head = d.layout.heads.iter().find(|h| h.column == 2).unwrap().rect;
+    let over = d.scene.hit(Point::new(head.x1, f32::midpoint(head.y0, head.y1))).and_then(|k| d.picture.target(k));
+    assert_eq!(over, Some(Target::Body(edge.clone())), "the header's right edge is a drag target");
+    let hit = |at: f32| Some(widget_core::Hit { target: edge.clone(), rect: Rect::default(), local: Point::new(at, 0.0) });
+    let (s, intents) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at: Point::new(500.0, 10.0), over: hit(500.0), button: Button::Primary }, &cx);
+    assert!(intents.is_empty() && s.resizing.is_some(), "the press starts a resize");
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Move { at: Point::new(560.0, 10.0), over: None }, &cx);
+    assert_eq!(s.choices.column("v0").width, Some((fitted + 60.0).round() as u16), "the width follows the pointer");
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at: Point::new(560.0, 10.0), over: None, button: Button::Primary }, &cx);
+    assert!(s.resizing.is_none());
+    let wide = draw(&kit, &m, None, &s, body(1200.0, 400.0));
+    let after = wide.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+    assert_eq!(after.width - after.lead - after.trail, (fitted + 60.0).round(), "the column is drawn at its set width and does not grow with spare room");
+    let (s, _) = TableFamily::reduce(&m, &wide.layout, &s, &Input::Press { at: Point::new(500.0, 10.0), over: hit(500.0), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &wide.layout, &s, &Input::Move { at: Point::new(-2000.0, 10.0), over: None }, &cx);
+    assert_eq!(s.choices.column("v0").width, Some(kit.styles.table.column_min_width as u16), "a drag stops at the narrowest width a column may be set to");
+    let narrow = draw(&kit, &m, None, &s, body(1200.0, 400.0));
+    let squeezed = narrow.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
+    assert!(squeezed.width - squeezed.lead - squeezed.trail >= crate::fit::natural(&m, 2, Some(2), &cx), "a figure column is never set narrower than its widest figure");
+    assert_eq!(s.choices.fitted(), Choices::default(), "fit all columns forgets every set width");
+}
+
+#[test]
+fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_changes() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let side = t.flags("side", "Side").id();
+    let n = t.figure("n", "Battles", Format::Integer).id();
+    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).flags(side, vec![Who::named("Germany").art(Art::new("flag:GER", "GER"))]).value(n, known(3)).country("ITA");
+    let m = t.build().unwrap().into_model();
+    let texts_in = |state: &TableState, column: usize| -> Vec<String> {
+        let d = draw(&kit, &m, None, state, body(900.0, 300.0));
+        let p = d.layout.placed(&RowKey::from("ITA")).unwrap();
+        marks_of(p, column).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect()
+    };
+    let plain = TableState::default();
+    assert_eq!(texts_in(&plain, who.index()), ["Italy"], "a country column names its country by default");
+    assert!(texts_in(&plain, side.index()).is_empty(), "a flag column shows the flag alone by default");
+    let menu = Menu::of(&m, &plain);
+    assert_eq!(menu.columns.iter().map(|c| (c.key.to_string(), c.names)).collect::<Vec<_>>(), [("country".to_owned(), Some(true)), ("side".to_owned(), Some(false)), ("n".to_owned(), None)], "names are offered for the country column and flag columns only");
+    let swapped = TableState { choices: std::sync::Arc::new(Choices::default().named_as(&m.columns()[who.index()].key, false).named_as(&m.columns()[side.index()].key, true)), ..TableState::default() };
+    assert!(texts_in(&swapped, who.index()).is_empty(), "flag only");
+    assert_eq!(texts_in(&swapped, side.index()), ["Germany"], "the flag's country is named beside it");
+    let d = draw(&kit, &m, None, &swapped, body(900.0, 300.0));
+    let p = d.layout.placed(&RowKey::from("ITA")).unwrap();
+    assert_eq!(cell_of(p, who.index()).printed, "Italy", "a flag shown alone still speaks its country");
+    let first = Menu::of(&m, &plain);
+    let moved = first.moved("n", -1);
+    assert_eq!(moved.order.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["country", "n", "side"]);
+    let back = Menu::of(&m, &TableState { choices: std::sync::Arc::new(moved), ..TableState::default() }).moved("n", 1);
+    assert!(back.order.is_empty(), "moving a column back to the view's order stores no order");
+    assert!(!Menu::of(&m, &TableState { choices: std::sync::Arc::new(back), ..TableState::default() }).order_changed);
+}
+
+fn copy_of(m: &TableModel, l: &TableLayout, state: &TableState, kit: &Kit) -> Vec<Intent> {
+    let ctrl_c = Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 };
+    TableFamily::reduce(m, l, state, &ctrl_c, &kit.cx()).1
+}
+
+fn cell_of<'a>(p: &'a Placed, column: usize) -> &'a Spoken {
+    p.cells().find(|c| c.column == column).unwrap()
+}
+
+fn marks_of(p: &Placed, column: usize) -> Vec<&Mark> {
+    p.all_marks().filter(|(tag, _)| usize::from(*tag) == column).map(|(_, m)| m).collect()
+}
+
+#[test]
+fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_results() {
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Commander").id();
+    let rate = t.win_rate("rate", "Win rate").id();
+    t.sort(rate, Direction::Descending).ranked();
+    t.row("busy").who(name, Who::named("Busy")).win_rate(rate, known(9), known(9));
+    t.row("once").who(name, Who::named("Once")).win_rate(rate, known(1), Value::Zero);
+    t.row("open").who(name, Who::named("Open")).win_rate(rate, known(5), Value::NotRecorded(reason("Losses unread")));
+    t.row("part").who(name, Who::named("Part")).win_rate(rate, Value::partial(Fixed::integer(7), reason("Some battles unread"), Bound::Partial), known(1));
+    t.row("idle").who(name, Who::named("Idle")).win_rate(rate, Value::Zero, Value::Zero);
+    let m = t.build().unwrap().into_model();
+    assert_eq!(sorted_names(&m, &TableState::default()), ["once", "busy", "idle", "open", "part"]);
+    let d = draw(&Kit::new(), &m, None, &TableState::default(), body(700.0, 400.0));
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "a rate with unrecorded or partial results is an unread contender, so no row is ranked");
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Commander").id();
+    let rate = t.win_rate("rate", "Win rate").id();
+    t.sort(rate, Direction::Descending).ranked();
+    t.row("busy").who(name, Who::named("Busy")).win_rate(rate, known(9), known(9));
+    t.row("once").who(name, Who::named("Once")).win_rate(rate, known(1), Value::Zero);
+    t.row("idle").who(name, Who::named("Idle")).win_rate(rate, Value::Zero, Value::Zero);
+    let read = t.build().unwrap();
+    let d = draw(&Kit::new(), &read, None, &TableState::default(), body(700.0, 400.0));
+    let ranks: Vec<(&str, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str(), p.rank)).collect();
+    assert_eq!(ranks, [("once", 1), ("busy", 2), ("idle", 0)], "a rate with no decided battles does not apply and earns no rank");
+    let up = TableState { sort: Some(("rate".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(sorted_names(&m, &up), ["busy", "once", "idle", "open", "part"], "missing rates stay last ascending too");
+}
+
+#[test]
+fn copy_carries_every_component_of_each_figure_without_a_qualification() {
+    let kit = Kit::new();
+    let s5 = five();
+    let d5 = draw(&kit, &s5, None, &TableState::default(), body(700.0, 300.0));
+    let mut st = TableState { cell: Some("factories".into()), ..TableState::default() };
+    st.list.focus = Some(TableTarget::Row(RowKey::from("USA")));
+    assert_eq!(copy_of(&s5, &d5.layout, &st, &kit), vec![Intent::Copy { text: "300".into() }]);
+    let mut t = TableBuilder::new(1);
+    let who = t.who("who", "Who").id();
+    let of = t.figure_as("of", "Of", Format::Integer, Kind::OutOf).id();
+    let icons = t.icons("icons", "Traits").id();
+    let pair = t.pair("pair", "Battles", Format::Integer, ("Won", "Lost")).id();
+    t.row("r")
+        .who(who, Who::named("Arvenia"))
+        .figure(of, Figure::of(known(3)).out_of(Value::partial(Fixed::integer(20), reason("2 days unread"), Bound::AtLeast)))
+        .icons(icons, vec![Icon { art: Art::new("icon:t", "T"), name: Text::new("Brave").unwrap(), count: Some(2) }])
+        .pair(pair, known(3), Value::NotRecorded(reason("Losses unread")), Vec::new());
+    let m = t.build().unwrap().into_model();
+    assert_eq!(exact_text(&m, 0, of.index()), "3 / 20");
+    assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
+    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Data missing");
+}
+
+#[test]
+fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let army = t.figure("army", "Army", Format::Integer).not_recorded(reason("Army not read")).id();
+    let navy = t.figure("navy", "Navy", Format::Integer).partial(reason("Fleets in port unread")).id();
+    t.sort(navy, Direction::Descending);
+    t.row("A").who(name, Who::named("Arvenia")).value(army, known(42)).value(navy, known(7));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let p = &d.layout.placed[0];
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
+    assert!(!cell_of(p, army.index()).printed.contains("42"), "a column declared not recorded never draws a supplied figure");
+    assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
+    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Data missing"));
+    assert_eq!(exact_text(&m, 0, army.index()), "Data missing");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
+    assert_eq!(cell_of(p, navy.index()).spoken, "7");
+    assert_eq!(exact_text(&m, 0, navy.index()), "7");
+    assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
+    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into() }));
+    assert!(!reading.iter().any(|x| x.fact.starts_with("head")), "a column header carries no qualification mark");
+}
+
+#[test]
+fn compound_cells_keep_the_state_of_every_figure() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("who", "Who").id();
+    let net = t.stock("net", "Net", Format::Integer, StockForm::Net).id();
+    let sum = t.stock("sum", "Sum", Format::Integer, StockForm::Sum).id();
+    let pair = t.pair("pair", "Battles", Format::Integer, ("Won", "Lost")).id();
+    t.scroll_when_narrow();
+    let unread = Stock { produced: known(10), need: known(14), balance: Value::NotRecorded(reason("Balance unread")), share: None, ai: false };
+    let partial = Stock { produced: known(10), need: known(14), balance: Value::partial(Fixed::integer(-4), reason("Trade unread"), Bound::Partial), share: None, ai: false };
+    t.row("r")
+        .who(who, Who::named("Arvenia"))
+        .stock(net, unread)
+        .stock(sum, partial)
+        .pair(pair, Value::partial(Fixed::integer(3), reason("2 days unread"), Bound::AtLeast), known(1), Vec::new());
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 200.0));
+    let reading = TableFamily::drawn(&m, &d.layout);
+    let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "r" && x.fact == fact).map(|x| x.shown);
+    assert_eq!(shown("net balance"), Some(widget_core::Shown::Missing), "an unrecorded balance is shown as missing");
+    assert_eq!(shown("sum balance"), Some(widget_core::Shown::Exact), "a partial balance in a sum is a plain number");
+    assert_eq!(shown("pair a"), Some(widget_core::Shown::Exact), "a lower-bound operand in a pair is a plain number");
+    let _ = (net, sum, pair);
+}
+
+#[test]
+fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("who", "Who").id();
+    let allies = t.flags("allies", "Allies").absent(reason("Alliances unread")).id();
+    t.row("r").who(who, Who::named("Arvenia"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
+    let p = &d.layout.placed[0];
+    assert_eq!(cell_of(p, allies.index()).spoken, "Data missing");
+    assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
+    assert_eq!(exact_text(&m, 0, allies.index()), "Data missing");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
+    let mut t = TableBuilder::new(1);
+    let who = t.who("who", "Who").id();
+    let v = t.figure("v", "Value", Format::Integer).id();
+    t.row("r").who(who, Who::named("Arvenia")).blank(v);
+    assert_eq!(t.build().unwrap_err(), BuildError::BlankReading { row: RowKey::from("r"), column: "v".into() });
+}
+
+#[test]
+fn a_recorded_zero_in_a_shaded_column_is_drawn() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("who", "Who").id();
+    let shade = t.figure_as("shade", "Shaded", Format::Integer, Kind::Shaded).id();
+    t.row("a").who(who, Who::named("A")).value(shade, Value::Zero);
+    t.row("b").who(who, Who::named("B")).value(shade, known(4));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 200.0));
+    let a = d.layout.placed(&RowKey::from("a")).unwrap();
+    assert_eq!(cell_of(a, shade.index()).printed, "0");
+    assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "a" && x.fact == "shade" && x.shown == widget_core::Shown::Exact), "the zero is drawn as an exact figure");
+}
+
+fn two_rows(hour: i32, a: Value, b: Value) -> TableModel {
+    let mut t = TableBuilder::new(hour);
+    let who = t.who("who", "Who").id();
+    let v = t.figure("v", "Value", Format::Integer).bars().id();
+    t.sort(v, Direction::Descending);
+    t.row("a").who(who, Who::named("A")).value(v, a);
+    t.row("b").who(who, Who::named("B")).value(v, b);
+    t.build().unwrap().into_model()
+}
+
+fn behind_bar(p: &Placed, column: usize) -> Tween<Rect> {
+    marks_of(p, column).into_iter().find_map(|m| if let Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).expect("a behind bar")
+}
+
+#[test]
+fn bars_hold_when_either_end_takes_its_scale_from_incomplete_data() {
+    let kit = Kit::new();
+    let now = two_rows(1, known(60), known(100));
+    let next = two_rows(2, known(60), Value::NotRecorded(reason("Unread")));
+    let d = draw(&kit, &now, Some(&next), &TableState::default(), body(700.0, 200.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("a")).unwrap(), 2);
+    assert_eq!(bar.from, bar.to, "the unchanged 60 does not glide toward a maximum taken from incomplete data");
+    let complete = two_rows(2, known(60), known(120));
+    let d = draw(&kit, &now, Some(&complete), &TableState::default(), body(700.0, 200.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("a")).unwrap(), 2);
+    assert!(bar.from.width() > bar.to.width(), "a complete scale still glides");
+    let inapplicable = two_rows(2, known(60), Value::NotApplicable(reason("No navy")));
+    let d = draw(&kit, &now, Some(&inapplicable), &TableState::default(), body(700.0, 200.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("a")).unwrap(), 2);
+    assert!(bar.from.width() < bar.to.width(), "a reading that does not apply leaves the scale complete, as the old table proved it");
+}
+
+#[test]
+fn rows_not_yet_revealed_and_their_children_neither_show_nor_count() {
+    let kit = Kit::new();
+    let build = |hour: i32, with_hidden: bool| {
+        let mut t = TableBuilder::new(hour);
+        let name = t.text("n", "Name").id();
+        let v = t.figure("v", "Value", Format::Integer).bars().id();
+        t.sort(v, Direction::Descending).ranked();
+        if with_hidden {
+            t.row("P").label(name, "Parent").value(v, known(1000)).reveal(20).open();
+            t.row("C").label(name, "Child").value(v, known(5)).parent("P");
+        }
+        t.row("Y").label(name, "Shown").value(v, known(10));
+        t.build().unwrap().into_model()
+    };
+    let early = build(10, true);
+    assert_eq!(sorted_names(&early, &TableState::default()), ["Y"], "a child of an unrevealed parent is not promoted to a root");
+    let d = draw(&kit, &early, None, &TableState::default(), body(700.0, 300.0));
+    let alone = draw(&kit, &build(10, false), None, &TableState::default(), body(700.0, 300.0));
+    let y = |d: &Drawn| behind_bar(d.layout.placed(&RowKey::from("Y")).unwrap(), 2);
+    assert_eq!(y(&d), y(&alone), "an unrevealed reading does not set the maximum");
+    assert_eq!(d.layout.placed(&RowKey::from("Y")).unwrap().rank, 1);
+    let late = build(20, true);
+    assert_eq!(sorted_names(&late, &TableState::default()), ["P", "C", "Y"], "the parent and child appear at the reveal hour");
+}
+
+#[test]
+fn the_next_reading_is_matched_by_column_key_and_kind() {
+    let kit = Kit::new();
+    let mk = |hour: i32, cols: &[(&str, i64)]| {
+        let mut t = TableBuilder::new(hour);
+        let who = t.who("who", "Who").id();
+        let ids: Vec<_> = cols.iter().map(|(k, _)| t.figure(k, k, Format::Integer).bars().id()).collect();
+        t.sort(ids[0], Direction::Descending);
+        let mut r = t.row("x").who(who, Who::named("X"));
+        for (id, (_, v)) in ids.iter().zip(cols) {
+            r = r.value(*id, known(*v));
+        }
+        let mut r = t.row("z").who(who, Who::named("Z"));
+        for id in &ids {
+            r = r.value(*id, known(100));
+        }
+        let _ = r;
+        t.build().unwrap().into_model()
+    };
+    let now = mk(1, &[("a", 50), ("b", 100)]);
+    let lacking = mk(2, &[("b", 100)]);
+    let d = draw(&kit, &now, Some(&lacking), &TableState::default(), body(700.0, 300.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 2);
+    assert_eq!(bar.from, bar.to, "a column the next reading lacks holds its mark");
+    let lacking_b = mk(2, &[("a", 50)]);
+    let d = draw(&kit, &now, Some(&lacking_b), &TableState::default(), body(700.0, 300.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 3);
+    assert_eq!(bar.from, bar.to, "a column past the end of the next reading holds its mark");
+    let reordered = mk(2, &[("b", 10), ("a", 100)]);
+    let d = draw(&kit, &now, Some(&reordered), &TableState::default(), body(700.0, 300.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 2);
+    let full = behind_bar(d.layout.placed(&RowKey::from("z")).unwrap(), 2);
+    assert_eq!(bar.to.width(), full.from.width(), "the bar glides to the next reading of the same column");
+}
+
+#[test]
+fn keyboard_focus_follows_the_column_key_and_acts_only_on_what_is_navigable() {
+    let kit = Kit::new();
+    let mk = |cols: &[&str]| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("who", "Who").id();
+        let ids: Vec<_> = cols.iter().map(|k| t.figure(k, k, Format::Integer).id()).collect();
+        t.ranked().top(2);
+        for (i, name) in ["x", "y", "z"].iter().enumerate() {
+            let mut r = t.row(name).who(who, Who::named(name));
+            for (k, id) in ids.iter().enumerate() {
+                r = r.value(*id, known(((k + 1) * 10 + i) as i64));
+            }
+        }
+        t.build().unwrap().into_model()
+    };
+    let wide = mk(&["a", "b"]);
+    let mut st = TableState { cell: Some("b".into()), ..TableState::default() };
+    st.list.focus = Some(TableTarget::Row(RowKey::from("x")));
+    let narrow = mk(&["a"]);
+    let l = draw(&kit, &narrow, None, &st, body(700.0, 300.0)).layout;
+    assert_eq!(copy_of(&narrow, &l, &st, &kit), vec![Intent::Copy { text: "x\t10".into() }], "a focused column the model lost falls back to the row");
+    let reordered = mk(&["b", "a"]);
+    let l = draw(&kit, &reordered, None, &st, body(700.0, 300.0)).layout;
+    assert_eq!(copy_of(&reordered, &l, &st, &kit), vec![Intent::Copy { text: "10".into() }], "the focused column is found by its key");
+    let l = draw(&kit, &wide, None, &st, body(700.0, 300.0)).layout;
+    let mut gone = st;
+    gone.list.focus = Some(TableTarget::Row(RowKey::from("z")));
+    assert!(copy_of(&wide, &l, &gone, &kit).is_empty(), "a row cut by top-N is not copied");
+    let enter = Input::Key { nav: Nav::Activate, mods: Mods::default(), time_ms: 0 };
+    assert!(TableFamily::reduce(&wide, &l, &gone, &enter, &kit.cx()).1.is_empty(), "nor activated");
+}
+
+#[test]
+fn a_grouped_table_with_a_recording_gap_says_so_above_its_groups() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let name = t.text("n", "Event").id();
+    let g = t.group("war", TextValue::Known(Text::new("War").unwrap()), 0);
+    t.row("e1").label(name, "First").hour(90).group(g);
+    t.row("e2").label(name, "Second").hour(95);
+    t.gap(91, 93, reason("Collector stopped"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
+    assert!(!d.layout.placed.iter().any(|p| p.kind == PlacedKind::Gap), "groups are not one time order, so no gap line goes among them");
+    assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.starts_with("Recording gap · ") && !n.2.contains("Collector stopped")), "the table marks the gap with its dates and no reason");
+    assert!(d.layout.placed.iter().any(|p| p.kind == PlacedKind::Group));
+}
+
+#[test]
+fn the_mirror_lists_rows_and_group_headers_in_layout_order() {
+    let kit = Kit::new();
+    let d = draw(&kit, &five(), None, &TableState::default(), body(700.0, 400.0));
+    let rows: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Row).map(|n| n.name).collect();
+    assert_eq!(rows, ["United States", "France", "German Reich", "Luxembourg", "Tibet"]);
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let score = t.figure("s", "Score", Format::Integer).id();
+    t.sort(score, Direction::Descending);
+    let axis = t.group("axis", TextValue::Known(Text::new("Axis").unwrap()), 0);
+    t.row("GER").who(name, Who::named("German Reich")).value(score, known(10)).group(axis);
+    t.row("ITA").who(name, Who::named("Italy")).value(score, known(20)).group(axis);
+    let d = draw(&kit, &t.build().unwrap().into_model(), None, &TableState::default(), body(600.0, 400.0));
+    let lines: Vec<(Role, String)> = d.scene.semantics().into_iter().filter(|n| matches!(n.role, Role::Row | Role::Group)).map(|n| (n.role, n.name)).collect();
+    assert_eq!(lines, [(Role::Group, "Axis, 2 rows".to_owned()), (Role::Row, "Italy".to_owned()), (Role::Row, "German Reich".to_owned())]);
+}
+
+#[test]
+fn a_users_expand_choice_survives_the_producer_changing_its_default() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let closed = tree();
+    let d = draw(&kit, &closed, None, &TableState::default(), body(600.0, 400.0));
+    let toggle = TableTarget::Toggle(RowKey::from("inf"));
+    let at = Point::new(1.0, 1.0);
+    let (s, _) = TableFamily::reduce(&closed, &d.layout, &TableState::default(), &Input::Press { at, over: Some(widget_core::Hit { target: toggle.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&closed, &d.layout, &s, &Input::Release { at, over: Some(widget_core::Hit { target: toggle, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    assert_eq!(sorted_names(&closed, &s), ["inf", "inf/a", "inf/b", "arm", "arm/a", "mar"]);
+    let mut t = TableBuilder::new(2);
+    let name = t.text("name", "Template").id();
+    let n = t.figure("n", "Divisions", Format::Integer).id();
+    t.sort(n, Direction::Descending);
+    t.row("inf").label(name, "Infantry").value(n, known(40)).open();
+    t.row("inf/a").label(name, "Infantry 1936").value(n, known(30)).parent("inf");
+    t.row("inf/b").label(name, "Infantry 1939").value(n, known(10)).parent("inf");
+    t.row("arm").label(name, "Armour").value(n, known(12)).open();
+    t.row("arm/a").label(name, "Panzer").value(n, known(12)).parent("arm");
+    t.row("mar").label(name, "Marines").value(n, known(3));
+    let opened = t.build().unwrap().into_model();
+    assert_eq!(sorted_names(&opened, &s), ["inf", "inf/a", "inf/b", "arm", "arm/a", "mar"], "the producer opening a row the user opened keeps it open");
+}
+
+#[test]
+fn a_keyed_table_without_an_initial_sort_sorts_on_a_header_click() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let v = t.figure("v", "Value", Format::Integer).id();
+    t.row("a").who(name, Who::named("A")).value(v, known(1));
+    t.row("b").who(name, Who::named("B")).value(v, known(5));
+    let m = t.build().unwrap().into_model();
+    assert_eq!(sorted_names(&m, &TableState::default()), ["a", "b"], "insertion order until the first click");
+    let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 300.0));
+    let head = d.layout.heads.iter().find(|h| h.column == v.index()).unwrap();
+    assert!(head.sortable);
+    let target = TableTarget::Head("v".into());
+    let at = Point::new(1.0, 1.0);
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &TableState::default(), &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: Some(widget_core::Hit { target: target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
+    assert_eq!(sorted_names(&m, &s), ["b", "a"]);
+}
+
+#[test]
+fn clipped_cells_do_not_take_clicks() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().id();
+    let cols: Vec<_> = (0..8).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    for r in 0..30 {
+        let mut row = t.row(&format!("R{r:02}")).who(name, Who::named(&format!("Row {r}")));
+        for c in &cols {
+            row = row.value(*c, known(i64::from(r)));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let mut state = TableState::default();
+    state.list.scroll = 40.0;
+    let d = draw(&kit, &m, None, &state, body(500.0, 400.0));
+    let h = d.layout.head.unwrap();
+    let col = d.layout.fit.cols.iter().find(|c| c.column == cols[0].index()).unwrap();
+    let at = Point::new(col.x + f32::midpoint(col.width, 0.0), f32::midpoint(h.y0, h.y1));
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head("c0".into()))), "an overscan row behind the header does not take its click");
+    state.list.scroll = 0.0;
+    state.scroll_x = 300.0;
+    let d = draw(&kit, &m, None, &state, body(500.0, 400.0));
+    let pinned = &d.layout.fit.cols[0];
+    let p = &d.layout.placed[0];
+    let at = Point::new(pinned.x + f32::midpoint(pinned.width, 0.0), d.layout.rows_top + p.top + f32::midpoint(p.height, 0.0));
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Cell(p.key.clone(), "c".into()))), "a cell scrolled under the pinned column does not intercept it");
+}
+
+#[test]
+fn the_builder_refuses_a_zero_tail_and_a_figure_column_of_another_kind() {
+    let mut t = TableBuilder::log(1, Some(0));
+    let n = t.text("n", "Event").id();
+    t.row("e").label(n, "One");
+    assert_eq!(t.build().unwrap_err(), BuildError::ZeroTail);
+    let mut t = TableBuilder::new(1);
+    let _ = t.figure_as("x", "X", Format::Integer, Kind::Text);
+    assert_eq!(t.build().unwrap_err(), BuildError::NotAFigure { column: "x".into(), kind: Kind::Text });
+}
+
+#[test]
+fn a_stored_sort_and_pointer_name_their_column_by_key_across_a_reorder() {
+    let kit = Kit::new();
+    let mk = |order: &[&str]| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("who", "Who").id();
+        let ids: Vec<_> = order.iter().map(|k| (*k, t.figure(k, k, Format::Integer).id())).collect();
+        for (name, a, b) in [("x", 1, 30), ("y", 2, 20), ("z", 3, 10)] {
+            let mut r = t.row(name).who(who, Who::named(name));
+            for (k, id) in &ids {
+                r = r.value(*id, known(if *k == "a" { a } else { b }));
+            }
+        }
+        t.build().unwrap().into_model()
+    };
+    let mut state = TableState { sort: Some(("a".into(), Direction::Descending)), ..TableState::default() };
+    state.list.hover = Some(TableTarget::Cell(RowKey::from("x"), "a".into()));
+    for m in [mk(&["a", "b"]), mk(&["b", "a"])] {
+        assert_eq!(sorted_names(&m, &state), ["z", "y", "x"], "the sort follows column a wherever it sits");
+        let d = draw(&kit, &m, None, &state, body(700.0, 300.0));
+        let x = d.layout.placed(&RowKey::from("x")).unwrap();
+        assert!(x.all_marks().all(|(_, mk)| !matches!(mk, Mark::Ring { .. } | Mark::Focus { .. })), "the pointed cell is not ringed: the row's hover band marks it");
+        let target = TableFamily::pointed(&m, &state, &d.layout).expect("the pointer names a cell");
+        let tip = TableFamily::tooltip(&m, &d.layout, &target, None).expect("the pointed cell's tooltip");
+        let named: Vec<&str> = tip.rows.iter().filter(|r| r.tone == widget_core::Tone::Positive).map(|r| r.label.as_str()).collect();
+        assert_eq!(named, ["a"], "the pointer names column a");
+    }
+}
+
+fn rows_delta(rows: StoreDelta) -> TableModelDelta {
+    TableModelDelta { rows: Some(rows), ..TableModelDelta::default() }
+}
+
+#[test]
+fn every_way_in_holds_the_tables_invariants() {
+    let base = 60_759_360;
+    let log = event_feed(base + 5, &[("e1", base + 3, "GER", "War", false)]);
+    let blank_info = rows_delta(StoreDelta::Tail(widget_core::model::LogDelta { cells: vec![(RowKey::from("e1"), 0, TableCell::Blank)], ..Default::default() }));
+    let mut m = widget_core::model::Valid::new(log.clone()).unwrap();
+    assert!(m.apply(&blank_info).is_err(), "a delta that blanks a row's information is refused");
+    assert_eq!(*m, log, "and changes nothing");
+    assert_eq!(m.refusal(&blank_info), Some(Invalid::Info { row: RowKey::from("e1") }));
+    let mut spec = log.spec().clone();
+    spec.looks = spec.looks[..2].into();
+    let short = TableModelDelta { spec: Some(spec), ..TableModelDelta::default() };
+    assert!(m.apply(&short).is_err(), "a spec that drops column declarations is refused");
+    assert_eq!(m.refusal(&short), Some(Invalid::Columns));
+    let s5 = five();
+    let mut spec = s5.spec().clone();
+    let mut looks = spec.looks.to_vec();
+    looks[2].missing = Some(reason("Factories not read"));
+    spec.looks = looks.into();
+    let withheld = TableModelDelta { spec: Some(spec), ..TableModelDelta::default() };
+    let mut m5 = widget_core::model::Valid::new(s5.clone()).unwrap();
+    assert!(m5.apply(&withheld).is_err(), "declaring a column withheld while its cells still hold figures is refused");
+    assert!(matches!(m5.refusal(&withheld), Some(Invalid::Undeclared { .. })));
+    let mut blank = s5;
+    if let Store::Keyed(t) = &mut blank.rows {
+        t.set(0, 2, TableCell::Blank);
+    }
+    assert!(widget_core::model::Valid::<TableModel>::read(&blank.to_bytes()).is_err(), "decode refuses a blank reading in a numeric column");
+}
+
+#[test]
+fn a_log_refuses_a_tail_that_orphans_a_resident_child() {
+    let build = |tail: Option<u32>| {
+        let mut t = TableBuilder::log(10, tail);
+        let n = t.text("n", "Event").id();
+        t.row("P").label(n, "Parent").reveal(20).open();
+        t.row("C").label(n, "Child").parent("P");
+        t.build()
+    };
+    assert!(build(Some(1)).is_err(), "a tail of one that would evict the parent is refused");
+    assert!(matches!(build(Some(1)), Err(BuildError::Invalid(Invalid::UnknownParent { .. }))));
+    let m = build(None).unwrap();
+    let drop_parent = rows_delta(StoreDelta::Tail(widget_core::model::LogDelta { dropped: 1, ..Default::default() }));
+    let mut c = m.clone();
+    assert!(c.apply(&drop_parent).is_err(), "a front drop that leaves the child without its parent is refused");
+    assert_eq!(c, m);
+    assert!(matches!(m.refusal(&drop_parent), Some(Invalid::UnknownParent { .. })));
+}
+
+#[test]
+fn totals_take_no_part_in_a_tree() {
+    let mut t = TableBuilder::new(1);
+    let n = t.text("n", "Name").id();
+    t.row("p").label(n, "Parent").open().total();
+    t.row("c").label(n, "Child").parent("p");
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::TotalInTree(_)))));
+    let m = tree();
+    let row = m.rows.position(&RowKey::from("arm")).unwrap();
+    let mut info = m.rows.info(row).clone();
+    info.total = true;
+    let to_total = rows_delta(StoreDelta::Keyed(widget_core::model::TableDelta { cells: vec![(RowKey::from("arm"), 0, TableCell::Info(Box::new(info)))], ..Default::default() }));
+    let mut c = widget_core::model::Valid::new(m.clone()).unwrap();
+    assert!(c.apply(&to_total).is_err(), "turning an open parent into a total is refused");
+    assert_eq!(*c, m, "and changes nothing");
+    assert_eq!(m.refusal(&to_total), Some(Invalid::TotalInTree(RowKey::from("arm"))));
+}
+
+#[test]
+fn a_column_handle_from_another_table_is_refused() {
+    let mut a = TableBuilder::new(1);
+    let _ = a.text("t1", "T1").id();
+    let _ = a.text("t2", "T2").id();
+    let far = a.figure("f", "F", Format::Integer).id();
+    let mut b = TableBuilder::new(1);
+    let _ = b.figure("v", "V", Format::Integer).id();
+    b.row("r").value(far, known(1));
+    assert!(matches!(b.build(), Err(BuildError::ForeignColumn { .. })), "a handle past this table's columns");
+    let mut a = TableBuilder::new(1);
+    let fig = a.figure("f", "F", Format::Integer).id();
+    let mut b = TableBuilder::new(1);
+    let _ = b.text("t", "T").id();
+    b.row("r").value(fig, known(1));
+    assert!(matches!(b.build(), Err(BuildError::ForeignColumn { .. })), "a handle that lands on a text column");
+}
+
+#[test]
+fn counts_dates_depth_and_signed_magnitudes_are_whole() {
+    let mut t = TableBuilder::new(1);
+    let w = t.win_rate("w", "Win rate").id();
+    t.row("r").win_rate(w, Value::known(Fixed::integer(-3)), known(1));
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::NegativeCount { .. }))), "a negative battle count");
+    let mut t = TableBuilder::new(1);
+    let d = t.date("d", "Date").id();
+    t.row("r").date(d, Value::known(Fixed::new(10005, 1).unwrap()));
+    assert!(matches!(t.build(), Err(BuildError::Invalid(Invalid::Date { .. }))), "a date between two hours");
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Who").id();
+    let s = t.figure_as("s", "Swing", Format::Integer, Kind::Shaded).id();
+    t.row("a").who(who, Who::named("A")).value(s, Value::known(Fixed::new(i128::MIN, 0).unwrap()));
+    t.row("b").who(who, Who::named("B")).value(s, known(1));
+    let m = t.build().unwrap().into_model();
+    let max = order::scales(&m, &[2], None)[0].max.unwrap();
+    assert!(max > 1e30, "the largest magnitude, not the largest positive, sets a signed scale: {max}");
+    let mut t = TableBuilder::new(1);
+    let n = t.text("n", "Name").id();
+    let deep = 300;
+    for i in 0..deep {
+        let r = t.row(&format!("r{i}")).label(n, &format!("Row {i}")).open();
+        if i > 0 {
+            r.parent(&format!("r{}", i - 1));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let o = order::fresh(&m, None, &std::collections::BTreeMap::new());
+    assert_eq!(o.lines.last().map(|l| l.level), Some(deep), "every level of a deep tree is told apart");
+}
+
+fn table_panel() -> widget_core::Panel<TableFamily> {
+    let subject = widget_core::body::Subject { subject: "rows".into(), things: "rows".into(), loading_label: None, pinned: false };
+    let mut p = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (700.0, 400.0));
+    p.set_body(widget_core::Body::Picture);
+    p
+}
+
+fn line_keys(l: &TableLayout) -> Vec<String> {
+    l.order.lines.iter().map(|x| x.key.as_str().to_owned()).collect()
+}
+
+#[test]
+fn a_quiet_hour_retimes_a_plain_table_with_no_rebuild_and_its_tree_and_tooltip_read_as_a_full_rebuild() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let shown = |m: TableModel| {
+        let mut p = table_panel();
+        p.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.patch();
+        p
+    };
+    let mut kept = shown(five_at(10));
+    assert!(kept.retime(34, None), "a plain table moves only its hour");
+    assert!(!kept.needs_rebuild(&cx), "a retimed panel has nothing to rebuild");
+    assert!(kept.patch().is_empty(), "a retimed panel patches nothing");
+    assert_eq!(kept.model().map(|m| m.hour()), Some(34));
+    let mut direct = shown(five_at(34));
+    assert_eq!(kept.semantics(), direct.semantics(), "the tree reads the stamped hour as a full rebuild at that hour does");
+    assert!(kept.semantics().iter().filter(|n| n.role == Role::Cell).all(|c| c.hour == Some(34)));
+    let row = kept.semantics().into_iter().find(|n| n.role == Role::Row && n.name == "German Reich").unwrap().bounds.centre();
+    kept.pointer_move(&cx, row);
+    direct.pointer_move(&cx, row);
+    let tip = kept.tooltip().expect("the row's tooltip");
+    assert_eq!(Some(&tip), direct.tooltip().as_ref());
+    assert_eq!(tip.hour, Some(34));
+    assert!(!kept.retime(58, Some(59)), "a lookahead the panel does not hold is a change");
+    let gapped = |last: i32| {
+        let mut t = TableBuilder::log(100, None);
+        let n = t.text("n", "Event").id();
+        t.row("e").label(n, "Plain").hour(97);
+        t.gap(90, last, reason("Collector stopped"));
+        shown(t.build().unwrap().into_model())
+    };
+    assert!(gapped(92).retime(124, None), "a gap that closed before both hours does not move with the hour");
+    let mut open = gapped(110);
+    assert!(!open.retime(124, None), "an open gap's span runs to the hour, so the hour is a change");
+    assert_eq!(open.model().map(|m| m.hour()), Some(100), "a refused retime leaves the model as it was");
+}
+
+#[test]
+fn a_log_does_not_reuse_the_order_of_a_keyed_table_with_an_equal_spec() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let make = |log: bool| {
+        let mut t = if log { TableBuilder::log(5, None) } else { TableBuilder::new(5) };
+        if !log {
+            t.by_date(true).product_order().bars(BarsMode::Off);
+        }
+        let n = t.text("n", "Event").id();
+        t.row("A").label(n, "First");
+        t.row("B").label(n, "Second");
+        t.build().unwrap().into_model()
+    };
+    let (keyed, log) = (make(false), make(true));
+    assert_eq!(keyed.spec(), log.spec(), "the two specs are equal");
+    let mut kept = table_panel();
+    kept.set_model(widget_core::model::Valid::new(keyed).unwrap(), None);
+    kept.rebuild(&cx, Fades::NONE);
+    kept.set_model(widget_core::model::Valid::new(log.clone()).unwrap(), None);
+    kept.rebuild(&cx, Fades::NONE);
+    let mut fresh = table_panel();
+    fresh.set_model(widget_core::model::Valid::new(log).unwrap(), None);
+    fresh.rebuild(&cx, Fades::NONE);
+    assert_eq!(line_keys(kept.layout().unwrap()), line_keys(fresh.layout().unwrap()), "a log shows its newest row first");
+}
+
+#[test]
+fn rows_keyed_like_gaps_or_groups_are_their_own_lines() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let n = t.text("n", "Event").id();
+    let g = t.group("g", TextValue::Known(Text::new("Group").unwrap()), 0);
+    t.row("gap:0").label(n, "Looks like a gap").hour(95).group(g);
+    t.row("group:g").label(n, "Looks like a group").hour(96).group(g);
+    t.row("e").label(n, "Plain").hour(97);
+    t.gap(90, 92, reason("Collector stopped"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
+    let lines = d.scene.semantics().into_iter().filter(|n| matches!(n.role, Role::Row | Role::Group | Role::Status)).count();
+    assert_eq!(lines, d.layout.placed.len() + usize::from(d.layout.notice.is_some()), "every line draws and speaks once");
+}
+
+#[test]
+fn ranks_move_only_between_comparable_sorts_and_a_withheld_column_never_sorts() {
+    let kit = Kit::new();
+    let mk = |cols: &[&str], hour: i32| {
+        let mut t = TableBuilder::new(hour);
+        let who = t.who("c", "Country").id();
+        let ids: Vec<_> = cols.iter().map(|k| t.figure(k, k, Format::Integer).id()).collect();
+        t.sort(ids[0], Direction::Descending).rank_markers();
+        for (i, name) in ["x", "y", "z"].iter().enumerate() {
+            let mut r = t.row(name).who(who, Who::named(name));
+            for (k, id) in cols.iter().zip(&ids) {
+                r = r.value(*id, known(if *k == "factories" { (i as i64 + 1) * 10 } else { 30 - i as i64 * 10 }));
+            }
+        }
+        t.build().unwrap().into_model()
+    };
+    let now = mk(&["factories", "divisions"], 1);
+    let next = mk(&["divisions"], 2);
+    let d = draw(&kit, &now, Some(&next), &TableState::default(), body(700.0, 300.0));
+    assert!(d.layout.placed.iter().all(|p| p.cx.as_ref().is_some_and(|c| c.next_rank.is_none())), "no rank movement between factories and divisions");
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let v = t.figure("v", "Value", Format::Integer).not_recorded(reason("Not read")).id();
+    t.sort(v, Direction::Descending);
+    t.row("a").who(who, Who::named("A"));
+    t.row("b").who(who, Who::named("B"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    assert_eq!(d.layout.sort, None, "a column whose header is disabled is not the effective sort either");
+}
+
+#[test]
+fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(five()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let head = p.layout().unwrap().heads.iter().find(|h| h.column == 3).unwrap().rect;
+    p.pointer_move(&cx, head.centre());
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.tooltip().map(|t| t.title), Some("Divisions".to_owned()), "the header's tooltip");
+    p.pointer_leave(&cx);
+    p.key(&cx, Nav::Down, Mods::default(), 0);
+    p.key(&cx, Nav::Right, Mods::default(), 1);
+    p.key(&cx, Nav::Right, Mods::default(), 2);
+    p.rebuild(&cx, Fades::NONE);
+    let tip = p.tooltip().unwrap();
+    assert!(tip.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's row is marked: {:?}", tip.rows);
+}
+
+#[test]
+fn a_store_refuses_a_delta_of_the_other_kind() {
+    let keyed = five();
+    let log = event_feed(5, &[("e1", 3, "GER", "War", false)]);
+    let mut k = keyed.rows.clone();
+    let tail = log.rows.diff(&event_feed(6, &[("e1", 3, "GER", "War", false), ("e2", 4, "ITA", "Joins", false)]).rows);
+    assert!(matches!(tail, StoreDelta::Tail(_)));
+    assert!(k.change(&tail).is_err(), "a keyed store refuses a tail delta");
+    let keyed_delta = keyed.rows.diff(&five().rows);
+    let mut l = log.rows;
+    assert!(l.change(&keyed_delta).is_err(), "a tail refuses a keyed delta");
+}
+
+#[derive(Clone, Debug)]
+struct KRow {
+    id: usize,
+    a: Value,
+    b: Value,
+    t: Value,
+    name: String,
+    parent: Option<usize>,
+    group: Option<u8>,
+    total: bool,
+    reveal: Option<i32>,
+    open: bool,
+    hour: Option<i32>,
+    alias: u8,
+    pane: u8,
+    bar: Option<i128>,
+}
+
+#[derive(Clone, Debug)]
+struct KSpec {
+    rows: Vec<KRow>,
+    hour: i32,
+    gaps: Vec<(i32, i32)>,
+    sorted: Option<bool>,
+    grouped: bool,
+    ranks: u8,
+    top: Option<u32>,
+    shape: u8,
+    paned: bool,
+    followed: Option<usize>,
+    track_b: bool,
+    cols: Vec<char>,
+}
+
+const K_HOUR: i32 = 1000;
+const K_TAIL: u32 = 6;
+const K_COLUMNS: [char; 7] = ['a', 'b', 't', 'x', 'o', 'p', 'n'];
+
+fn kkey(r: &KRow) -> String {
+    match r.alias {
+        1 => format!("gap:{}", r.id),
+        2 => format!("group:g{}", r.id),
+        _ => format!("R{}", r.id),
+    }
+}
+
+fn arb_krow() -> impl Strategy<Value = KRow> {
+    (
+        (arb_value(), arb_value(), arb_value(), "[A-Za-z ]{0,12}", prop::option::weighted(0.15, 0usize..24), prop::option::of(0u8..4)),
+        (prop::bool::weighted(0.05), prop::option::of(0i32..60), prop::bool::weighted(0.3), prop::option::of(-30i32..40)),
+        (prop_oneof![6 => Just(0u8), 1 => Just(1u8), 1 => Just(2u8)], 0u8..2, prop::option::weighted(0.15, 0i128..=100)),
+    )
+        .prop_map(|((a, b, t, name, parent, group), (total, reveal, open, hour), (alias, pane, bar))| KRow {
+            id: 0,
+            a,
+            b,
+            t,
+            name,
+            parent,
+            group,
+            total,
+            reveal: reveal.map(|r| K_HOUR + r),
+            open,
+            hour: hour.map(|h| K_HOUR + h),
+            alias,
+            pane,
+            bar,
+        })
+}
+
+fn arb_kspec() -> impl Strategy<Value = KSpec> {
+    (
+        (
+            prop::collection::vec(arb_krow(), 0..24),
+            prop_oneof![2 => Just(Vec::new()), 1 => prop::collection::vec((0i32..40, 0i32..30), 1..3)],
+            prop::option::weighted(0.8, any::<bool>()),
+            prop::bool::weighted(0.3),
+            0u8..3,
+            prop::option::of(1u32..12),
+        ),
+        (
+            prop_oneof![4 => Just(0u8), 1 => Just(1u8), 1 => Just(3u8), 1 => Just(4u8), 1 => Just(5u8)],
+            prop::bool::weighted(0.25),
+            prop::option::weighted(0.3, 0usize..24),
+            prop::bool::weighted(0.2),
+            prop::bool::weighted(0.3),
+        ),
+    )
+        .prop_map(|((mut rows, gaps, sorted, grouped, ranks, top), (shape, paned, followed, track_b, more))| {
+            for (i, r) in rows.iter_mut().enumerate() {
+                r.id = i;
+            }
+            let gaps = gaps.into_iter().map(|(s, l)| (K_HOUR + s, K_HOUR + s + l)).collect();
+            let cols = if more { K_COLUMNS.to_vec() } else { vec!['a', 'b', 't'] };
+            KSpec { rows, hour: K_HOUR, gaps, sorted, grouped, ranks, top, shape, paned, followed, track_b, cols }
+        })
+}
+
+fn kept_model(s: &KSpec) -> TableModel {
+    let mut t = match s.shape {
+        1 => TableBuilder::log(s.hour, None),
+        4 => TableBuilder::log(s.hour, Some(K_TAIL)),
+        _ => TableBuilder::new(s.hour),
+    };
+    match s.shape {
+        3 => {
+            t.scroll_when_narrow();
+        }
+        5 => {
+            t.by_date(true).product_order();
+        }
+        _ => {}
+    }
+    let panes: Vec<PaneId> = if s.paned { (0..2).map(|p| t.pane(&format!("p{p}"), TextValue::Known(Text::new(format!("Side {p}")).unwrap()), None)).collect() } else { Vec::new() };
+    let name = t.who("c", "Country").pinned().widest(&["United Kingdom"]).id();
+    enum KCol {
+        Figure(Col<kind::Figure>),
+        Pair(Col<kind::Pair>),
+    }
+    let cols: Vec<(char, KCol)> = s
+        .cols
+        .iter()
+        .map(|&c| {
+            let id = match c {
+                'a' => KCol::Figure(t.figure("a", "Alpha", Format::Integer).bars().id()),
+                'b' if s.track_b => KCol::Figure(t.figure_as("b", "Beta", Format::Integer, Kind::Track).id()),
+                'b' => KCol::Figure(t.figure("b", "Beta", Format::Number(NumberFormat::new(1))).id()),
+                't' => KCol::Figure(t.figure_as("t", "Track", Format::Integer, Kind::Track).id()),
+                'o' => KCol::Figure(t.figure_as("o", "Of", Format::Integer, Kind::OutOf).partial(reason("One state unread")).id()),
+                'p' => KCol::Pair(t.pair("p", "Won and lost", Format::Integer, ("Won", "Lost")).id()),
+                'n' => KCol::Figure(t.figure("n", "Unread", Format::Integer).not_recorded(reason("Not read yet")).id()),
+                _ => KCol::Figure(t.figure("x", "Extra", Format::Integer).bars().id()),
+            };
+            (c, id)
+        })
+        .collect();
+    if let (Some(descending), Some((_, KCol::Figure(a)))) = (s.sorted, cols.iter().find(|(c, _)| *c == 'a')) {
+        t.sort(*a, if descending { Direction::Descending } else { Direction::Ascending });
+    }
+    match s.ranks {
+        1 => {
+            t.ranked();
+        }
+        2 => {
+            t.rank_markers();
+        }
+        _ => {}
+    }
+    if let Some(n) = s.top {
+        t.top(n);
+    }
+    if let Some(r) = s.followed.and_then(|f| s.rows.iter().find(|r| r.id == f)) {
+        t.follow(&kkey(r));
+    }
+    let mut starts = std::collections::HashSet::new();
+    for &(first, last) in &s.gaps {
+        if starts.insert(first) {
+            t.gap(first, last, reason("Collector stopped"));
+        }
+    }
+    let groups: Vec<GroupId> = if s.grouped { (0..3).map(|g| t.group(&format!("g{g}"), TextValue::Known(Text::new(format!("Group {g}")).unwrap()), g)).collect() } else { Vec::new() };
+    for (i, r) in s.rows.iter().enumerate() {
+        let who = if r.name.trim().is_empty() { Who::new(TextValue::NotRecorded(reason("Name unread"))) } else { Who::named(&r.name) };
+        let mut m = t.row(&kkey(r)).who(name, who.paint(Paint::Series((r.id % 20) as u8)));
+        for (c, id) in &cols {
+            m = match (c, id) {
+                ('a', KCol::Figure(id)) => match r.bar {
+                    Some(k) => m.figure(*id, Figure::of(r.a.clone()).bar(Value::known(Fixed::new(k, 2).unwrap()))),
+                    None => m.value(*id, r.a.clone()),
+                },
+                ('o', KCol::Figure(id)) => m.figure(*id, Figure::of(r.a.clone()).out_of(r.b.clone())),
+                ('p', KCol::Pair(id)) => m.pair(*id, r.a.clone(), r.t.clone(), Vec::new()),
+                ('b', KCol::Figure(id)) => m.value(*id, r.b.clone()),
+                (_, KCol::Figure(id)) => m.value(*id, if *c == 't' { r.t.clone() } else { r.a.clone() }),
+                (_, KCol::Pair(id)) => m.pair(*id, r.a.clone(), r.b.clone(), Vec::new()),
+            };
+        }
+        let kept = if s.shape == 4 { s.rows.len().saturating_sub(K_TAIL as usize) } else { 0 };
+        if let Some(p) = r.parent.and_then(|p| s.rows[kept.min(i)..i].iter().find(|q| q.id == p && !q.total)).filter(|_| !r.total) {
+            m = m.parent(&kkey(p));
+        }
+        if let Some(g) = r.group.and_then(|g| groups.get(usize::from(g))) {
+            m = m.group(*g);
+        }
+        if r.total {
+            m = m.total();
+        }
+        if let Some(h) = r.reveal {
+            m = m.reveal(h);
+        }
+        if r.open {
+            m = m.open();
+        }
+        if let Some(p) = panes.get(usize::from(r.pane)) {
+            m = m.pane(*p);
+        }
+        if let Some(h) = r.hour {
+            m.hour(h);
+        }
+    }
+    t.build().unwrap().into_model()
+}
+
+#[derive(Clone, Debug)]
+enum KStep {
+    Cells(Vec<(usize, Value)>),
+    Beta(usize, Value),
+    Track(usize, Value),
+    Add(usize, Value),
+    Append(u8),
+    Remove(usize),
+    Total(usize),
+    Name(usize, String),
+    Hour(i32),
+    HourCells(i32, usize, Value),
+    Gap(i32, i32),
+    Open(usize),
+    Regroup(usize, Option<u8>),
+    Repane(usize),
+    Follow(Option<usize>),
+    Bar(usize, Option<i128>),
+    Shape(u8),
+    Flip,
+    Rekind,
+    Grow,
+    Shrink,
+    Reverse,
+    DropColumn,
+    AddColumn,
+    Theme,
+    Resize(f32, f32),
+    Nothing,
+}
+
+#[derive(Clone, Debug)]
+enum KPoke {
+    Click(f32, f32),
+    Move(f32, f32),
+    Leave,
+    Wheel(f32, f32),
+    Key(u8),
+}
+
+fn arb_ksteps() -> impl Strategy<Value = Vec<(KStep, Vec<KPoke>)>> {
+    let step = prop_oneof![
+        4 => prop::collection::vec((any::<usize>(), arb_value()), 1..5).prop_map(KStep::Cells),
+        2 => (any::<usize>(), arb_value()).prop_map(|(i, v)| KStep::Beta(i, v)),
+        1 => (any::<usize>(), arb_value()).prop_map(|(i, v)| KStep::Track(i, v)),
+        1 => (any::<usize>(), arb_value()).prop_map(|(i, v)| KStep::Add(i, v)),
+        1 => (1u8..4).prop_map(KStep::Append),
+        1 => any::<usize>().prop_map(KStep::Remove),
+        1 => any::<usize>().prop_map(KStep::Total),
+        1 => (any::<usize>(), "[A-Za-z ]{0,12}").prop_map(|(i, n)| KStep::Name(i, n)),
+        2 => prop_oneof![3 => 1i32..30, 1 => -30i32..0].prop_map(KStep::Hour),
+        2 => (1i32..30, any::<usize>(), arb_value()).prop_map(|(h, i, v)| KStep::HourCells(h, i, v)),
+        1 => (0i32..20, 0i32..20).prop_map(|(s, l)| KStep::Gap(s, l)),
+        1 => any::<usize>().prop_map(KStep::Open),
+        1 => (any::<usize>(), prop::option::of(0u8..4)).prop_map(|(i, g)| KStep::Regroup(i, g)),
+        1 => any::<usize>().prop_map(KStep::Repane),
+        1 => prop::option::of(any::<usize>()).prop_map(KStep::Follow),
+        1 => (any::<usize>(), prop::option::of(0i128..=100)).prop_map(|(i, b)| KStep::Bar(i, b)),
+        1 => prop_oneof![Just(0u8), Just(1u8), Just(4u8), Just(5u8)].prop_map(KStep::Shape),
+        2 => Just(KStep::Flip),
+        1 => Just(KStep::Rekind),
+        2 => Just(KStep::Grow),
+        2 => Just(KStep::Shrink),
+        1 => Just(KStep::Reverse),
+        1 => Just(KStep::DropColumn),
+        1 => Just(KStep::AddColumn),
+        1 => Just(KStep::Theme),
+        1 => (280.0f32..900.0, 120.0f32..640.0).prop_map(|(w, h)| KStep::Resize(w, h)),
+        2 => Just(KStep::Nothing),
+    ];
+    let poke = prop_oneof![
+        2 => (0.0f32..1.0, prop_oneof![1 => 0.0f32..0.25, 1 => 0.0f32..1.0]).prop_map(|(x, y)| KPoke::Click(x, y)),
+        2 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| KPoke::Move(x, y)),
+        1 => Just(KPoke::Leave),
+        1 => (-300.0f32..300.0, -300.0f32..300.0).prop_map(|(x, y)| KPoke::Wheel(x, y)),
+        1 => (prop_oneof![Just(-1.0e6f32), Just(0.0f32), Just(1.0e6f32)], prop_oneof![Just(-1.0e6f32), Just(1.0e6f32)]).prop_map(|(x, y)| KPoke::Wheel(x, y)),
+        3 => (0u8..10).prop_map(KPoke::Key),
+    ];
+    prop::collection::vec((step, prop::collection::vec(poke, 0..3).prop_map(|p| if p.len() == 2 { Vec::new() } else { p })), 1..12)
+}
+
+fn fresh_row(id: usize, v: Value, hour: i32) -> KRow {
+    KRow { id, a: v.clone(), b: v.clone(), t: v, name: format!("Fresh {id}"), parent: None, group: None, total: false, reveal: None, open: false, hour: Some(hour), alias: 0, pane: (id % 2) as u8, bar: None }
+}
+
+fn kept_edit(s: &KSpec, step: &KStep, fresh: usize) -> KSpec {
+    let mut s = s.clone();
+    let n = s.rows.len();
+    match step.clone() {
+        KStep::Cells(list) if n > 0 => {
+            for (i, v) in list {
+                s.rows[i % n].a = v;
+            }
+        }
+        KStep::Beta(i, v) if n > 0 => s.rows[i % n].b = v,
+        KStep::Track(i, v) if n > 0 => s.rows[i % n].t = v,
+        KStep::Add(i, v) => {
+            let mut row = fresh_row(fresh, v, s.hour);
+            row.hour = None;
+            s.rows.insert(i % (n + 1), row);
+        }
+        KStep::Append(k) => {
+            for j in 0..usize::from(k) {
+                s.rows.push(fresh_row(fresh * 100 + j, known(j as i64), s.hour));
+            }
+        }
+        KStep::Remove(i) if n > 0 => {
+            s.rows.remove(i % n);
+        }
+        KStep::Total(i) if n > 0 => s.rows[i % n].total = !s.rows[i % n].total,
+        KStep::Name(i, name) if n > 0 => s.rows[i % n].name = name,
+        KStep::Hour(h) => s.hour += h,
+        KStep::HourCells(h, i, v) => {
+            s.hour += h;
+            if n > 0 {
+                s.rows[i % n].a = v;
+            }
+        }
+        KStep::Gap(start, len) => s.gaps.push((s.hour + start, s.hour + start + len)),
+        KStep::Open(i) if n > 0 => s.rows[i % n].open = !s.rows[i % n].open,
+        KStep::Regroup(i, g) if n > 0 => s.rows[i % n].group = g,
+        KStep::Repane(i) if n > 0 => s.rows[i % n].pane ^= 1,
+        KStep::Follow(f) => s.followed = f.filter(|_| n > 0).map(|i| s.rows[i % n].id),
+        KStep::Bar(i, b) if n > 0 => s.rows[i % n].bar = b,
+        KStep::Shape(shape) => s.shape = shape,
+        KStep::Flip => s.shape = if s.shape == 5 { 1 } else { 5 },
+        KStep::Rekind => s.track_b = !s.track_b,
+        KStep::Grow => {
+            for j in 0..60 {
+                s.rows.push(fresh_row(fresh * 100 + j, known(j as i64 * 7 % 23), s.hour - j as i32));
+            }
+        }
+        KStep::Shrink => s.rows.truncate(3),
+        KStep::Reverse => s.cols.reverse(),
+        KStep::DropColumn => {
+            s.cols.pop();
+        }
+        KStep::AddColumn => {
+            if let Some(c) = K_COLUMNS.into_iter().find(|c| !s.cols.contains(c)) {
+                s.cols.push(c);
+            }
+        }
+        _ => {}
+    }
+    s
+}
+
+fn chained(previous: Option<&TableModel>, target: TableModel) -> TableModel {
+    let Some(p) = previous else { return target };
+    let mut c = p.clone();
+    c.change(&TableModelDelta::from_bytes(&p.diff(&target).to_bytes()).unwrap()).unwrap();
+    assert_eq!(c, target, "a decoded delta reaches the model a fresh build gives");
+    c
+}
+
+fn kept_steps(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size: (f32, f32)) -> Vec<widget_core::testing::Step<TableModel>> {
+    use widget_core::testing::{Poke, Step};
+    let mut plan = vec![(spec, 0u64, size, true, Vec::new())];
+    for (k, (step, pokes)) in changes.iter().enumerate() {
+        let (s, mut revision, mut size, _, _) = plan.last().cloned().expect("a step");
+        let mut gives = true;
+        match step {
+            KStep::Theme => {
+                revision += 1;
+                gives = false;
+            }
+            KStep::Resize(w, h) => {
+                size = (*w, *h);
+                gives = false;
+            }
+            KStep::Shrink => size.1 = size.1.min(150.0),
+            _ => {}
+        }
+        let mut pokes = pokes.clone();
+        match step {
+            KStep::Grow => pokes.push(KPoke::Wheel(0.0, 1.0e6)),
+            KStep::Shrink => pokes.insert(0, KPoke::Wheel(0.0, -10.0)),
+            _ => {}
+        }
+        plan.push((kept_edit(&s, step, 1000 + k), revision, size, gives, pokes));
+    }
+    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Right, Nav::Left, Nav::Pin, Nav::Escape, Nav::Activate, Nav::PageUp];
+    let mut current: Option<TableModel> = None;
+    let mut steps = Vec::with_capacity(plan.len());
+    for k in 0..plan.len() {
+        let (s, revision, size, gives, pokes) = &plan[k];
+        let model = gives.then(|| {
+            let m = chained(current.as_ref(), kept_model(s));
+            current = Some(m.clone());
+            m
+        });
+        let next = model.as_ref().filter(|_| with_next).and_then(|m| plan.get(k + 1).map(|p| chained(Some(m), kept_model(&p.0))));
+        let pokes = pokes
+            .iter()
+            .map(|p| match p {
+                KPoke::Click(x, y) => Poke::Click(Point::new(size.0 * x, size.1 * y)),
+                KPoke::Move(x, y) => Poke::Move(Point::new(size.0 * x, size.1 * y)),
+                KPoke::Leave => Poke::Leave,
+                KPoke::Wheel(x, y) => Poke::Wheel(Point::new(*x, *y)),
+                KPoke::Key(n) => Poke::Key(navs[usize::from(*n) % navs.len()]),
+            })
+            .collect();
+        steps.push(Step { model: model.map(|m| (widget_core::model::Valid::new(m).unwrap(), next.map(|n| widget_core::model::Valid::new(n).unwrap()))), revision: *revision, size: *size, pokes });
+    }
+    steps
+}
+
+fn laid_out(l: &TableLayout) -> String {
+    let mut out = vec![
+        format!("lines {:?}", l.order.lines.iter().map(|x| (&x.key, x.kind, x.row, x.level, x.rank, x.pane)).collect::<Vec<_>>()),
+        format!("fit {:?} panes {:?} heads {:?}", l.fit, l.panes, l.heads),
+        format!("frame {:?}", (l.rows_top, l.viewport, l.extent, l.scroll, l.scroll_x, l.sort, &l.nav, l.hour)),
+        format!("scales {:?} {:?}", l.scales, l.next_scales),
+    ];
+    for p in &l.placed {
+        out.push(format!("{:?} {:?}", (p.line, p.pane, p.kind, &p.key, p.row, p.top, p.height), (p.ghost, &p.name, p.rank, p.level, p.open, p.hour)));
+        out.push(format!("{:?} {:?} {:?}", p.marks, p.scrolled, p.areas));
+        for o in &p.outs {
+            out.push(format!("{:?}", (o.column, o.pinned, &o.marks, &o.areas, &o.spoken)));
+        }
+    }
+    out.join("\n")
+}
+
+fn shown_truly(m: &TableModel, s: &TableState, l: &TableLayout) -> Result<(), String> {
+    let o = &l.order;
+    let visible = m.spec().gaps.iter().filter(|g| g.first <= m.hour).count();
+    for (p, r) in o.panes.iter().enumerate() {
+        let lines = &o.lines[r.start as usize..r.end as usize];
+        let gaps = lines.iter().filter(|x| matches!(x.kind, LineKind::Gap(_))).count();
+        let want = if o.unplaced.is_empty() { visible } else { 0 };
+        if gaps != want {
+            return Err(format!("pane {p} places {gaps} gap lines of {visible} visible gaps, {} said by the table", o.unplaced.len()));
+        }
+        let gaps: Vec<&LineId> = lines.iter().filter(|x| matches!(x.kind, LineKind::Gap(_))).map(|x| &x.id).collect();
+        if gaps.iter().any(|id| !matches!(id, LineId::Gap { pane, .. } if usize::from(*pane) == p)) {
+            return Err(format!("pane {p} holds a gap of another pane: {gaps:?}"));
+        }
+    }
+    if !o.unplaced.is_empty() && o.unplaced.len() != visible {
+        return Err(format!("the table says {} of {visible} visible gaps", o.unplaced.len()));
+    }
+    let rows = l.rows(m);
+    for (i, &(pane, line)) in l.nav.iter().enumerate() {
+        if matches!(o.lines[line].kind, LineKind::Group(_)) && !l.nav.get(i + 1).is_some_and(|&(q, next)| q == pane && o.lines[next].is_row()) {
+            return Err(format!("a group header without a kept member: {:?}", o.lines[line].id));
+        }
+        if widget_core::Rows::position(&rows, &l.target(i)) != Some(i) {
+            return Err(format!("line {:?} is not found at its place {i} in the navigation", o.lines[line].id));
+        }
+    }
+    let Some(n) = s.top.or(m.spec().top) else { return Ok(()) };
+    let followed = m.spec().followed.as_ref().and_then(|k| m.rows.position(k)).and_then(|r| o.line_of(r));
+    if let Some(f) = followed
+        && !l.nav.iter().any(|&(_, x)| x == f)
+    {
+        return Err(format!("the followed row {:?} is not kept under top {n}", o.lines[f].id));
+    }
+    for pane in &l.panes {
+        let roots = l.nav.iter().filter(|&&(p, x)| p == pane.index && o.lines[x].is_row() && o.lines[x].level == 1 && !m.rows.info(o.lines[x].row as usize).total).count();
+        let extra = usize::from(followed.is_some_and(|f| pane.lines.contains(&f)));
+        if roots > n as usize + extra {
+            return Err(format!("pane {} keeps {roots} rows under top {n}", pane.index));
+        }
+    }
+    Ok(())
+}
+
+fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Result<(), String> {
+    use widget_core::testing::Poke;
+    let first = steps.first().map_or((0.0, 0.0), |s| s.size);
+    let subject = widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
+    let mut p = widget_core::Panel::<TableFamily>::new(widget_core::FrameContent::default(), subject, first);
+    p.set_body(widget_core::Body::Picture);
+    for (k, step) in steps.iter().enumerate() {
+        let cx = Ctx { revision: step.revision, ..kit.cx() };
+        p.resize(step.size);
+        if let Some((m, n)) = &step.model {
+            p.set_model(m.clone(), n.clone());
+        }
+        p.rebuild(&cx, Fades::NONE);
+        for (i, poke) in step.pokes.iter().enumerate() {
+            let before = p.layout().map(|l| (l.scroll, l.extent - l.viewport, l.scroll_x, l.max_scroll_x));
+            match poke {
+                Poke::Key(nav) => {
+                    p.key(&cx, *nav, Mods::default(), (k + i) as u64);
+                }
+                Poke::Move(at) => {
+                    p.pointer_move(&cx, *at);
+                }
+                Poke::Leave => {
+                    p.pointer_leave(&cx);
+                }
+                Poke::Wheel(d) | Poke::WheelAt(_, d) => {
+                    p.wheel(&cx, Point::new(0.0, 0.0), *d);
+                }
+                Poke::Click(at) => {
+                    p.press(&cx, *at, Button::Primary);
+                    p.release(&cx, *at, Button::Primary);
+                }
+                Poke::Press(at) => {
+                    p.press(&cx, *at, Button::Primary);
+                }
+                Poke::Release(at) => {
+                    p.release(&cx, *at, Button::Primary);
+                }
+            }
+            p.rebuild(&cx, Fades::NONE);
+            if let (Poke::Wheel(d), Some((scroll, room, scroll_x, room_x)), Some(l)) = (poke, before, p.layout()) {
+                let want = (scroll + d.y).clamp(0.0, room.max(0.0));
+                if l.scroll != want {
+                    return Err(format!("step {k}: a wheel of {} from the shown {scroll} reached {} not {want}", d.y, l.scroll));
+                }
+                let want = if d.x == 0.0 { scroll_x } else { (scroll_x + d.x).clamp(0.0, room_x) };
+                if l.scroll_x != want {
+                    return Err(format!("step {k}: a wheel of {} across from the shown {scroll_x} reached {} not {want}", d.x, l.scroll_x));
+                }
+            }
+        }
+        if let (Some(m), Some(l)) = (p.model(), p.layout()) {
+            shown_truly(m, p.state(), l).map_err(|e| format!("step {k}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+    #[test]
+    fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0, seed in any::<u64>()) {
+        let kit = Kit::new();
+        let refused = refused::refused();
+        let view = |l: &TableLayout| laid_out(l);
+        let check = widget_core::testing::KeptKit::<TableFamily> {
+            cx: kit.cx(),
+            frame: widget_core::FrameContent { title: "Scoreboard".into(), ..widget_core::FrameContent::default() },
+            subject: widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false },
+            fractions: &[0.0, 0.5, 1.0],
+            layout: &view,
+            targets: &|_| Vec::new(),
+            acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
+            refused: &refused,
+            seed,
+        };
+        let mut track_b = spec.track_b;
+        let steps = kept_steps(spec, &changes, with_next, (w, h));
+        let stats = widget_core::testing::kept_matches_full(&check, &steps);
+        prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
+        let stats = stats.unwrap();
+        let truth = oracles(&kit, &steps);
+        prop_assert!(truth.is_ok(), "{}", truth.unwrap_err());
+        let mut clicked = false;
+        for (k, report) in stats.iter().enumerate().skip(1) {
+            let (change, _) = &changes[k - 1];
+            let r = &report.stats;
+            clicked |= report.input.iter().any(|p| matches!(p, widget_core::testing::Poke::Click(..) | widget_core::testing::Poke::Press(..) | widget_core::testing::Poke::Release(..)));
+            track_b ^= matches!(change, KStep::Rekind);
+            if !with_next && !clicked && !report.cleared && report.input.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
+                match change {
+                    KStep::Nothing => {
+                        prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
+                        prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
+                    }
+                    KStep::Beta(..) if !track_b => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn tv(s: &str) -> TextValue {
+    TextValue::Known(Text::new(s).unwrap())
+}
+
+fn nav_targets(l: &TableLayout) -> Vec<TableTarget> {
+    (0..l.nav.len()).map(|i| l.target(i)).collect()
+}
+
+fn press(p: &mut widget_core::Panel<TableFamily>, cx: &Ctx<'_>, nav: Nav, times: usize) {
+    for k in 0..times {
+        p.key(cx, nav, Mods::default(), k as u64);
+        p.rebuild(cx, Fades::NONE);
+    }
+}
+
+#[test]
+fn a_group_header_counts_its_own_members_and_speaks_its_label_plain() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let n = t.text("n", "Event").id();
+    let g = t.group("war", TextValue::Partial { text: Text::new("War").unwrap(), reason: reason("Fronts unread"), bound: Bound::Partial }, 0);
+    t.row("e1").label(n, "First").hour(97).group(g);
+    t.row("e2").label(n, "Second").hour(95).group(g);
+    t.gap(98, 99, reason("Collector stopped"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
+    assert!(head.name.ends_with(", 2 rows"), "a gap after the header is not a member's end: {}", head.name);
+    assert_eq!(head.name, "War, 2 rows", "a partial label is said plain, never by its reason");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending);
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    let g = t.group("g", tv("Group"), 0);
+    t.row("x").who(who, Who::named("X")).value(s, known(3)).pane(a).group(g);
+    t.row("t").who(who, Who::named("Total")).value(s, known(3)).pane(b).total();
+    t.row("y").who(who, Who::named("Y")).value(s, known(2)).pane(b);
+    t.row("z").who(who, Who::named("Z")).value(s, known(1)).pane(b);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
+    assert_eq!(head.name, "Group, 1 row", "the last group of pane one does not count pane two");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    let g = t.group("g", tv("Group"), 0);
+    t.row("x").who(who, Who::named("X")).pane(a).group(g);
+    t.row("w").who(who, Who::named("W")).pane(b).group(g);
+    t.row("y").who(who, Who::named("Y")).pane(b);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    let heads: Vec<(usize, String)> = d.layout.placed.iter().filter(|p| p.kind == PlacedKind::Group).map(|p| (p.pane, p.name.clone())).collect();
+    assert_eq!(heads, [(0, "Group, 1 row".to_owned()), (1, "Group, 1 row".to_owned()), (1, "Other, 1 row".to_owned())], "a group in two panes heads each");
+    assert_eq!(d.scene.semantics().into_iter().filter(|n| n.role == Role::Group).count(), 3);
+}
+
+#[test]
+fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_members() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending).ranked().top(2).follow("d");
+    for (k, v) in [("a", 6), ("b", 5), ("c", 4), ("d", 3), ("e", 2)] {
+        t.row(k).who(who, Who::named(k)).value(s, known(v));
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let row = |k: &str| TableTarget::Row(RowKey::from(k));
+    let o = &d.layout.order;
+    assert_eq!(nav_targets(&d.layout), [row("a"), row("b"), row("d")], "the followed row is kept");
+    let d_line = o.position(&LineId::Row(RowKey::from("d"))).unwrap();
+    assert_eq!(o.lines[d_line].rank, 4, "at its true rank");
+    assert_eq!(d.layout.panes[0].ghost.map(|g| o.lines[g].key.as_str()), Some("c"), "the next row waits unseen below");
+    let rows: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Row).map(|n| n.name).collect();
+    assert_eq!(rows, ["a", "b", "d"]);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending).ranked().top(2);
+    let (one, two) = (t.group("one", tv("One"), 0), t.group("two", tv("Two"), 1));
+    for (k, v, g) in [("a", 6, one), ("b", 5, two), ("c", 4, one), ("d", 3, two)] {
+        t.row(k).who(who, Who::named(k)).value(s, known(v)).group(g);
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let one = TableTarget::Group { pane: 0, group: Some("one".into()) };
+    assert_eq!(nav_targets(&d.layout), [one, row("a"), row("c")], "a group with no kept member has no header");
+}
+
+#[test]
+fn a_top_n_keeps_the_rows_its_measure_ranks_first_when_sorted_by_a_column_that_is_no_figure_and_a_figure_sort_ranks_by_that_figure() {
+    let kit = Kit::new();
+    let table = |follow: Option<&str>| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("country", "Country").id();
+        let planes = t.figure("planes", "Aircraft", Format::Integer).id();
+        let ships = t.figure("ships", "Ships", Format::Integer).id();
+        t.sort(planes, Direction::Descending).ranked().top(3);
+        if let Some(tag) = follow {
+            t.follow(tag);
+        }
+        for (k, name, p, s) in [("AAR", "Aarland", 1, 9), ("BEX", "Bexmoor", 7, 1), ("CUL", "Culvia", 3, 5), ("DOR", "Dorrin", 9, 2), ("ELM", "Elmar", 5, 7), ("FEN", "Fennik", 2, 8)] {
+            t.row(k).who(who, Who::named(name)).value(planes, known(p)).value(ships, known(s));
+        }
+        t.build().unwrap().into_model()
+    };
+    let row = |k: &str| TableTarget::Row(RowKey::from(k));
+    let sorted = |column: &str, direction: Direction| TableState { sort: Some((std::sync::Arc::from(column), direction)), ..TableState::default() };
+    let m = table(None);
+    let shown = |state: &TableState| nav_targets(&draw(&kit, &m, None, state, body(700.0, 400.0)).layout);
+    assert_eq!(shown(&TableState::default()), [row("DOR"), row("BEX"), row("ELM")], "the top three by aircraft, most first");
+    assert_eq!(shown(&sorted("country", Direction::Ascending)), [row("BEX"), row("DOR"), row("ELM")], "sorted by country the same three stay, in country order");
+    assert_eq!(shown(&sorted("country", Direction::Descending)), [row("ELM"), row("DOR"), row("BEX")]);
+    assert_eq!(shown(&sorted("ships", Direction::Descending)), [row("AAR"), row("FEN"), row("ELM")], "a sort by another figure ranks by that figure, as the old scoreboard did");
+    assert_eq!(shown(&sorted("planes", Direction::Ascending)), [row("AAR"), row("FEN"), row("CUL")], "and a figure sorted lowest first keeps the lowest three");
+    let d = draw(&kit, &m, None, &sorted("country", Direction::Ascending), body(700.0, 400.0));
+    assert_eq!(d.layout.panes[0].ghost.map(|g| d.layout.order.lines[g].key.as_str()), Some("CUL"), "the row waiting unseen is the measure's next, not the next name");
+    let followed = table(Some("AAR"));
+    assert_eq!(nav_targets(&draw(&kit, &followed, None, &sorted("country", Direction::Ascending), body(700.0, 400.0)).layout), [row("AAR"), row("BEX"), row("DOR"), row("ELM")], "the followed row joins the top three in its place by country");
+}
+
+#[test]
+fn a_top_n_keeps_no_zero_while_nothing_is_below_zero_and_a_nameless_row_never_wins_a_tie() {
+    let kit = Kit::new();
+    let table = |rows: &[(&str, Option<&str>, i64)], top: Option<u32>| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").id();
+        let s = t.figure("s", "Score", Format::Integer).id();
+        t.sort(s, Direction::Descending).ranked();
+        if let Some(n) = top {
+            t.top(n);
+        }
+        for &(k, name, v) in rows {
+            let named = match name {
+                Some(name) => Who::named(name),
+                None => Who::new(TextValue::NotRecorded(Reason::new("no localisation key names ZZD").unwrap())),
+            };
+            t.row(k).who(who, named).value(s, known(v));
+        }
+        t.build().unwrap().into_model()
+    };
+    let shown = |m: &TableModel| nav_targets(&draw(&kit, m, None, &TableState::default(), body(700.0, 400.0)).layout);
+    let row = |k: &str| TableTarget::Row(RowKey::from(k));
+    let first_hour = [("zzd", None, 0), ("kqa", Some("Korr"), 0), ("kqb", Some("Vexx"), 0), ("kqc", Some("Qarr"), 5)];
+    assert_eq!(shown(&table(&first_hour, None)), [row("kqc"), row("kqa"), row("kqb"), row("zzd")], "every row is listed without a top, and the nameless one loses the tie at zero");
+    assert_eq!(shown(&table(&first_hour, Some(3))), [row("kqc")], "with nothing below zero, a zero is none and holds no place in a top");
+    let signed = [("zzd", None, 0), ("kqa", Some("Korr"), 0), ("kqb", Some("Vexx"), -2), ("kqc", Some("Qarr"), 5)];
+    assert_eq!(shown(&table(&signed, Some(3))), [row("kqc"), row("kqa"), row("zzd")], "above a value below zero, zero is a place");
+}
+
+#[test]
+fn the_wheel_starts_from_the_scroll_the_layout_shows() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(big(1500, 1, None)).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 1.0e7));
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(widget_core::model::Valid::new(big(60, 1, None)).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let shown = p.layout().unwrap().scroll;
+    assert!(shown > 0.0);
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, -10.0));
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().scroll, shown - 10.0, "the first wheel up moves the list");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().id();
+    let cols: Vec<_> = (0..24).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    let mut r = t.row("A").who(name, Who::named("Arvenia"));
+    for c in &cols {
+        r = r.value(*c, known(1));
+    }
+    let mut p = table_panel();
+    p.resize((400.0, 300.0));
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(1.0e7, 0.0));
+    p.rebuild(&cx, Fades::NONE);
+    p.resize((700.0, 300.0));
+    p.rebuild(&cx, Fades::NONE);
+    let shown = p.layout().unwrap().scroll_x;
+    assert!(shown > 0.0);
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(-10.0, 0.0));
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().scroll_x, shown - 10.0, "the first wheel left moves the columns");
+}
+
+#[test]
+fn table_scrolling_is_independent_of_rebuilds_between_wheel_events() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let scrolled = |between: bool| {
+        let mut p = table_panel();
+        p.set_model(widget_core::model::Valid::new(big(1500, 1, None)).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 20.0));
+        if between {
+            p.rebuild(&cx, Fades::NONE);
+        }
+        p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 20.0));
+        p.rebuild(&cx, Fades::NONE);
+        p.layout().unwrap().scroll
+    };
+    assert_eq!((scrolled(false), scrolled(true)), (40.0, 40.0), "two wheel events scroll the same whether or not a rebuild ran between them");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().id();
+    let cols: Vec<_> = (0..24).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    let mut r = t.row("A").who(name, Who::named("Arvenia"));
+    for c in &cols {
+        r = r.value(*c, known(1));
+    }
+    let wide = t.build().unwrap();
+    let across = |between: bool| {
+        let mut p = table_panel();
+        p.resize((400.0, 300.0));
+        p.set_model(wide.clone(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.wheel(&cx, Point::new(100.0, 100.0), Point::new(20.0, 0.0));
+        if between {
+            p.rebuild(&cx, Fades::NONE);
+        }
+        p.wheel(&cx, Point::new(100.0, 100.0), Point::new(20.0, 0.0));
+        p.rebuild(&cx, Fades::NONE);
+        p.layout().unwrap().scroll_x
+    };
+    assert_eq!((across(false), across(true)), (40.0, 40.0), "and so do two sideways wheel events");
+}
+
+#[test]
+fn a_removed_table_row_does_not_regain_its_pin_when_it_returns() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(five()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Down, 1);
+    press(&mut p, &cx, Nav::Pin, 1);
+    assert_eq!(p.state().list.pinned, Some(TableTarget::Row(RowKey::from("USA"))));
+    p.pointer_leave(&cx);
+    let without = scoreboard(10, &[("GER", "German Reich", known(293), known(120)), ("LUX", "Luxembourg", Value::Zero, known(1))]);
+    p.set_model(widget_core::model::Valid::new(without).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.pinned, None, "the rebuild that loses the row drops its pin");
+    p.set_model(widget_core::model::Valid::new(five()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().list.pinned, None, "the row comes back unpinned");
+    assert_eq!(p.tooltip(), None);
+}
+
+#[test]
+fn pinning_the_focused_table_cell_keeps_its_column() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(five()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Down, 1);
+    press(&mut p, &cx, Nav::Home, 1);
+    press(&mut p, &cx, Nav::Right, 2);
+    let focused = p.tooltip().unwrap();
+    assert!(focused.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's figure is emphasised: {:?}", focused.rows);
+    press(&mut p, &cx, Nav::Pin, 1);
+    assert_eq!(p.tooltip(), Some(widget_core::Tooltip { pinned: true, ..focused.clone() }), "pinning keeps the cell the user selected, and says it is pinned");
+    press(&mut p, &cx, Nav::Left, 1);
+    assert_eq!(p.tooltip().map(|t| t.rows), Some(focused.rows), "the pin keeps its column while focus moves on");
+}
+
+fn dated(hour: i32, rows: &[(&str, i32, i64)], panes: bool) -> TableModel {
+    let mut t = TableBuilder::new(hour);
+    t.by_date(true);
+    let date = t.date("date", "Date").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    let ps = if panes { vec![t.pane("a", tv("A"), None), t.pane("b", tv("B"), None)] } else { Vec::new() };
+    t.sort(date, Direction::Descending);
+    for (i, (k, h, v)) in rows.iter().enumerate() {
+        let r = t.row(k).at(date, *h).hour(*h).value(s, known(*v));
+        if let Some(p) = ps.get(i % 2) {
+            r.pane(*p);
+        }
+    }
+    t.gap(rows[0].1 + 1, rows[0].1 + 5, reason("Collector stopped"));
+    t.build().unwrap().into_model()
+}
+
+#[test]
+fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
+    let kit = Kit::new();
+    let day = cells::hours_per_day();
+    let base = 60_759_360;
+    let rows = [("e1", base, 1), ("e2", base + day, 3), ("e3", base + day * 2, 2)];
+    let m = dated(base + day * 3, &rows, false);
+    let kinds = |d: &Drawn| d.layout.order.lines.iter().map(|l| if matches!(l.kind, LineKind::Gap(_)) { "gap".to_owned() } else { l.key.as_str().to_owned() }).collect::<Vec<_>>();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    assert_eq!(kinds(&d), ["e3", "e2", "gap", "e1"], "sorted newest first by date");
+    let up = TableState { sort: Some(("date".into(), Direction::Ascending)), ..TableState::default() };
+    let d = draw(&kit, &m, None, &up, body(700.0, 400.0));
+    assert_eq!(kinds(&d), ["e1", "gap", "e2", "e3"], "and oldest first");
+    assert!(d.layout.order.unplaced.is_empty() && d.layout.notice.is_none());
+    let by_score = TableState { sort: Some(("s".into(), Direction::Descending)), ..TableState::default() };
+    let d = draw(&kit, &m, None, &by_score, body(700.0, 400.0));
+    assert_eq!(kinds(&d), ["e2", "e3", "e1"], "a gap is not placed among rows that are not in time order");
+    assert_eq!(d.layout.order.unplaced, [0], "the missing span is said once for the table");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Status && n.name.starts_with("Recording gap · ")), "and spoken");
+
+    let m = dated(base + day * 3, &[("e1", base, 1), ("e2", base, 3), ("e3", base + day * 2, 2), ("e4", base + day * 2, 2)], true);
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    let gaps: Vec<&LineId> = d.layout.order.lines.iter().filter(|l| matches!(l.kind, LineKind::Gap(_))).map(|l| &l.id).collect();
+    let first = rows[0].1 + 1;
+    assert_eq!(gaps, [&LineId::Gap { pane: 0, first }, &LineId::Gap { pane: 1, first }], "each pane keeps the gap in its own time order");
+    assert!(d.layout.order.unplaced.is_empty());
+
+    let mut t = TableBuilder::log(100, None);
+    t.text("n", "Event");
+    t.gap(150, 160, reason("Collector stopped"));
+    assert!(matches!(t.build().unwrap().into_model().body(), Some(widget_core::Body::Empty { .. })), "a gap still to come is not shown at this hour");
+}
+
+#[test]
+fn keyboard_focus_is_revealed_pages_within_its_pane_and_marks_every_line() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().id();
+    let cols: Vec<_> = (0..12).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    let mut r = t.row("A").who(name, Who::named("Arvenia"));
+    for c in &cols {
+        r = r.value(*c, known(1));
+    }
+    let model = t.build().unwrap();
+    let content: f32 = (1..model.columns().len()).map(|c| crate::fit::natural(&model, c, Some(2), &cx)).sum();
+    let mut p = table_panel();
+    p.resize((f32::midpoint(content, 0.0), 300.0));
+    p.set_model(model, None);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(p.layout().unwrap().max_scroll_x > 0.0, "the case needs columns wider than the pane");
+    press(&mut p, &cx, Nav::Down, 1);
+    press(&mut p, &cx, Nav::Right, 13);
+    let l = p.layout().unwrap();
+    let pane = &l.panes[0];
+    let last = l.fit.cols.last().unwrap();
+    assert!(last.x + last.width - l.scroll_x <= pane.width + 0.5, "the focused last column is scrolled into view: {} {}", last.x + last.width - l.scroll_x, pane.width);
+    p.wheel(&cx, Point::new(100.0, 100.0), Point::new(1.0e7, 0.0));
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Left, 12);
+    let l = p.layout().unwrap();
+    let first = &l.fit.cols[1];
+    assert!(first.x - l.scroll_x >= l.fit.pinned_w - 0.5, "a column focused behind the pinned region comes out from under it");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").id();
+    let n = t.figure("n", "Divisions", Format::Integer).id();
+    t.sort(n, Direction::Descending);
+    t.row("p").label(name, "Parent").value(n, known(100)).open();
+    for i in 0..40 {
+        t.row(&format!("p/{i:02}")).label(name, &format!("Child {i}")).value(n, known(40 - i)).parent("p");
+    }
+    let mut p = table_panel();
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::End, 1);
+    assert!(p.layout().unwrap().scroll > 0.0);
+    press(&mut p, &cx, Nav::Left, 1);
+    assert_eq!(p.state().list.focus, Some(TableTarget::Row(RowKey::from("p"))));
+    let l = p.layout().unwrap();
+    let rows = l.rows(p.model().unwrap());
+    let (top, h) = widget_core::Rows::span(&rows, widget_core::Rows::position(&rows, &TableTarget::Row(RowKey::from("p"))).unwrap());
+    assert!(top >= l.scroll && top + h <= l.scroll + l.viewport, "the parent is scrolled into view");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending);
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    for i in 0..30 {
+        t.row(&format!("a{i:02}")).who(who, Who::named(&format!("A {i}"))).value(s, known(100 - i)).pane(a);
+        t.row(&format!("b{i:02}")).who(who, Who::named(&format!("B {i}"))).value(s, known(100 - i)).pane(b);
+    }
+    let mut p = table_panel();
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Down, 27);
+    press(&mut p, &cx, Nav::PageDown, 1);
+    assert_eq!(p.state().list.focus, Some(TableTarget::Row(RowKey::from("a29"))), "a page stops at the end of its pane");
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let g = t.group("g", tv("Group"), 0);
+    t.row("x").who(who, Who::named("X")).group(g);
+    let mut p = table_panel();
+    p.set_model(t.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    press(&mut p, &cx, Nav::Home, 1);
+    let l = p.layout().unwrap();
+    let head = l.placed.iter().find(|q| q.kind == PlacedKind::Group).unwrap();
+    assert!(head.marks.iter().any(|(_, m)| matches!(m, Mark::Focus { .. })), "a focused group header shows its focus");
+}
+
+#[test]
+fn a_frozen_prefix_stays_in_its_own_pane_and_leaves_a_scrolling_region() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").pinned().widest(&["The Very Long Name Of A Country That Cannot Fit"]).id();
+    let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).id()).collect();
+    t.sort(cols[0], Direction::Descending).scroll_when_narrow();
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    for (k, pane) in [("a0", a), ("a1", a), ("a2", a), ("b0", b)] {
+        let mut r = t.row(k).who(name, Who::named(k)).pane(pane);
+        for c in &cols {
+            r = r.value(*c, known(1));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let cx = kit.cx();
+    let long = crate::fit::natural(&m, 1, Some(2), &cx);
+    let pane = long - cx.styles.table.slim_width;
+    let d = draw(&kit, &m, None, &TableState::default(), body(pane + pane + cx.styles.table.pane_gutter, 300.0));
+    let l = &d.layout;
+    assert!(long > l.panes[0].width, "the case needs a frozen prefix wider than its pane: {long} in {}", l.panes[0].width);
+    assert!(l.fit.pinned_w < l.panes[0].width, "a scrolling region is left: {} of {}", l.fit.pinned_w, l.panes[0].width);
+    let a2 = l.placed(&RowKey::from("a2")).unwrap();
+    let at = Point::new(l.panes[1].x + 4.0, l.rows_top + a2.top + f32::midpoint(a2.height, 0.0));
+    assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), None, "pane one takes no clicks in pane two");
+}
+
+#[test]
+fn dates_and_day_ends_are_judged_within_the_pane() {
+    let kit = Kit::new();
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 10, None);
+    let date = t.date("date", "Date").id();
+    let n = t.text("n", "Event").id();
+    let (a, b) = (t.pane("a", tv("A"), None), t.pane("b", tv("B"), None));
+    t.row("e1").at(date, base).hour(base).label(n, "One").pane(a);
+    t.row("e2").at(date, base + 1).hour(base + 1).label(n, "Two").pane(b);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    let row = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cx.clone().unwrap();
+    assert!(row("e1").show_date && row("e2").show_date, "pane two shows its first date");
+    assert!(row("e1").rule && row("e2").rule, "each pane ends its own day");
+}
+
+#[test]
+fn presentation_a_strong_figure_is_drawn_as_a_totals_is_and_a_tooltip_line_keeps_its_emphasis() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.row("plain").who(who, Who::named("Plain")).value(s, known(5));
+    t.row("strong").who(who, Who::named("Strong")).figure(s, Figure::of(known(5)).strong()).tips(vec![
+        TipLine::text("Side", tv("Allies")).divider(),
+        TipLine::value("Ships", known(3), Format::Integer).indent().strong(),
+    ]);
+    t.row("total").who(who, Who::named("Total")).value(s, known(5)).total();
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let drawn = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), s.index()).into_iter().cloned().collect::<Vec<_>>();
+    assert_ne!(kit.cx().ty(scene_style::TypeRole::FigureStrong), kit.cx().ty(kit.cx().styles.table.figure_font), "this presentation case needs a total set unlike a plain figure");
+    assert_eq!(drawn("strong"), drawn("total"), "a strong figure is drawn as a total's is");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("strong"))).unwrap();
+    let side = tip.rows.iter().find(|r| r.label == "Side").unwrap();
+    let ships = tip.rows.iter().find(|r| r.label == "Ships").unwrap();
+    assert!(side.divider && !side.indent && !side.strong);
+    assert!(ships.indent && ships.strong && !ships.divider);
+}
+
+#[test]
+fn reusing_placed_lines_from_a_disjoint_window_costs_linear_probes() {
+    let kit = Kit::new();
+    let m = big(400, 1, None);
+    let d = draw(&kit, &m, None, &TableState::default(), body(800.0, 20_000.0));
+    let n = d.layout.placed.len();
+    assert!(n > 300, "{n}");
+    let mut pool = crate::layout::Pool::new(d.layout.placed.clone());
+    for i in 0..n {
+        assert!(pool.take(0, &LineId::Row(RowKey::new(format!("Z{i}")))).is_none());
+    }
+    for p in d.layout.placed.iter().rev() {
+        assert!(pool.take(p.pane, &p.id).is_some(), "{:?}", p.id);
+    }
+    assert!(pool.probes <= 4 * n, "{} probes for {n} lines", pool.probes);
+    let mut pool = crate::layout::Pool::new(d.layout.placed.clone());
+    for p in &d.layout.placed {
+        assert!(pool.take(p.pane, &p.id).is_some());
+    }
+    assert_eq!(pool.probes, n, "a window that did not move is one probe a line");
+}
+
+
+#[test]
+fn a_repeated_column_heading_anchors_in_the_hovered_pane() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("c", "Country").id();
+    let score = t.figure("s", "Contribution", Format::Integer).id();
+    let left = t.pane("allies", TextValue::Known(Text::new("Allies").unwrap()), None);
+    let right = t.pane("axis", TextValue::Known(Text::new("Axis").unwrap()), None);
+    t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).pane(left);
+    t.row("GER").who(name, Who::named("German Reich")).value(score, known(12)).pane(right);
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let column = l.heads.iter().find(|h| l.head_keys.get(h.column).is_some_and(|k| &**k == "s")).unwrap().column;
+    let copies: Vec<Rect> = l.heads.iter().filter(|h| h.column == column).map(|h| h.rect).collect();
+    assert_eq!(copies.len(), 2, "each pane repeats the heading");
+    p.pointer_move(&cx, copies[1].centre());
+    p.rebuild(&cx, Fades::NONE);
+    let tip = p.tooltip().expect("the heading's tooltip");
+    assert_eq!(tip.anchor, copies[1], "the tooltip points at the heading under the pointer, in the second pane");
+}
+
+#[test]
+fn a_table_tooltip_follows_its_gliding_row() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mk = |x: i64, y: i64| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").id();
+        let v = t.figure("v", "Value", Format::Integer).id();
+        t.sort(v, Direction::Descending);
+        t.row("x").who(who, Who::named("X")).value(v, known(x));
+        t.row("y").who(who, Who::named("Y")).value(v, known(y));
+        widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap()
+    };
+    let mut p = table_panel();
+    p.set_model(mk(30, 10), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(mk(10, 30), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock { dt: 1.0 / 60.0, fraction: 0.5, interval: 1.0, playing: true, reduced: false, reset: false });
+    let l = p.layout().unwrap();
+    let y = l.placed(&RowKey::from("y")).unwrap();
+    let settled = l.rows_top + y.top - l.scroll;
+    let posed = p.scene().transform(scene_marks::Key::of(("table", "line", &LineId::Row(RowKey::from("y"))))).unwrap().translate.y;
+    assert!(posed > settled + 1.0, "Y is still gliding up into first place: settled {settled}, drawn {posed}");
+    let at = Point::new(l.body.x0 + 4.0, posed + f32::midpoint(y.height, 0.0));
+    let height = y.height;
+    let body = l.body;
+    p.pointer_move(&cx, at);
+    assert_eq!(p.state().list.hover.as_ref().and_then(TableTarget::row), Some(&RowKey::from("y")), "the row drawn under the pointer is Y");
+    let tip = p.tooltip().expect("Y's tooltip");
+    assert_eq!(tip.anchor, Rect::new(body.x0, posed, body.x1, posed + height), "the tooltip points at Y's line where it is drawn");
+}
+
+#[test]
+fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let cost = |n: usize| {
+        let mut p = table_panel();
+        p.set_model(widget_core::model::Valid::new(big(n, 1, None)).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.key(&cx, Nav::End, Mods::default(), 0);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        let l = p.layout().unwrap();
+        let last = l.placed.iter().filter(|x| !x.ghost).max_by_key(|x| x.line).unwrap();
+        let key = last.key.clone();
+        assert_eq!(key, RowKey::from(format!("C{:04}", n - 1).as_str()), "scrolled to the last row");
+        let cell = last.cells().last().unwrap().rect;
+        let y = l.rows_top + last.top - l.scroll + f32::midpoint(last.height, 0.0);
+        let (a, b) = (Point::new(cell.x0 + 2.0, y), Point::new(cell.x0 + 4.0, y));
+        p.pointer_move(&cx, a);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        let hovered = p.state().list.hover.clone();
+        assert!(matches!(&hovered, Some(TableTarget::Cell(k, _)) if *k == key), "the last cell is hovered: {hovered:?}");
+        crate::work::take(&crate::work::VISITS);
+        counting::take();
+        let intents = p.pointer_move(&cx, b);
+        let allocations = counting::take();
+        let visits = crate::work::take(&crate::work::VISITS);
+        assert!(intents.is_empty());
+        assert_eq!(p.state().list.hover, hovered, "the second move stays in the same cell");
+        (allocations, visits)
+    };
+    let (small_allocations, small) = cost(15);
+    let (allocations, visits) = cost(1500);
+    assert_eq!((small_allocations, allocations), (0, 0), "a move within the hovered cell allocates nothing");
+    assert_eq!(visits, small, "a move in a 1,500-row table examines no more than in a 15-row table");
+    assert!(visits <= 12, "each of the six target checks of a move costs one pane: {visits}");
+}
+
+#[test]
+fn secondary_click_on_a_dated_row_emits_the_rows_hour_in_its_menu_intent() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(200);
+    let who = t.who("who", "Place").id();
+    t.row("dated").who(who, Who::named("Front A")).hour(144);
+    t.row("undated").who(who, Who::named("Front B"));
+    let model = widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap();
+    let mut p = table_panel();
+    p.set_model(model, None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let l = p.layout().unwrap();
+    let dated = l.placed(&RowKey::from("dated")).unwrap();
+    let undated = l.placed(&RowKey::from("undated")).unwrap();
+    let dated_pt = Point::new(l.body.x0 + 8.0, l.rows_top + dated.top - l.scroll + f32::midpoint(dated.height, 0.0));
+    let undated_pt = Point::new(l.body.x0 + 8.0, l.rows_top + undated.top - l.scroll + f32::midpoint(undated.height, 0.0));
+
+    let _ = p.pointer_move(&cx, dated_pt);
+    let intents = p.press(&cx, dated_pt, Button::Secondary);
+    let _ = p.release(&cx, dated_pt, Button::Secondary);
+    assert!(
+        intents.iter().any(|intent| matches!(intent, Intent::Menu { hour: Some(144), .. })),
+        "dated rows carry their hour for Jump to date: {intents:?}"
+    );
+
+    let _ = p.pointer_move(&cx, undated_pt);
+    let intents = p.press(&cx, undated_pt, Button::Secondary);
+    let _ = p.release(&cx, undated_pt, Button::Secondary);
+    assert!(
+        intents.iter().any(|intent| matches!(intent, Intent::Menu { hour: None, .. })),
+        "undated rows carry no hour: {intents:?}"
+    );
+}
+
+#[test]
+fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_overflow() {
+    let kit = Kit::new();
+    let long_name = "M1A2 Abrams System Enhancement Package Version Two";
+    let mut t = TableBuilder::new(60_759_360);
+    let design = t.text("design", "Design").grow().pinned().id();
+    let state = t.text("state", "State").id();
+    let date = t.date("date", "Date").id();
+    t.row("r1").label(design, long_name).label(state, "Current").at(date, 60_759_360);
+    let m = t.build().unwrap().into_model();
+
+    let d = draw(&kit, &m, None, &TableState::default(), body(560.0, 200.0));
+    let design_w = d.layout.fit.cols.iter().find(|c| c.column == design.index()).unwrap().width;
+    let state_w = d.layout.fit.cols.iter().find(|c| c.column == state.index()).unwrap().width;
+    let date_w = d.layout.fit.cols.iter().find(|c| c.column == date.index()).unwrap().width;
+    assert!(state_w < kit.styles.table.text_min_width, "short text column should not hoard text_min_width: {state_w}");
+    assert!(date_w < kit.styles.table.date_width, "short date column should yield slack: {date_w}");
+    assert!(design_w > state_w + date_w, "name column should take spare width: design={design_w}, state={state_w}, date={date_w}");
+
+    let tight = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
+    let row = tight.layout.placed(&RowKey::from("r1")).unwrap();
+    let cell_out = row.outs.iter().find(|o| o.column == design.index()).unwrap();
+    let drawn: String = cell_out
+        .marks
+        .iter()
+        .find_map(|mk| match mk {
+            crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
+        .expect("design cell text drawn");
+    assert!(drawn.ends_with('\u{2026}'), "narrow design cell should end with ellipsis: {drawn:?}");
+    assert_eq!(drawn.matches('\u{2026}').count(), 1);
+    assert!(long_name.starts_with(drawn.trim_end_matches('\u{2026}')), "drawn prefix matches start: {drawn:?}");
+    let cell_node = tight
+        .scene
+        .semantics()
+        .into_iter()
+        .find(|n| n.role == Role::Cell && n.name == "Design")
+        .expect("accessible Design cell");
+    assert_eq!(cell_node.value.as_ref().map(|v| v.printed.as_str()), Some(long_name));
+    let tip = crate::family::tooltip(&m, &tight.layout, &TableTarget::Row(RowKey::from("r1"))).unwrap();
+    assert_eq!(tip.title, long_name, "the pinned name column titles its row's tooltip in full");
+}
+
+#[test]
+fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_keeps_full_accessible_name() {
+    let kit = Kit::new();
+    let long = "Democratic Republic of the Very Long Federation Name";
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let score = t.figure("score", "Score", Format::Integer).keep().id();
+    let extra = t.figure("extra", "Extra", Format::Integer).keep().id();
+    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).value(score, known(10)).value(extra, known(1)).country("ITA");
+    t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(20)).value(extra, known(2)).country("DRC");
+    t.row("gun").who(who, Who::named("Infantry Equipment").art(Art::new("icon:gun", "Infantry Equipment"))).value(score, known(5)).value(extra, known(3)).country("ITA");
+    let m = t.build().unwrap().into_model();
+
+    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
+    let col = d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
+    assert!(col.use_tags, "overflowing country should switch the country column to tags");
+    let drawn_of = |key: &str| -> String {
+        let row = d.layout.placed(&RowKey::from(key)).unwrap();
+        let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
+        out.marks
+            .iter()
+            .find_map(|mk| match mk {
+                crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+                _ => None,
+            })
+            .expect("country cell drawn")
+    };
+    assert_eq!(drawn_of("ITA"), "ITA", "group consistency draws tags for every country in the column");
+    assert_eq!(drawn_of("DRC"), "DRC", "overflowing country draws tag, never ellipsis");
+    assert!(drawn_of("gun").starts_with("Infan") && drawn_of("gun") != "ITA", "a row that belongs to a country but names something else keeps its own label: {}", drawn_of("gun"));
+    let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
+    assert_eq!(row_node.name, long);
+    let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
+    assert_eq!(tip.title, long);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let score = t.figure("score", "Score", Format::Integer).keep().id();
+    t.sort(score, widget_core::Direction::Descending).top(1);
+    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).value(score, known(20)).country("ITA");
+    t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(10)).country("DRC");
+    let topped = t.build().unwrap().into_model();
+    let d = draw(&kit, &topped, None, &TableState::default(), body(240.0, 200.0));
+    assert!(!d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap().use_tags, "a long name outside the top N is not drawn, so it does not switch the drawn names to tags");
+}
+
+struct FamilyMeasure {
+    inner: MonoMeasure,
+    seen: std::cell::RefCell<std::collections::BTreeSet<String>>,
+}
+
+impl scene_marks::TextMeasure for FamilyMeasure {
+    fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
+        self.seen.borrow_mut().insert(format!("{:?}", style.family));
+        self.inner.shape(text, style, max_width)
+    }
+}
+
+#[test]
+fn a_table_measures_and_draws_every_string_in_the_tables_family() {
+    let kit = Kit::new();
+    let text = FamilyMeasure { inner: MonoMeasure { em: 0.55 }, seen: Default::default() };
+    let cx = Ctx::new(&kit.tokens, &kit.styles, &text, 0);
+    let model = scoreboard(10, &[("GER", "German Reich", known(293), known(120)), ("FRA", "France", known(12), Value::NotApplicable(reason("No army")))]);
+    let state = TableState::default();
+    let layout = TableFamily::layout(&model, None, &state, body(480.0, 240.0), &cx);
+    let mut out = Out::new();
+    TableFamily::marks(&model, &layout, &state, &cx, &mut out);
+    let seen: Vec<String> = text.seen.borrow().iter().cloned().collect();
+    assert_eq!(seen, ["Tables"], "the table's names, figures, heads and notes all ask for the tables font");
+    assert_eq!(cx.ty(scene_style::TypeRole::Body).family, scene_style::TypeFamily::Interface, "outside the table the context keeps its own family");
+}

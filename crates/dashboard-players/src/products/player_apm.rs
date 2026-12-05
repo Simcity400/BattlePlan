@@ -1,7 +1,7 @@
 use dashboard_base::products::{LoadContext, Product, check_reply_budget};
 use dashboard_core::protocol::validate_tag;
 use dashboard_base::Source;
-use replay_capture_spool::commands::{self, Counts, Index, Timeline};
+use replay_capture_spool::commands::{self, Counts, Index};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -153,41 +153,9 @@ pub(super) fn index(
     }
     dashboard_text::metadata::check_cancel(cancelled)?;
     let replay = source.replay_ref();
-    let mut index: Option<Index> = None;
-    let pieces = replay.pieces(branch);
-    let hours = replay::campaign::timelines::command_hours(&pieces);
-    for (piece, (first, last)) in pieces.iter().zip(hours) {
-        let mut held = commands::index_with(
-            &replay.sessions,
-            &replay.controls,
-            piece.segment,
-            || dashboard_text::metadata::check_cancel(cancelled),
-        )?;
-        for timeline in &mut held.timelines {
-            timeline.hours = (first, last);
-            let kept = timeline.bounds(first, last);
-            timeline.actors.retain(|_, history| {
-                history.retain(|observation| kept.is_some_and(|(_, to)| observation.at_qpc <= to));
-                !history.is_empty()
-            });
-        }
-        match &mut index {
-            None => index = Some(held),
-            Some(index) => {
-                index.analysis.recorded |= held.analysis.recorded;
-                index.analysis.lost_observations += held.analysis.lost_observations;
-                index.analysis.unattributed_commands += held.analysis.unattributed_commands;
-                index.analysis.players.extend(held.analysis.players);
-                index.timelines.extend(held.timelines);
-            }
-        }
-    }
-    let index = Arc::new(match index {
-        Some(index) => index,
-        None => commands::index_with(&replay.sessions, &replay.controls, branch, || {
-            dashboard_text::metadata::check_cancel(cancelled)
-        })?,
-    });
+    let index = Arc::new(replay::campaign::commands::index_branch(&replay, branch, || {
+        dashboard_text::metadata::check_cancel(cancelled)
+    })?);
     dashboard_text::metadata::check_cancel(cancelled)?;
     state
         .lock()
@@ -197,30 +165,7 @@ pub(super) fn index(
     Ok(index)
 }
 
-fn player_id(timeline: &Timeline, actor: u64, history: &[replay_recording::command_packet::Actor]) -> String {
-    use std::fmt::Write;
-    let user = &history[0].user;
-    if user.is_empty() || history.iter().any(|observation| observation.user != *user) {
-        return format!(
-            "lifetime:{}:{}:{}:{actor}",
-            timeline.session, timeline.capture, timeline.world
-        );
-    }
-    let mut id = String::with_capacity(5 + 2 * user.len());
-    id.push_str("user:");
-    for byte in user {
-        write!(id, "{byte:02x}").unwrap();
-    }
-    id
-}
-
-pub(super) fn player_name(observation: &replay_recording::command_packet::Actor) -> Result<String, String> {
-    match std::str::from_utf8(&observation.name) {
-        Ok(name) if !name.trim().is_empty() => Ok(name.to_owned()),
-        Ok(_) => Err("Player name was not recorded.".into()),
-        Err(_) => Err("Player name is not valid UTF-8.".into()),
-    }
-}
+pub(super) use replay::campaign::commands::{player_id, player_name};
 
 fn tag(bytes: &[u8]) -> Option<&str> {
     let tag = std::str::from_utf8(bytes).ok()?;
@@ -228,62 +173,7 @@ fn tag(bytes: &[u8]) -> Option<&str> {
     Some(tag)
 }
 
-fn gcd(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Minutes {
-    pub(super) num: u128,
-    pub(super) den: u128,
-}
-
-impl Default for Minutes {
-    fn default() -> Self {
-        Self { num: 0, den: 1 }
-    }
-}
-
-const MINUTES_OVERFLOW: &str = "The exact unpaused time for this window exceeds the supported range.";
-
-impl Minutes {
-    fn add_ticks(&mut self, ticks: u128, frequency: u64) -> Result<(), &'static str> {
-        if ticks == 0 || frequency == 0 {
-            return Ok(());
-        }
-        let den = u128::from(frequency) * 60;
-        let divisor = gcd(ticks, den);
-        let other = Self { num: ticks / divisor, den: den / divisor };
-        *self = self.combine(other, u128::checked_add).ok_or(MINUTES_OVERFLOW)?;
-        Ok(())
-    }
-
-    fn combine(self, other: Self, operation: fn(u128, u128) -> Option<u128>) -> Option<Self> {
-        if other.num == 0 {
-            return Some(self);
-        }
-        let divisor = gcd(self.den, other.den);
-        let left = self.num.checked_mul(other.den / divisor)?;
-        let right = other.num.checked_mul(self.den / divisor)?;
-        let num = operation(left, right)?;
-        let den = (self.den / divisor).checked_mul(other.den)?;
-        let reduce = gcd(num, den);
-        Some(Self { num: num / reduce, den: den / reduce })
-    }
-
-    pub(super) fn is_positive(&self) -> bool {
-        self.num > 0
-    }
-
-    pub(super) fn as_f64(&self) -> f64 {
-        self.num as f64 / self.den as f64
-    }
-}
+pub(super) use game_model::apm::{MINUTES_OVERFLOW, Minutes};
 
 #[derive(Clone, Copy)]
 struct Rate {

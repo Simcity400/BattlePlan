@@ -85,7 +85,10 @@ fn output(frame: &mut DecodedFrame) -> &mut ConstructionLineOutputRow {
     };
     &mut rows[0]
 }
-fn replay_of(frames: Vec<DecodedFrame>) -> Replay {
+fn replay_of(frames: Vec<DecodedFrame>) -> Recording {
+    replay_keeping(frames, &[])
+}
+fn replay_keeping(frames: Vec<DecodedFrame>, kept: &[TableId]) -> Recording {
     use replay_capture_spool::spool::Record;
     use replay_data::{
         identity::Identity, identity::Roster, identity::SessionStart, identity::Verification,
@@ -130,7 +133,7 @@ fn replay_of(frames: Vec<DecodedFrame>) -> Replay {
     let mut encoder = FrameEncoder::new();
     for mut frame in frames {
         for table in TableId::ALL {
-            if !OUTPUT_TABLES.contains(&table) && table != TableId::Provinces {
+            if !OUTPUT_TABLES.contains(&table) && !kept.contains(&table) && table != TableId::Provinces {
                 *frame.tables[table.index()] = TableView::Unavailable {
                     reason: "outside the construction output fixture".into(),
                 };
@@ -147,7 +150,7 @@ fn replay_of(frames: Vec<DecodedFrame>) -> Replay {
             }]));
         records.push(Record::Frame(encoder.encode(frame, false).unwrap()));
     }
-    Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
+    Recording::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[records]).unwrap()
 }
 
 #[test]
@@ -953,12 +956,18 @@ fn a_refreshed_compared_hour_off_the_slot_certifies_a_count_addition_by_its_own_
 #[test]
 fn a_forced_construction_read_dates_its_tables_last_read() {
     let compared = 144 + slot() + 7;
-    let frames = vec![
+    let mut frames = vec![
         frame(120 + slot(), 0, 100, 1, false),
         frame(compared, 350, 450, 1, false),
     ];
-    let hours =
-        recorder_oracle_support::report::last_read_hours(&replay_of(frames), 1, compared).unwrap();
+    for frame in &mut frames {
+        *frame.tables[TableId::StateBaseResources.index()] =
+            TableView::Complete(TableRows::StateBaseResources(vec![
+                replay_data::rows::StateBaseResourceRow { state: 7, resource: 1, ordinal: 0, amount: 8 },
+            ]));
+    }
+    let replay = replay_keeping(frames, &[TableId::StateBaseResources]);
+    let hours = recorder_oracle_support::report::last_read_hours(&replay, 1, compared).unwrap();
     for table in [
         TableId::ConstructionLineOutput,
         TableId::BuildingConstruction,

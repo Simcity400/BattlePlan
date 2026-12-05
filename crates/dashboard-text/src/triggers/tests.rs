@@ -1,7 +1,7 @@
 
 use super::*;
 use crate::catalogue::tests::script_game;
-use content_reader_key_names::{buildings::Buildings, tag_aliases::TagAliases};
+use content_reader_key_names::{buildings::Buildings, country_tags::TagIndex, tag_aliases::TagAliases};
 use content_reader_script::{key_names::KeyNames, trigger_keys::TriggerNames};
 use replay_data::{
     rows::CountryAppearanceRow, rows::CountryCounterInputRow, rows::CountryLinkRow,
@@ -187,10 +187,14 @@ fn frame(countries: &[(u32, u32, &str, i32, &str, &str)], flagged: &[u32]) -> De
 }
 
 fn check(frame: &DecodedFrame, aliases: &str, slot: u32, trigger: &str) -> Eval {
-    with_world(frame, aliases, Err("none"), |world| {
-        let items = items(trigger);
-        world.evaluate(&items, Scopes::of(Scope::Country(slot)))
-    })
+    let evaluate = |frame: &DecodedFrame| {
+        with_world(frame, aliases, Err("none"), |world| {
+            let items = items(trigger);
+            world.evaluate(&items, Scopes::of(Scope::Country(slot)))
+        })
+    };
+    super::footprint_property::sufficient(frame, evaluate);
+    evaluate(frame)
 }
 
 fn with_world<T>(
@@ -221,6 +225,37 @@ fn with_world_traits<T>(
     accepted: Option<ProjectReads<'_>>,
     run: impl FnOnce(&World) -> T,
 ) -> T {
+    with_world_tags(frame, aliases, roles, traits, accepted, Err("the test declares no country tags"), run)
+}
+
+fn with_world_declaring<T>(
+    frame: &DecodedFrame,
+    roles: Result<&LeaderRoles, &str>,
+    declared: &[&str],
+    run: impl FnOnce(&World) -> T,
+) -> T {
+    let tags = TagIndex {
+        files: declared.iter().map(|tag| ((*tag).to_owned(), format!("countries/{tag}.txt"))).collect(),
+        skipped: Vec::new(),
+    };
+    with_world_tags(frame, "", roles, Err("none"), None, Ok(&tags), run)
+}
+
+fn with_world_tags<T>(
+    frame: &dyn replay_frame::frame::DecodedSource,
+    aliases: &str,
+    roles: Result<&LeaderRoles, &str>,
+    traits: Result<
+        (
+            &content_reader_key_names::unit_leader::Traits,
+            &content_reader_military::leader_traits::LeaderTraits,
+        ),
+        &str,
+    >,
+    accepted: Option<ProjectReads<'_>>,
+    country_tags: Result<&TagIndex, &str>,
+    run: impl FnOnce(&World) -> T,
+) -> T {
     let aliases: Arc<TagAliases> = Arc::new(content_reader_key_names::tag_aliases::parse(
         &[("common/country_tag_aliases/a.txt", aliases.as_bytes())],
         &names(),
@@ -244,6 +279,7 @@ fn with_world_traits<T>(
             triggers: Ok(&names),
             character_traits: traits,
             tag_aliases: &aliases,
+            country_tags,
             buildings: Ok(&buildings),
             resource_bonuses: Err("none"),
             leader_roles: roles,
@@ -381,6 +417,17 @@ fn a_country_trigger_reading_no_map_is_answered_without_the_map() {
         };
     }
     assert_eq!(check(&frame, "", 1, "has_elections = yes"), Eval::True);
+    let outcome = super::footprint_property::sufficient(&frame, |frame| {
+        with_world(frame, "", Err("none"), |world| {
+            world.evaluate(&items("has_elections = yes"), Scopes::of(Scope::Country(1)))
+        })
+    });
+    let reads = outcome.footprint.expect("the trigger's footprint is known");
+    assert!(outcome.named_changes, "changing what the footprint names changes the answer");
+    assert!(
+        reads.iter().all(|read| read.fields.count_ones() < 2 || read.fields != read.table.full_mask()),
+        "a footprint names the fields read, not every field of a decoded row: {reads:#?}"
+    );
     *frame.tables[TableId::CountryLinks.index()] = TableView::Unavailable {
         reason: "links refused".into(),
     };
@@ -488,7 +535,7 @@ fn default_event_scope_and_country_targets_follow_scope_masks() {
     script_game::enter();
     let frame = frame(&[(100, 1, "AAA", 1, "AAA", "costume")], &[]);
     let roles = LeaderRoles::new(Vec::new());
-    with_world(&frame, "", Ok(&roles), |world| {
+    with_world_declaring(&frame, Ok(&roles), &["AAA"], |world| {
         let check = |text: &str| world.evaluate(&items(text), Scopes::empty());
         assert_eq!(check("has_cosmetic_tag = costume"), Eval::False);
         assert_eq!(check("has_government = democracy"), Eval::False);

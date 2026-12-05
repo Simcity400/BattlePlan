@@ -43,12 +43,19 @@ EXIT = {"success": 0, "failure": 1, "error": 2}
 UNCHANGED = "no input changed since the base"
 BUILT_FROM = "ci-built-from"
 SETTLED = 946684800
-UNIFIED = "cfg(all())"
+UNIFIED = frozenset({"cfg(all(windows))", 'cfg(all(target_os = "linux"))'})
 UNIFY = "test-unify"
 WEIGHTS = ROOT / "tools" / "ci-weights.json"
 LEG_SLACK = 240
 GROUP_CACHE = "group-"
-SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll")
+SHADER_COMPILER = ("dxcompiler.dll", "dxil.dll") if sys.platform == "win32" else ("libdxcompiler.so",)
+LINUX_SHADER_COMPILER = (
+    "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2607/linux_dxc_2026_07_29.x86_x64.tar.gz",
+    "55665c87824051ed4774ff3280a79ccbbb7d39243b9736ca5e98222134112d54",
+    "linux_dxc_2026_07_29.x86_x64/lib/libdxcompiler.so",
+    "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62",
+)
+SHADER_COMPILER_JOB = {"win32": "rust-test", "linux": "rust-linux"}
 
 
 def nextest_deps_dir(command, root=ROOT, env=None):
@@ -66,11 +73,73 @@ def nextest_deps_dir(command, root=ROOT, env=None):
     return target / profile / "deps"
 
 
+def file_sha256(path):
+    sha = hashlib.sha256()
+    with open(path, "rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def install_linux_shader_compiler(cache, out, pinned=LINUX_SHADER_COMPILER):
+    """Downloads the pinned DXC release for Linux, checks its SHA-256 and extracts libdxcompiler.so
+    into `cache`. Returns an exit code; the reason for a failure goes to `out`."""
+    import tarfile
+    import urllib.request
+    url, digest, member = pinned[:3]
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder:
+        archive = Path(folder) / "dxc.tar.gz"
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response, open(archive, "wb") as file:
+                shutil.copyfileobj(response, file, 1 << 20)
+        except OSError as error:
+            out.write(f"DXC download failed: {error}\n".encode())
+            return 1
+        sha = hashlib.sha256()
+        with open(archive, "rb") as file:
+            for chunk in iter(lambda: file.read(1 << 20), b""):
+                sha.update(chunk)
+        if sha.hexdigest() != digest:
+            out.write(f"DXC archive SHA256 mismatch: expected {digest}, got {sha.hexdigest()}\n".encode())
+            return 1
+        with tarfile.open(archive) as tar:
+            try:
+                source = tar.extractfile(member)
+            except KeyError:
+                source = None
+            if source is None:
+                out.write(f"DXC archive is missing {member}\n".encode())
+                return 1
+            staged = cache / Path(member).name
+            with source, open(staged.with_suffix(".part"), "wb") as file:
+                shutil.copyfileobj(source, file, 1 << 20)
+            staged.with_suffix(".part").replace(staged)
+    return 0
+
+
 def stage_shader_compiler(command, log, root=ROOT, env=None):
-    """Stages the pinned DXC DLLs beside `cargo nextest`'s test binaries via tools/install-shader-compiler.ps1."""
+    """Stages the pinned DXC beside `cargo nextest`'s test binaries: the DLLs via
+    tools/install-shader-compiler.ps1 on Windows, libdxcompiler.so from the same release elsewhere."""
     deps = nextest_deps_dir(command, root=root, env=env)
     cache = deps.parent.parent / "shader-compiler"
     deps.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        library = cache / Path(LINUX_SHADER_COMPILER[2]).name
+        digest = LINUX_SHADER_COMPILER[3]
+        for attempt in ("cached", "installed"):
+            if library.is_file() and file_sha256(library) == digest:
+                break
+            with open(log, "ab") as out:
+                if library.is_file():
+                    out.write(f"{attempt} {library} SHA256 is not the pinned {digest}\n".encode())
+                    library.unlink()
+                if attempt == "installed":
+                    return 1
+                out.write(f"$ install {LINUX_SHADER_COMPILER[0]}\n".encode())
+                code = install_linux_shader_compiler(cache, out, LINUX_SHADER_COMPILER)
+            if code != 0:
+                return code
     if not all((cache / name).is_file() for name in SHADER_COMPILER):
         installer = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                      str(root / "tools" / "install-shader-compiler.ps1"), "-Destination", str(cache)]
@@ -111,6 +180,7 @@ class Job:
     manifest: str
     package: str
     definition: str
+    platform: str = ""
 
 
 @dataclass
@@ -121,6 +191,7 @@ class Pipeline:
     groups: dict = field(default_factory=dict)
     implementation: tuple = ()
     frame: str = ""
+    platforms: dict = field(default_factory=dict)
 
 
 def load_pipeline(text):
@@ -128,6 +199,9 @@ def load_pipeline(text):
     tiers = list(data["tiers"])
     toolchains = {name: tuple(table.get("files", ())) for name, table in data["toolchain"].items()}
     groups = dict(data.get("group", {}))
+    platforms = {name: {"roots": tuple(table.get("roots", ())), "exclude": tuple(table.get("exclude", ())),
+                        "cfg": platform_facts(name, table.get("cfg", ()))}
+                 for name, table in data.get("platform", {}).items()}
     jobs = []
     for table in data["job"]:
         job = Job(
@@ -140,7 +214,9 @@ def load_pipeline(text):
             report=table.get("report", ""),
             shards=table.get("shards", 0), warm=tuple(table.get("warm", ())), dependents=table.get("dependents", True),
             manifest=table.get("manifest", ""), package=table.get("package", ""),
-            definition=json.dumps([table, data["toolchain"].get(table["toolchain"]), groups.get(table.get("group"))], sort_keys=True))
+            platform=table.get("platform", ""),
+            definition=json.dumps([table, data["toolchain"].get(table["toolchain"]), groups.get(table.get("group")),
+                                   platforms.get(table.get("platform", ""))], sort_keys=True))
         problems = [f"tier {job.tier!r}"] if job.tier not in tiers else []
         problems += [f"kind {job.kind!r}"] if job.kind not in KINDS else []
         problems += [f"toolchain {job.toolchain!r}"] if job.toolchain not in toolchains else []
@@ -155,11 +231,120 @@ def load_pipeline(text):
             job.kind == "files" or job.kind == "crates" and not job.shards) else []
         problems += ["manifest or package, one of them and for a command job"] if (job.manifest or job.package) and (
             job.kind != "command" or job.manifest and job.package) else []
+        problems += [f"platform {job.platform!r}, a [platform] table for a crates job"] if job.platform and (
+            job.platform not in platforms or job.kind != "crates") else []
         if problems:
             raise SystemExit(f"tools/ci.toml: job {job.name}: unknown or missing {', '.join(problems)}")
         jobs.append(job)
     frame = json.dumps({key: value for key, value in data.items() if key != "job"}, sort_keys=True)
-    return Pipeline(tiers, toolchains, jobs, groups, tuple(data.get("pipeline", {}).get("implementation", ())), frame)
+    return Pipeline(tiers, toolchains, jobs, groups, tuple(data.get("pipeline", {}).get("implementation", ())), frame, platforms)
+
+
+CFG_TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|"[^"]*"|[(),=]|\S')
+FAMILIES = ("unix", "windows")
+
+
+def parse_target(target):
+    """A manifest's `[target.<target>]` key as a tree of ("all" | "any", [trees]), ("not", tree)
+    and ("fact", key, value) leaves, `unix` and `windows` short for target_family and another bare
+    word its own key with no value; None when it is not a `cfg(..)` of those."""
+    tokens, at = CFG_TOKEN.findall(target), 0
+
+    def take(expected=None):
+        nonlocal at
+        token = tokens[at]
+        if expected is not None and token != expected:
+            raise ValueError(token)
+        at += 1
+        return token
+
+    def tree():
+        word = take()
+        if not re.fullmatch(r"[A-Za-z_]\w*", word):
+            raise ValueError(word)
+        if word in ("all", "any", "not") and tokens[at] == "(":
+            take("(")
+            items = []
+            while tokens[at] != ")":
+                items.append(tree())
+                if tokens[at] != ")":
+                    take(",")
+            take(")")
+            if word == "not" and len(items) != 1:
+                raise ValueError(word)
+            return ("not", items[0]) if word == "not" else (word, items)
+        if tokens[at] == "=":
+            take("=")
+            value = take()
+            if not value.startswith('"'):
+                raise ValueError(value)
+            return ("fact", word, value[1:-1])
+        return ("fact", "target_family", word) if word in FAMILIES else ("fact", word, None)
+
+    try:
+        take("cfg")
+        take("(")
+        found = tree()
+        take(")")
+    except (IndexError, ValueError):
+        return None
+    return found if at == len(tokens) else None
+
+
+def platform_facts(name, facts):
+    """A platform's `cfg` facts as sorted (key, value) pairs, each written `key = "value"`, or
+    `unix` or `windows`; a fact that is neither is refused by name."""
+    pairs = []
+    for fact in facts:
+        found = parse_target(f"cfg({fact})") if isinstance(fact, str) else None
+        if found is None or found[0] != "fact" or found[2] is None:
+            raise SystemExit(f"tools/ci.toml: platform {name}: cfg fact {fact!r} is not `key = \"value\"`, `unix` or `windows`")
+        pairs.append(found[1:])
+    return tuple(sorted(set(pairs)))
+
+
+def target_holds(tree, facts):
+    """Whether a parsed target holds on a platform with these (key, value) facts; None when it names
+    a key the facts do not settle."""
+    kind = tree[0]
+    if kind == "fact":
+        settled = {key for key, _ in facts}
+        return (tree[1], tree[2]) in facts if tree[1] in settled else None
+    if kind == "not":
+        held = target_holds(tree[1], facts)
+        return None if held is None else not held
+    held = [target_holds(item, facts) for item in tree[1]]
+    if None in held:
+        return None
+    return all(held) if kind == "all" else any(held)
+
+
+def platform_graph(crates, platform):
+    """The workspace as a platform builds it: each crate's edges from a `[target.<target>]` table
+    only where its `cfg` holds by the platform's facts, refused by name where they cannot tell."""
+    facts, held = set(platform["cfg"]), {}
+
+    def holds(name, target):
+        if target not in held:
+            tree = parse_target(target)
+            held[target] = None if tree is None else target_holds(tree, facts)
+        if held[target] is None:
+            settled = ", ".join(sorted({key for key, _ in facts})) or "none"
+            raise SystemExit(f"tools/ci.toml: a platform's cfg facts cannot tell whether crate {name}'s [target.'{target}'] "
+                             f"holds there: plan it on a cfg(..) of the keys they settle ({settled}), or settle its key")
+        return held[target]
+
+    graph = {}
+    for name, crate in crates.items():
+        live = {(dep, library) for target, dep, library in crate.edges if not target or holds(name, target)}
+        graph[name] = replace(crate, deps=frozenset(dep for dep, _ in live),
+                              libraries=frozenset(dep for dep, library in live if library)) if crate.edges else crate
+    return graph
+
+
+def job_graph(crates, pipeline, job):
+    """The workspace as a job builds it: as its platform does, for a platform job."""
+    return platform_graph(crates, pipeline.platforms[job.platform]) if job.platform and crates else crates
 
 
 def glob_pattern(pattern):
@@ -191,14 +376,16 @@ class Crate:
     folder: str
     deps: frozenset
     libraries: frozenset = frozenset()
+    edges: frozenset = frozenset()
 
 
 def crates_from_manifests(root):
     """Each workspace member's folder, relative to `root`, the members it depends on through a path
     dependency of any kind or target, and those its library itself builds on (normal and build
     dependencies, not dev ones), read from the manifests themselves so that planning needs no Rust
-    toolchain; None when the root manifest cannot be read. The dev-dependencies that
-    `tools/check-feature-unification.py` generates under `cfg(all())` are not edges, bar `test-unify`
+    toolchain; None when the root manifest cannot be read. Its edges keep, each as (target, member,
+    library), the `[target.<target>]` table they came from ("" for none), for platform_graph. The dev-dependencies that
+    `tools/check-feature-unification.py` generates under its `cfg(all(..))` tables are not edges, bar `test-unify`
     which they alone reach: the rest only set features on crates the member's tests already build
     through its own dependencies."""
     root = Path(root)
@@ -224,24 +411,24 @@ def crates_from_manifests(root):
     names = {folder: data["package"]["name"] for folder, (_, data) in members.items()}
     crates = {}
     for folder, (path, data) in members.items():
-        sections = [(kind, data.get(kind, {})) for kind in ("dependencies", "dev-dependencies", "build-dependencies")]
+        sections = [("", kind, data.get(kind, {})) for kind in ("dependencies", "dev-dependencies", "build-dependencies")]
         for platform, target in data.get("target", {}).items():
             for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
                 table = target.get(kind, {})
-                pinned = (platform, kind) == (UNIFIED, "dev-dependencies")
-                sections.append((kind, {name: spec for name, spec in table.items() if name == UNIFY} if pinned else table))
-        deps, libraries = set(), set()
-        for kind, section in sections:
+                pinned = platform in UNIFIED and kind == "dev-dependencies"
+                sections.append((platform, kind, {name: spec for name, spec in table.items() if name == UNIFY} if pinned else table))
+        edges = set()
+        for platform, kind, section in sections:
             for name, spec in section.items():
                 if not isinstance(spec, dict):
                     continue
                 found = shared.get(name) if spec.get("workspace") else path / spec["path"] if "path" in spec else None
                 if found is not None:
-                    deps.add(names.get(key(found)))
-                    if kind != "dev-dependencies":
-                        libraries.add(names.get(key(found)))
+                    edges.add((platform, names.get(key(found)), kind != "dev-dependencies"))
         name = names[folder]
-        crates[name] = Crate(name, path.relative_to(root).as_posix(), frozenset(deps - {None, name}), frozenset(libraries - {None, name}))
+        edges = frozenset(edge for edge in edges if edge[1] not in (None, name))
+        crates[name] = Crate(name, path.relative_to(root).as_posix(), frozenset(dep for _, dep, _ in edges),
+                             frozenset(dep for _, dep, library in edges if library), edges)
     return crates
 
 
@@ -274,6 +461,17 @@ def library_reach(crates, names):
 def test_reach(crates, names):
     dependencies = {dep for name in names for dep in crates[name].deps}
     return set(names) | library_reach(crates, dependencies)
+
+
+def platform_crates(crates, platform):
+    """The crates whose tests build on a platform: those the libraries of its `roots` (crate-name
+    globs) build on, less every crate whose library builds on an `exclude`d one, and less every
+    crate whose tests build on something outside what is left, all as the platform builds them."""
+    crates = platform_graph(crates, platform)
+    named = lambda patterns: {name for name in crates if matcher(patterns)(name)}
+    excluded = dependents_closure(crates, named(platform["exclude"]))
+    built = library_reach(crates, named(platform["roots"]) - excluded) - excluded
+    return {name for name in built if test_reach(crates, {name}) <= built | {UNIFY}}
 
 
 def job_reach(root, job, crates):
@@ -460,12 +658,12 @@ def decide_crates(job, ctx):
     every crate whose tests use one of those; the workspace when the change is wide, or on a run
     of everything; and the crates it takes that a pull request's scope leaves out. The crates a
     restored cache must rebuild are dirty: every crate when a toolchain file changed, or the
-    changed crates and those above them."""
+    changed crates and those above them. A platform job reads the workspace as its platform builds it."""
     wide = widened(ctx, job)
     if ctx.crates is None:
         rust = wide or ctx.everything or any(path.startswith("crates/") for path in ctx.changed)
         return Decision(job, "not run", "the Cargo manifests could not be read") if rust else Decision(job, "skipped", "no crate changed since the base")
-    crates = ctx.crates
+    crates = job_graph(ctx.crates, ctx.pipeline, job)
     owner = crate_owner(crates)
     changed = {owner(path) for path in ctx.changed} - {None}
     dependents = {crate.name for crate in crates.values() if crate.deps & changed} if job.dependents else set()
@@ -473,17 +671,18 @@ def decide_crates(job, ctx):
     built = dependents_closure(crates, changed)
     dirty = frozenset(crates) if any(toolchain(path) for path in ctx.changed) else frozenset(built)
     reach = built | {crate.name for crate in crates.values() if crate.deps & built} if ctx.transitive and job.dependents else changed | dependents
-    selected = set(crates) if wide else reach
+    universe = platform_crates(crates, ctx.pipeline.platforms[job.platform]) if job.platform else set(crates)
+    selected = (universe if wide else reach) & universe
     if not selected and not ctx.everything:
         return Decision(job, "skipped", "no crate changed since the base")
     if ctx.everything:
-        selected = set(crates)
+        selected = universe
     beyond = [] if wide else sorted(selected - changed - dependents)
     wide = wide or ctx.everything
     notes = (["workspace-wide"] if wide else []) + ([f"{len(beyond)} beyond a pull request's scope"] if beyond else [])
     detail = f"{len(selected)} crates" + (f" ({'; '.join(notes)})" if notes else "")
     names = sorted(selected)
-    arguments = ["--workspace"] if wide else [arg for name in names for arg in ("-p", name)]
+    arguments = ["--workspace"] if wide and not job.platform else [arg for name in names for arg in ("-p", name)]
     return Decision(job, "run", detail, arguments, crates=names, beyond=beyond, dirty=dirty)
 
 
@@ -638,7 +837,7 @@ class Runner:
         else:
             if report:
                 report.unlink(missing_ok=True)
-            if (not self.local and sys.platform == "win32" and job.name == "rust-test"
+            if (not self.local and SHADER_COMPILER_JOB.get(sys.platform) == job.name
                     and "shader-pipeline" in test_reach(self.crates, decision.crates)):
                 stage_code = stage_shader_compiler(command, log)
                 if stage_code != 0:
@@ -672,12 +871,36 @@ def run_all(runner, decisions):
     return results
 
 
+DIAGNOSTIC = re.compile(r"^(?:error|warning)(?:\[[A-Z]\d+\])?: ")
+CARGO_STATUS = re.compile(r"^\s+[A-Z][a-z]+ \S")
+
+
+def compile_errors(lines):
+    """Every compiler error of a log, each with its whole message, once: a build that keeps
+    going past a failed crate prints far more than a log's tail holds."""
+    found, at = {}, 0
+    while at < len(lines):
+        if not (lines[at].startswith("error") and DIAGNOSTIC.match(lines[at])):
+            at += 1
+            continue
+        end = at + 1
+        while end < len(lines) and not DIAGNOSTIC.match(lines[end]) and not CARGO_STATUS.match(lines[end]):
+            end += 1
+        found.setdefault("\n".join(lines[at:end]).rstrip(), None)
+        at = end
+    return list(found)
+
+
 def report(outcomes, title):
-    """Prints each failed job's log tail and test failures, then one line per job; the verdict."""
+    """Prints each failed job's compiler errors, log tail and test failures, then one line per
+    job; the verdict."""
     ordered = sorted(outcomes, key=lambda outcome: (ORDER.index(outcome.state), outcome.name))
     for outcome in ordered:
         if outcome.state in ("fail", "not run") and outcome.log:
             lines = Path(outcome.log).read_text(encoding="utf-8", errors="replace").splitlines()
+            errors = compile_errors(lines)
+            if errors:
+                print(f"\n== {outcome.name}: {len(errors)} compiler error(s)\n" + "\n\n".join(errors), flush=True)
             print(f"\n== {outcome.name} ({outcome.log})\n" + "\n".join(lines[-200:]), flush=True)
     for outcome in ordered:
         failures = Path(outcome.log).with_suffix(".failures.txt") if outcome.log else None
@@ -817,7 +1040,7 @@ def matrix_legs(pipeline, decisions, crates, table):
     for decision in decisions:
         if decision.state != "run":
             continue
-        split = shards(decision, crates, table)
+        split = shards(decision, job_graph(crates, pipeline, decision.job), table)
         if not split:
             groups.setdefault(decision.job.group, []).append(decision.job.name)
             continue
@@ -853,12 +1076,12 @@ def changes(args):
     return 0
 
 
-def take_shard(decisions, shard, crates, table):
+def take_shard(pipeline, decisions, shard, crates, table):
     sharded = [d for d in decisions if d.state == "run" and d.job.shards]
     if len(sharded) != 1:
         return decisions, [Outcome(shard, "fail", f"shard {shard} names {len(sharded)} sharded jobs to run, not one")]
     decision = sharded[0]
-    split = shards(decision, crates, table)
+    split = shards(decision, job_graph(crates, pipeline, decision.job), table)
     if shard not in split:
         return decisions, [Outcome(decision.job.name, "fail", f"planned as shard {shard}, but this runner splits the job "
                                    f"otherwise ({', '.join(split) or 'no shards'})")]
@@ -884,7 +1107,7 @@ def job_group(args):
     decisions = [d for d in decisions if d.job.name in planned]
     outcomes = unplanned_outcomes(planned, decisions)
     if args.shard:
-        decisions, refused = take_shard(decisions, args.shard, ctx.crates, committed_weights())
+        decisions, refused = take_shard(ctx.pipeline, decisions, args.shard, ctx.crates, committed_weights())
         if refused:
             return report(outcomes + refused, f"group {args.group} shard {args.shard}")
     runner = Runner(Path(tempfile.mkdtemp(prefix="ci-")), values, ctx.crates)
@@ -1023,9 +1246,12 @@ def warm(name, target, github_output=None):
     if save:
         started = time.monotonic()
         live, code = set(), 0
+        crates = crates_from_manifests(ROOT) if any("{packages}" in job.warm for job in jobs) else {}
         for job in jobs:
+            names = sorted(platform_crates(crates, pipeline.platforms[job.platform]) if job.platform else crates)
+            command = expand(job.warm, {"packages": [arg for name in names for arg in ("-p", name)]}) if "{packages}" in job.warm else job.warm
             with tempfile.TemporaryFile() as messages:
-                code = subprocess.run([*job.warm, "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
+                code = subprocess.run([*command, "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=messages,
                                       stdin=subprocess.DEVNULL).returncode
                 messages.seek(0)
                 live |= live_units(messages.read().decode("utf-8", errors="replace"))

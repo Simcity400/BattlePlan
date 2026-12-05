@@ -1,5 +1,5 @@
 use super::Report;
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{
     rows::MapEventFamily, rows::MapEventFault, rows::MapEventPayload, rows::MapEventsRow,
     rows::TableId, rows::tables,
@@ -7,7 +7,7 @@ use replay_data::{
 use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeSet, io};
 
-pub fn compare(replay: &Replay, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
+pub fn compare(replay: &Recording, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
     report.limitation(
         "recording self-check only: text saves retain no fake division reveals, railway gun overruns, critical shore bombardments, general captures, paradrop landings, resistance activities, building damage notifications or forced scripted map refreshes. Saved state cannot certify which happened, when, or complete capture; matched native observations and world/load, unwind and detach checks are required",
         "MapEvents",
@@ -22,10 +22,10 @@ pub fn compare(replay: &Replay, frame: &DecodedFrame, report: &mut Report) -> io
     let mut previous: Option<MapEventsRow> = None;
     let mut count = 0;
     for block in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &selected,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }

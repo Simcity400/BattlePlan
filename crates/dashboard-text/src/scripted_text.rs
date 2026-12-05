@@ -108,6 +108,7 @@ pub use entries::{
 mod properties;
 pub mod random;
 pub mod recorded_names;
+pub mod scoped;
 mod state_properties;
 
 const MAX_SCRIPTED_NESTING: usize = 10_000;
@@ -725,6 +726,8 @@ pub struct ScriptedText<'a> {
     pub(crate) nato_counters: bool,
     world: std::sync::OnceLock<Result<crate::triggers::World<'a>, String>>,
     accepted_projects: Option<crate::triggers::ProjectReads<'a>>,
+    #[cfg(test)]
+    checked: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(&'static str, String)>>>,
 }
 
 fn named(segment: &str, name: &str) -> bool {
@@ -950,6 +953,8 @@ impl<'a> ScriptedText<'a> {
             nato_counters: content_reader_settings::settings::MapOptions::DEFAULT.nato_counters,
             world: std::sync::OnceLock::new(),
             accepted_projects: None,
+            #[cfg(test)]
+            checked: std::sync::Arc::default(),
         };
         if crate::triggers::inputs::recording() {
             text.names
@@ -990,6 +995,8 @@ impl<'a> ScriptedText<'a> {
             nato_counters: self.nato_counters,
             world: std::sync::OnceLock::new(),
             accepted_projects: self.accepted_projects,
+            #[cfg(test)]
+            checked: std::sync::Arc::clone(&self.checked),
         }
     }
 
@@ -1019,6 +1026,8 @@ impl<'a> ScriptedText<'a> {
     }
 
     pub fn expand_faction(&self, text: &str, faction: u64) -> Result<String, String> {
+        #[cfg(test)]
+        self.differential("faction", text, |fresh| fresh.expand_faction(text, faction));
         let scopes = EventScopes::new(vec![EventScope::of(EventObject::Country(self.root))]);
         self.expand_in_description(text, &scopes, 0, None, None, Some(Some(faction)))
             .0
@@ -1074,6 +1083,8 @@ impl<'a> ScriptedText<'a> {
         if at >= scopes.scopes.len() {
             return Err(format!("scripted text event scope {at} is not given"));
         }
+        #[cfg(test)]
+        self.differential("event", text, |fresh| fresh.expand_in_at(text, scopes, at));
         let expanded = ExpansionScopes::new(scopes);
         self.process(text, 0, &expanded, at, Object::Event)
     }
@@ -1256,6 +1267,28 @@ impl<'a> ScriptedText<'a> {
         (result, session)
     }
 
+    #[cfg(test)]
+    fn differential(&self, entry: &'static str, text: &str, run: impl Fn(&ScriptedText<'_>) -> Result<String, String>) {
+        if crate::triggers::inputs::recording()
+            || !self
+                .checked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert((entry, text.to_owned()))
+        {
+            return;
+        }
+        let Some(decoded) = self.frame.decoded() else { return };
+        let (localisation, content, root) = (self.localisation, self.content, self.root);
+        let (viewer, nato, accepted) = (self.viewer, self.nato_counters, self.accepted_projects);
+        crate::triggers::footprint_property::sufficient(decoded.decoded_frame(), |frame| {
+            let mut text = ScriptedText::new(frame, localisation, content, root).with_nato_counters(nato);
+            text.viewer = viewer;
+            text.accepted_projects = accepted;
+            run(&text)
+        });
+    }
+
     pub fn recorded(&self) -> &RecordedScopes<'a> {
         &self.scopes
     }
@@ -1278,7 +1311,7 @@ impl<'a> ScriptedText<'a> {
     pub fn reread(&self, key: &crate::triggers::inputs::Key) -> Option<u64> {
         use crate::triggers::inputs::Key;
         match key {
-            Key::Table(_) | Key::Fields(..) | Key::FocusTag(_) => None,
+            Key::Table(_) | Key::Fields(..) | Key::Rows(_) | Key::FocusTag(_) => None,
             Key::ClockSeed => Some(crate::triggers::inputs::digest(&clock_seed_in(self.frame))),
             Key::World(query) => self.trigger_world().ok().map(|world| world.reread(query)),
             Key::Scopes(query) => Some(self.scopes.reread(query)),
@@ -2468,6 +2501,7 @@ pub fn probe_unselected_tables(
         match key {
             crate::triggers::inputs::Key::Table(table)
             | crate::triggers::inputs::Key::Fields(table, _) => keep(*table),
+            crate::triggers::inputs::Key::Rows(read) => keep(read.table),
             crate::triggers::inputs::Key::ClockSeed => keep(replay_data::rows::TableId::Clock),
             crate::triggers::inputs::Key::FocusTag(_) => {
                 keep(replay_data::rows::TableId::Countries);

@@ -399,7 +399,7 @@ pub fn touched_reserves_if(
     Ok(len)
 }
 
-pub use game_model::equipment_destruction::Cause;
+pub use game_base::equipment_destruction::Cause;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Disposition {

@@ -1,6 +1,7 @@
 
 pub mod civil_wars;
 pub mod elections;
+pub mod elections_dataset;
 pub mod history;
 pub mod state;
 

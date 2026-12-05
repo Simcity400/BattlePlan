@@ -182,9 +182,9 @@ impl NativeValue for EquipmentDestructionCause {
     }
 }
 
-impl From<game_model::equipment_destruction::Cause> for EquipmentDestructionCause {
-    fn from(cause: game_model::equipment_destruction::Cause) -> Self {
-        use game_model::equipment_destruction::Cause;
+impl From<game_base::equipment_destruction::Cause> for EquipmentDestructionCause {
+    fn from(cause: game_base::equipment_destruction::Cause) -> Self {
+        use game_base::equipment_destruction::Cause;
         match cause {
             Cause::Unknown => Self::Unknown,
             Cause::LandCombat => Self::LandCombat,

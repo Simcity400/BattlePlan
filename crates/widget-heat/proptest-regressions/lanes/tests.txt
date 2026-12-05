@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f8c87b7d86a457c8b91904a17aa3b5ddde9c2856d2199ee63d79fe61db1b8128 # shrinks to spec = Spec { lanes: [[(1, 0, 1, Partial { value: Fixed { units: 0, scale: 0 }, reason: "2 days unread", bound: Partial }), (1, 0, 0, Partial { value: Fixed { units: 0, scale: 0 }, reason: "2 days unread", bound: Partial })]], hour: 1, categorical: false, diverging: false, gap: false, section: false, art: false }, changes = [(Categorical, [])], with_next = false, w = 240.0, h = 120.0, seed = 1786764512218854813
+cc 6adefead43ff0ac73a62e14c2f21619e287cda8287aebef0d54187ecc81ea102 # shrinks to spec = Spec { lanes: [[(20, 23, 0, Zero), (89, 4, 0, Zero), (1, 24, 0, Zero)], [], [(1, 0, 0, Zero)]], hour: 23, categorical: false, diverging: false, gap: false, section: false, art: false }, changes = [(Remove(4126427680946105425), [])], with_next = false, w = 240.0, h = 120.0, seed = 7032267735
+cc fed407b56e0b700153fbf8a0f0c2e1440844e4c0cdae3bf06ed6241267e84abc # shrinks to spec = Spec { lanes: [[(14, 23, 0, Zero), (75, 20, 0, Zero)], []], hour: 132, categorical: false, diverging: false, gap: true, section: false, art: false }, changes = [(Hours(1), [])], with_next = false, w = 240.0, h = 120.0, seed = 3240836366841080747

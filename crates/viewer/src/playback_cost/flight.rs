@@ -12,6 +12,8 @@ pub(crate) const LEGS: [(&str, f32); 5] = [
 
 pub(crate) const CLIMB_TO: f32 = 600.0;
 
+pub(crate) const SHORT_FLIGHT_TURNS: u32 = 48;
+
 const LOW: f32 = 100.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +73,16 @@ impl Flight {
         let pose = Free::new(yaw, -orbit::LOWEST_ELEVATION, lens);
         (leg, Placement { center: [x, z], height, pose: Pose::Free(pose) })
     }
+
+    pub(crate) fn at_turn(&self, turn: u32, total_turns: u32, map_width: f32) -> (&'static str, Placement) {
+        let total: f64 = LEGS.iter().map(|(_, seconds)| f64::from(*seconds)).sum();
+        let seconds = if total_turns == 0 {
+            0.0
+        } else {
+            total * f64::from(turn) / f64::from(total_turns)
+        };
+        self.at(seconds, map_width)
+    }
 }
 
 #[cfg(test)]
@@ -85,5 +97,25 @@ mod tests {
         assert!(Flight::parse("1,2,0").is_err());
         assert!(Flight::parse("1").is_err());
         assert!(Flight::parse("1,x").is_err());
+    }
+
+    #[test]
+    fn short_48_turn_script_visits_all_five_legs_and_wraps_east() {
+        let flight = Flight { start: [56.0, 32.0], height: 24.0 };
+        let mut seen = Vec::new();
+        let mut wrapped = false;
+        let mut prev_x = flight.start[0];
+        for turn in 0..SHORT_FLIGHT_TURNS {
+            let (leg, placement) = flight.at_turn(turn, SHORT_FLIGHT_TURNS, 64.0);
+            if seen.last() != Some(&leg) {
+                seen.push(leg);
+            }
+            if leg == "pan" && placement.center[0] < prev_x {
+                wrapped = true;
+            }
+            prev_x = placement.center[0];
+        }
+        assert_eq!(seen, ["tilted", "pan", "turn", "climb", "high"]);
+        assert!(wrapped, "pan leg must wrap east across map width");
     }
 }

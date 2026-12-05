@@ -42,6 +42,7 @@ pub fn try_campaign_key(replay: &replay::campaign::Replay) -> io::Result<String>
 
 #[derive(Default)]
 pub struct Store {
+    path: Option<PathBuf>,
     entries: BTreeMap<String, CampaignMapSettings>,
     error: Option<String>,
     game: Game,
@@ -91,30 +92,33 @@ impl<'de> serde::Deserialize<'de> for Scopes {
 }
 
 fn path() -> io::Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| crate::invalid("LOCALAPPDATA is not set"))?,
-    )
-    .join("BattlePlan")
-    .join("map-settings.json"))
+    Ok(platform::data_dir()?.join("map-settings.json"))
 }
 
 impl Store {
     pub fn open() -> Self {
-        Self::load().unwrap_or_else(|error| Self {
-            entries: BTreeMap::new(),
-            error: Some(error.to_string()),
-            ..Self::default()
-        })
+        Self::open_at(path())
+    }
+    pub fn open_in(folders: &platform::Folders) -> Self {
+        Self::open_at(folders.data().map(|data| data.join("map-settings.json")))
+    }
+    fn open_at(path: io::Result<PathBuf>) -> Self {
+        match path {
+            Ok(path) => match Self::load_from(&path) {
+                Ok(loaded) => Self { path: Some(path), ..loaded },
+                Err(error) => Self { path: Some(path), error: Some(error.to_string()), ..Self::default() },
+            },
+            Err(error) => Self { error: Some(error.to_string()), ..Self::default() },
+        }
+    }
+    fn held_path(&self) -> io::Result<PathBuf> {
+        self.path.clone().ok_or_else(|| crate::invalid(self.error.clone().unwrap_or_else(|| "the map settings have no folder".to_owned())))
     }
     pub fn check(&self) -> Result<(), String> {
         self.error.clone().map_or(Ok(()), Err)
     }
-    fn load() -> io::Result<Self> {
-        Self::load_from(&path()?)
-    }
     pub fn reload(&mut self) {
-        self.reload_from(path());
+        self.reload_from(self.held_path());
     }
     fn reload_from(&mut self, path: io::Result<PathBuf>) {
         self.generation += 1;
@@ -232,7 +236,8 @@ impl Store {
         choose: impl FnOnce(&Self, &str) -> io::Result<CampaignMapSettings>,
     ) -> io::Result<Option<String>> {
         self.check().map_err(crate::invalid)?;
-        self.update_at(&replay_settings::exit::EXIT, &path()?, key, choose)
+        let path = self.held_path()?;
+        self.update_at(&replay_settings::exit::EXIT, &path, key, choose)
     }
 
     fn update_at(

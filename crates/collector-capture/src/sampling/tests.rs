@@ -3,6 +3,7 @@ mod presentation_tests;
 mod stitch_barrier;
 
 use super::*;
+use engine_native_memory::test_memory::TestMemory;
 
 struct NoDivisionReads;
 impl engine_native_memory::Memory for NoDivisionReads {
@@ -838,12 +839,12 @@ fn missing_and_short_original_unit_packets_refuse_every_dependent_worker() {
         let mut movement = acquisition::Job::PresentationMovement(request.take_movement());
         let mut presentation = acquisition::Job::Presentation(request);
         let acquisition::Report::Presentation(report) =
-            acquisition::run_for_test(&mut presentation, &memory)
+            acquisition::run_for_test(&mut presentation, &TestMemory::new(&memory))
         else {
             panic!("Presentation report type")
         };
         let acquisition::Report::PresentationMovement(movement_ticks) =
-            acquisition::run_for_test(&mut movement, &memory)
+            acquisition::run_for_test(&mut movement, &TestMemory::new(&memory))
         else {
             panic!("PresentationMovement report type")
         };
@@ -878,7 +879,7 @@ fn missing_and_short_original_unit_packets_refuse_every_dependent_worker() {
             input_failure: None,
         });
         assert!(matches!(
-            acquisition::run_for_test(&mut intel, &memory),
+            acquisition::run_for_test(&mut intel, &TestMemory::new(&memory)),
             acquisition::Report::Intel(_)
         ));
         let acquisition::Job::Intel(intel) = intel else {
@@ -937,7 +938,7 @@ fn missing_and_short_owned_division_source_packets_refuse_final_equipment_consum
             hour,
             false,
         );
-        let report = request.capture(&NoRosterRetry(&bytes));
+        let report = request.capture(&TestMemory::new(&NoRosterRetry(&bytes)));
         frame
             .extended
             .restore_final_inputs_request(request, report, None);
@@ -2350,7 +2351,7 @@ fn divisions_owned_success_supplies_both_live_companions_before_decode_without_e
     frame.extended.set_divisions_raw_mode(true);
     let ticks = frame
         .extended
-        .capture(&memory, 0, kit::GAME_STATE, 0, false);
+        .capture(&TestMemory::new(&memory), 0, kit::GAME_STATE, 0, false);
     for table in [TableId::DivisionMovement, TableId::DivisionStatus] {
         assert!(ticks[table.index()] > 0);
         assert_eq!(

@@ -33,6 +33,8 @@ mod validity;
 pub(crate) use validity::reading_dates;
 pub use validity::{DateSelection, ReadDates, ScriptedInputs, reads_through, row_change_hours};
 pub use incremental::{DatedStep, Edits, Held};
+pub use typed::{TypedAt, TypedRefusal};
+mod typed;
 
 pub use replay_frame::frame::Keys;
 
@@ -98,7 +100,7 @@ pub trait AtHour: 'static {
     const RELEASE_ON_GAP: Option<fn(&Source)> = None;
     const FIELDS: super::Fields;
     type Params: DeserializeOwned + Send + 'static;
-    type Reply: Serialize + ReplyWarnings + PartialEq + Send + 'static;
+    type Reply: Serialize + ReplyWarnings + PartialEq + Clone + Send + Sync + 'static;
     type Context: Send + 'static;
 
     fn validate(_params: &Self::Params) -> Result<(), &'static str> {
@@ -164,6 +166,10 @@ pub trait AtHour: 'static {
     fn context_revision(_context: &Self::Context) -> u64 { 0 }
 
     fn advance(_frame: &DecodedFrame, _params: &Self::Params, _at: &At<'_, Self::Context>, _edits: &Edits, _live: &Live, _data: &mut Held<'_>) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    fn advance_reply(_frame: &DecodedFrame, _params: &Self::Params, _at: &At<'_, Self::Context>, _edits: &Edits, _live: &Live, _reply: &mut Self::Reply, _finish: &Finish) -> io::Result<bool> {
         Ok(false)
     }
 
@@ -396,7 +402,7 @@ where P::Params: Sync, P::Context: Sync {
     let context = Arc::new(context.map_err(|e| e.to_string())?);
     let params = Arc::new(params);
     let pool = placed::Pool::of(source).map_err(|e| e.to_string())?;
-    let advance = shared_reader(source, load, P::KEY, asked, || incremental::reader::<P>(source, pool.clone(), params.clone(), context.clone(), Query { replay: query.replay, holders: query.holders.clone(), timeline: query.timeline.clone() }, finish.clone()));
+    let advance = shared_reader(source, load, P::KEY, asked, || incremental::reader::<P>(source, pool.clone(), params.clone(), context.clone(), Query { replay: query.replay, holders: query.holders.clone(), timeline: query.timeline.clone() }, finish.clone(), false));
     let (advance, waiting) = if let Some((prepare, source)) = P::PREPARE.zip(owned) {
         let (source, params, load) = (Arc::clone(source), Arc::clone(&params), LoadContext { content: load.content.clone() });
         let waiting = Arc::new(Awaiting::default());
@@ -412,6 +418,53 @@ where P::Params: Sync, P::Context: Sync {
         serde_json::to_value(reply).map_err(|e| e.to_string())
     });
     Ok(with_pending_preparation(product_panel(advance, cold), waiting))
+}
+
+pub struct TypedProduct<P: AtHour> {
+    pub advance: ProductReader,
+    cold: Arc<dyn Fn(i32, &AtomicBool) -> io::Result<P::Reply> + Send + Sync>,
+}
+
+impl<P: AtHour> TypedProduct<P> {
+    pub fn cold(&self, hour: i32, cancelled: &AtomicBool) -> io::Result<P::Reply> {
+        (self.cold)(hour, cancelled)
+    }
+}
+
+pub fn typed_reply<R: 'static>(typed: &dashboard_follow::panel::Typed) -> Result<&Arc<R>, String> {
+    if let Some(held) = typed.as_any().downcast_ref::<TypedAt<R>>() {
+        return Ok(&held.reply);
+    }
+    match typed.as_any().downcast_ref::<TypedRefusal>() {
+        Some(refusal) => Err(refusal.reason.clone()),
+        None => Err("the reader holds another product's reply".to_owned()),
+    }
+}
+
+pub fn typed_product<P: AtHour>(source: &Arc<Source>, load: &LoadContext, branch: u64, params: P::Params) -> Result<TypedProduct<P>, String>
+where P::Params: Sync, P::Context: Sync {
+    P::validate(&params)?;
+    let query = crate::queries::query(source, branch).map_err(|e| e.to_string())?;
+    let (finish, context) = Finish::open(source, load, P::CONTENT_DEPENDENT, || P::context_for(source, load, &params));
+    let context = Arc::new(context.map_err(|e| e.to_string())?);
+    let params = Arc::new(params);
+    let pool = placed::Pool::of(source).map_err(|e| e.to_string())?;
+    let advance = incremental::reader::<P>(source, pool.clone(), params.clone(), context.clone(), Query { replay: query.replay, holders: query.holders.clone(), timeline: query.timeline.clone() }, finish.clone(), true);
+    let advance = match P::PREPARE {
+        Some(prepare) => {
+            let (owned, params, load) = (Arc::clone(source), Arc::clone(&params), LoadContext { content: load.content.clone() });
+            prepare_reader(advance, Arc::new(Awaiting::default()), move |hour| owned.in_scope(|| prepare(&owned, &params, &load, hour)))
+        }
+        None => advance,
+    };
+    let (replay, holders, timeline, executable) = (source.replay(), query.holders, query.timeline, source.tables());
+    let cold = Arc::new(move |hour, cancelled: &AtomicBool| {
+        if let Some(reset) = P::RESET_READERS && timeline.at(hour).is_none() { reset(&context); }
+        let query = Query { replay: &replay, timeline: timeline.clone(), holders: holders.clone() };
+        engine_executable::executable_tables::scope(executable, || super::typed_scope(|| finish.reply(||
+            answered::<P, _>(&query, &pool, &params, hour, || Ok(context.as_ref()), cancelled).map(|(reply, _)| reply))))
+    });
+    Ok(TypedProduct { advance, cold })
 }
 
 #[derive(Default)]
@@ -454,7 +507,7 @@ fn prepare_reader(read: ProductReader, waiting: Arc<Awaiting>, prepare: impl Fn(
             Err(error) => {
                 let pending = error.kind() == io::ErrorKind::WouldBlock;
                 let value = if pending { Ok(Value::Null) } else { Err(error.to_string()) };
-                ProductRead { value: Arc::new(value), rows: 0, fresh: !pending, pending, live: None, lanes: Vec::new(), from: hour }
+                ProductRead { typed: None, value: Arc::new(value), rows: 0, fresh: !pending, pending, live: None, lanes: Vec::new(), from: hour }
             }
         }
     })
@@ -506,7 +559,7 @@ fn dated_interval(
             let undated = value.clone();
             date(value, hour);
             if !Arc::ptr_eq(&undated, value) { *interval = hour..=*interval.end(); }
-            return ProductRead { value: value.clone(), rows: 0, fresh: false, pending: false, live: None, lanes: Vec::new(), from: *interval.start() };
+            return ProductRead { typed: None, value: value.clone(), rows: 0, fresh: false, pending: false, live: None, lanes: Vec::new(), from: *interval.start() };
         }
         let (value, rows, from) = match read(hour, cancelled, Some(DatedStep { step, frame })) {
             Ok((reply, proven, rows)) => {
@@ -516,7 +569,7 @@ fn dated_interval(
                 *held = holds.then(|| (from..=*proven.end(), value.clone()));
                 (value, rows, from)
             }
-            Err(error) if (seed_pending || step.is_some()) && error.kind() == io::ErrorKind::WouldBlock => return ProductRead {
+            Err(error) if (seed_pending || step.is_some()) && error.kind() == io::ErrorKind::WouldBlock => return ProductRead { typed: None,
                 value: Arc::new(Ok(Value::Null)), rows: 0, fresh: false, pending: true, live: None, lanes: frame.lanes(), from: hour,
             },
             Err(error) => {
@@ -525,7 +578,7 @@ fn dated_interval(
                 (Arc::new(Err(error.to_string())), 0, hour)
             }
         };
-        ProductRead { value, rows, fresh: true, pending: false, live: None, lanes: frame.lanes(), from }
+        ProductRead { typed: None, value, rows, fresh: true, pending: false, live: None, lanes: frame.lanes(), from }
     });
     product_panel(advance, cold)
 }
@@ -644,7 +697,7 @@ pub fn product_panel(advance: dashboard_follow::panel::ProductReader, cold: dash
     let fallback = cold.clone();
     let read = Arc::new(move |hour, cancelled: &AtomicBool| {
         let result = current(hour, true, cancelled, None);
-        if result.pending { fallback(hour, cancelled) } else { result.value.as_ref().clone() }
+        if result.pending { fallback(hour, cancelled) } else if let Some(typed) = &result.typed { typed.json() } else { result.value.as_ref().clone() }
     });
     Box::new(dashboard_follow::panel::AtHour { read, cold, advance })
 }

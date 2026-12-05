@@ -150,7 +150,7 @@ impl Drop for BlockScope {
     fn drop(&mut self) {
         if let Some(previous) = self.0 {
             with_local(|acc| {
-                acc.charge(current_cycles());
+                acc.charge(sampled_cycles());
                 acc.block = previous;
             });
         }
@@ -162,7 +162,7 @@ pub fn block(ordinal: Option<usize>) -> BlockScope {
         return BlockScope(None);
     }
     BlockScope(with_local(|acc| {
-        acc.charge(current_cycles());
+        acc.charge(sampled_cycles());
         std::mem::replace(&mut acc.block, ordinal)
     }))
 }
@@ -232,11 +232,7 @@ pub fn block_snapshot() -> Value {
             into[1] += value[1];
         }
         if let Some(label) = block_label(acc.block, &acc.stack) {
-            totals.entry(label).or_default()[0] += acc
-                .handle
-                .cycles()
-                .unwrap_or(acc.last)
-                .saturating_sub(acc.last);
+            totals.entry(label).or_default()[0] += cycles_between(acc.last, acc.handle.cycles());
         }
     }
     let hz = *TSC_HZ.get_or_init(calibrate);
@@ -364,7 +360,7 @@ impl Context {
     pub fn enter(self, category: &'static str) -> ContextScope {
         ContextScope(self.0.and_then(|(mut stack, block)| {
             with_local(|acc| {
-                acc.charge(current_cycles());
+                acc.charge(sampled_cycles());
                 let family = stack.last().map_or("-", |label| label.1);
                 stack.push((category, family));
                 let previous = (std::mem::replace(&mut acc.stack, stack), acc.block);
@@ -388,7 +384,7 @@ impl Drop for ContextScope {
     fn drop(&mut self) {
         if let Some((stack, block)) = self.0.take() {
             with_local(|acc| {
-                acc.charge(current_cycles());
+                acc.charge(sampled_cycles());
                 acc.stack = stack;
                 acc.block = block;
             });
@@ -412,8 +408,16 @@ pub fn cycle_read_ns() -> Option<f64> {
 }
 
 #[inline]
-pub fn thread_cycles() -> u64 {
-    if enabled() { current_cycles() } else { 0 }
+pub fn thread_cycles() -> Option<u64> {
+    if enabled() { sampled_cycles() } else { None }
+}
+
+pub fn cycles_between(start: Option<u64>, end: Option<u64>) -> u64 {
+    start.zip(end).map_or(0, |(start, end)| end.saturating_sub(start))
+}
+
+pub fn cycles_since(start: Option<u64>) -> u64 {
+    cycles_between(start, thread_cycles())
 }
 
 #[inline]
@@ -428,11 +432,13 @@ pub fn stamp() -> u64 {
     }
 }
 
-pub fn note(category: &'static str, family: &'static str, started: u64) {
+pub fn note(category: &'static str, family: &'static str, started: Option<u64>) {
     if !enabled() {
         return;
     }
-    let spent = current_cycles().saturating_sub(started);
+    let Some(spent) = started.zip(sampled_cycles()).map(|(started, now)| now.saturating_sub(started)) else {
+        return;
+    };
     let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = notes
         .get_or_insert_with(HashMap::new)
@@ -442,7 +448,7 @@ pub fn note(category: &'static str, family: &'static str, started: u64) {
     entry[1] += 1;
 }
 
-pub fn note_named(category: &'static str, family: &str, started: u64) {
+pub fn note_named(category: &'static str, family: &str, started: Option<u64>) {
     if enabled() {
         note(category, intern(family), started);
     }
@@ -529,7 +535,7 @@ pub fn own_labels() -> Vec<OwnLabel> {
     let hz = *TSC_HZ.get_or_init(calibrate);
     let ns = |cycles: u64| (cycles as f64 / hz * 1e9).round() as u64;
     with_local(|acc| {
-        let pending = current_cycles().saturating_sub(acc.last);
+        let pending = cycles_between(acc.last, sampled_cycles());
         let open_wall = Instant::now().saturating_duration_since(acc.last_wall).as_nanos() as u64;
         let top = acc.stack.last().copied();
         acc.totals
@@ -583,8 +589,8 @@ pub fn snapshot() -> Value {
         .clone();
     for acc in registry {
         let acc = acc.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = acc.handle.cycles().unwrap_or(acc.last);
-        let pending = now.saturating_sub(acc.last);
+        let now = acc.handle.cycles();
+        let pending = cycles_between(acc.last, now);
         for (label, value) in &acc.totals {
             let entry = labels
                 .entry((acc.role.to_owned(), label.0, label.1))
@@ -616,7 +622,7 @@ pub fn snapshot() -> Value {
             }
         }
         threads.push(json!({
-            "name": acc.name, "role": acc.role, "cycleNs": ns(now),
+            "name": acc.name, "role": acc.role, "cycleNs": now.map(ns),
             "timesNs": acc.handle.times_ns(),
         }));
     }
@@ -817,7 +823,7 @@ struct ThreadAcc {
     role: &'static str,
     stack: Vec<Label>,
     reader_stack: Vec<Label>,
-    last: u64,
+    last: Option<u64>,
     totals: HashMap<Label, [u64; 2]>,
     block: Option<usize>,
     blocks: HashMap<BlockLabel, [u64; 2]>,
@@ -828,8 +834,8 @@ struct ThreadAcc {
 }
 
 impl ThreadAcc {
-    fn charge(&mut self, now: u64) {
-        let spent = now.saturating_sub(self.last);
+    fn charge(&mut self, now: Option<u64>) {
+        let spent = cycles_between(self.last, now);
         self.last = now;
         let wall = Instant::now();
         let waited = wall.saturating_duration_since(self.last_wall).as_nanos() as u64;
@@ -849,7 +855,7 @@ impl ThreadAcc {
     }
 
     fn push(&mut self, category: &'static str, family: Option<&'static str>) {
-        let now = current_cycles();
+        let now = sampled_cycles();
         self.charge(now);
         let family = family
             .or_else(|| self.stack.last().map(|label| label.1))
@@ -877,7 +883,7 @@ impl ThreadAcc {
     }
 
     fn pop(&mut self) {
-        let now = current_cycles();
+        let now = sampled_cycles();
         self.charge(now);
         if self.stack.len() > 1 {
             self.stack.pop();
@@ -890,7 +896,7 @@ struct Local(Arc<Mutex<ThreadAcc>>);
 impl Drop for Local {
     fn drop(&mut self) {
         let mut acc = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = current_cycles();
+        let now = sampled_cycles();
         acc.charge(now);
         if !acc.blocks.is_empty() {
             let mut blocks = BLOCK_TOTALS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -967,7 +973,7 @@ fn register() -> Local {
         role,
         stack: vec![base],
         reader_stack: Vec::new(),
-        last: 0,
+        last: Some(0),
         totals,
         block: None,
         blocks: HashMap::new(),
@@ -1072,13 +1078,16 @@ fn filetime(time: windows_sys::Win32::Foundation::FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
-#[cfg(windows)]
 fn current_cycles() -> u64 {
+    sampled_cycles().unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn sampled_cycles() -> Option<u64> {
     use windows_sys::Win32::System::Threading::GetCurrentThread;
     CYCLE_READS.with(|reads| reads.set(reads.get() + 1));
     let mut cycles = 0u64;
-    unsafe { QueryThreadCycleTime(GetCurrentThread(), &raw mut cycles) };
-    cycles
+    (unsafe { QueryThreadCycleTime(GetCurrentThread(), &raw mut cycles) } != 0).then_some(cycles)
 }
 
 #[cfg(windows)]
@@ -1104,10 +1113,50 @@ fn process_ns() -> Option<u64> {
     (read != 0).then(|| (filetime(kernel) + filetime(user)) * 100)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+struct Handle(Option<libc::clockid_t>);
+
+#[cfg(target_os = "linux")]
+impl Handle {
+    fn current() -> Self {
+        let mut clock = 0;
+        // SAFETY: the calling thread is live and clock is writable.
+        let read = unsafe { libc::pthread_getcpuclockid(libc::pthread_self(), &raw mut clock) };
+        Self((read == 0).then_some(clock))
+    }
+    fn cycles(&self) -> Option<u64> {
+        self.times_ns().map(ns_cycles)
+    }
+    fn times_ns(&self) -> Option<u64> {
+        clock_ns(self.0?)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sampled_cycles() -> Option<u64> {
+    CYCLE_READS.with(|reads| reads.set(reads.get() + 1));
+    clock_ns(libc::CLOCK_THREAD_CPUTIME_ID).map(ns_cycles)
+}
+
+#[cfg(target_os = "linux")]
+fn ns_cycles(ns: u64) -> u64 {
+    (ns as f64 * *TSC_HZ.get_or_init(calibrate) / 1e9) as u64
+}
+
+#[cfg(target_os = "linux")]
+fn clock_ns(clock: libc::clockid_t) -> Option<u64> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: time is writable; a failed read leaves it unused.
+    if unsafe { libc::clock_gettime(clock, &raw mut time) } != 0 {
+        return None;
+    }
+    u64::try_from(time.tv_sec).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(time.tv_nsec).ok()?)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 struct Handle;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Handle {
     fn current() -> Self {
         Self
@@ -1120,12 +1169,17 @@ impl Handle {
     }
 }
 
-#[cfg(not(windows))]
-fn current_cycles() -> u64 {
-    0
+#[cfg(not(any(windows, target_os = "linux")))]
+fn sampled_cycles() -> Option<u64> {
+    None
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn process_ns() -> Option<u64> {
+    clock_ns(libc::CLOCK_PROCESS_CPUTIME_ID)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn process_ns() -> Option<u64> {
     None
 }
@@ -1145,7 +1199,7 @@ mod reader_tests {
             role: "synthetic",
             stack: vec![family],
             reader_stack: Vec::new(),
-            last: 0,
+            last: Some(0),
             totals: HashMap::new(),
             block: None,
             blocks: HashMap::new(),
@@ -1154,23 +1208,32 @@ mod reader_tests {
             walls: HashMap::new(),
             last_wall: Instant::now(),
         };
-        acc.charge(10);
+        acc.charge(Some(10));
         assert!(acc.walls.contains_key(&family), "wall time is charged to the label on top, beside its cycles");
         acc.reader_stack.push(grammar);
         acc.stack.push(("reader_raw_grammar", "observer"));
-        acc.charge(30);
+        acc.charge(Some(30));
         acc.stack.push(("decode_wire", "observer"));
-        acc.charge(40);
+        acc.charge(Some(40));
         acc.reader_stack.push(apply);
         acc.stack.push(("reader_raw_apply", "observer"));
-        acc.charge(70);
+        acc.charge(Some(70));
         acc.reader_stack.pop();
         acc.stack.pop();
-        acc.charge(90);
+        acc.charge(Some(90));
         assert_eq!(acc.reader_phases[&grammar][0], 50);
         assert_eq!(acc.reader_phases[&apply][0], 30);
         assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 90);
         assert_eq!(acc.stack.last().unwrap().1, "observer");
+        acc.charge(Some(100));
+        let entered = ("label_b", "observer");
+        acc.charge(None);
+        acc.stack.push(entered);
+        acc.charge(Some(180));
+        assert_eq!(acc.totals.get(&entered).map_or(0, |value| value[0]), 0, "a failed sample at a label change charges neither label");
+        assert_eq!(acc.totals.values().map(|value| value[0]).sum::<u64>(), 100);
+        acc.charge(Some(200));
+        assert_eq!(acc.totals[&entered][0], 20, "charging resumes at the next valid boundary");
     }
 }
 
@@ -1199,6 +1262,25 @@ pub fn capture_reader_calls<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_span_whose_start_sample_failed_charges_no_cpu() {
+        enable();
+        note("a span whose start failed", "test", None);
+        assert!(notes().iter().all(|(category, ..)| *category != "a span whose start failed"), "{:?}", notes());
+    }
+
+    #[test]
+    fn a_threads_own_clock_counts_the_work_it_does() {
+        let handle = Handle::current();
+        let (times, cycles) = (handle.times_ns().unwrap(), handle.cycles().unwrap());
+        let mut spun = 0u64;
+        while handle.times_ns().unwrap() == times {
+            spun = std::hint::black_box(spun.wrapping_add(1));
+        }
+        assert!(handle.cycles().unwrap() > cycles);
+        assert!(current_cycles() > 0);
+    }
 
     #[test]
     fn helper_context_keeps_parent_ownership_and_restores_the_worker_on_unwind() {
