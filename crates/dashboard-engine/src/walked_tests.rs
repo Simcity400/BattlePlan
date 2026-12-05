@@ -74,3 +74,21 @@ fn an_ask_of_a_walked_dataset_folds_only_the_hours_since_its_nearest_checkpoint_
     }
     assert_eq!(scanned.packets(), u64::try_from(HOURS).unwrap(), "the line's packets, one an hour, were scanned once");
 }
+
+#[test]
+fn a_walked_window_that_opens_at_its_stretch_s_first_hour_after_checkpoints_were_kept_reads_every_hour_of_it() {
+    let hours = 3 * EVERY;
+    let plan = Plan::new(vec![RunPlan::new(vec![HourPlan::recorded(Vec::new()); usize::try_from(hours).unwrap()])]);
+    let (first, last) = (plan.first_hour(), plan.first_hour() + hours - 1);
+    let facts = Facts { commands: Arc::new(commanded(&plan, first, last, &Arc::new(Scanned::default()))), ..Facts::default() };
+    for name in ["players.apm", "players.clock"] {
+        let dataset = walked(name);
+        let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
+        let walks = Walks::default();
+        walks.state(dataset, &instance, &facts, (first, last), last).unwrap_or_else(|why| panic!("{name}: {why}"));
+        assert!(walks.walking().checkpoints > 0, "{name}: the first walk keeps checkpoints");
+        let through = first + 47;
+        let timeline = walks.timeline(dataset, &instance, &facts, &[(0, first, last)], first, through).unwrap_or_else(|why| panic!("{name}: {why}"));
+        assert_eq!(timeline.iter().map(|(hour, _)| *hour).collect::<Vec<_>>(), (first..=through).collect::<Vec<_>>(), "{name}: the window holds every hour from its stretch's first");
+    }
+}
