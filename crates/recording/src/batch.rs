@@ -677,7 +677,7 @@ impl<'r> Ctx<'r> {
                     Some(Ok(epoch)) => Some(epoch),
                     _ => None,
                 };
-                let open = |plane: &mut Plane, reuse| {
+                let open = |plane: Option<&mut Plane>, reuse| {
                     self.admit()?;
                     self.inner.source.cursor(need.run, need.column, entry, plane, reuse).map_err(|error| unreadable(&error).into())
                 };
