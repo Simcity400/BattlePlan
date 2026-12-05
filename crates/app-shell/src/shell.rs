@@ -3771,6 +3771,7 @@ impl Shell {
     }
 
     fn route(&mut self, event: egui::Event) {
+        crate::components::note_input(self.chrome.context(), std::slice::from_ref(&event));
         if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = &event {
             self.routing.pointer = Some(*at);
         }

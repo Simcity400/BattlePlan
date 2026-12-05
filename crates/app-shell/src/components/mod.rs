@@ -548,13 +548,11 @@ fn rim(painter: &egui::Painter, kit: &Kit, rect: egui::Rect, radius: CornerRadiu
 
 const KEYBOARD_LED: &str = "input keyboard led";
 
-pub fn note_input(ctx: &egui::Context) {
-    let led = ctx.input(|input| {
-        input.events.iter().rev().find_map(|event| match event {
-            egui::Event::PointerButton { pressed: true, .. } => Some(false),
-            egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => Some(true),
-            _ => None,
-        })
+pub fn note_input(ctx: &egui::Context, events: &[egui::Event]) {
+    let led = events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton { pressed: true, .. } => Some(false),
+        egui::Event::Key { pressed: true, .. } | egui::Event::AccessKitActionRequest(_) => Some(true),
+        _ => None,
     });
     if let Some(led) = led {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new(KEYBOARD_LED), led));
@@ -1968,8 +1966,8 @@ mod tests {
         let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(200.0, 40.0), egui::vec2(80.0, 24.0)));
         let frame = |events: Vec<egui::Event>, pop: Option<egui::Id>| {
             let mut rows = Vec::new();
+            note_input(&ctx, &events);
             let mut out = ctx.run_ui(egui::RawInput { events, ..raw.clone() }, |ui| {
-                note_input(ui.ctx());
                 if let Some(pop) = pop {
                     popover(ui.ctx(), &kit, PopoverConfig::new(pop, anchor, "Menu"), |ui, scope, kit| {
                         rows = ["Live", "Pin To A Date…"].map(|label| menu_row(ui, kit, &MenuItem::new(label)).id).to_vec();
