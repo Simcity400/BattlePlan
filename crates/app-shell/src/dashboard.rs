@@ -631,8 +631,8 @@ impl Dashboard {
         }
     }
 
-    pub fn wanted_art(&self) -> Vec<(std::sync::Arc<str>, [u32; 2])> {
-        let mut out: Vec<(std::sync::Arc<str>, [u32; 2])> = Vec::new();
+    pub fn wanted_art(&self) -> Vec<(std::sync::Arc<str>, scene_marks::ArtSize)> {
+        let mut out: Vec<(std::sync::Arc<str>, scene_marks::ArtSize)> = Vec::new();
         for widget in self.widgets.iter().filter(|widget| !widget.hidden) {
             let Some((page, index)) = self.page_of(&widget.drawn) else { continue };
             for want in page.hosted(index).wants() {
@@ -1180,8 +1180,8 @@ impl Export {
         self.page.exact_answer(question, reply)
     }
 
-    pub fn wanted_art(&self) -> Vec<(Arc<str>, [u32; 2])> {
-        let mut out: Vec<(Arc<str>, [u32; 2])> = Vec::new();
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
         for widget in &self.widgets {
             let Drawn::Engine(index) = widget.drawn else { continue };
             for want in self.page.hosted(index).wants() {

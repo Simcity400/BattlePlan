@@ -33,7 +33,7 @@ pub fn compose(style: &ShieldStyle, layers: &content_reader_layers::ResolvedLaye
     Ok(Image { name, width: drawn.width, height: drawn.height, rgba: drawn.pixels, fallback: None })
 }
 
-pub fn fit(image: Image, [width, height]: [u32; 2]) -> Image {
+pub fn fit(image: Image, [width, height]: scene_marks::ArtSize) -> Image {
     if image.width == 0 || image.height == 0 {
         return image;
     }
@@ -64,13 +64,13 @@ struct Drawn {
 
 #[derive(Default)]
 pub struct HeaderShield {
-    key: Option<(u64, Arc<str>, [u32; 2])>,
+    key: Option<(u64, Arc<str>, scene_marks::ArtSize)>,
     shown: Option<Result<Drawn, String>>,
     pub composed: u64,
 }
 
 impl HeaderShield {
-    pub fn want(&mut self, source: u64, art: &Arc<str>, size: [u32; 2]) -> bool {
+    pub fn want(&mut self, source: u64, art: &Arc<str>, size: scene_marks::ArtSize) -> bool {
         if self.key.as_ref().is_some_and(|(from, held, at)| *from == source && held == art && *at == size) {
             return false;
         }
@@ -84,7 +84,7 @@ impl HeaderShield {
         self.shown = None;
     }
 
-    pub fn finish(&mut self, ctx: &egui::Context, source: u64, art: &Arc<str>, size: [u32; 2], result: Result<Image, String>) -> Option<String> {
+    pub fn finish(&mut self, ctx: &egui::Context, source: u64, art: &Arc<str>, size: scene_marks::ArtSize, result: Result<Image, String>) -> Option<String> {
         if !self.key.as_ref().is_some_and(|(from, held, at)| *from == source && held == art && *at == size) {
             return None;
         }

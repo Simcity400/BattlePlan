@@ -116,7 +116,7 @@ impl TableWindows {
         }
     }
 
-    pub fn wanted_art(&self) -> Vec<(Arc<str>, [u32; 2])> {
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
         self.research.wanted_art()
     }
 

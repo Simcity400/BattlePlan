@@ -1,7 +1,7 @@
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{ArtId, Color, Key, Point, Rect, RectStyle};
+use scene_marks::{ArtId, ArtSize, Color, Key, Point, Rect, RectStyle};
 use scene_style::TypeRole;
 
 use crate::ctx::{Ctx, baseline};
@@ -30,7 +30,7 @@ impl Art {
 }
 
 pub trait ArtAtlas {
-    fn sprite(&self, handle: &str, size: [u32; 2]) -> Option<ArtId>;
+    fn sprite(&self, handle: &str, size: ArtSize) -> Option<ArtId>;
 
     fn shown(&self, handle: &str) -> bool {
         self.sprite(handle, [1, 1]).is_some_and(|sprite| !self.placeholder(sprite))
@@ -55,7 +55,7 @@ pub fn unshown(art: &Art, cx: &Ctx<'_>) -> Option<Arc<str>> {
     (!cx.art.shown(&art.handle)).then(|| art.short.clone())
 }
 
-pub fn pixels(rect: Rect) -> [u32; 2] {
+pub fn pixels(rect: Rect) -> ArtSize {
     [rect.width().round().max(1.0) as u32, rect.height().round().max(1.0) as u32]
 }
 
@@ -67,7 +67,7 @@ pub fn snapped(rect: Rect) -> Rect {
 pub struct NoArt;
 
 impl ArtAtlas for NoArt {
-    fn sprite(&self, _: &str, _: [u32; 2]) -> Option<ArtId> {
+    fn sprite(&self, _: &str, _: ArtSize) -> Option<ArtId> {
         None
     }
 }

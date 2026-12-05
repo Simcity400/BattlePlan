@@ -186,8 +186,8 @@ pub enum Done {
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Moved { role: Role, event: CampaignEvent },
     FoldersChecked { token: Token, refused: Option<String> },
-    ChromeArt { source: u64, art: Arc<str>, size: [u32; 2], result: Result<dashboard_base::flags::Image, String> },
-    HeaderShield { source: u64, art: Arc<str>, size: [u32; 2], result: Result<dashboard_base::flags::Image, String> },
+    ChromeArt { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
+    HeaderShield { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
     Aircraft(crate::details::aircraft::JobResult),
     BattleLinked { id: app_state::details::DetailId, result: Result<Result<game_model::battle_link::BattleSelection, String>, String> },
     SinkingResolved { id: app_state::details::DetailId, result: Result<crate::details::battle::SinkingResolution, String> },
@@ -407,7 +407,7 @@ pub struct Shell {
     scratch: Option<PathBuf>,
     watch_failed: Option<PathBuf>,
     pub(crate) countries_requests: u64,
-    chrome_art: BTreeMap<(u64, Arc<str>, [u32; 2]), ChromeArt>,
+    chrome_art: BTreeMap<(u64, Arc<str>, scene_marks::ArtSize), ChromeArt>,
     pub(crate) header_shield: crate::shield_flag::HeaderShield,
     pub(crate) releases: Vec<u32>,
     pub(crate) presses: Vec<u32>,
@@ -1770,7 +1770,7 @@ impl Shell {
         Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, campaign_flag, shield, flag_reasons: BTreeMap::new(), list })
     }
 
-    fn header_shield(&mut self, art: &Arc<str>, size: [u32; 2]) -> Option<crate::shield_flag::Shield> {
+    fn header_shield(&mut self, art: &Arc<str>, size: scene_marks::ArtSize) -> Option<crate::shield_flag::Shield> {
         let source = self.art.token();
         if self.header_shield.want(source, art, size) {
             match self.art.loader() {
@@ -1785,7 +1785,7 @@ impl Shell {
         self.header_shield.shown()
     }
 
-    fn header_shield_done(&mut self, source: u64, art: Arc<str>, size: [u32; 2], result: Result<dashboard_base::flags::Image, String>) {
+    fn header_shield_done(&mut self, source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String>) {
         if let Some(why) = self.header_shield.finish(self.chrome.context(), source, &art, size, result) {
             *self.art.reasons.entry(why).or_default() += 1;
         }
@@ -1797,7 +1797,7 @@ impl Shell {
         self.chrome_art.retain(|(from, ..), held| *from == source && held.used.saturating_add(CHROME_ART_FRAMES) >= frame);
     }
 
-    fn chrome_texture(&mut self, art: &Arc<str>, size: [u32; 2]) -> Option<Result<egui::TextureId, String>> {
+    fn chrome_texture(&mut self, art: &Arc<str>, size: scene_marks::ArtSize) -> Option<Result<egui::TextureId, String>> {
         let (source, frame) = (self.art.token(), self.counts.frames);
         let key = (source, Arc::clone(art), size);
         if let Some(held) = self.chrome_art.get_mut(&key) {
@@ -1815,7 +1815,7 @@ impl Shell {
         let c = &self.chrome.kit().c;
         let (flag, row) = (egui::vec2(c.tooltip_flag_width, c.tooltip_flag_height), egui::vec2(c.tooltip_row_flag_width, c.tooltip_row_flag_height));
         let ppp = self.pixels_per_point;
-        let wanted: std::collections::BTreeSet<(Arc<str>, [u32; 2])> = tooltips
+        let wanted: std::collections::BTreeSet<(Arc<str>, scene_marks::ArtSize)> = tooltips
             .iter()
             .flat_map(|(tip, _)| tip.art.iter().map(move |art| crate::components::art_key(&art.handle, flag, ppp)).chain(tip.rows.iter().filter_map(|row| row.art.as_ref()).map(move |art| crate::components::art_key(&art.handle, row, ppp))))
             .collect();

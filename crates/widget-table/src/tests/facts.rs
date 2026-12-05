@@ -519,7 +519,7 @@ struct Atlas {
 }
 
 impl widget_core::art::ArtAtlas for Atlas {
-    fn sprite(&self, handle: &str, _: [u32; 2]) -> Option<scene_marks::ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
         handle.starts_with("flag:").then_some(scene_marks::ArtId(1))
     }
 

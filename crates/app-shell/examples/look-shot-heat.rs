@@ -195,7 +195,7 @@ const ICON: u32 = 9000;
 const FLAG_BASE: u32 = 9100;
 
 impl ArtAtlas for Atlas {
-    fn sprite(&self, handle: &str, _: [u32; 2]) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<ArtId> {
         if handle == "look:icon" {
             return Some(ArtId(ICON));
         }

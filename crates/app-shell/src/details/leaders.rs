@@ -308,7 +308,7 @@ struct Laid {
     nodes: Vec<crate::access::Node>,
     body: Rect,
     content_height: f32,
-    wants: Vec<(Arc<str>, [u32; 2])>,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 pub struct Held {
@@ -564,8 +564,8 @@ impl Leaders {
         accepted
     }
 
-    pub fn wanted_art(&self) -> Vec<(Arc<str>, [u32; 2])> {
-        let mut out: Vec<(Arc<str>, [u32; 2])> = Vec::new();
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
         for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {
             if !out.contains(want) {
                 out.push(want.clone());
@@ -862,7 +862,7 @@ fn draw_art(
     atlas: &dyn ArtAtlas,
     tokens: &Tokens,
     text: &dyn TextMeasure,
-) -> Option<(Arc<str>, [u32; 2])> {
+) -> Option<(Arc<str>, scene_marks::ArtSize)> {
     let size = widget_core::art::pixels(rect);
     let rect = widget_core::art::snapped(rect);
     let wanted = art.filter(|a| a.why_missing().is_none());
@@ -1049,7 +1049,7 @@ fn lay(
 ) -> Laid {
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let c = &styles.chrome;
-    let mut wants: Vec<(Arc<str>, [u32; 2])> = Vec::new();
+    let mut wants: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
     let (w, h) = size;
     let pad = tokens.space.get(SpaceRole::Sm);
     let gap = tokens.space.get(SpaceRole::Xs);

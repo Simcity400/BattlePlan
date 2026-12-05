@@ -134,7 +134,7 @@ fn none(what: &str) -> Result<Image, Unavailable> {
 }
 
 impl Loader for Stub {
-    fn flag(&self, handle: &str, _: [u32; 2]) -> Result<Image, Unavailable> {
+    fn flag(&self, handle: &str, _: scene_marks::ArtSize) -> Result<Image, Unavailable> {
         Ok(Image { name: handle.to_owned(), width: 2, height: 2, rgba: [200, 30, 40, 255].repeat(4), fallback: None })
     }
     fn equipment(&self, _: EquipmentIcon<'_>, _: u32) -> Result<Image, Unavailable> {
@@ -213,12 +213,12 @@ impl Rig {
         }
     }
 
-    fn ask_art(&mut self) -> Vec<(Arc<str>, [u32; 2])> {
+    fn ask_art(&mut self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
         let wanted = self.export.wanted_art();
         self.art.wanted(wanted)
     }
 
-    fn release_art(&mut self, handles: Vec<(Arc<str>, [u32; 2])>) {
+    fn release_art(&mut self, handles: Vec<(Arc<str>, scene_marks::ArtSize)>) {
         for (handle, size) in handles {
             let result = app_shell::art::dispatch(&Stub, &handle, size);
             let token = self.art.token();

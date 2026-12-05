@@ -12,7 +12,7 @@ use dashboard_base::world::country_flags::ShieldStyle;
 use content_reader_layers::content::{ResolvedContent, facts::Pack};
 use replay::campaign::recorded::Recorded;
 use dataset::art::EquipmentIcon;
-use scene_marks::ArtId;
+use scene_marks::{ArtId, ArtSize};
 use widget_core::ArtAtlas;
 
 pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
@@ -26,7 +26,7 @@ pub struct Set {
 }
 
 pub trait Loader: Send + Sync {
-    fn flag(&self, handle: &str, size: [u32; 2]) -> Result<Image, Unavailable>;
+    fn flag(&self, handle: &str, size: ArtSize) -> Result<Image, Unavailable>;
 
     fn equipment(&self, icon: EquipmentIcon<'_>, edge: u32) -> Result<Image, Unavailable>;
 
@@ -44,7 +44,7 @@ pub trait Loader: Send + Sync {
     fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 }
 
-pub fn dispatch(loader: &dyn Loader, handle: &str, size: [u32; 2]) -> Result<Image, Unavailable> {
+pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
     let icon = match dataset::art::parse(handle).map_err(unavailable)? {
         dataset::art::Handle::Flag(_) => return loader.flag(handle, size),
         dataset::art::Handle::Equipment(icon) => loader.equipment(icon, ICON_EDGE),
@@ -118,7 +118,7 @@ impl Installed {
 }
 
 impl Loader for Installed {
-    fn flag(&self, handle: &str, size: [u32; 2]) -> Result<Image, Unavailable> {
+    fn flag(&self, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
         self.flags.as_ref().map_err(|why| unavailable(why.clone()))?.load(handle, size)
     }
 
@@ -179,11 +179,11 @@ impl Loader for Installed {
 
 pub enum Done {
     Read { token: u64, result: Result<Arc<dyn Loader>, String>, cpu_ns: u64 },
-    Loaded { token: u64, handle: Arc<str>, size: [u32; 2], result: Result<Image, Unavailable>, cpu_ns: u64 },
+    Loaded { token: u64, handle: Arc<str>, size: ArtSize, result: Result<Image, Unavailable>, cpu_ns: u64 },
 }
 
 struct Held {
-    size: [u32; 2],
+    size: ArtSize,
     id: ArtId,
     pass: u64,
 }
@@ -197,7 +197,7 @@ pub struct Art {
     unread: Option<String>,
     sprites: HashMap<Arc<str>, Vec<Held>>,
     missing: HashMap<Arc<str>, ArtId>,
-    asked: HashSet<(Arc<str>, [u32; 2])>,
+    asked: HashSet<(Arc<str>, ArtSize)>,
     retired: Vec<ArtId>,
     free: Vec<ArtId>,
     scale: Option<f32>,
@@ -215,7 +215,7 @@ pub struct Art {
 }
 
 impl ArtAtlas for Art {
-    fn sprite(&self, handle: &str, size: [u32; 2]) -> Option<ArtId> {
+    fn sprite(&self, handle: &str, size: ArtSize) -> Option<ArtId> {
         self.missing.get(handle).copied().or_else(|| self.sprites.get(handle)?.iter().find(|held| held.size == size).map(|held| held.id))
     }
 
@@ -329,9 +329,9 @@ impl Art {
         }
     }
 
-    pub fn wanted(&mut self, wants: Vec<(Arc<str>, [u32; 2])>) -> Vec<(Arc<str>, [u32; 2])> {
+    pub fn wanted(&mut self, wants: Vec<(Arc<str>, ArtSize)>) -> Vec<(Arc<str>, ArtSize)> {
         self.pass += 1;
-        let mut fresh: Vec<(Arc<str>, [u32; 2])> = Vec::new();
+        let mut fresh: Vec<(Arc<str>, ArtSize)> = Vec::new();
         for want in wants {
             if self.sprite(&want.0, want.1).is_none() && !self.asked.contains(&want) && !fresh.contains(&want) {
                 fresh.push(want);
@@ -471,7 +471,7 @@ mod tests {
 
     struct Stub;
 
-    const SIZE: [u32; 2] = [20, 13];
+    const SIZE: ArtSize = [20, 13];
 
     fn ok(name: String, pixel: [u8; 4]) -> Result<Image, Unavailable> {
         Ok(Image { name, width: 2, height: 1, rgba: [pixel, pixel].concat(), fallback: None })
@@ -482,7 +482,7 @@ mod tests {
     }
 
     impl Loader for Stub {
-        fn flag(&self, handle: &str, [width, height]: [u32; 2]) -> Result<Image, Unavailable> {
+        fn flag(&self, handle: &str, [width, height]: ArtSize) -> Result<Image, Unavailable> {
             ok(format!("flag:{handle}:{width}x{height}"), [1, 0, 0, 255])
         }
 

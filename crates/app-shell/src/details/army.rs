@@ -189,7 +189,7 @@ struct Laid {
     nodes: Vec<crate::access::Node>,
     body: Rect,
     content_height: f32,
-    wants: Vec<(Arc<str>, [u32; 2])>,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,8 +460,8 @@ impl Army {
         accepted
     }
 
-    pub fn wanted_art(&self) -> Vec<(Arc<str>, [u32; 2])> {
-        let mut out: Vec<(Arc<str>, [u32; 2])> = Vec::new();
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
         for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {
             if !out.contains(want) {
                 out.push(want.clone());
@@ -727,7 +727,7 @@ fn draw_art(
     atlas: &dyn ArtAtlas,
     tokens: &Tokens,
     text: &dyn TextMeasure,
-) -> Option<(Arc<str>, [u32; 2])> {
+) -> Option<(Arc<str>, scene_marks::ArtSize)> {
     let size = widget_core::art::pixels(rect);
     let rect = widget_core::art::snapped(rect);
     let wanted = art.filter(|a| a.why_missing().is_none());
@@ -898,7 +898,7 @@ fn lay_size(
     let flag_rect = Rect::new(pad, half(header_h - flag_h).max(0.0), pad + flag_w, half(header_h + flag_h));
     let country_art = detail_ref.and_then(|d| d.country_art.as_ref());
     let fallback_tag = detail_ref.map_or(subject.as_str(), |d| d.tag.as_str());
-    let wants: Vec<(Arc<str>, [u32; 2])> = draw_art(&mut b, Key::of("army size flag"), flag_rect, country_art, fallback_tag, tokens.radius.get(styles.chrome.chip_radius), art, tokens, text).into_iter().collect();
+    let wants: Vec<(Arc<str>, scene_marks::ArtSize)> = draw_art(&mut b, Key::of("army size flag"), flag_rect, country_art, fallback_tag, tokens.radius.get(styles.chrome.chip_radius), art, tokens, text).into_iter().collect();
 
     let title_x = flag_rect.x1 + gap;
     let title_text = window_title(held, read);

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+use scene_marks::{ArtSize, Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
@@ -59,7 +59,7 @@ pub struct Pulse {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wants {
-    pub art: Vec<(Arc<str>, [u32; 2])>,
+    pub art: Vec<(Arc<str>, ArtSize)>,
     pub wake_ms: Option<u32>,
 }
 
@@ -104,7 +104,7 @@ enum Declaration {
     Domain(Domain),
     Projection(Projection),
     Stack(Stack),
-    Art(Arc<str>, [u32; 2]),
+    Art(Arc<str>, ArtSize),
     Wake(u32),
     Clock(i32),
 }
@@ -456,7 +456,7 @@ impl<T: Hash + Clone> Out<T> {
         }
     }
 
-    pub fn want_art(&mut self, handle: &Arc<str>, size: [u32; 2]) {
+    pub fn want_art(&mut self, handle: &Arc<str>, size: ArtSize) {
         self.record(Declaration::Art(handle.clone(), size));
     }
 

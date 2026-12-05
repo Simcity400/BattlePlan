@@ -198,7 +198,7 @@ struct Laid {
     nodes: Vec<crate::access::Node>,
     body: Rect,
     content: f32,
-    wants: Vec<(Arc<str>, [u32; 2])>,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 #[derive(Default)]
@@ -275,8 +275,8 @@ impl ResearchWindows {
         held.version += 1;
     }
 
-    pub fn wanted_art(&self) -> Vec<(Arc<str>, [u32; 2])> {
-        let mut out: Vec<(Arc<str>, [u32; 2])> = Vec::new();
+    pub fn wanted_art(&self) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
+        let mut out: Vec<(Arc<str>, scene_marks::ArtSize)> = Vec::new();
         for want in self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| &laid.wants) {
             if !out.contains(want) {
                 out.push(want.clone());
@@ -519,7 +519,7 @@ struct Composer<'a> {
     y: f32,
     seq: u64,
     links: Vec<(Rect, usize)>,
-    wants: Vec<(Arc<str>, [u32; 2])>,
+    wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
 }
 
 impl<'a> Composer<'a> {
