@@ -337,7 +337,6 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
         extent: job.extent,
         revision: 0,
         compared: Vec::new(),
-        native: true,
     };
     Drawing::Page { content: Box::new(content), rects, scale }
 }

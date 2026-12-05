@@ -636,25 +636,16 @@ fn time_chart_reads_and_steps_companion_log_side() {
     let placement = || crate::page::Placement { key: 0, view: &MARKED, options: views::Options::defaults(&[]), rect: scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0) };
     let kit = crate::stream_tests::Kit::new();
     let at = |hour: i32, playing: bool| crate::cadence::Clock { position: f64::from(hour), speed: if playing { 60.0 } else { 0.0 }, frame_rate: 60.0, playing, generation: 0 };
-    let mut withheld = crate::page::Page::new(vec![placement()], branch).unwrap();
-    for _ in 0..4 {
-        withheld.read(&mut store, &at(30, false));
-        withheld.update(&kit.cx(), &at(30, false), 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {});
-    }
-    assert_eq!(withheld.hosted(0).body(), &widget_core::Body::Picture, "a chart whose log beside it is not offered draws without it");
-    assert_eq!(withheld.panel_of::<TimeChart>(0).and_then(|p| p.model()).expect("a chart").markers.len(), 0, "an older-format recording is never asked for the log beside a chart");
-    let named = |page: &crate::page::Page| page.engine().live().find(|&s| page.engine().instance(s).name() == dataset::countries::COUNTRIES.name).expect("the table read after the log is a side");
-    assert!(withheld.engine().is_quiet(named(&withheld)), "a table read after a chart's log beside it serves the markers, so an older-format recording is never asked for it either");
     let mut page = crate::page::Page::new(vec![placement()], branch).unwrap();
-    page.offer_beside_windows(true);
     for _ in 0..4 {
         page.read(&mut store, &at(30, false));
         page.update(&kit.cx(), &at(30, false), 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {});
     }
-    assert!(!page.engine().is_quiet(named(&page)), "on this format the table read after the log is asked with it");
+    let named = |page: &crate::page::Page| page.engine().live().find(|&s| page.engine().instance(s).name() == dataset::countries::COUNTRIES.name).expect("the table read after the log is a side");
+    assert!(!page.engine().is_quiet(named(&page)), "the table read after the log is asked with it");
     assert_eq!(page.hosted(0).body(), &widget_core::Body::Picture);
     let initial = page.panel_of::<TimeChart>(0).and_then(|p| p.model()).expect("initial chart");
-    assert_eq!(initial.markers.len(), 1);
+    assert_eq!(initial.markers.len(), 1, "a prepared recording's store answers the log beside the chart, so its marker is drawn");
     let projected_before = page.hosted(0).work().projected;
 
     for hour in 31..=60 {
