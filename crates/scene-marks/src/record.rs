@@ -52,6 +52,36 @@ pub mod glass {
     pub fn is_material(packed: u32) -> bool {
         packed & MATERIAL != 0
     }
+
+    pub const LENS: u32 = 1 << 30;
+    pub const REFRACTS: u32 = 1 << 8;
+
+    pub fn pack_lens(lens: u8, refracts: bool) -> u32 {
+        MATERIAL | LENS | u32::from(lens) | if refracts { REFRACTS } else { 0 }
+    }
+
+    pub fn pack_halves(low: f32, high: f32) -> u32 {
+        u32::from(half(low)) | u32::from(half(high)) << 16
+    }
+
+    fn half(v: f32) -> u16 {
+        let bits = v.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exponent = ((bits >> 23) & 0xff) as i32 - 112;
+        let mantissa = bits & 0x7f_ffff;
+        if exponent <= 0 {
+            return sign;
+        }
+        if exponent >= 31 {
+            return sign | 0x7c00;
+        }
+        let rounded = ((exponent as u32) << 10 | mantissa >> 13) + (mantissa >> 12 & 1);
+        sign | rounded.min(0x7bff) as u16
+    }
+
+    pub fn lens_of(packed: u32) -> Option<u8> {
+        (packed & (MATERIAL | LENS) == MATERIAL | LENS).then_some((packed & 0xff) as u8)
+    }
 }
 
 pub mod flag {

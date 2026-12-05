@@ -12,7 +12,9 @@ and names, and writes data; the derivation and the gate are Rust.
 
 Colour values are `#rrggbb`, `rgba(r,g,b,a)`, or a reference: `=canvas`, `=accent`, `=glow`
 (theme inputs), `=<role>` (another colour role), `=sequential.<step>` (a ramp step, from 1), each
-optionally followed by `/<alpha>`. A literal role carries a `derive` rule, or one per mode.
+optionally followed by `/<alpha>`. A literal role carries a `derive` rule, or one per mode, and may
+carry `contrast` ends per mode: its colour at the lowest and at the highest contrast. A shadow's
+colour may name a colour role, `=<role>`, optionally followed by `/<alpha>`.
 Numbers are read as written, as decimals, and are written into Rust as authored; each must fit
 the Rust type it becomes, and a size must stay above 0 as that type holds it.
 
@@ -29,7 +31,9 @@ against the text or the mark floor. A surface is a stack joined by `+`: first th
 on (a name from glass.surfaces, or backdrop for the bare backdrop: the canvas and its lights,
 unsaturated and untinted; the panel when none is named), then the colour:surface
 bindings of the same family laid over it, each at its own opacity key. An opacity key of kind opacity:series
-is a pairing of every series colour at that opacity. gate.pending names pairings still below
+is a pairing of every series colour at that opacity. Each lens face's inks, and the veil's, are
+pairings on the bare backdrop under the face's fill and under its fillEdge, at the face's opacity.
+gate.pending names pairings still below
 their floor, each with its reason and the figure it measures today (`at`); each is held to that
 figure and refused below it, and `check` and `generate` print them.
 
@@ -80,7 +84,7 @@ RUST_RESERVED = {
 HEX = re.compile(r"#([0-9a-fA-F]{6})")
 RGBA = re.compile(r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)")
 REF = re.compile(r"=([a-z][a-z0-9-]*)(?:\.(\d+))?(?:/([0-9.]+))?")
-SHADOW = re.compile(r"(-?[0-9.]+)(?:px)?\s+(-?[0-9.]+)(?:px)?\s+(-?[0-9.]+)(?:px)?(?:\s+(-?[0-9.]+)(?:px)?)?\s+(rgba\([^)]*\)|#[0-9a-fA-F]{6})")
+SHADOW = re.compile(r"(-?[0-9.]+)(?:px)?\s+(-?[0-9.]+)(?:px)?\s+(-?[0-9.]+)(?:px)?(?:\s+(-?[0-9.]+)(?:px)?)?\s+(rgba\([^)]*\)|#[0-9a-fA-F]{6}|=[a-z][a-z0-9-]*(?:/[0-9.]+)?)")
 BEZIER = re.compile(r"cubic-bezier\(\s*([-0-9.]+)\s*,\s*([-0-9.]+)\s*,\s*([-0-9.]+)\s*,\s*([-0-9.]+)\s*\)")
 
 
@@ -412,6 +416,19 @@ class Gen:
         ring = self.t["focusRing"]["colour"]
         self.role("ColourRole", ring, "focusRing.colour")
         out.append(("focusRing.colour", ring, "mark", [("panel", [])], "1.0"))
+        lens = self.t["lens"]
+        laid = [(f"lens.faces.{name}", face, bounded(face.get("opacity", 1), f"lens.faces.{name}.opacity", 0, 1)) for name, face in lens["faces"].items()]
+        laid.append(("lens.veil", {"fill": lens["veil"]["fill"], "fillEdge": lens["veil"]["fill"], "inks": lens["veil"]["inks"]}, "1.0"))
+        for where, face, opacity in laid:
+            if not face["inks"]:
+                fail(f"{where}.inks: empty; a face names the inks drawn on it")
+            for key in ("fill", "fillEdge"):
+                self.role("ColourRole", face[key], f"{where}.{key}")
+            keys = ["fill"] if face["fillEdge"] == face["fill"] else ["fill", "fillEdge"]
+            stacks = [(BACKDROP, [(face[key], opacity)]) for key in keys]
+            for ink in face["inks"]:
+                self.role("ColourRole", ink, f"{where}.inks")
+                out.append((f"{where}.{ink}", ink, "text", stacks, "1.0"))
         return out
 
     def role(self, enum, name, where):
@@ -451,11 +468,11 @@ class Gen:
         self.w("use crate::appearance::{ChartMotionSetting, GlassSetting, RadiusSetting};")
         self.w("use crate::colour::{Colour, Srgb8};")
         self.w("use crate::gate::{GateDesign, Ground, Pairing, PairingInk as Ink};")
-        self.w("use crate::glass::ShadowLayer;")
+        self.w("use crate::glass::{Bevel, Ellipse, FaceDesign, FrostDesign, HoverDesign, LensDesign, LensSpecular, Refraction, ShadowLayer, VeilDesign};")
         self.w("use crate::motion::{CubicBezier, Easing, Motion};")
         self.w("use crate::palette::RampKind;")
         self.w("use crate::scale::{ByDensity, Density, Scale};")
-        self.w("use crate::theme::{Anchor, Floor, FloorOn, Input, Keep, Mode, Rule, Source, ThemeInputs};")
+        self.w("use crate::theme::{Anchor, Ends, Floor, FloorOn, Input, Keep, Mode, Rule, Source, ThemeInputs};")
         self.w("use crate::type_scale::TypeStyle;")
         self.w()
         self.colours()
@@ -471,6 +488,7 @@ class Gen:
         self.focus_ring()
         self.elevation()
         self.glass()
+        self.lens()
         self.motion()
         self.followers()
         self.appearance()
@@ -571,8 +589,18 @@ class Gen:
             ratio = real(f["ratio"], where, "f64")
             return f"Floor {{ ratio: {ratio}, on: {target} }}"
 
-        def rule(spec, where, role):
-            unknown = set(spec) - {"from", "keep", "floor", "fade"}
+        def ends_expr(entry, where):
+            pair = entry.get("contrast", {}).get(mode)
+            if pair is None:
+                return "None"
+            colours = []
+            for i, end in enumerate(pair):
+                channels, alpha = rgb(end, f"{where}.contrast[{i}]")
+                colours.append(f"Colour::new({srgb8(channels)}, {real(alpha, where)})")
+            return f"Some(Ends {{ soft: {colours[0]}, strong: {colours[1]} }})"
+
+        def rule(spec, where, role, ends="None"):
+            unknown = set(spec) - {"from", "keep", "floor"}
             if unknown:
                 fail(f"{where}: unknown keys {sorted(unknown)}")
             keep = spec.get("keep")
@@ -585,8 +613,7 @@ class Gen:
             else:
                 fail(f"{where}: keep is fixed, offset or hue")
             floor = f"Some({floor_expr(f, where, role)})" if (f := spec.get("floor")) else "None"
-            fade = "true" if spec.get("fade", False) is True else "false"
-            return f"Rule {{ keep: {k}, floor: {floor}, fade: {fade} }}"
+            return f"Rule {{ keep: {k}, floor: {floor}, contrast: {ends} }}"
 
         floors = []
         self.w(f"pub(crate) const COLOUR_SOURCES: [[Source; {len(roles)}]; 2] = [")
@@ -601,6 +628,8 @@ class Gen:
                 if value.startswith("="):
                     m = REF.fullmatch(value) or fail(f"{where}: {value!r} is not a reference")
                     name, step, alpha = m[1], m[2], m[3]
+                    if e.get("contrast", {}).get(mode) is not None:
+                        fail(f"{where}: a reference follows its referent and takes no contrast ends")
                     if spec is not None and not (isinstance(spec, dict) and set(spec) == {"floor"} and name in deps and step is None):
                         fail(f"{where}: a reference follows its referent and takes no derive rule")
                     if name in INPUTS and step is None:
@@ -629,7 +658,7 @@ class Gen:
                     channels, alpha = rgb(value, where)
                     if spec is None:
                         fail(f"{where}: a literal role needs a derive rule")
-                    src = f"Source::Literal {{ srgb: {srgb8(channels)}, alpha: {real(alpha, where)}, rule: {rule(spec, where, role)} }}"
+                    src = f"Source::Literal {{ srgb: {srgb8(channels)}, alpha: {real(alpha, where)}, rule: {rule(spec, where, role, ends_expr(e, where))} }}"
                     self.sources[mode][role] = ("literal", alpha)
                 self.w(f"        {src},")
             self.w("    ],")
@@ -893,9 +922,15 @@ class Gen:
                 parsed = []
                 for p in parts:
                     m = SHADOW.fullmatch(p) or fail(f"{where}: {p!r} is not 'x y blur [spread] colour'")
-                    channels, alpha = rgb(m[5], where)
-                    parsed.append((real(m[1], where), real(m[2], where), size(m[3], where, zero=True),
-                                   real(m[4] or 0, where), srgb8(channels), real(alpha, where)))
+                    if ref := REF.fullmatch(m[5]):
+                        if ref[2] is not None:
+                            fail(f"{where}: {m[5]!r}: a shadow names a colour role, not a ramp step")
+                        role = self.role("ColourRole", ref[1], where)
+                        colour = f"colour.get({role})" if ref[3] is None else f"colour.get({role}).with_alpha({bounded(ref[3], where, 0, 1)})"
+                    else:
+                        channels, alpha = rgb(m[5], where)
+                        colour = f"Colour::new({srgb8(channels)}, {real(alpha, where)})"
+                    parsed.append((real(m[1], where), real(m[2], where), size(m[3], where, zero=True), real(m[4] or 0, where), colour))
                 layers[(e["role"], mode)] = parsed
         counts = {len(v) for v in layers.values()}
         if len(counts) != 1:
@@ -905,12 +940,12 @@ class Gen:
         self.role_enum("ElevationRole", roles, names)
         fields = self.table_struct("Elevations", "ElevationRole", roles, names, "[ShadowLayer; SHADOW_LAYERS]")
         self.w()
-        self.w("    pub(crate) fn at(mode: Mode, scale: Scale) -> Self {")
+        self.w("    pub(crate) fn at(mode: Mode, scale: Scale, colour: &ColourRoles) -> Self {")
         self.w("        match mode {")
         for mode in MODES:
             self.w(f"            Mode::{pascal(mode)} => Self {{")
             for r, f in zip(roles, fields):
-                items = ", ".join(f"ShadowLayer::new({x}, {y}, {b}, {sp}, Colour::new({c}, {a}), scale)" for x, y, b, sp, c, a in layers[(r, mode)])
+                items = ", ".join(f"ShadowLayer::new({x}, {y}, {b}, {sp}, {c}, scale)" for x, y, b, sp, c in layers[(r, mode)])
                 self.w(f"                {f}: [{items}],")
             self.w("            },")
         self.w("        }")
@@ -970,6 +1005,69 @@ class Gen:
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in b["lights"])
         self.w(f"pub(crate) const BACKDROP_LIGHTS: [ColourRole; {len(b['lights'])}] = [{lights}];")
         self.w(f"pub(crate) const BACKDROP_BAKE_BLUR: BlurRole = {self.role('BlurRole', b['bakeBlur'], 'glass.backdrop.bakeBlur')};")
+        self.w()
+
+    def lens(self):
+        g = self.t["lens"]
+        faces = g["faces"]
+        self.role_enum("LensFaceRole", list(faces))
+        colour = lambda name, where: self.role("ColourRole", name, where)
+        unit = lambda v, where: bounded(v, where, 0, 4)
+
+        def ellipse(spec, where):
+            centre = ", ".join(real(v, f"{where}.centre") for v in spec["centre"])
+            radii = ", ".join(positive(v, f"{where}.radii") for v in spec["radii"])
+            return f"Ellipse {{ centre: [{centre}], radii: [{radii}] }}"
+
+        def per_mode(spec, where, check):
+            return "[" + ", ".join(check(spec[m], f"{where}.{m}") for m in MODES) + "]"
+
+        fill, sheen, spec, bevel, bend, frost, hover, veil = (g[k] for k in ("fill", "sheen", "specular", "bevel", "refraction", "frost", "hover", "veil"))
+        low, high = fill["stops"]
+        if not 0 <= decimal(low, "lens.fill.stops") < decimal(high, "lens.fill.stops"):
+            fail("lens.fill.stops: give two stops from 0, lowest first")
+        if decimal(bend["min"], "lens.refraction.min") > decimal(bend["max"], "lens.refraction.max"):
+            fail(f"lens.refraction.min: {bend['min']} is above lens.refraction.max ({bend['max']})")
+        self.w("pub(crate) const LENS: LensDesign = LensDesign {")
+        self.w(f"    fill: {ellipse(fill, 'lens.fill')},")
+        self.w(f"    fill_stops: [{real(low, 'lens.fill.stops')}, {real(high, 'lens.fill.stops')}],")
+        self.w(f"    sheen: {ellipse(sheen, 'lens.sheen')},")
+        self.w(f"    sheen_reach: {positive(sheen['reach'], 'lens.sheen.reach')},")
+        self.w(
+            f"    specular: LensSpecular {{ offset: {real(spec['offset'], 'lens.specular.offset')}, spread: {real(spec['spread'], 'lens.specular.spread')}, "
+            f"blur: {size(spec['blur'], 'lens.specular.blur', zero=True)}, ring: {size(spec['ring'], 'lens.specular.ring', zero=True)}, glow: {size(spec['glow'], 'lens.specular.glow', zero=True)} }},"
+        )
+        self.w(f"    bevel: Bevel {{ fraction: {bounded(bevel['fraction'], 'lens.bevel.fraction', 0, 0.5)}, min: {size(bevel['min'], 'lens.bevel.min', zero=True)} }},")
+        self.w(
+            f"    refraction: Refraction {{ fraction: {bounded(bend['fraction'], 'lens.refraction.fraction', 0)}, "
+            f"min: {size(bend['min'], 'lens.refraction.min', zero=True)}, max: {size(bend['max'], 'lens.refraction.max', zero=True)} }},"
+        )
+        self.w(
+            f"    frost: FrostDesign {{ blur: {size(frost['blur'], 'lens.frost.blur', zero=True)}, "
+            f"saturation: {per_mode(frost['saturation'], 'lens.frost.saturation', unit)}, brightness: {per_mode(frost['brightness'], 'lens.frost.brightness', unit)} }},"
+        )
+        self.w("    faces: [")
+        for name, face in faces.items():
+            where = f"lens.faces.{name}"
+            layers = ", ".join(f"{snake(k)}: " + (f"Some({colour(face[k], f'{where}.{k}')})" if k in face else "None") for k in ("lit", "shade", "ring", "glow", "sheen"))
+            self.w(
+                f"        FaceDesign {{ fill: {colour(face['fill'], f'{where}.fill')}, fill_edge: {colour(face['fillEdge'], f'{where}.fillEdge')}, "
+                f"opacity: {bounded(face.get('opacity', 1), f'{where}.opacity', 0, 1)}, {layers}, ink: {colour(face['inks'][0], f'{where}.inks')}, "
+                f"shadow: {self.role('ElevationRole', face['shadow'], f'{where}.shadow')} }},"
+            )
+        self.w("    ],")
+        self.w(
+            f"    hover: HoverDesign {{ glow: {colour(hover['glow'], 'lens.hover.glow')}, lift: {per_mode(hover['lift'], 'lens.hover.lift', unit)}, "
+            f"raise: {real(hover['raise'], 'lens.hover.raise')}, shadow: {self.role('ElevationRole', hover['shadow'], 'lens.hover.shadow')}, "
+            f"press_scale: {positive(hover['pressScale'], 'lens.hover.pressScale')}, press_lift: {unit(hover['pressLift'], 'lens.hover.pressLift')} }},"
+        )
+        self.w(
+            f"    veil: VeilDesign {{ fill: {colour(veil['fill'], 'lens.veil.fill')}, blur: {size(veil['blur'], 'lens.veil.blur', zero=True)}, "
+            f"saturation: {unit(veil['saturation'], 'lens.veil.saturation')}, brightness: {unit(veil['brightness'], 'lens.veil.brightness')}, "
+            f"fade: {bounded(veil['fade'], 'lens.veil.fade', 0, 1)}, reach: {size(veil['reach'], 'lens.veil.reach', zero=True)} }},"
+        )
+        self.w(f"    flat: {colour(g['flat'], 'lens.flat')},")
+        self.w("};")
         self.w()
 
     def motion(self):

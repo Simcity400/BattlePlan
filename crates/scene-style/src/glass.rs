@@ -1,6 +1,7 @@
-use crate::colour::{Colour, LUMA, Rgb, decode, encode, packed_alpha};
-use crate::generated::{BACKDROP_LIGHTS, GlassSurface, SHADOW_LAYERS};
+use crate::colour::{Colour, LUMA, Rgb, Srgb8, decode, encode, packed_alpha};
+use crate::generated::{BACKDROP_LIGHTS, ColourRole, ColourRoles, ElevationRole, Elevations, GlassSurface, LensFaceRole, SHADOW_LAYERS};
 use crate::scale::Scale;
+use crate::theme::Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GlassTier {
@@ -79,6 +80,209 @@ impl Material {
         let held = held_in(saturated(backdrop, f64::from(self.saturation)), self.window.map(f64::from));
         tinted(held, self.tint)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ellipse {
+    pub centre: [f32; 2],
+    pub radii: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensSpecular {
+    pub offset: f32,
+    pub spread: f32,
+    pub blur: f32,
+    pub ring: f32,
+    pub glow: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bevel {
+    pub fraction: f32,
+    pub min: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Refraction {
+    pub fraction: f32,
+    pub min: f32,
+    pub max: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frost {
+    pub blur: f32,
+    pub saturation: f32,
+    pub brightness: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensFace {
+    pub fill: Colour,
+    pub fill_edge: Colour,
+    pub lit: Colour,
+    pub shade: Colour,
+    pub ring: Colour,
+    pub glow: Colour,
+    pub sheen: Colour,
+    pub ink: Colour,
+    pub shadow: [ShadowLayer; SHADOW_LAYERS],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensHover {
+    pub glow: Colour,
+    pub lift: f32,
+    pub raise: f32,
+    pub shadow: [ShadowLayer; SHADOW_LAYERS],
+    pub press_scale: f32,
+    pub press_lift: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Veil {
+    pub fill: Colour,
+    pub frost: Frost,
+    pub fade: f32,
+    pub reach: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiquidGlass {
+    pub fill: Ellipse,
+    pub fill_stops: [f32; 2],
+    pub sheen: Ellipse,
+    pub sheen_reach: f32,
+    pub specular: LensSpecular,
+    pub bevel: Bevel,
+    pub refraction: Refraction,
+    pub frost: Frost,
+    pub faces: [LensFace; LensFaceRole::COUNT],
+    pub hover: LensHover,
+    pub veil: Veil,
+    pub flat: Colour,
+}
+
+impl LiquidGlass {
+    pub fn face(&self, role: LensFaceRole) -> &LensFace {
+        &self.faces[role as usize]
+    }
+
+    pub fn fill_at(&self, role: LensFaceRole, uv: [f32; 2]) -> Colour {
+        let face = self.face(role);
+        let (e, [s0, s1]) = (self.fill, self.fill_stops);
+        let t = ((uv[0] - e.centre[0]) / e.radii[0]).hypot((uv[1] - e.centre[1]) / e.radii[1]);
+        let k = f64::from(((t - s0) / (s1 - s0).max(1e-3)).clamp(0.0, 1.0));
+        let premultiplied = |c: Colour| {
+            let a = packed_alpha(c.alpha);
+            (c.srgb.encoded().map(|v| v * a), a)
+        };
+        let ((inner, ai), (outer, ao)) = (premultiplied(face.fill), premultiplied(face.fill_edge));
+        let alpha = ai + (ao - ai) * k;
+        if alpha <= 0.0 {
+            return Colour::new(face.fill.srgb, 0.0);
+        }
+        let [r, g, b] = [0, 1, 2].map(|i| ((inner[i] + (outer[i] - inner[i]) * k) / alpha * 255.0).round().clamp(0.0, 255.0) as u8);
+        Colour::new(Srgb8::new(r, g, b), alpha as f32)
+    }
+
+    pub(crate) fn resolve(design: &LensDesign, mode: Mode, scale: Scale, colour: &ColourRoles, elevation: &Elevations) -> Self {
+        let m = usize::from(mode == Mode::Light);
+        let layer = |role: Option<ColourRole>| role.map_or(Colour::new(Srgb8::default(), 0.0), |r| colour.get(r));
+        let frost = |blur: f32, saturation: f32, brightness: f32| Frost { blur: scale.px(blur), saturation, brightness };
+        let s = design.specular;
+        let faces = design.faces.map(|f| {
+            let filled = |role: ColourRole| {
+                let c = colour.get(role);
+                c.with_alpha(c.alpha * f.opacity)
+            };
+            LensFace {
+                fill: filled(f.fill),
+                fill_edge: filled(f.fill_edge),
+                lit: layer(f.lit),
+                shade: layer(f.shade),
+                ring: layer(f.ring),
+                glow: layer(f.glow),
+                sheen: layer(f.sheen),
+                ink: colour.get(f.ink),
+                shadow: elevation.get(f.shadow),
+            }
+        });
+        let h = design.hover;
+        let v = design.veil;
+        Self {
+            fill: design.fill,
+            fill_stops: design.fill_stops,
+            sheen: design.sheen,
+            sheen_reach: design.sheen_reach,
+            specular: LensSpecular { offset: scale.px(s.offset), spread: scale.px(s.spread), blur: scale.px(s.blur), ring: scale.px(s.ring), glow: scale.px(s.glow) },
+            bevel: Bevel { fraction: design.bevel.fraction, min: scale.px(design.bevel.min) },
+            refraction: Refraction { fraction: design.refraction.fraction, min: scale.px(design.refraction.min), max: scale.px(design.refraction.max) },
+            frost: frost(design.frost.blur, design.frost.saturation[m], design.frost.brightness[m]),
+            faces,
+            hover: LensHover { glow: colour.get(h.glow), lift: h.lift[m], raise: scale.px(h.raise), shadow: elevation.get(h.shadow), press_scale: h.press_scale, press_lift: h.press_lift },
+            veil: Veil { fill: colour.get(v.fill), frost: frost(v.blur, v.saturation, v.brightness), fade: v.fade, reach: scale.px(v.reach) },
+            flat: colour.get(design.flat),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FrostDesign {
+    pub blur: f32,
+    pub saturation: [f32; 2],
+    pub brightness: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FaceDesign {
+    pub fill: ColourRole,
+    pub fill_edge: ColourRole,
+    pub opacity: f32,
+    pub lit: Option<ColourRole>,
+    pub shade: Option<ColourRole>,
+    pub ring: Option<ColourRole>,
+    pub glow: Option<ColourRole>,
+    pub sheen: Option<ColourRole>,
+    pub ink: ColourRole,
+    pub shadow: ElevationRole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HoverDesign {
+    pub glow: ColourRole,
+    pub lift: [f32; 2],
+    pub raise: f32,
+    pub shadow: ElevationRole,
+    pub press_scale: f32,
+    pub press_lift: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VeilDesign {
+    pub fill: ColourRole,
+    pub blur: f32,
+    pub saturation: f32,
+    pub brightness: f32,
+    pub fade: f32,
+    pub reach: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LensDesign {
+    pub fill: Ellipse,
+    pub fill_stops: [f32; 2],
+    pub sheen: Ellipse,
+    pub sheen_reach: f32,
+    pub specular: LensSpecular,
+    pub bevel: Bevel,
+    pub refraction: Refraction,
+    pub frost: FrostDesign,
+    pub faces: [FaceDesign; LensFaceRole::COUNT],
+    pub hover: HoverDesign,
+    pub veil: VeilDesign,
+    pub flat: ColourRole,
 }
 
 pub(crate) const WINDOW_STEPS: f32 = 255.0;

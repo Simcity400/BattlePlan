@@ -51,6 +51,7 @@ unify-parking_lot = { package = "parking_lot", version = "0.12.5", default-featu
 unify-rustix = { package = "rustix", version = "1.1.4", default-features = false, features = ["alloc", "default", "event", "fs", "net", "pipe", "process", "shm", "std", "system", "time"] }
 unify-skrifa = { package = "skrifa", version = "0.44.0", default-features = false, features = ["autohint_shaping", "std"] }
 unify-slab = { package = "slab", version = "0.4.12", default-features = false, features = ["default", "std"] }
+unify-slotmap = { package = "slotmap", version = "1.1.1", default-features = false, features = ["std"] }
 unify-smallvec = { package = "smallvec", version = "1.16.0", default-features = false, features = ["const_generics", "const_new", "union"] }
 unify-thiserror = { package = "thiserror", version = "2.0.20", default-features = false, features = ["default", "std"] }
 unify-tracing = { package = "tracing", version = "0.1.44", default-features = false, features = ["std"] }
@@ -398,6 +399,9 @@ content-reader-save = { path = "crates/content-reader-save" }
 libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
 pollster = "1"
+taffy = "0.16.1"
+accesskit = "0.24.1"
+accesskit_consumer = "0.38.0"
 job-priority = { path = "crates/job-priority" }
 platform = { path = "crates/platform" }
 replay = { path = "crates/replay", default-features = false }

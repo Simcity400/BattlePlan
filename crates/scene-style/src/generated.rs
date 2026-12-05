@@ -2,11 +2,11 @@
 use crate::appearance::{ChartMotionSetting, GlassSetting, RadiusSetting};
 use crate::colour::{Colour, Srgb8};
 use crate::gate::{GateDesign, Ground, Pairing, PairingInk as Ink};
-use crate::glass::ShadowLayer;
+use crate::glass::{Bevel, Ellipse, FaceDesign, FrostDesign, HoverDesign, LensDesign, LensSpecular, Refraction, ShadowLayer, VeilDesign};
 use crate::motion::{CubicBezier, Easing, Motion};
 use crate::palette::RampKind;
 use crate::scale::{ByDensity, Density, Scale};
-use crate::theme::{Anchor, Floor, FloorOn, Input, Keep, Mode, Rule, Source, ThemeInputs};
+use crate::theme::{Anchor, Ends, Floor, FloorOn, Input, Keep, Mode, Rule, Source, ThemeInputs};
 use crate::type_scale::TypeStyle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,11 +58,38 @@ pub enum ColourRole {
     FillShade,
     FillInkDark,
     FillInkLight,
+    LensFill,
+    LensFillEdge,
+    LensFillStrong,
+    LensFillStrongEdge,
+    LensLit,
+    LensShade,
+    LensRing,
+    LensGlow,
+    LensSheen,
+    LensTint,
+    LensTintEdge,
+    LensTintInk,
+    LensTintLit,
+    LensTintShade,
+    LensTintRing,
+    LensTintGlow,
+    LensTintSheen,
+    LensTintShadow,
+    LensProminent,
+    LensProminentInk,
+    LensProminentLit,
+    LensProminentShade,
+    LensProminentSheen,
+    LensProminentShadow,
+    LensHoverGlow,
+    LensVeil,
+    LensFlat,
 }
 
 impl ColourRole {
-    pub const COUNT: usize = 47;
-    pub const ALL: [Self; 47] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::FillControlSelected, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing, Self::FillTint, Self::FillShade, Self::FillInkDark, Self::FillInkLight];
+    pub const COUNT: usize = 74;
+    pub const ALL: [Self; 74] = [Self::SurfaceCanvas, Self::BackdropGlowA, Self::BackdropGlowB, Self::GlassPanel, Self::GlassPanelFlat, Self::GlassChrome, Self::GlassChromeFlat, Self::GlassOverlay, Self::GlassOverlayFlat, Self::GlassHighlight, Self::GlassEdge, Self::FillControl, Self::FillControlHover, Self::FillPress, Self::FillControlSelected, Self::RowHover, Self::RowSelected, Self::Hairline, Self::HairlineStrong, Self::Grid, Self::Axis, Self::BarTrack, Self::Playhead, Self::Crosshair, Self::TextPrimary, Self::TextSecondary, Self::TextTertiary, Self::TextOnAccent, Self::Accent, Self::AccentInk, Self::AccentSoft, Self::FocusRing, Self::Positive, Self::Negative, Self::TextNegative, Self::Warning, Self::TextPositive, Self::TextWarning, Self::Missing, Self::MissingHatch, Self::MissingFill, Self::DataMeasure, Self::MarkRing, Self::FillTint, Self::FillShade, Self::FillInkDark, Self::FillInkLight, Self::LensFill, Self::LensFillEdge, Self::LensFillStrong, Self::LensFillStrongEdge, Self::LensLit, Self::LensShade, Self::LensRing, Self::LensGlow, Self::LensSheen, Self::LensTint, Self::LensTintEdge, Self::LensTintInk, Self::LensTintLit, Self::LensTintShade, Self::LensTintRing, Self::LensTintGlow, Self::LensTintSheen, Self::LensTintShadow, Self::LensProminent, Self::LensProminentInk, Self::LensProminentLit, Self::LensProminentShade, Self::LensProminentSheen, Self::LensProminentShadow, Self::LensHoverGlow, Self::LensVeil, Self::LensFlat];
     pub const fn name(self) -> &'static str {
         match self {
             Self::SurfaceCanvas => "surface-canvas",
@@ -112,6 +139,33 @@ impl ColourRole {
             Self::FillShade => "fill-shade",
             Self::FillInkDark => "fill-ink-dark",
             Self::FillInkLight => "fill-ink-light",
+            Self::LensFill => "lens-fill",
+            Self::LensFillEdge => "lens-fill-edge",
+            Self::LensFillStrong => "lens-fill-strong",
+            Self::LensFillStrongEdge => "lens-fill-strong-edge",
+            Self::LensLit => "lens-lit",
+            Self::LensShade => "lens-shade",
+            Self::LensRing => "lens-ring",
+            Self::LensGlow => "lens-glow",
+            Self::LensSheen => "lens-sheen",
+            Self::LensTint => "lens-tint",
+            Self::LensTintEdge => "lens-tint-edge",
+            Self::LensTintInk => "lens-tint-ink",
+            Self::LensTintLit => "lens-tint-lit",
+            Self::LensTintShade => "lens-tint-shade",
+            Self::LensTintRing => "lens-tint-ring",
+            Self::LensTintGlow => "lens-tint-glow",
+            Self::LensTintSheen => "lens-tint-sheen",
+            Self::LensTintShadow => "lens-tint-shadow",
+            Self::LensProminent => "lens-prominent",
+            Self::LensProminentInk => "lens-prominent-ink",
+            Self::LensProminentLit => "lens-prominent-lit",
+            Self::LensProminentShade => "lens-prominent-shade",
+            Self::LensProminentSheen => "lens-prominent-sheen",
+            Self::LensProminentShadow => "lens-prominent-shadow",
+            Self::LensHoverGlow => "lens-hover-glow",
+            Self::LensVeil => "lens-veil",
+            Self::LensFlat => "lens-flat",
         }
     }
 }
@@ -165,6 +219,33 @@ pub struct ColourRoles {
     pub fill_shade: Colour,
     pub fill_ink_dark: Colour,
     pub fill_ink_light: Colour,
+    pub lens_fill: Colour,
+    pub lens_fill_edge: Colour,
+    pub lens_fill_strong: Colour,
+    pub lens_fill_strong_edge: Colour,
+    pub lens_lit: Colour,
+    pub lens_shade: Colour,
+    pub lens_ring: Colour,
+    pub lens_glow: Colour,
+    pub lens_sheen: Colour,
+    pub lens_tint: Colour,
+    pub lens_tint_edge: Colour,
+    pub lens_tint_ink: Colour,
+    pub lens_tint_lit: Colour,
+    pub lens_tint_shade: Colour,
+    pub lens_tint_ring: Colour,
+    pub lens_tint_glow: Colour,
+    pub lens_tint_sheen: Colour,
+    pub lens_tint_shadow: Colour,
+    pub lens_prominent: Colour,
+    pub lens_prominent_ink: Colour,
+    pub lens_prominent_lit: Colour,
+    pub lens_prominent_shade: Colour,
+    pub lens_prominent_sheen: Colour,
+    pub lens_prominent_shadow: Colour,
+    pub lens_hover_glow: Colour,
+    pub lens_veil: Colour,
+    pub lens_flat: Colour,
 }
 
 impl ColourRoles {
@@ -217,10 +298,37 @@ impl ColourRoles {
             ColourRole::FillShade => self.fill_shade,
             ColourRole::FillInkDark => self.fill_ink_dark,
             ColourRole::FillInkLight => self.fill_ink_light,
+            ColourRole::LensFill => self.lens_fill,
+            ColourRole::LensFillEdge => self.lens_fill_edge,
+            ColourRole::LensFillStrong => self.lens_fill_strong,
+            ColourRole::LensFillStrongEdge => self.lens_fill_strong_edge,
+            ColourRole::LensLit => self.lens_lit,
+            ColourRole::LensShade => self.lens_shade,
+            ColourRole::LensRing => self.lens_ring,
+            ColourRole::LensGlow => self.lens_glow,
+            ColourRole::LensSheen => self.lens_sheen,
+            ColourRole::LensTint => self.lens_tint,
+            ColourRole::LensTintEdge => self.lens_tint_edge,
+            ColourRole::LensTintInk => self.lens_tint_ink,
+            ColourRole::LensTintLit => self.lens_tint_lit,
+            ColourRole::LensTintShade => self.lens_tint_shade,
+            ColourRole::LensTintRing => self.lens_tint_ring,
+            ColourRole::LensTintGlow => self.lens_tint_glow,
+            ColourRole::LensTintSheen => self.lens_tint_sheen,
+            ColourRole::LensTintShadow => self.lens_tint_shadow,
+            ColourRole::LensProminent => self.lens_prominent,
+            ColourRole::LensProminentInk => self.lens_prominent_ink,
+            ColourRole::LensProminentLit => self.lens_prominent_lit,
+            ColourRole::LensProminentShade => self.lens_prominent_shade,
+            ColourRole::LensProminentSheen => self.lens_prominent_sheen,
+            ColourRole::LensProminentShadow => self.lens_prominent_shadow,
+            ColourRole::LensHoverGlow => self.lens_hover_glow,
+            ColourRole::LensVeil => self.lens_veil,
+            ColourRole::LensFlat => self.lens_flat,
         }
     }
 
-    pub(crate) const fn from_array(c: [Colour; 47]) -> Self {
+    pub(crate) const fn from_array(c: [Colour; 74]) -> Self {
         Self {
             surface_canvas: c[0],
             backdrop_glow_a: c[1],
@@ -269,6 +377,33 @@ impl ColourRoles {
             fill_shade: c[44],
             fill_ink_dark: c[45],
             fill_ink_light: c[46],
+            lens_fill: c[47],
+            lens_fill_edge: c[48],
+            lens_fill_strong: c[49],
+            lens_fill_strong_edge: c[50],
+            lens_lit: c[51],
+            lens_shade: c[52],
+            lens_ring: c[53],
+            lens_glow: c[54],
+            lens_sheen: c[55],
+            lens_tint: c[56],
+            lens_tint_edge: c[57],
+            lens_tint_ink: c[58],
+            lens_tint_lit: c[59],
+            lens_tint_shade: c[60],
+            lens_tint_ring: c[61],
+            lens_tint_glow: c[62],
+            lens_tint_sheen: c[63],
+            lens_tint_shadow: c[64],
+            lens_prominent: c[65],
+            lens_prominent_ink: c[66],
+            lens_prominent_lit: c[67],
+            lens_prominent_shade: c[68],
+            lens_prominent_sheen: c[69],
+            lens_prominent_shadow: c[70],
+            lens_hover_glow: c[71],
+            lens_veil: c[72],
+            lens_flat: c[73],
         }
     }
 }
@@ -276,132 +411,186 @@ impl ColourRoles {
 pub(crate) const DARK_INPUTS: ThemeInputs = ThemeInputs {
     mode: Mode::Dark,
     canvas: Srgb8::new(5, 5, 5),
-    accent: Srgb8::new(52, 107, 241),
-    glow: Srgb8::new(52, 107, 241),
-    contrast: 100.0,
+    accent: Srgb8::new(154, 174, 240),
+    glow: Srgb8::new(154, 174, 240),
+    contrast: 75.0,
 };
 
 pub(crate) const LIGHT_INPUTS: ThemeInputs = ThemeInputs {
     mode: Mode::Light,
     canvas: Srgb8::new(252, 252, 252),
-    accent: Srgb8::new(27, 78, 216),
-    glow: Srgb8::new(27, 78, 216),
-    contrast: 100.0,
+    accent: Srgb8::new(58, 85, 184),
+    glow: Srgb8::new(58, 85, 184),
+    contrast: 75.0,
 };
 
 pub(crate) const NEUTRAL_CHROMA_MIN: f64 = 0.012;
 pub(crate) const CONTRAST_RANGE: (f64, f64) = (50.0, 100.0);
 
-pub(crate) const COLOUR_SOURCES: [[Source; 47]; 2] = [
+pub(crate) const COLOUR_SOURCES: [[Source; 74]; 2] = [
     [
         Source::Input { input: Input::Canvas, alpha: None },
         Source::Input { input: Input::Accent, alpha: Some(0.0) },
         Source::Input { input: Input::Glow, alpha: Some(0.0) },
-        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.8, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(5, 5, 5), alpha: 0.824, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(5, 5, 5), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.836, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.99, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.04, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 0.1, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.04, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(241, 243, 247), alpha: 0.08, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(241, 243, 247), alpha: 0.11, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.04, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Input { input: Input::Accent, alpha: Some(0.12) },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.08, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.11, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.055, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.19, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.085, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
+        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.8, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(5, 5, 5), alpha: 0.824, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(5, 5, 5), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.836, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.99, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.04, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 0.1, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.04, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(241, 243, 247), alpha: 0.08, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(241, 243, 247), alpha: 0.11, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.06, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.03), strong: Colour::new(Srgb8::new(255, 255, 255), 0.09) }) } },
+        Source::Input { input: Input::Accent, alpha: Some(0.08) },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.12, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.05), strong: Colour::new(Srgb8::new(255, 255, 255), 0.19) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.11, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.055), strong: Colour::new(Srgb8::new(255, 255, 255), 0.165) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.055, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.0275), strong: Colour::new(Srgb8::new(255, 255, 255), 0.0825) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.19, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.095), strong: Colour::new(Srgb8::new(255, 255, 255), 0.285) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.1, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.05), strong: Colour::new(Srgb8::new(255, 255, 255), 0.15) }) } },
         Source::Role { role: ColourRole::TextPrimary, alpha: Some(0.28) },
         Source::Role { role: ColourRole::TextPrimary, alpha: Some(0.5) },
-        Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 12.0, on: FloorOn::Calm }), fade: true } },
-        Source::Literal { srgb: Srgb8::new(161, 161, 161), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 6.0, on: FloorOn::Panels }), fade: true } },
-        Source::Literal { srgb: Srgb8::new(148, 148, 148), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: true } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Role(ColourRole::Accent) }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(235, 237, 241), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 12.0, on: FloorOn::Calm }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(214, 219, 226), 1.0), strong: Colour::new(Srgb8::new(255, 255, 255), 1.0) }) } },
+        Source::Literal { srgb: Srgb8::new(167, 175, 187), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 6.0, on: FloorOn::Panels }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(140, 148, 160), 1.0), strong: Colour::new(Srgb8::new(194, 202, 214), 1.0) }) } },
+        Source::Literal { srgb: Srgb8::new(135, 146, 158), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(86, 95, 107), 1.0), strong: Colour::new(Srgb8::new(160, 171, 183), 1.0) }) } },
+        Source::Literal { srgb: Srgb8::new(17, 20, 26), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Role(ColourRole::Accent) }), contrast: None } },
         Source::Input { input: Input::Accent, alpha: None },
-        Source::Literal { srgb: Srgb8::new(81, 162, 255), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(219, 226, 255), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: None } },
         Source::Input { input: Input::Accent, alpha: Some(0.15) },
         Source::Input { input: Input::Accent, alpha: None },
-        Source::Literal { srgb: Srgb8::new(0, 188, 125), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(251, 65, 74), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 114, 117), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
-        Source::Literal { srgb: Srgb8::new(254, 154, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(0, 212, 146), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(0, 188, 125), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(251, 65, 74), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 117, 119), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: None } },
+        Source::Literal { srgb: Srgb8::new(254, 154, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(0, 212, 146), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: None } },
         Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } },
         Source::Role { role: ColourRole::TextTertiary, alpha: None },
-        Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 0.3, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 0.157, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.17, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 0.157, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
         Source::Ramp { ramp: RampKind::Sequential, step: 4 },
-        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(0, 0, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.88, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.96, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(0, 0, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.88, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.96, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.03, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.015), strong: Colour::new(Srgb8::new(255, 255, 255), 0.045) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.085, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.05), strong: Colour::new(Srgb8::new(255, 255, 255), 0.12) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.07, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.15, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.34, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.12, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.035, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.05, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.12, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.048), strong: Colour::new(Srgb8::new(255, 255, 255), 0.12) }) } },
+        Source::Literal { srgb: Srgb8::new(142, 162, 240), alpha: 0.15, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(182, 195, 247), alpha: 0.259, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(233, 238, 255), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: None } },
+        Source::Literal { srgb: Srgb8::new(214, 224, 255), alpha: 0.5, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(214, 224, 255), alpha: 0.16, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(200, 212, 255), alpha: 0.06, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(160, 180, 255), alpha: 0.12, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(190, 205, 255), alpha: 0.2, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(190, 205, 255), 0.08), strong: Colour::new(Srgb8::new(190, 205, 255), 0.2) }) } },
+        Source::Literal { srgb: Srgb8::new(90, 110, 220), alpha: 0.45, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(84, 108, 218), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: Some(Floor { ratio: 4.5, on: FloorOn::Role(ColourRole::LensProminent) }), contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.3, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(0, 0, 30), alpha: 0.45, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.16, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.064), strong: Colour::new(Srgb8::new(255, 255, 255), 0.16) }) } },
+        Source::Role { role: ColourRole::LensProminent, alpha: Some(0.55) },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.045, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(10, 13, 18), alpha: 0.6, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(30, 34, 42), alpha: 0.9, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
     ],
     [
         Source::Input { input: Input::Canvas, alpha: None },
         Source::Input { input: Input::Accent, alpha: Some(0.0) },
         Source::Input { input: Input::Glow, alpha: Some(0.0) },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.8, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(250, 250, 250), alpha: 0.824, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(250, 250, 250), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.836, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.99, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.1, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.04, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.06, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.11, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.045, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.8, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(250, 250, 250), alpha: 0.824, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(250, 250, 250), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.836, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.99, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.1, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.04, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.06, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.11, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(20, 24, 32), alpha: 0.05, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(20, 24, 32), 0.025), strong: Colour::new(Srgb8::new(20, 24, 32), 0.075) }) } },
         Source::Input { input: Input::Accent, alpha: Some(0.08) },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.11, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.17, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.07, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.22, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.095, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: true } },
+        Source::Literal { srgb: Srgb8::new(20, 24, 32), alpha: 0.12, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(20, 24, 32), 0.05), strong: Colour::new(Srgb8::new(20, 24, 32), 0.19) }) } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.17, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(24, 24, 27), 0.085), strong: Colour::new(Srgb8::new(24, 24, 27), 0.255) }) } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.07, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(24, 24, 27), 0.035), strong: Colour::new(Srgb8::new(24, 24, 27), 0.105) }) } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.22, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(24, 24, 27), 0.11), strong: Colour::new(Srgb8::new(24, 24, 27), 0.33) }) } },
+        Source::Literal { srgb: Srgb8::new(20, 24, 32), alpha: 0.08, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(20, 24, 32), 0.04), strong: Colour::new(Srgb8::new(20, 24, 32), 0.12) }) } },
         Source::Role { role: ColourRole::TextPrimary, alpha: Some(0.34) },
         Source::Role { role: ColourRole::TextPrimary, alpha: Some(0.52) },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 12.0, on: FloorOn::Calm }), fade: true } },
-        Source::Literal { srgb: Srgb8::new(78, 78, 86), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 6.0, on: FloorOn::Panels }), fade: true } },
-        Source::Literal { srgb: Srgb8::new(90, 90, 99), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: true } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: Some(Floor { ratio: 4.5, on: FloorOn::Role(ColourRole::Accent) }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(21, 24, 27), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 12.0, on: FloorOn::Calm }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(42, 47, 54), 1.0), strong: Colour::new(Srgb8::new(0, 0, 0), 1.0) }) } },
+        Source::Literal { srgb: Srgb8::new(75, 84, 98), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 6.0, on: FloorOn::Panels }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(107, 116, 130), 1.0), strong: Colour::new(Srgb8::new(43, 52, 66), 1.0) }) } },
+        Source::Literal { srgb: Srgb8::new(102, 109, 121), alpha: 1.0, rule: Rule { keep: Keep::Hue(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: Some(Ends { soft: Colour::new(Srgb8::new(169, 176, 186), 1.0), strong: Colour::new(Srgb8::new(73, 81, 94), 1.0) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: Some(Floor { ratio: 4.5, on: FloorOn::Role(ColourRole::Accent) }), contrast: None } },
         Source::Input { input: Input::Accent, alpha: None },
-        Source::Literal { srgb: Srgb8::new(27, 78, 216), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(36, 57, 140), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: None } },
         Source::Input { input: Input::Accent, alpha: Some(0.11) },
         Source::Input { input: Input::Accent, alpha: None },
-        Source::Literal { srgb: Srgb8::new(0, 122, 85), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(220, 38, 38), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(176, 0, 6), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
-        Source::Literal { srgb: Srgb8::new(154, 62, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(0, 102, 71), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Literal { srgb: Srgb8::new(0, 122, 85), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(220, 38, 38), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(176, 0, 6), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: None } },
+        Source::Literal { srgb: Srgb8::new(154, 62, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(0, 102, 71), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: None } },
         Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } },
         Source::Role { role: ColourRole::TextTertiary, alpha: None },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.32, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.196, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(20, 24, 32), alpha: 0.18, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.196, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
         Source::Ramp { ramp: RampKind::Sequential, step: 4 },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(0, 0, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.88, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.96, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(0, 0, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.88, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.96, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.12, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.06), strong: Colour::new(Srgb8::new(255, 255, 255), 0.18) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.35, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.24), strong: Colour::new(Srgb8::new(255, 255, 255), 0.46) }) } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.42, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.68, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.95, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.75, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.3, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.4, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.5, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.2), strong: Colour::new(Srgb8::new(255, 255, 255), 0.5) }) } },
+        Source::Literal { srgb: Srgb8::new(169, 182, 234), alpha: 0.286, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(219, 224, 246), alpha: 0.542, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(31, 49, 115), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Input(Input::Accent)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.95, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.7, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.28, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.42, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.45, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.18), strong: Colour::new(Srgb8::new(255, 255, 255), 0.45) }) } },
+        Source::Input { input: Input::Accent, alpha: Some(0.38) },
+        Source::Input { input: Input::Accent, alpha: None },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: Some(Floor { ratio: 4.5, on: FloorOn::Role(ColourRole::LensProminent) }), contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.42, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(10, 20, 80), alpha: 0.35, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.26, rule: Rule { keep: Keep::Fixed, floor: None, contrast: Some(Ends { soft: Colour::new(Srgb8::new(255, 255, 255), 0.104), strong: Colour::new(Srgb8::new(255, 255, 255), 0.26) }) } },
+        Source::Input { input: Input::Accent, alpha: Some(0.55) },
+        Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.34, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(226, 231, 238), alpha: 0.64, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(236, 239, 243), alpha: 0.86, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
     ],
 ];
 
-pub(crate) const RESOLVE_ORDER: [[ColourRole; 47]; 2] = [
-    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::TextPrimary, ColourRole::GlassEdge, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight],
-    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::TextPrimary, ColourRole::GlassEdge, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight],
+pub(crate) const RESOLVE_ORDER: [[ColourRole; 74]; 2] = [
+    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::TextPrimary, ColourRole::GlassEdge, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::LensFill, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
+    [ColourRole::SurfaceCanvas, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassHighlight, ColourRole::TextPrimary, ColourRole::GlassEdge, ColourRole::FillControl, ColourRole::FillControlHover, ColourRole::FillPress, ColourRole::FillControlSelected, ColourRole::RowHover, ColourRole::RowSelected, ColourRole::Hairline, ColourRole::HairlineStrong, ColourRole::Grid, ColourRole::Axis, ColourRole::BarTrack, ColourRole::Playhead, ColourRole::Crosshair, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::AccentInk, ColourRole::AccentSoft, ColourRole::FocusRing, ColourRole::Positive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::Warning, ColourRole::TextPositive, ColourRole::TextWarning, ColourRole::Missing, ColourRole::MissingHatch, ColourRole::MissingFill, ColourRole::DataMeasure, ColourRole::MarkRing, ColourRole::FillTint, ColourRole::FillShade, ColourRole::FillInkDark, ColourRole::FillInkLight, ColourRole::LensFill, ColourRole::LensFillEdge, ColourRole::LensFillStrong, ColourRole::LensFillStrongEdge, ColourRole::LensLit, ColourRole::LensShade, ColourRole::LensRing, ColourRole::LensGlow, ColourRole::LensSheen, ColourRole::LensTint, ColourRole::LensTintEdge, ColourRole::LensTintInk, ColourRole::LensTintLit, ColourRole::LensTintShade, ColourRole::LensTintRing, ColourRole::LensTintGlow, ColourRole::LensTintSheen, ColourRole::LensTintShadow, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensProminentLit, ColourRole::LensProminentShade, ColourRole::LensProminentSheen, ColourRole::LensProminentShadow, ColourRole::LensHoverGlow, ColourRole::LensVeil, ColourRole::LensFlat],
 ];
 
 #[cfg(test)]
-pub(crate) const RESOLVE_ORDER_REVERSED: [[ColourRole; 47]; 2] = [
-    [ColourRole::FillInkLight, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::GlassPanel, ColourRole::SurfaceCanvas, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanelFlat, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome],
-    [ColourRole::FillInkLight, ColourRole::GlassPanel, ColourRole::SurfaceCanvas, ColourRole::TextPrimary, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanelFlat, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome],
+pub(crate) const RESOLVE_ORDER_REVERSED: [[ColourRole; 74]; 2] = [
+    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminent, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::FillInkLight, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::TextPrimary, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome],
+    [ColourRole::LensFlat, ColourRole::LensVeil, ColourRole::LensHoverGlow, ColourRole::LensProminentShadow, ColourRole::LensProminentSheen, ColourRole::LensProminentShade, ColourRole::LensProminentLit, ColourRole::LensProminent, ColourRole::LensProminentInk, ColourRole::LensTintShadow, ColourRole::LensTintSheen, ColourRole::LensTintGlow, ColourRole::LensTintRing, ColourRole::LensTintShade, ColourRole::LensTintLit, ColourRole::BackdropGlowA, ColourRole::BackdropGlowB, ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::SurfaceCanvas, ColourRole::LensTintInk, ColourRole::LensTintEdge, ColourRole::LensTint, ColourRole::LensSheen, ColourRole::LensGlow, ColourRole::LensRing, ColourRole::LensShade, ColourRole::LensLit, ColourRole::LensFillStrongEdge, ColourRole::LensFillStrong, ColourRole::LensFillEdge, ColourRole::LensFill, ColourRole::FillInkLight, ColourRole::TextPrimary, ColourRole::FillInkDark, ColourRole::FillShade, ColourRole::FillTint, ColourRole::MarkRing, ColourRole::DataMeasure, ColourRole::MissingFill, ColourRole::MissingHatch, ColourRole::TextTertiary, ColourRole::Missing, ColourRole::Warning, ColourRole::TextWarning, ColourRole::Positive, ColourRole::TextPositive, ColourRole::Negative, ColourRole::TextNegative, ColourRole::FocusRing, ColourRole::AccentSoft, ColourRole::AccentInk, ColourRole::Accent, ColourRole::TextOnAccent, ColourRole::TextSecondary, ColourRole::Crosshair, ColourRole::Playhead, ColourRole::BarTrack, ColourRole::Axis, ColourRole::Grid, ColourRole::HairlineStrong, ColourRole::Hairline, ColourRole::RowSelected, ColourRole::RowHover, ColourRole::FillControlSelected, ColourRole::FillPress, ColourRole::FillControlHover, ColourRole::FillControl, ColourRole::GlassEdge, ColourRole::GlassHighlight, ColourRole::GlassOverlayFlat, ColourRole::GlassOverlay, ColourRole::GlassChromeFlat, ColourRole::GlassChrome],
 ];
 
 pub(crate) const SERIES: [[Srgb8; 20]; 2] = [
@@ -595,8 +784,19 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "timeChart.secondaryOpacity", ink: Ink::Series, text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 0.6 },
         Pairing { name: "timeChart.stackFillOpacity", ink: Ink::Series, text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 0.88 },
         Pairing { name: "focusRing.colour", ink: Ink::Role(ColourRole::FocusRing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "lens.faces.plain.text-primary", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensFill, 1.0)]), (Ground::Backdrop, &[(ColourRole::LensFillEdge, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.faces.plain.text-secondary", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensFill, 1.0)]), (Ground::Backdrop, &[(ColourRole::LensFillEdge, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.faces.plain.text-tertiary", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensFill, 1.0)]), (Ground::Backdrop, &[(ColourRole::LensFillEdge, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.faces.strong.text-primary", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensFillStrong, 1.0)]), (Ground::Backdrop, &[(ColourRole::LensFillStrongEdge, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.faces.strong.text-secondary", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensFillStrong, 1.0)]), (Ground::Backdrop, &[(ColourRole::LensFillStrongEdge, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.faces.strong.text-tertiary", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensFillStrong, 1.0)]), (Ground::Backdrop, &[(ColourRole::LensFillStrongEdge, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.faces.tint.lens-tint-ink", ink: Ink::Role(ColourRole::LensTintInk), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensTint, 1.0)]), (Ground::Backdrop, &[(ColourRole::LensTintEdge, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.faces.prominent.lens-prominent-ink", ink: Ink::Role(ColourRole::LensProminentInk), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensProminent, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.veil.text-primary", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensVeil, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.veil.text-secondary", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensVeil, 1.0)])], opacity: 1.0 },
+        Pairing { name: "lens.veil.text-tertiary", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::LensVeil, 1.0)])], opacity: 1.0 },
     ],
-    pending: &[("bars.needMark", 1.17), ("meter.thresholdTick", 1.25), ("table.tertiaryInk", 3.21), ("timeChart.secondaryOpacity", 2.04), ("timeChart.stackFillOpacity", 2.96)],
+    pending: &[("bars.needMark", 1.17), ("meter.thresholdTick", 1.25), ("table.tertiaryInk", 3.55), ("timeChart.secondaryOpacity", 2.04), ("timeChart.stackFillOpacity", 2.96)],
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1017,17 +1217,25 @@ pub enum ElevationRole {
     Chrome,
     Overlay,
     Lifted,
+    Lens,
+    LensHover,
+    LensTint,
+    LensProminent,
 }
 
 impl ElevationRole {
-    pub const COUNT: usize = 4;
-    pub const ALL: [Self; 4] = [Self::Panel, Self::Chrome, Self::Overlay, Self::Lifted];
+    pub const COUNT: usize = 8;
+    pub const ALL: [Self; 8] = [Self::Panel, Self::Chrome, Self::Overlay, Self::Lifted, Self::Lens, Self::LensHover, Self::LensTint, Self::LensProminent];
     pub const fn name(self) -> &'static str {
         match self {
             Self::Panel => "elevation-panel",
             Self::Chrome => "elevation-chrome",
             Self::Overlay => "elevation-overlay",
             Self::Lifted => "elevation-lifted",
+            Self::Lens => "elevation-lens",
+            Self::LensHover => "elevation-lens-hover",
+            Self::LensTint => "elevation-lens-tint",
+            Self::LensProminent => "elevation-lens-prominent",
         }
     }
 }
@@ -1038,6 +1246,10 @@ pub struct Elevations {
     pub chrome: [ShadowLayer; SHADOW_LAYERS],
     pub overlay: [ShadowLayer; SHADOW_LAYERS],
     pub lifted: [ShadowLayer; SHADOW_LAYERS],
+    pub lens: [ShadowLayer; SHADOW_LAYERS],
+    pub lens_hover: [ShadowLayer; SHADOW_LAYERS],
+    pub lens_tint: [ShadowLayer; SHADOW_LAYERS],
+    pub lens_prominent: [ShadowLayer; SHADOW_LAYERS],
 }
 
 impl Elevations {
@@ -1047,22 +1259,34 @@ impl Elevations {
             ElevationRole::Chrome => self.chrome,
             ElevationRole::Overlay => self.overlay,
             ElevationRole::Lifted => self.lifted,
+            ElevationRole::Lens => self.lens,
+            ElevationRole::LensHover => self.lens_hover,
+            ElevationRole::LensTint => self.lens_tint,
+            ElevationRole::LensProminent => self.lens_prominent,
         }
     }
 
-    pub(crate) fn at(mode: Mode, scale: Scale) -> Self {
+    pub(crate) fn at(mode: Mode, scale: Scale, colour: &ColourRoles) -> Self {
         match mode {
             Mode::Dark => Self {
                 panel: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 8.0, 20.0, -12.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale)],
                 chrome: [ShadowLayer::new(0.0, 1.0, 0.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.35), scale), ShadowLayer::new(0.0, 12.0, 32.0, -18.0, Colour::new(Srgb8::new(0, 0, 0), 0.6), scale)],
                 overlay: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.2), scale), ShadowLayer::new(0.0, 18.0, 44.0, -18.0, Colour::new(Srgb8::new(0, 0, 0), 0.8), scale)],
                 lifted: [ShadowLayer::new(0.0, 2.0, 6.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 24.0, 72.0, -20.0, Colour::new(Srgb8::new(0, 0, 0), 0.9), scale)],
+                lens: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale), ShadowLayer::new(0.0, 12.0, 30.0, -12.0, Colour::new(Srgb8::new(0, 0, 0), 0.6), scale)],
+                lens_hover: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 18.0, 36.0, -12.0, Colour::new(Srgb8::new(0, 0, 0), 0.72), scale)],
+                lens_tint: [ShadowLayer::new(0.0, 2.0, 4.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale), ShadowLayer::new(0.0, 10.0, 24.0, -10.0, colour.get(ColourRole::LensTintShadow), scale)],
+                lens_prominent: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 10.0, 24.0, -10.0, colour.get(ColourRole::LensProminentShadow), scale)],
             },
             Mode::Light => Self {
                 panel: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.04), scale), ShadowLayer::new(0.0, 8.0, 20.0, -12.0, Colour::new(Srgb8::new(0, 0, 0), 0.06), scale)],
                 chrome: [ShadowLayer::new(0.0, 1.0, 0.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.05), scale), ShadowLayer::new(0.0, 12.0, 32.0, -20.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale)],
                 overlay: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.06), scale), ShadowLayer::new(0.0, 16.0, 40.0, -18.0, Colour::new(Srgb8::new(0, 0, 0), 0.55), scale)],
                 lifted: [ShadowLayer::new(0.0, 2.0, 6.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.08), scale), ShadowLayer::new(0.0, 24.0, 64.0, -24.0, Colour::new(Srgb8::new(0, 0, 0), 0.65), scale)],
+                lens: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(22, 30, 44), 0.04), scale), ShadowLayer::new(0.0, 10.0, 26.0, -12.0, Colour::new(Srgb8::new(22, 30, 44), 0.2), scale)],
+                lens_hover: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(22, 30, 44), 0.05), scale), ShadowLayer::new(0.0, 14.0, 30.0, -12.0, Colour::new(Srgb8::new(22, 30, 44), 0.26), scale)],
+                lens_tint: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(30, 45, 110), 0.1), scale), ShadowLayer::new(0.0, 8.0, 20.0, -10.0, colour.get(ColourRole::LensTintShadow), scale)],
+                lens_prominent: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(30, 45, 110), 0.18), scale), ShadowLayer::new(0.0, 8.0, 20.0, -10.0, colour.get(ColourRole::LensProminentShadow), scale)],
             },
         }
     }
@@ -1156,6 +1380,47 @@ pub(crate) const GLASS_GRAIN: f32 = 0.0;
 pub(crate) const BACKDROP_CANVAS: ColourRole = ColourRole::SurfaceCanvas;
 pub(crate) const BACKDROP_LIGHTS: [ColourRole; 2] = [ColourRole::BackdropGlowB, ColourRole::BackdropGlowA];
 pub(crate) const BACKDROP_BAKE_BLUR: BlurRole = BlurRole::BackdropBake;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LensFaceRole {
+    Plain,
+    Strong,
+    Tint,
+    Prominent,
+}
+
+impl LensFaceRole {
+    pub const COUNT: usize = 4;
+    pub const ALL: [Self; 4] = [Self::Plain, Self::Strong, Self::Tint, Self::Prominent];
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Strong => "strong",
+            Self::Tint => "tint",
+            Self::Prominent => "prominent",
+        }
+    }
+}
+
+pub(crate) const LENS: LensDesign = LensDesign {
+    fill: Ellipse { centre: [0.5, 0.45], radii: [1.3, 1.6] },
+    fill_stops: [0.35, 1.0],
+    sheen: Ellipse { centre: [0.22, -0.2], radii: [1.2, 1.0] },
+    sheen_reach: 0.58,
+    specular: LensSpecular { offset: 1.5, spread: -1.0, blur: 1.0, ring: 1.0, glow: 9.0 },
+    bevel: Bevel { fraction: 0.3, min: 4.0 },
+    refraction: Refraction { fraction: 0.42, min: 6.0, max: 22.0 },
+    frost: FrostDesign { blur: 2.0, saturation: [1.6, 1.8], brightness: [1.1, 1.05] },
+    faces: [
+        FaceDesign { fill: ColourRole::LensFill, fill_edge: ColourRole::LensFillEdge, opacity: 1.0, lit: Some(ColourRole::LensLit), shade: Some(ColourRole::LensShade), ring: Some(ColourRole::LensRing), glow: Some(ColourRole::LensGlow), sheen: Some(ColourRole::LensSheen), ink: ColourRole::TextPrimary, shadow: ElevationRole::Lens },
+        FaceDesign { fill: ColourRole::LensFillStrong, fill_edge: ColourRole::LensFillStrongEdge, opacity: 1.0, lit: Some(ColourRole::LensLit), shade: Some(ColourRole::LensShade), ring: Some(ColourRole::LensRing), glow: Some(ColourRole::LensGlow), sheen: Some(ColourRole::LensSheen), ink: ColourRole::TextPrimary, shadow: ElevationRole::Lens },
+        FaceDesign { fill: ColourRole::LensTint, fill_edge: ColourRole::LensTintEdge, opacity: 1.0, lit: Some(ColourRole::LensTintLit), shade: Some(ColourRole::LensTintShade), ring: Some(ColourRole::LensTintRing), glow: Some(ColourRole::LensTintGlow), sheen: Some(ColourRole::LensTintSheen), ink: ColourRole::LensTintInk, shadow: ElevationRole::LensTint },
+        FaceDesign { fill: ColourRole::LensProminent, fill_edge: ColourRole::LensProminent, opacity: 1.0, lit: Some(ColourRole::LensProminentLit), shade: Some(ColourRole::LensProminentShade), ring: None, glow: None, sheen: Some(ColourRole::LensProminentSheen), ink: ColourRole::LensProminentInk, shadow: ElevationRole::LensProminent },
+    ],
+    hover: HoverDesign { glow: ColourRole::LensHoverGlow, lift: [1.22, 1.04], raise: 0.5, shadow: ElevationRole::LensHover, press_scale: 0.97, press_lift: 0.97 },
+    veil: VeilDesign { fill: ColourRole::LensVeil, blur: 18.0, saturation: 1.3, brightness: 1.0, fade: 0.62, reach: 28.0 },
+    flat: ColourRole::LensFlat,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MotionRole {

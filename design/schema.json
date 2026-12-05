@@ -1290,7 +1290,8 @@
     "use?": "text",
     "dark": "text",
     "light": "text",
-    "derive?": "any"
+    "derive?": "any",
+    "contrast?": {"dark": ["text", 2], "light": ["text", 2]}
    }
   ],
   "series": {
@@ -1417,6 +1418,32 @@
      "use?": "text"
     }
    },
+   "use?": "text"
+  },
+  "lens": {
+   "fill": {"centre": ["number", 2], "radii": ["number", 2], "stops": ["number", 2]},
+   "sheen": {"centre": ["number", 2], "radii": ["number", 2], "reach": "number"},
+   "specular": {"offset": "number", "spread": "number", "blur": "number", "ring": "number", "glow": "number"},
+   "bevel": {"fraction": "number", "min": "number"},
+   "refraction": {"fraction": "number", "min": "number", "max": "number"},
+   "frost": {"blur": "number", "saturation": {"dark": "number", "light": "number"}, "brightness": {"dark": "number", "light": "number"}},
+   "faces": {
+    "*": {
+     "fill": "text",
+     "fillEdge": "text",
+     "opacity?": "number",
+     "lit?": "text",
+     "shade?": "text",
+     "ring?": "text",
+     "glow?": "text",
+     "sheen?": "text",
+     "inks": ["text"],
+     "shadow": "text"
+    }
+   },
+   "hover": {"glow": "text", "lift": {"dark": "number", "light": "number"}, "raise": "number", "shadow": "text", "pressScale": "number", "pressLift": "number"},
+   "veil": {"fill": "text", "blur": "number", "saturation": "number", "brightness": "number", "fade": "number", "reach": "number", "inks": ["text"]},
+   "flat": "text",
    "use?": "text"
   },
   "elevation": [

@@ -33,6 +33,7 @@ test-unify = { workspace = true }
 unify-hashbrown = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-slotmap = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-thiserror = { workspace = true }
 
@@ -42,5 +43,6 @@ test-unify = { workspace = true }
 unify-hashbrown = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
+unify-slotmap = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-thiserror = { workspace = true }

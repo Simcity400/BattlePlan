@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 use crate::appearance::{Appearance, glaze};
-use crate::colour::{Colour, Oklch, Srgb8};
+use crate::colour::{Colour, Oklch, Srgb8, blend};
 use crate::gate::{self, Against, Gate, GateDesign, GateReport, PairingInk, Panel, PanelSurfaces};
 use crate::generated::{
     COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, GlassSurface, LIGHT_INPUTS,
@@ -89,10 +89,16 @@ pub(crate) struct Floor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ends {
+    pub soft: Colour,
+    pub strong: Colour,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rule {
     pub keep: Keep,
     pub floor: Option<Floor>,
-    pub fade: bool,
+    pub contrast: Option<Ends>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -498,8 +504,13 @@ impl<'a> Derivation<'a> {
     }
 
     fn finish(&self, order: &[ColourRole], colours: &mut [Colour; ColourRole::COUNT]) -> Result<(), ThemeError> {
-        let amount = f64::from(self.inputs.contrast) / 100.0;
-        let fading = amount < 1.0;
+        let range = self.design.contrast_range;
+        let (at, reference) = (position(self.inputs.contrast, range), position(self.design.reference.contrast, range));
+        let away = at != reference;
+        let along = |ends: Ends, keep: Keep, middle: Colour| {
+            let kept = |c: Colour| Colour::new(self.keep(c.srgb, keep), c.alpha);
+            if at < reference { blend(kept(ends.soft), middle, at / reference) } else { blend(middle, kept(ends.strong), (at - reference) / (1.0 - reference)) }
+        };
         let realias = |colours: &mut [Colour; ColourRole::COUNT]| {
             for &role in order {
                 if let Source::Role { role: from, alpha } = self.design.sources[role as usize] {
@@ -508,39 +519,35 @@ impl<'a> Derivation<'a> {
                 }
             }
         };
-        if fading {
+        if away {
             for &role in order {
-                if let Source::Literal { rule: Rule { fade: true, floor: None, .. }, .. } = self.design.sources[role as usize] {
-                    let c = colours[role as usize];
-                    colours[role as usize] = c.with_alpha(c.alpha * amount as f32);
+                if let Source::Literal { rule: Rule { keep, floor: None, contrast: Some(ends) }, .. } = self.design.sources[role as usize] {
+                    colours[role as usize] = along(ends, keep, colours[role as usize]);
                 }
             }
             realias(colours);
         }
-        let canvas = self.inputs.canvas.oklab();
         for &role in order {
-            let (c, fade, floor) = match self.design.sources[role as usize] {
-                Source::Literal { rule: Rule { fade, floor: Some(floor), .. }, .. } => (colours[role as usize], fade, floor),
+            let (c, ends, floor) = match self.design.sources[role as usize] {
+                Source::Literal { rule: Rule { keep, floor: Some(floor), contrast }, .. } => (colours[role as usize], contrast.map(|ends| (ends, keep)), floor),
                 Source::Floored { role: from, alpha, floor } => {
-                    let base = if fading {
+                    let base = if away {
                         let base = colours[from as usize];
                         alpha.map_or(base, |a| base.with_alpha(a))
                     } else {
                         colours[role as usize]
                     };
-                    (base, false, floor)
+                    (base, None, floor)
                 }
                 _ => continue,
             };
-            let start = if fading && fade {
-                Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb
-            } else if fading {
-                self.solve_on(role, c.srgb, c.alpha, floor, |r| colours[r as usize])?
-            } else {
-                c.srgb
+            let start = match ends {
+                Some((ends, keep)) if away => along(ends, keep, c),
+                _ if away => Colour::new(self.solve_on(role, c.srgb, c.alpha, floor, |r| colours[r as usize])?, c.alpha),
+                _ => c,
             };
-            let solved = self.refloor(role, start, c.alpha, floor, colours)?;
-            colours[role as usize] = Colour::new(solved, c.alpha);
+            let solved = self.refloor(role, start.srgb, start.alpha, floor, colours)?;
+            colours[role as usize] = Colour::new(solved, start.alpha);
             realias(colours);
         }
         Ok(())
@@ -589,6 +596,10 @@ impl<'a> Derivation<'a> {
             on: FloorTarget::EveryPanel,
         })
     }
+}
+
+pub(crate) fn position(contrast: f32, (lo, hi): (f64, f64)) -> f64 {
+    if hi > lo { ((f64::from(contrast) - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 1.0 }
 }
 
 fn opaque_target(role: ColourRole, on: ColourRole, target: Colour) -> Result<(), ThemeError> {

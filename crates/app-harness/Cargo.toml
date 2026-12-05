@@ -51,6 +51,9 @@ wgpu = "30.0.1"
 winit = "=0.30.13"
 pollster.workspace = true
 png.workspace = true
+taffy.workspace = true
+accesskit.workspace = true
+accesskit_consumer.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }

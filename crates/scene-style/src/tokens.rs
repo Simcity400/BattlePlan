@@ -3,9 +3,9 @@ use crate::colour::Colour;
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
     FocusRing, Followers, GATE, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_GRAIN, GLASS_HIGHLIGHT, GLASS_LEGIBLE, GLASS_SATURATION,
-    GlassSurface, Grid, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
+    GlassSurface, Grid, LENS, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
 };
-use crate::glass::{Backdrop, GlassRecipe, GlassTier, Material, legible_window};
+use crate::glass::{Backdrop, GlassRecipe, GlassTier, LiquidGlass, Material, legible_window};
 use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
 use crate::theme::{Mode, Theme};
@@ -35,6 +35,7 @@ pub struct Tokens {
     pub followers: Followers,
     pub appearance: Appearance,
     pub materials: [Material; GlassSurface::COUNT],
+    pub lens: LiquidGlass,
 }
 
 impl Tokens {
@@ -43,8 +44,8 @@ impl Tokens {
         let stroke = Strokes::at(scale);
         let radius = appearance.radii(Radii::at(scale));
         let blur = appearance.blurs(Blurs::at(scale));
-        let elevation = Elevations::at(theme.mode(), scale);
         let colour = *theme.colour();
+        let elevation = Elevations::at(theme.mode(), scale, &colour);
         let inks = GLASS_LEGIBLE.map(|role| colour.get(role));
         let materials = GlassSurface::ALL.map(|surface| {
             let spec = surface.spec();
@@ -91,6 +92,7 @@ impl Tokens {
             followers: appearance.followers(FOLLOWERS),
             appearance,
             materials,
+            lens: LiquidGlass::resolve(&LENS, theme.mode(), scale, &colour, &elevation),
         }
     }
 
