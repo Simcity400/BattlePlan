@@ -8,7 +8,7 @@ use widget_core::paint::{LegendEntry, hatch, legend};
 use widget_core::{Drawn, Fade, Leader, Out, Projection, Shown, Stack, StackItem, Window};
 
 use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Raw, chunk_origin, split, uneven};
-use crate::model::{Composition, Form, TimeChartModel, Trace, composition};
+use crate::model::{Composition, Form, TimeChartModel, Trace, composition, ending};
 use crate::months::{MonthSlot, MonthsPlace};
 
 fn window(l: &ChartLayout, origin: f32) -> Window {
@@ -1125,19 +1125,19 @@ fn shown_of(c: Composition, share: bool) -> Shown {
         Composition::Exact => Shown::Exact,
         Composition::Partial if !share => Shown::Exact,
         Composition::Dark | Composition::Missing => Shown::Missing,
-        Composition::Partial | Composition::Varies | Composition::Negative | Composition::ZeroTotal | Composition::Incomplete => Shown::Withheld,
+        Composition::Partial | Composition::Negative | Composition::ZeroTotal => Shown::Withheld,
     }
 }
 
-fn column_shown(col: &[Summary], share: bool, (known, held): (bool, bool)) -> Option<Shown> {
-    composition(col, share, known, held).map(|c| shown_of(c, share))
+fn column_shown(col: &[Summary], share: bool, known: bool) -> Option<Shown> {
+    composition(col, share, known).map(|c| shown_of(c, share))
 }
 
 struct Columns {
     indices: Vec<usize>,
     spans: Vec<(u64, u64)>,
     cols: Vec<Summary>,
-    known: Vec<(bool, bool)>,
+    known: Vec<bool>,
     own: std::ops::Range<usize>,
 }
 
@@ -1150,12 +1150,8 @@ fn stacked_lines(model: &TimeChartModel) -> Vec<(usize, Trace<'_>)> {
         .collect()
 }
 
-fn held_end(model: &TimeChartModel) -> u64 {
-    model.held_end()
-}
-
-fn known_over(model: &TimeChartModel, held: u64, (a, z): (u64, u64)) -> (bool, bool) {
-    (model.known(model.hour_of(a), model.hour_of(z.saturating_sub(1).max(a)).min(model.hour())), a < held)
+fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
+    model.known(model.hour_of(a), model.hour_of(z.saturating_sub(1).max(a)).min(model.hour()))
 }
 
 fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours: bool) -> Option<Columns> {
@@ -1198,8 +1194,7 @@ fn stack_columns(model: &TimeChartModel, l: &ChartLayout, chunk: u64, neighbours
         spans.push(span);
         cols.extend(col);
     }
-    let held = held_end(model);
-    let known = spans.iter().map(|&span| known_over(model, held, span)).collect();
+    let known = spans.iter().map(|&span| known_over(model, span)).collect();
     Some(Columns { indices, spans, cols, known, own })
 }
 
@@ -1241,16 +1236,15 @@ pub fn seam(model: &TimeChartModel, l: &ChartLayout, chunk: u64) -> u64 {
     let share = l.form == Form::Share;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut at: Vec<Option<Knot>> = Vec::new();
-    let held = held_end(model);
     if let Some((span, col)) = lo.checked_sub(1).and_then(|b| edge(model, l, b, false)) {
-        let exact = knots(&col, share, known_over(model, held, span), &mut at).map(|c| shown_of(c, share)) == Some(Shown::Exact);
+        let exact = knots(&col, share, known_over(model, span), &mut at).map(|c| shown_of(c, share)) == Some(Shown::Exact);
         (span, exact).hash(&mut h);
         for k in at.drain(..) {
             k.map(|k| (k.bottom.to_bits(), k.top.to_bits(), k.up)).hash(&mut h);
         }
     }
     if let Some((span, col)) = (hi < last).then(|| edge(model, l, hi + 1, true)).flatten() {
-        let exact = knots(&col, share, known_over(model, held, span), &mut at).map(|c| shown_of(c, share)) == Some(Shown::Exact);
+        let exact = knots(&col, share, known_over(model, span), &mut at).map(|c| shown_of(c, share)) == Some(Shown::Exact);
         (span.0, exact).hash(&mut h);
         for k in at.drain(..) {
             k.map(|k| k.up).hash(&mut h);
@@ -1266,13 +1260,13 @@ struct Knot {
     up: bool,
 }
 
-fn knots(col: &[Summary], share: bool, (known, held): (bool, bool), out: &mut Vec<Option<Knot>>) -> Option<Composition> {
-    let made = composition(col, share, known, held);
+fn knots(col: &[Summary], share: bool, known: bool, out: &mut Vec<Option<Knot>>) -> Option<Composition> {
+    let made = composition(col, share, known);
     let gap = made.map(|c| shown_of(c, share)) != Some(Shown::Exact);
-    let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
+    let total: f64 = if share { col.iter().filter_map(ending).map(f64::from).sum() } else { 1.0 };
     let (mut up, mut down) = (0.0f64, 0.0f64);
     for sum in col {
-        let v = if gap || !sum.has_value() || total <= 0.0 { None } else { Some(if share { f64::from(sum.last) / total } else { f64::from(sum.last) }) };
+        let v = if gap || total <= 0.0 { None } else { ending(sum).map(|v| if share { f64::from(v) / total } else { f64::from(v) }) };
         out.push(v.map(|v| {
             let (bottom, top) = if v >= 0.0 { (up, up + v) } else { (down + v, down) };
             if v >= 0.0 { up += v } else { down += v }

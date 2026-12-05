@@ -2863,24 +2863,25 @@ fn keyboard_inspection_announces_held_ranges_and_distinguishes_dark_kinds() {
 }
 
 #[test]
-fn disjoint_contributors_in_one_held_bucket_never_form_an_exact_stack_or_share() {
+fn a_held_stack_or_share_column_draws_the_composition_recorded_at_its_end_hour() {
     use widget_core::model::series::{Exact, Summary, flag};
     let kit = Kit::new();
-    let ten = |breaks: u8| Summary { first: 10.0, last: 10.0, min: 10.0, max: 10.0, flags: flag::VALUE | flag::EXACT | flag::ABSENT | breaks, ..Summary::EMPTY };
-    let steady = Summary { first: 4.0, last: 4.0, min: 4.0, max: 4.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
-    let columns = |share: bool, a: Summary, b: Summary| {
-        let mut builder = if share { TimeChartBuilder::share(H1936, H1936 + 15, "Factories", Format::Integer) } else { TimeChartBuilder::stacked(H1936, H1936 + 15, "Factories", Format::Integer) };
-        builder.line("A", who("A", 0)).window(4, H1936, vec![a], Some(Exact::new(0, vec![(10, 10)])), None);
-        builder.line("B", who("B", 1)).window(4, H1936, vec![b], Some(Exact::new(0, vec![(10, 10)])), None);
+    let held = |first: f32, last: f32, flags: u8| Summary { first, last, min: first.min(last), max: first.max(last), flags: flag::VALUE | flag::EXACT | flags, ..Summary::EMPTY };
+    for share in [true, false] {
+        let mut builder = if share { TimeChartBuilder::share(H1936, H1936 + 31, "Factories", Format::Integer) } else { TimeChartBuilder::stacked(H1936, H1936 + 31, "Factories", Format::Integer) };
+        builder.line("A", who("A", 0)).window(4, H1936, vec![held(2.0, 6.0, 0), held(10.0, 10.0, flag::ABSENT | flag::BREAK_AFTER)], Some(Exact::new(0, vec![(2, 6), (10, 10)])), None);
+        builder.line("B", who("B", 1)).window(4, H1936, vec![held(4.0, 4.0, 0), held(10.0, 10.0, flag::ABSENT | flag::BREAK_BEFORE)], Some(Exact::new(0, vec![(4, 4), (10, 10)])), None);
         let m = builder.build().unwrap().into_model();
         let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
-        TimeChart::drawn(&m, &d.layout).into_iter().filter(|x| x.fact == "column").map(|x| x.shown).collect::<Vec<_>>()
-    };
-    for share in [true, false] {
-        let disjoint = columns(share, ten(flag::BREAK_AFTER), ten(flag::BREAK_BEFORE));
-        assert!(!disjoint.is_empty() && !disjoint.contains(&widget_core::Shown::Exact), "share {share}: A at 0 to 7 and B at 8 to 15 never form one exact column: {disjoint:?}");
-        let steady = columns(share, steady, steady);
-        assert!(steady.contains(&widget_core::Shown::Exact), "share {share}: two unchanged present values across the bucket do: {steady:?}");
+        let shown: Vec<_> = TimeChart::drawn(&m, &d.layout).into_iter().filter(|x| x.fact == "column").map(|x| x.shown).collect();
+        assert_eq!(shown, vec![widget_core::Shown::Exact], "share {share}: a part that changes or leaves inside a held column never withholds it");
+        let scale = if share { 10.0 } else { 1.0 };
+        let span = |fills: Vec<(f64, f64, f32, f32)>, from: f64| fills.into_iter().filter(|f| f.0 >= from - 1e-3 && f.0 < from + 16.0 - 1e-3).map(|f| ((f.3 * scale).round(), (f.2 * scale).round())).collect::<Vec<_>>();
+        let (a, b) = (fills_of(&d, 0, &kit.cx()), fills_of(&d, 1, &kit.cx()));
+        assert_eq!(span(a.clone(), 0.0), vec![(0.0, 6.0)], "share {share}: A ends the first column at 6, its end hour's reading");
+        assert_eq!(span(b.clone(), 0.0), vec![(6.0, 10.0)], "share {share}: and B's 4 stacks on it");
+        assert_eq!(span(a, 16.0), Vec::new(), "share {share}: A is absent at the second column's end hour, so it is not drawn there");
+        assert_eq!(span(b, 16.0), vec![(0.0, 10.0)], "share {share}: and B holds the whole column alone");
     }
 }
 
