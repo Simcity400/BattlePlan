@@ -13,7 +13,6 @@ pub mod training;
 pub mod training_view;
 pub mod experience;
 pub mod experience_view;
-pub mod army_parts;
 pub mod army_parts_view;
 pub mod supply;
 pub mod supply_view;
@@ -44,7 +43,6 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&template_equipment::DATASET),
     dataset::Registration::Chain(&training::DATASET),
     dataset::Registration::Stream(&experience::DATASET),
-    dataset::Registration::Chain(&army_parts::DATASET),
     dataset::Registration::Stream(&supply::DATASET),
     dataset::Registration::Stream(&losses_months::DATASET),
     dataset::Registration::Chain(&losses_month_totals::DATASET),
