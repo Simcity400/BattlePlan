@@ -586,7 +586,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         })
         .collect();
     let mut labels: Vec<EndLabel> = Vec::new();
-    let recency = st.end_label_recency_count as f32;
     let in_view = window.1 >= head;
     if spec.end_labels && in_view && spec.months.is_none() {
         let bands = bands_at(model);
@@ -595,10 +594,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 continue;
             }
             let p = model.answer(k, model.hour());
-            let Some((at, v)) = valued(p.clone(), Scale::Linear) else { continue };
-            if (i64::from(model.hour()) - i64::from(at)) as f32 > recency {
-                continue;
-            }
+            let Some((_, v)) = valued(p.clone(), Scale::Linear) else { continue };
             let anchor_now = match spec.form {
                 Form::Lines => v,
                 Form::Stacked | Form::Share if model.role(k) == Role::Ceiling => v,
