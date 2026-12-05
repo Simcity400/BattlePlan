@@ -115,6 +115,17 @@ proptest! {
         scene.reconcile(build(&a), Fades::NONE);
         shown.apply(&scene.patch());
         prop_assert_eq!(bytes(&resolved(shown.draw_list())), bytes(&expected(&build(&a))));
+        let mut unseen = SceneBuilder::new();
+        unseen.rect(Key::of("unseen"), Rect::new(0.0, 0.0, 0.0, 0.0), &RectStyle::fill(Color::TRANSPARENT));
+        for next in [build(&b), SceneBuilder::new().finish(), unseen.finish()] {
+            let mut fresh = Scene::new();
+            fresh.reconcile(next, Fades::NONE);
+            let first = fresh.patch();
+            let (mut reused, mut blank) = (shown.clone(), Presented::default());
+            reused.apply(&first);
+            blank.apply(&first);
+            prop_assert_eq!(reused, blank);
+        }
         let b_build = build(&b);
         let want = expected(&b_build);
         scene.reconcile(b_build, Fades::NONE);

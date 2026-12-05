@@ -21,6 +21,7 @@ pub const LATE_FRAMES: u64 = 1;
 pub const WEAKER: f64 = 4.0;
 pub const AFTER_UPDATE_NS: u64 = 1_000_000;
 pub const PROJECTION_THREADS: usize = 2;
+pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -224,6 +225,11 @@ pub struct Dashboard {
     text: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     measure: Option<(u64, dashboard_engine::Measure)>,
     inputs: Option<Inputs>,
+}
+
+fn undrawn(title: &str, error: &scene_render::RenderError) -> String {
+    eprintln!("battleplan: widget “{title}” {UNDRAWN}: {error:?}");
+    format!("The “{title}” widget {UNDRAWN}: {error}.")
 }
 
 fn subject(title: &str) -> Subject {
@@ -810,9 +816,9 @@ impl Dashboard {
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
         let mut failed = None;
-        let ids: Vec<(Option<usize>, usize, WidgetId)> = self.widgets.iter().filter_map(|widget| match widget.drawn {
-            Drawn::Engine(at) => Some((None, at, widget.id)),
-            Drawn::Part(part, at) => Some((Some(part), at, widget.id)),
+        let ids: Vec<(Option<usize>, usize, usize, WidgetId)> = self.widgets.iter().enumerate().filter_map(|(shown, widget)| match widget.drawn {
+            Drawn::Engine(at) => Some((None, at, shown, widget.id)),
+            Drawn::Part(part, at) => Some((Some(part), at, shown, widget.id)),
             Drawn::Alone(_) => None,
         }).collect();
         let mut patched: Vec<(Option<usize>, usize)> = Vec::new();
@@ -823,10 +829,10 @@ impl Dashboard {
             if patch.bytes() > 0 {
                 patched.push((part, at));
             }
-            if let Some((_, _, id)) = ids.iter().find(|(held, index, _)| *held == part && *index == at)
+            if let Some((_, _, shown, id)) = ids.iter().find(|(held, index, ..)| *held == part && *index == at)
                 && let Err(error) = renderer.apply(*id, &patch)
             {
-                failed.get_or_insert(error.to_string());
+                failed.get_or_insert((*shown, error));
             }
         };
         let mut compared_bytes = 0;
@@ -865,7 +871,7 @@ impl Dashboard {
                     self.patched |= patch.bytes() > 0;
                     changed.push(at);
                     if let Err(error) = renderer.apply(widget.id, &patch) {
-                        failed.get_or_insert(error.to_string());
+                        failed.get_or_insert((at, error));
                     }
                 }
                 Drawn::Engine(_) | Drawn::Part(..) if widget.patches != widget.seen => {
@@ -890,7 +896,7 @@ impl Dashboard {
                 self.widgets[at].faults = faults;
             }
         }
-        failed.map_or(Ok(()), Err)
+        failed.map_or(Ok(()), |(at, error)| Err(undrawn(&self.widgets[at].title, &error)))
     }
 
     pub fn body(&self, at: usize) -> Option<&Body> {

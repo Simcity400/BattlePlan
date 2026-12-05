@@ -320,7 +320,7 @@ impl Scene {
             clips_dirty: true,
             widget_dirty: true,
             sent_pool_len: u32::MAX,
-            sent_order_len: 0,
+            sent_order_len: u32::MAX,
             sent_slot_len: u32::MAX,
         }
     }
@@ -1143,11 +1143,16 @@ impl Scene {
         p.clips = None;
         p.widget = None;
         let pool_len = self.pool.len() as u32;
+        let unsent = self.sent_pool_len == u32::MAX;
         if pool_len != self.sent_pool_len {
             p.pool_len = Some(pool_len);
             self.sent_pool_len = pool_len;
         }
         let mut dirty = std::mem::take(&mut self.dirty_records);
+        if unsent {
+            dirty.clear();
+            dirty.extend(0..pool_len);
+        }
         dirty.sort_unstable();
         dirty.dedup();
         for_runs(&dirty, |first, count| {
