@@ -11,16 +11,24 @@ doctest = false
 
 [dependencies]
 blake3.workspace = true
+content-reader-country-names.workspace = true
 content-reader-defines.workspace = true
+content-reader-division-names.workspace = true
+content-reader-events.workspace = true
 content-reader-focus.workspace = true
 content-reader-gfx.workspace = true
+content-reader-gui.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-localisation.workspace = true
+content-reader-map.workspace = true
 content-reader-military.workspace = true
 content-reader-parser.workspace = true
 content-reader-politics.workspace = true
+content-reader-regions.workspace = true
 content-reader-script.workspace = true
+content-reader-states.workspace = true
+content-reader-wargoals.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
 recording.workspace = true
@@ -43,6 +51,9 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
+content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
+content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
@@ -52,6 +63,8 @@ content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
+content-reader-states = { workspace = true, features = ["test-support"] }
+content-reader-wargoals = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
@@ -63,6 +76,9 @@ unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+content-reader-country-names = { workspace = true, features = ["test-support"] }
+content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
+content-reader-events = { workspace = true, features = ["test-support"] }
 content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gfx = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
@@ -72,6 +88,8 @@ content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
+content-reader-states = { workspace = true, features = ["test-support"] }
+content-reader-wargoals = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }

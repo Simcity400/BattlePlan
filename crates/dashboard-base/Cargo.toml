@@ -15,6 +15,7 @@ test-support = ["dep:replay-capture-spool", "dep:recorder-derive", "dep:replay-j
 
 [dependencies]
 content-reader-defines.workspace = true
+content-reader-events.workspace = true
 content-reader-gui.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true

@@ -4629,6 +4629,7 @@ impl Shell {
         let state = self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).map(|launch| launch.child.clone());
         let progress = self.progress.as_ref().map(|(_, _, progress)| *progress);
         let text = match (state, progress) {
+            (Some(Child::Refused { why }), _) if why == crate::native::NO_BAKE => None,
             (Some(Child::Refused { why }), _) => Some(why),
             (Some(Child::Running { .. } | Child::Starting { exited: None, .. }), progress) => preparing(progress),
             (Some(Child::Ended { exit: app_state::bake::Exit { code: Some(code) }, .. }), _) if code != 0 => Some(format!("The background bake stopped with status {code}; the widgets show what was prepared.")),

@@ -17,7 +17,7 @@ use replay_data::rows::{LOGS, TableId as RecordedTable};
 use widget_core::TextValue;
 use widget_core::model::{Cell as Shown, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, PACKED_RANK, PACKED_ROW, ROW, column_id, column_of, row_of};
 use crate::decl::{Decl, decl_of, kept};
 use crate::drive::{Driver, Folding};
 use crate::named::{Columns as NamedColumns, Naming, Shared, naming_of};
@@ -1117,6 +1117,71 @@ fn damaged(name: &str, what: impl std::fmt::Display) -> Refusal {
     refused("damaged", format!("{name}'s form does not read back: {what}"))
 }
 
+pub(crate) type FormRow = (u64, Option<RowKey>, Vec<Shown>, Option<NameKey>);
+
+fn packed_rows(name: &str, decl: &Decl, registration: Registration, body: &Carried, columns: &[Column]) -> Result<Vec<FormRow>, Refusal> {
+    let descriptor = registration.descriptor();
+    let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(decl, spec))).map(|(at, _)| at).collect();
+    let mut rows = Vec::new();
+    for at in 0.. {
+        let Some((_, held)) = body.row(at) else { break };
+        let rank = number_of(&held[usize::from(PACKED_RANK)]).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
+        let bytes = bytes_of(&held[usize::from(PACKED_ROW)]).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
+        let (key, cells, name_key) = crate::chain::unpack_row(bytes, &kept_columns, columns.len()).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
+        rows.push((rank, Some(key), cells, name_key));
+    }
+    Ok(rows)
+}
+
+pub(crate) fn form_rows(name: &str, decl: &Decl, registration: Registration, naming: Option<&Naming>, totals: bool, body: &Carried, columns: &[Column]) -> Result<Vec<FormRow>, Refusal> {
+    if !totals && matches!(body, Carried::Table { columns: width, .. } if *width > usize::from(PACKED_ROW)) {
+        return packed_rows(name, decl, registration, body, columns);
+    }
+    let by_id: HashMap<u32, usize> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
+    let name_key = naming.and_then(Naming::key).map(column_id);
+    let key_field = usize::from(if totals { total_status(0) } else { 0 });
+    let mut rows: BTreeMap<Key, FormRow> = BTreeMap::new();
+    for at in 0.. {
+        let Some((key, held)) = body.row(at) else { break };
+        let row = rows.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()], None));
+        let column = column_of(key);
+        if Some(column) == name_key {
+            let bytes = bytes_of(&held[key_field]).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
+            row.3 = Some(NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}")))?);
+            continue;
+        }
+        if column == ROW {
+            row.0 = if totals {
+                number_of(&held[usize::from(total_number(0))]).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
+            } else {
+                let bytes = bytes_of(&held[0]).ok_or_else(|| damaged(name, "a rank with no bytes"))?;
+                i64::from_le_bytes(bytes.try_into().map_err(|_| damaged(name, "a rank of other than eight bytes"))?) as u64
+            };
+            continue;
+        }
+        let target = match column {
+            NAME => None,
+            column => match by_id.get(&column) {
+                Some(&at) => Some(at),
+                None => continue,
+            },
+        };
+        let cell = if totals {
+            let status = bytes_of(&held[usize::from(total_status(0))]).ok_or_else(|| damaged(name, "a total with no status"))?;
+            cells::joined(number_of(&held[usize::from(total_number(0))]), status)
+        } else {
+            cells::cell(bytes_of(&held[0]).ok_or_else(|| damaged(name, "a cell with no bytes"))?)
+        };
+        let cell = cell.map_err(|why| damaged(name, format!("{why:?}")))?;
+        match (target, cell) {
+            (Some(at), cell) => row.2[at] = cell,
+            (None, Shown::Key(text)) => row.1 = Some(text),
+            (None, _) => return Err(damaged(name, "a row's name that is not its key")),
+        }
+    }
+    Ok(rows.into_values().collect())
+}
+
 impl Formed {
     pub fn assemble(self, answers: &mut Answers<'_>, reader: &Reader, run: RunId, countries: Option<&State>, facts: &Facts) -> Result<(Arc<State>, Standing), Refusal> {
         let name = self.registration.name();
@@ -1133,49 +1198,7 @@ impl Formed {
         };
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
-        let by_id: HashMap<u32, usize> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
-        let name_key = self.naming.and_then(Naming::key).map(column_id);
-        let key_field = usize::from(if self.totals { total_status(0) } else { 0 });
-        let mut rows: BTreeMap<Key, (u64, Option<RowKey>, Vec<Shown>, Option<NameKey>)> = BTreeMap::new();
-        for at in 0.. {
-            let Some((key, held)) = cells.body.row(at) else { break };
-            let row = rows.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()], None));
-            let column = column_of(key);
-            if Some(column) == name_key {
-                let bytes = bytes_of(&held[key_field]).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
-                row.3 = Some(NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}")))?);
-                continue;
-            }
-            if column == ROW {
-                row.0 = if self.totals {
-                    number_of(&held[usize::from(total_number(0))]).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
-                } else {
-                    let bytes = bytes_of(&held[0]).ok_or_else(|| damaged(name, "a rank with no bytes"))?;
-                    i64::from_le_bytes(bytes.try_into().map_err(|_| damaged(name, "a rank of other than eight bytes"))?) as u64
-                };
-                continue;
-            }
-            let target = match column {
-                NAME => None,
-                column => match by_id.get(&column) {
-                    Some(&at) => Some(at),
-                    None => continue,
-                },
-            };
-            let cell = if self.totals {
-                let status = bytes_of(&held[usize::from(total_status(0))]).ok_or_else(|| damaged(name, "a total with no status"))?;
-                cells::joined(number_of(&held[usize::from(total_number(0))]), status)
-            } else {
-                cells::cell(bytes_of(&held[0]).ok_or_else(|| damaged(name, "a cell with no bytes"))?)
-            };
-            let cell = cell.map_err(|why| damaged(name, format!("{why:?}")))?;
-            match (target, cell) {
-                (Some(at), cell) => row.2[at] = cell,
-                (None, Shown::Key(text)) => row.1 = Some(text),
-                (None, _) => return Err(damaged(name, "a row's name that is not its key")),
-            }
-        }
-        let mut ordered: Vec<(u64, Option<RowKey>, Vec<Shown>, Option<NameKey>)> = rows.into_values().collect();
+        let mut ordered = form_rows(name, self.decl, self.registration, self.naming, self.totals, &cells.body, &columns)?;
         if self.by_key {
             ordered.sort_by(|(_, a, ..), (_, b, ..)| a.as_ref().map(RowKey::as_str).cmp(&b.as_ref().map(RowKey::as_str)));
         } else {

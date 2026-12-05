@@ -293,6 +293,7 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
     assert_eq!(opened_native["resources"]["readers"], 1);
     assert_eq!(opened_native["resources"]["recordingReaders"], 1, "one reader is open for the recording, shared by every surface");
     assert!(opened_native["bakes"].as_array().unwrap().iter().all(|bake| bake["bake"]["state"] == "refused" && bake["bake"]["why"] == app_shell::native::NO_BAKE), "a recording of this format is never baked, and says why: {:#}", opened_native["bakes"]);
+    assert!(!notices(&opened_native).iter().any(|text| text == app_shell::native::NO_BAKE), "reading the recording directly is how this format is read, never a failure to show: {:#}", opened_native["app"]["notices"]);
     let native_far = run.snapshot("native-far.json");
     assert_eq!(native_far["app"]["playback"]["hour"], far);
     for (shot, reference) in [(&opened_native, &today), (&native_far, &run.snapshot("old-far.json"))] {
