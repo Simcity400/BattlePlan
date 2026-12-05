@@ -486,7 +486,7 @@ pub fn reset_scope(ui: &mut Ui, kit: &Kit, scoped: &Scoped, changed: &str, acts:
         _ => (format!("Use {} again?", scoped.parent_label), format!("{changed} you changed here follow {} again. Visual mods stay.", scoped.parent_label), RESET, format!("Use {}", scoped.parent_label)),
     };
     if !confirming {
-        if kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Refresh, &opener).clicked() {
+        if kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Refresh, &opener).clicked() {
             ui.data_mut(|data| data.insert_temp(key, true));
         }
         return;

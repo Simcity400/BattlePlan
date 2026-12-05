@@ -490,6 +490,7 @@ impl Chrome {
         let scroll_by = std::mem::take(&mut self.scroll_by);
         let mut scroll = 0.0;
         let output = self.ctx.run_ui(raw, |ui| {
+            kit_ui::note_input(ui.ctx());
             let app = shown.app;
             if let Some(header) = shown.header {
                 crate::components::picker::store_flag_reasons(ui.ctx(), header.flag_reasons.clone());

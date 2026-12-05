@@ -1886,6 +1886,8 @@
   "widgetMenuRowGap": 7,
   "widgetMenuIconSize": 13,
   "widgetSettingsRowHeight": 28,
+  "widgetSliderWidth": 70,
+  "widgetReadoutWidth": 34,
   "widgetControlHeight": 24,
   "widgetControlPadX": 9,
   "widgetTabHeight": 20,
