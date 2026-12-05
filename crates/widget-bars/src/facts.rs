@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_core::model::Table;
+use widget_core::model::{Paint, Table};
 use widget_core::tooltip::{TipRow, TipValue, exact_of};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
@@ -18,6 +18,9 @@ const SHARES: &str = "Shares";
 const PARTS: &str = "Parts";
 const CAPTION: &str = "Caption";
 const RANK: &str = "Rank";
+pub const OTHER: &str = "Other";
+pub const OTHER_PART: &str = "part:~other";
+const UNSUMMED: &str = "The parts counted in Other are too large to add together.";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -73,8 +76,8 @@ pub fn tweens(now: &Facts<'_>, next: &Facts<'_>) -> bool {
 }
 
 pub struct Part<'a> {
-    pub key: &'a Arc<str>,
-    pub column: usize,
+    pub key: Arc<str>,
+    pub paint: Option<Paint>,
     pub count: Fact<'a>,
     pub share: Option<Share>,
 }
@@ -149,7 +152,13 @@ fn text_at<'a>(t: &'a Table, i: usize, c: Option<usize>) -> Option<&'a TextValue
 }
 
 fn parts_of<'a>(t: &'a Table, cols: &Cols, i: usize) -> Vec<Part<'a>> {
-    cols.parts.iter().map(|&c| Part { key: &t.columns()[c].key, column: c, count: fact_at(t, i, c), share: None }).collect()
+    let mut parts: Vec<Part<'a>> = cols.parts.iter().map(|&c| Part { key: t.columns()[c].key.clone(), paint: t.columns()[c].paint, count: fact_at(t, i, c), share: None }).collect();
+    if let Some(&first) = cols.other.first() {
+        let values: Vec<Value> = cols.other.iter().map(|&c| t.cell(i, c).value().cloned().unwrap_or_else(unrecorded)).collect();
+        let sum = Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(fixed(UNSUMMED)));
+        parts.push(Part { key: Arc::from(OTHER_PART), paint: cols.other_paint, count: Fact::new(OTHER, Cow::Owned(sum), &t.columns()[first].format), share: None });
+    }
+    parts
 }
 
 fn exceeds(parts: &[Part<'_>], whole: &Value) -> bool {
@@ -266,6 +275,13 @@ impl Facts<'_> {
         }
     }
 
+    pub fn part_paint(&self, key: &str) -> Option<Paint> {
+        match &self.shape {
+            Shape::Shares { parts, .. } | Shape::Race { parts, .. } => parts.iter().find(|p| &*p.key == key).and_then(|p| p.paint),
+            _ => None,
+        }
+    }
+
     pub fn same_opponent(&self, next: &Facts<'_>) -> bool {
         match (&self.shape, &next.shape) {
             (Shape::Split { opponent: a, .. }, Shape::Split { opponent: b, .. }) => a == b,
@@ -314,7 +330,9 @@ impl Facts<'_> {
             }
             Shape::Shares { whole, parts } => {
                 rows.push(row_of(whole));
-                for p in parts {
+                let mut held: Vec<&Part<'_>> = parts.iter().filter(|p| p.count.text().look != Look::Zero || p.share.as_ref().is_some_and(|s| s.text().reason.is_some())).collect();
+                held.sort_by(|a, b| b.count.amount().unwrap_or(f64::NEG_INFINITY).total_cmp(&a.count.amount().unwrap_or(f64::NEG_INFINITY)));
+                for p in held {
                     part_rows(p, &mut rows);
                 }
             }

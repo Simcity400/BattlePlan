@@ -136,7 +136,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         .into_iter()
         .map(|(about, row)| {
             let row = match &about {
-                facts::About::Part(k) => match t.column(k).and_then(|c| t.columns()[c].paint) {
+                facts::About::Part(k) => match facts.part_paint(k) {
                     Some(paint) => row.swatch(paint),
                     None => row,
                 },

@@ -32,7 +32,9 @@ pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 pub const MEASURE: &str = "Measure";
 pub const NO_PARTS: &str = "No Parts";
 
-const PARTS_ONLY: &[(&str, &str, &[&str])] = &[("army-size", "breakdown", army_size::WITH_PARTS)];
+pub const AIR_WITH_PARTS: &[&str] = &["planes", "wings", "equipment"];
+
+const PARTS_ONLY: &[(&str, &str, &[&str])] = &[("army-size", "breakdown", army_size::WITH_PARTS), ("army-size", "mix", army_size::WITH_PARTS), ("air-force-size", "mix", AIR_WITH_PARTS)];
 
 pub fn unoffered(view: &View, choice: &str) -> Option<&'static str> {
     let (.., with) = PARTS_ONLY.iter().find(|(kind, name, _)| *kind == view.kind && *name == view.view)?;
@@ -294,7 +296,7 @@ impl View {
     }
 
     pub fn ranked(&self) -> bool {
-        self.family == Family::Bars && self.view == "race"
+        self.family == Family::Bars && matches!(self.view, "race" | "mix")
     }
 
     pub fn options(&'static self, given: impl IntoIterator<Item = (String, OptionValue)>) -> Result<Options, ViewError> {
