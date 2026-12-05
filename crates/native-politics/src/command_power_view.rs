@@ -9,7 +9,7 @@ use widget_time_chart::{Role, TimeChartModel};
 use crate::command_power::{ABSENT, CEILING_PART, COMMAND_POWER, POINTS, VALUE_PART};
 
 pub const MAXIMUM: OptionSpec = OptionSpec { name: "ceiling", label: "Maximum", kind: OptionKind::Toggle { default: true } };
-pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area fill", kind: OptionKind::Toggle { default: true } };
+pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
 pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::follow(false), chart::days(365), MAXIMUM, AREA, chart::END_LABELS, DECIMALS, chart::FROM, chart::TO, chart::LOG];
 
@@ -20,7 +20,7 @@ const VALUE_LINE: Parts = Parts { area: false, drawn: &[(VALUE_PART, Role::Prima
 
 fn look(options: &Options) -> Look {
     let decimals = options.count(DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0);
-    Look { measure: "Command power", format: Format::Number(NumberFormat::new(decimals)), decimals: POINTS.decimals, step: true, absent: ABSENT }
+    Look { measure: "Command Power", format: Format::Number(NumberFormat::new(decimals)), decimals: POINTS.decimals, step: true, absent: ABSENT }
 }
 
 fn parts(options: &Options) -> &'static Parts {
@@ -47,7 +47,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "command-power",
     view: "default",
-    title: "Command power",
+    title: "Command Power",
     group: "Politics",
     label: "Lines",
     family: Family::TimeChart,

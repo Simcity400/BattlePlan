@@ -39,9 +39,9 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static BREAKDOWN: View = View {
     kind: "army-size",
     view: "breakdown",
-    title: "Army size",
+    title: "Army Size",
     group: "Army",
-    label: "Army breakdown",
+    label: "Army Breakdown",
     family: Family::TimeChart,
     reads: READS,
     options: OPTIONS,

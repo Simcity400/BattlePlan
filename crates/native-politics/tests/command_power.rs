@@ -153,7 +153,7 @@ fn politics_command_power_stored_bytes_and_version_pin() {
 #[test]
 fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() {
     let view: &View = &command_power_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("command-power", "default", "Command power", "Politics", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("command-power", "default", "Command Power", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("command power is a time chart") };
 
     let mut out = SeriesOut::new(ABSENT);

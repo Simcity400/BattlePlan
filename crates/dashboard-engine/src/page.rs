@@ -149,7 +149,6 @@ pub struct Page {
     reduced: bool,
     sides: Vec<(SourceId, Sided)>,
     window_sides: Vec<(SourceId, WindowSided)>,
-    beside_windows: bool,
     refilter_all: bool,
     budget: u64,
     frames: u64,
@@ -290,7 +289,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, beside_windows: false, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -458,26 +457,9 @@ impl Page {
     fn hush(&mut self) {
         let live: Vec<SourceId> = self.engine.live().collect();
         for source in live {
-            let own = self.widgets.iter().any(|w| w.source() == source);
-            let heard = self
-                .widgets
-                .iter()
-                .filter(|w| !self.hidden.contains(&w.placement().key))
-                .any(|w| w.source() == source || (own && w.sides().contains(&source)) || self.offered_beside(w.sides(), source));
+            let heard = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).any(|w| w.source() == source || w.sides().contains(&source));
             let hovered = self.hovers.iter().any(|h| h.source == source && !h.given);
             self.engine.quiet(source, !heard && !hovered);
-        }
-    }
-
-    fn offered_beside(&self, sides: &[SourceId], source: SourceId) -> bool {
-        let Some(at) = sides.iter().position(|&side| side == source) else { return false };
-        self.beside_windows || !sides[..=at].iter().any(|&side| side_scope(self.engine.instance(side)).is_some())
-    }
-
-    pub fn offer_beside_windows(&mut self, offered: bool) {
-        if self.beside_windows != offered {
-            self.beside_windows = offered;
-            self.hush();
         }
     }
 

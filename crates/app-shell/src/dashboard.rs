@@ -38,7 +38,6 @@ pub struct Content {
     pub extent: Extent,
     pub revision: u64,
     pub compared: Vec<Track>,
-    pub native: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -161,7 +160,6 @@ struct Inputs {
     groups: BTreeMap<Role, crate::groups::Held>,
     group_hours: Vec<Option<i32>>,
     compared: Vec<Track>,
-    native: bool,
 }
 
 pub struct Shown<'a> {
@@ -178,7 +176,6 @@ pub struct Shown<'a> {
     pub groups: &'a BTreeMap<Role, crate::groups::Held>,
     pub group_hours: Vec<Option<i32>>,
     pub compared: Vec<Track>,
-    pub native: bool,
 }
 
 pub struct Asks {
@@ -453,7 +450,6 @@ impl Dashboard {
             && held.waiting == content.waiting
             && held.extent == content.extent
             && held.compared == content.compared
-            && held.native == content.native
     }
 
     fn same_base(&self, content: &Content) -> bool {
@@ -526,7 +522,6 @@ impl Dashboard {
             && same_groups(&inputs.groups, shown.groups)
             && inputs.group_hours == shown.group_hours
             && inputs.compared == shown.compared
-            && inputs.native == shown.native
             && inputs.follows.len() == shown.placements.len()
             && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
     }
@@ -540,7 +535,6 @@ impl Dashboard {
             groups: shown.groups.clone(),
             group_hours: shown.group_hours.clone(),
             compared: shown.compared.clone(),
-            native: shown.native,
         });
     }
 
@@ -591,7 +585,6 @@ impl Dashboard {
                 let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
                 let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
                 page.set_late(LATE_FRAMES);
-                page.offer_beside_windows(content.native);
                 self.engage(&mut page);
                 present(&mut page, presentations, times);
                 self.page = Some(page);
@@ -611,7 +604,6 @@ impl Dashboard {
                     let span = timeline::Span::new(track.extent.first, track.extent.last).ok_or("The compared history holds no hours.")?;
                     let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
                     page.set_late(LATE_FRAMES);
-                    page.offer_beside_windows(true);
                     self.engage(&mut page);
                     present(&mut page, presentations, times);
                     self.minted += 1;
@@ -1341,7 +1333,6 @@ mod tests {
             extent: playback_clock::Extent { first: 0, last },
             revision: 3,
             compared: Vec::new(),
-            native: true,
         };
         let dashboard = super::Dashboard { page: Some(dashboard_engine::Page::new(vec![placement], timeline::Span::new(0, 100).unwrap()).unwrap()), content: Some(content(1, 100)), ..super::Dashboard::default() };
         assert!(dashboard.same_base(&content(1, 400)), "the app reopened the recording at its newest revision, which holds more hours of the same history: the page and its pictures stay");

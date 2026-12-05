@@ -155,3 +155,40 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
     assert!(folder.contains("cannot be read"), "{folder}");
 }
 
+#[test]
+fn a_faction_template_is_read_in_the_recording_s_own_tables_on_a_worker_with_none_in_scope() {
+    struct Held {
+        layers: content_reader_layers::ResolvedLayers,
+        tables: Option<engine_executable::executable_tables::Tables>,
+    }
+    impl crate::definitions::Holder for Held {
+        fn layers(&self) -> Result<&content_reader_layers::ResolvedLayers, String> {
+            Ok(&self.layers)
+        }
+        fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
+            self.tables
+        }
+        fn localisation(&self) -> Result<&content_reader_localisation::localisation::Localisation, String> {
+            Err("no localisation in this test".to_owned())
+        }
+        fn politics(&self) -> Result<crate::definitions::Politics<'_>, String> {
+            Err("no politics in this test".to_owned())
+        }
+        fn events(&self) -> Result<&content_reader_events::events::LazyEvents, String> {
+            Err("no events in this test".to_owned())
+        }
+    }
+    let root = std::env::temp_dir().join(format!("recording-facts-faction-templates-{}", std::process::id()));
+    let path = root.join("common/factions/templates/a.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "zz_pact = { name = ZZ_PACT visible = { always = yes } }").unwrap();
+    let held = |tables| Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables };
+    let on_worker = |held: Held| std::thread::spawn(move || crate::definitions::Decoded::default().faction_template(&held, "zz_pact", &mut |_| Ok(None))).join();
+    let read = on_worker(held(Some(content_reader_script::test_game::tables())));
+    let without = on_worker(held(None));
+    std::fs::remove_dir_all(&root).unwrap();
+    let read = read.expect("a worker with no tables in scope reads the templates in the recording's own tables, never panicking");
+    assert_eq!(read, Err("Faction template \"zz_pact\": no localisation in this test".to_owned()), "the template is found and only its name waits on the localisation");
+    let without = without.expect("a recording with no tables is refused, never a panic");
+    assert!(without.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES)), "the missing registries are named: {without:?}");
+}

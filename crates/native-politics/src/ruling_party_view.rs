@@ -10,7 +10,7 @@ use widget_time_chart::{Form, TimeChartModel};
 use crate::government_changes::{self, COL_COUNTRY, COL_DATE, COL_IDEOLOGY, GOVERNMENT_CHANGES};
 use crate::parties::{ABSENT, PARTIES, TOKEN};
 
-const LOOK: Look = Look { measure: "Party popularity", format: Format::RecordedPercent, decimals: 5, step: true, absent: ABSENT };
+const LOOK: Look = Look { measure: "Party Popularity", format: Format::RecordedPercent, decimals: 5, step: true, absent: ABSENT };
 
 const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Share, area: true, drawn: &[] };
 
@@ -97,7 +97,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "ruling-party",
     view: "default",
-    title: "Ruling party",
+    title: "Ruling Party",
     group: "Politics",
     label: "Lines",
     family: Family::TimeChart,

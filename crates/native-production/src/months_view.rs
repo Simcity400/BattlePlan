@@ -8,8 +8,8 @@ use widget_time_chart::{Form, Role, TimeChartModel};
 use crate::months::{ABSENT, CONVERTED, MONTHS, NEW, REFIT, REPAIR, UNRECORDED};
 use crate::rings::EQUIPMENT;
 
-const DOCKYARD_LOOK: Look = Look { measure: "Dockyard IC per month", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
-const FACTORY_LOOK: Look = Look { measure: "Military factory IC per month", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
+const DOCKYARD_LOOK: Look = Look { measure: "Dockyard IC per Month", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
+const FACTORY_LOOK: Look = Look { measure: "Military Factory IC per Month", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
 
 const DOCKYARD_PARTS: Parts = Parts {
     names: Names::Columns(&MONTHS),
@@ -44,9 +44,9 @@ fn factory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &m
 pub static DOCKYARD_MONTHS: View = View {
     kind: "dockyard-spending",
     view: "months",
-    title: "Dockyard spending",
+    title: "Dockyard Spending",
     group: "Economy",
-    label: "By month",
+    label: "By Month",
     family: Family::TimeChart,
     reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Fixed("dockyards"))] }, HOLDERS],
     options: &[COUNTRY],
@@ -57,9 +57,9 @@ pub static DOCKYARD_MONTHS: View = View {
 pub static FACTORY_MONTHS: View = View {
     kind: "military-factory-spending",
     view: "months",
-    title: "Military factory spending",
+    title: "Military Factory Spending",
     group: "Economy",
-    label: "By month",
+    label: "By Month",
     family: Family::TimeChart,
     reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Option("equipment"))] }, HOLDERS],
     options: &[COUNTRY, EQUIPMENT],

@@ -232,8 +232,8 @@ fn losses_lines_view_draws_both_losses_per_country_ranks_by_one_and_steps() {
     let taken_keys: Vec<String> = taken_model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(taken_keys, ["KRR~part0", "KRR~part1", "MNN~part0", "MNN~part1"], "a country through its slots draws its own losses and enemy losses together");
     let named = |model: &widget_time_chart::TimeChartModel, key: &str| (model.name(&RowKey::from(key)).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(&RowKey::from(key)), model.paint(&RowKey::from(key)));
-    assert_eq!(named(&taken_model, "KRR~part1"), (Some("Korrland · Enemy losses".to_owned()), widget_time_chart::Role::Primary, Paint::Series(0)));
-    assert_eq!(named(&taken_model, "KRR~part0"), (Some("Korrland · Own losses".to_owned()), widget_time_chart::Role::Comparison, Paint::Series(0)), "own losses are the country's secondary line in its own colour");
+    assert_eq!(named(&taken_model, "KRR~part1"), (Some("Korrland · Enemy Losses".to_owned()), widget_time_chart::Role::Primary, Paint::Series(0)));
+    assert_eq!(named(&taken_model, "KRR~part0"), (Some("Korrland · Own Losses".to_owned()), widget_time_chart::Role::Comparison, Paint::Series(0)), "own losses are the country's secondary line in its own colour");
     let at = |key: &str| match taken_model.answer(&RowKey::from(key), 1) {
         Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
         other => panic!("{key}: {other:?}"),
