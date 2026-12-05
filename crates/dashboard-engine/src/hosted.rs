@@ -155,6 +155,31 @@ fn content_rows(content: &Content, hour: i32) -> u64 {
 }
 
 const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stepped {
+    Done,
+    Not,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cost {
+    ns: u64,
+    hours: i32,
+}
+
+impl Cost {
+    fn measured(held: Option<Cost>, ns: u64, hours: i32) -> Cost {
+        let hours = hours.max(1);
+        Cost { ns: held.map_or(ns, |held| ns.max(held.over(hours) / 4 * 3)), hours }
+    }
+
+    fn over(self, hours: i32) -> u64 {
+        let scaled = u128::from(self.ns) * u128::from(hours.max(1).unsigned_abs()) / u128::from(self.hours.max(1).unsigned_abs());
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    }
+}
+
 const NOT_STEPPED: &str = "This family's model is projected again for each hour, not stepped";
 const NOT_A_TABLE: &str = "This view reads a table at each hour, and its source answered a window";
 const NOT_A_WINDOW: &str = "This view steps through a window, and its source answered a table";
@@ -683,7 +708,8 @@ pub(crate) struct Widget<P: Projection> {
     spawn: Option<Spawn>,
     measure: Option<Measure>,
     room: u64,
-    projected: Option<u64>,
+    projected: Option<Cost>,
+    stepped: Option<Cost>,
     jobs: Vec<Job<Model<P>>>,
     pending: bool,
     waited: bool,
@@ -829,23 +855,33 @@ where
             measure: None,
             room: u64::MAX,
             projected: None,
+            stepped: None,
             jobs: Vec::new(),
             pending: false,
             waited: false,
         })
     }
 
-    fn projected(&mut self, cost: u64) {
-        self.projected = Some(self.projected.map_or(cost, |held| cost.max(held / 4 * 3)));
+    fn projected(&mut self, ns: u64, content: &Content, hour: i32) {
+        let hours = content.slice().map_or(1, |slice| hour.saturating_sub(slice.window.first).saturating_add(1));
+        self.projected = Some(Cost::measured(self.projected, ns, hours));
+    }
+
+    fn off_frame(&self) -> bool {
+        self.spawn.is_some() && self.projection.detached().is_some()
     }
 
     fn fresh(&mut self, content: &Content, hour: i32, sides: Vec<Side>) -> Result<Model<P>, String> {
-        let fits = self.projected.is_some_and(|cost| cost <= self.room);
+        self.fresh_or_off(content, hour, sides, false)
+    }
+
+    fn fresh_or_off(&mut self, content: &Content, hour: i32, sides: Vec<Side>, off: bool) -> Result<Model<P>, String> {
+        let fits = !off && self.projected.is_some_and(|cost| cost.ns <= self.room);
         let detached = self.spawn.as_ref().filter(|_| !fits).and_then(|spawn| self.projection.detached().map(|detached| (Arc::clone(spawn), detached)));
         let Some((spawn, detached)) = detached else {
             let began = crate::page::now();
             let model = project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, content, hour, &sides, &self.window_reads, &self.window_beside);
-            self.projected(crate::page::now().saturating_sub(began));
+            self.projected(crate::page::now().saturating_sub(began), content, hour);
             return model;
         };
         if let Some(at) = self.jobs.iter().position(|job| job.is(content, hour, &sides)) {
@@ -853,7 +889,7 @@ where
             return match landed {
                 Some((model, work, cost)) => {
                     self.jobs.remove(at);
-                    self.projected(cost);
+                    self.projected(cost, content, hour);
                     self.work = self.work.plus(work);
                     model.map(|(model, carried)| {
                         if let Some(carried) = carried {
@@ -891,7 +927,11 @@ where
     }
 
     fn main(&mut self, content: &Content, hour: i32) -> Result<Model<P>, String> {
-        let model = self.fresh(content, hour, self.beside.clone());
+        self.main_or_off(content, hour, false)
+    }
+
+    fn main_or_off(&mut self, content: &Content, hour: i32, off: bool) -> Result<Model<P>, String> {
+        let model = self.fresh_or_off(content, hour, self.beside.clone(), off);
         self.pending |= model.as_ref().err().is_some_and(|why| why == PENDING);
         model
     }
@@ -1023,21 +1063,26 @@ where
         }))
     }
 
-    fn step_to(&mut self, state: &Content, hour: i32) -> Option<Result<(), String>> {
-        let target = state.slice()?;
+    fn step_to(&mut self, state: &Content, hour: i32) -> Stepped {
+        let Some(target) = state.slice() else { return Stepped::Not };
         if let Some(quiet) = self.step_quietly(target, hour) {
-            return Some(quiet);
+            return quiet.map_or(Stepped::Not, |()| Stepped::Done);
         }
         let fits = |at: Option<&(Content, i32)>| at.is_some_and(|(c, h)| *h <= hour && c.slice().is_some_and(|s| target.follows(s)));
         let (mut model, from) = match (self.spare.take(), self.spare_at.take()) {
             (Some(spare), Some(at)) if fits(Some(&at)) => (spare, at.1),
             _ => {
-                let drawn = self.drawn.as_ref().filter(|(c, h, _)| fits(Some(&(c.clone(), *h))))?.1;
-                let model = self.panel.model()?.clone();
+                let Some(drawn) = self.drawn.as_ref().filter(|(c, h, _)| fits(Some(&(c.clone(), *h)))).map(|(_, h, _)| *h) else { return Stepped::Not };
+                let Some(model) = self.panel.model().cloned() else { return Stepped::Not };
                 self.work.cloned += 1;
                 (model, drawn)
             }
         };
+        let hours = hour.saturating_sub(from);
+        if self.off_frame() && self.stepped.or(self.projected).is_some_and(|cost| cost.over(hours) > self.room) {
+            return Stepped::Off;
+        }
+        let began = crate::page::now();
         let beside = Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside);
         let projection = &mut self.projection;
         let options = &self.placement.options;
@@ -1047,12 +1092,17 @@ where
             work.rows_stepped += rows;
             Ok::<(), String>(())
         });
-        Some(stepped.map(|()| {
-            self.retiring = self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h));
-            self.restamped = true;
-            self.work.stepped += 1;
-            self.set_model(model, None);
-        }))
+        self.stepped = Some(Cost::measured(self.stepped, crate::page::now().saturating_sub(began), hours));
+        match stepped {
+            Ok(()) => {
+                self.retiring = self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h));
+                self.restamped = true;
+                self.work.stepped += 1;
+                self.set_model(model, None);
+                Stepped::Done
+            }
+            Err(_) => Stepped::Not,
+        }
     }
 
     fn draw_stepped(&mut self, state: &Content, hour: i32) -> Result<bool, String> {
@@ -1060,7 +1110,8 @@ where
         if self.drawn.as_ref().is_some_and(|(s, h, _)| s.same(state) && *h == hour) {
             return Ok(false);
         }
-        if let Some(Ok(())) = self.step_to(state, hour) {
+        let stepped = self.step_to(state, hour);
+        if stepped == Stepped::Done {
             self.drawn = Some((state.clone(), hour, None));
             self.pictured = Some(hour);
             return Ok(false);
@@ -1070,7 +1121,7 @@ where
         let fresh = self.kept.as_mut().filter(|k| k.content.same(state) && k.shows == hour).and_then(|k| k.model.take());
         let main = match fresh {
             Some(main) => main,
-            None => self.main(state, hour)?,
+            None => self.main_or_off(state, hour, stepped == Stepped::Off)?,
         };
         self.work.projected += 1;
         self.set_model(main, None);

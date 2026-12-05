@@ -2261,21 +2261,35 @@ impl Shell {
         let mut waits = Vec::new();
         for crate::dashboard::Compared { role, branch, asks } in self.dashboard.compared(clock) {
             let Some(reader) = self.readers.get(&role).map(Arc::clone) else { continue };
+            waits.extend(self.ask_live(&reader, branch, asks.generation, &asks.wanted, asks.asks));
+        }
+        waits
+    }
+
+    fn ask_live(&mut self, reader: &Arc<Reader>, branch: u64, generation: u64, wanted: &dashboard_engine::Wanted, live: Vec<(Instance, dashboard_engine::Request)>) -> Vec<u64> {
+        let (at_hour, windows): (Vec<_>, Vec<_>) = live.into_iter().partition(|(_, request)| request.window.is_none());
+        let (gate, open) = std::sync::mpsc::channel::<()>();
+        let jobs = [(at_hour, Some(gate), None), (windows, None, Some(open))];
+        let mut asked = Vec::new();
+        for (live, gate, open) in jobs.into_iter().filter(|(live, ..)| !live.is_empty()) {
             self.asked_live += 1;
-            let (ask, generation, wanted, content) = (self.asked_live, asks.generation, asks.wanted, self.folders.content_cache.clone());
-            let live = asks.asks;
+            let (ask, reader, wanted, content) = (self.asked_live, Arc::clone(reader), wanted.clone(), self.folders.content_cache.clone());
             let requests: Vec<dashboard_engine::Request> = live.iter().map(|(_, request)| request.clone()).collect();
             let failed = move |why: String| Done::Delivered { generation, ask, deliveries: requests.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
             self.pool.run(move || {
+                if let Some(open) = open {
+                    let _ = open.recv();
+                }
                 let deliveries = match reader.live(branch, &content) {
-                    Ok(held) => io::deliver_live(&held, &live, &wanted),
+                    Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &wanted)),
                     Err(why) => live.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
                 };
+                drop(gate);
                 Done::Delivered { generation, ask, deliveries: io::answered(&reader, deliveries) }
             }, failed);
-            waits.push(ask);
+            asked.push(ask);
         }
-        waits
+        asked
     }
 
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
@@ -2378,24 +2392,12 @@ impl Shell {
         let mut waits: Vec<u64> = Vec::new();
         if let Some(asks) = self.dashboard.asks(&clock) {
             dashboard_base::stamps::first("first ask sent");
-            let (branch, content, generation, wanted) = (branch.id, self.folders.content_cache.clone(), asks.generation, asks.wanted);
+            let (branch, generation, wanted) = (branch.id, asks.generation, asks.wanted);
             let native = reader.native().is_some();
             let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.into_iter().partition(|(instance, request)| native || dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
             let failed = |ask: u64, asks: Vec<dashboard_engine::Request>| move |why: String| Done::Delivered { generation, ask, deliveries: asks.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
             let unread = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
-            let live_ask = (!live.is_empty()).then(|| {
-                self.asked_live += 1;
-                let (ask, reader, wanted, asked) = (self.asked_live, Arc::clone(&reader), wanted.clone(), live.iter().map(|(_, request)| request.clone()).collect());
-                let failed = failed(ask, asked);
-                self.pool.run(move || {
-                    let deliveries = match reader.live(branch, &content) {
-                        Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &wanted)),
-                        Err(why) => unread(&live, &why),
-                    };
-                    Done::Delivered { generation, ask, deliveries: io::answered(&reader, deliveries) }
-                }, failed);
-                ask
-            });
+            let live_asks = self.ask_live(&reader, branch, generation, &wanted, live);
             if !stored.is_empty() {
                 let (reader, asked) = (Arc::clone(&reader), stored.iter().map(|(_, request)| request.clone()).collect());
                 self.pool.run(move || {
@@ -2407,7 +2409,7 @@ impl Shell {
                     Done::Delivered { generation, ask: 0, deliveries }
                 }, failed(0, asked));
             }
-            waits.extend(live_ask);
+            waits.extend(live_asks);
         }
         waits.extend(self.compared_asks(&clock));
         if !waits.is_empty() {
