@@ -19,9 +19,12 @@ const LIST_HEIGHT: f32 = 380.0;
 const FLAG: Vec2 = Vec2::new(30.0, 20.0);
 const ROW_FLAG: Vec2 = Vec2::new(21.0, 14.0);
 
+const KEPT_FRAMES: u64 = 60;
+
 #[derive(Default)]
 pub struct Pictures {
-    flags: HashMap<(u32, u32, u64), TextureHandle>,
+    flags: HashMap<(u32, u32, u64, [u32; 2]), (TextureHandle, u64)>,
+    frame: u64,
     glyphs: HashMap<(u8, bool), TextureHandle>,
 }
 
@@ -33,15 +36,25 @@ fn hash(pixels: &[u8]) -> u64 {
 }
 
 impl Pictures {
-    fn flag(&mut self, ctx: &egui::Context, flag: &FlagImage) -> Option<egui::TextureId> {
-        let key = (flag.width, flag.height, hash(&flag.pixels));
+    fn flag(&mut self, ctx: &egui::Context, flag: &FlagImage, size: Vec2) -> Option<egui::TextureId> {
         if usize::try_from(u64::from(flag.width) * u64::from(flag.height) * 4).ok() != Some(flag.pixels.len()) {
             return None;
         }
-        let texture = self.flags.entry(key).or_insert_with(|| {
-            let image = egui::ColorImage::from_rgba_unmultiplied([flag.width as usize, flag.height as usize], &flag.pixels);
-            ctx.load_texture("flag", image, egui::TextureOptions::LINEAR)
+        let frame = ctx.cumulative_frame_nr();
+        if frame != self.frame {
+            self.frame = frame;
+            self.flags.retain(|_, (_, used)| used.saturating_add(KEPT_FRAMES) >= frame);
+        }
+        let device = size * ctx.pixels_per_point();
+        let device = [device.x.round().max(1.0) as u32, device.y.round().max(1.0) as u32];
+        let key = (flag.width, flag.height, hash(&flag.pixels), device);
+        let (texture, used) = self.flags.entry(key).or_insert_with(|| {
+            let source = content_reader_image::Rgba8Image { width: flag.width, height: flag.height, pixels: flag.pixels.as_slice() };
+            let fitted = content_reader_image::resample::resample(&source, device[0], device[1]);
+            let image = egui::ColorImage::from_rgba_unmultiplied([fitted.width as usize, fitted.height as usize], &fitted.pixels);
+            (ctx.load_texture("flag", image, egui::TextureOptions::LINEAR), frame)
         });
+        *used = frame;
         Some(texture.id())
     }
 
@@ -103,7 +116,7 @@ impl Draw<'_> {
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let painter = ui.painter();
         let line = egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(self.kit.c.overlay_line));
-        let texture = flag.and_then(|flag| self.pictures.flag(ui.ctx(), flag));
+        let texture = flag.and_then(|flag| self.pictures.flag(ui.ctx(), flag, size));
         match texture {
             Some(texture) => {
                 painter.image(texture, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
