@@ -27,6 +27,40 @@ pub enum PatchError {
     BeyondDevice { buffer: Buffer, required: u64, limit: u64 },
 }
 
+impl std::fmt::Display for Buffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Buffer::Records => "marks",
+            Buffer::Order => "draw order",
+            Buffer::Slots => "transforms",
+            Buffer::Clips => "clip areas",
+            Buffer::GlyphTable => "glyph table",
+            Buffer::WidgetTable => "widget table",
+        })
+    }
+}
+
+pub(crate) fn beyond_device(f: &mut std::fmt::Formatter<'_>, buffer: Buffer, required: u64, limit: u64) -> std::fmt::Result {
+    write!(f, "the {buffer} would take {required} bytes, more than the graphics device allows ({limit})")
+}
+
+impl std::fmt::Display for PatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            PatchError::RunOutsideLength { buffer, len, .. } => write!(f, "an update wrote past the end of its {buffer} ({len} held)"),
+            PatchError::PayloadLength { buffer, runs, payload } => write!(f, "an update named {runs} entries of its {buffer} but carried {payload}"),
+            PatchError::BlankRecordWritten => f.write_str("an update wrote over its blank mark"),
+            PatchError::OrderEntryOutsidePool { entry, pool, .. } => write!(f, "its draw order names mark {entry}, past the marks it holds ({pool})"),
+            PatchError::SlotOutsideSlots { record, slot, slots } => write!(f, "mark {record} uses transform {slot}, past the transforms it holds ({slots})"),
+            PatchError::UnknownGlyph { record, glyph } => write!(f, "mark {record} uses a glyph that isn't loaded ({glyph})"),
+            PatchError::UnknownArt { record, art } => write!(f, "mark {record} uses a picture that isn't loaded ({art})"),
+            PatchError::UnknownRamp { record, ramp } => write!(f, "mark {record} uses a colour ramp that isn't loaded ({ramp})"),
+            PatchError::UnknownLens { record, lens } => write!(f, "mark {record} uses a glass lens that isn't set ({lens})"),
+            PatchError::BeyondDevice { buffer, required, limit } => beyond_device(f, buffer, required, limit),
+        }
+    }
+}
+
 pub(crate) struct Known<'a> {
     pub glyphs: &'a scene_text::GlyphIds<'a>,
     pub glyph_limit: u64,
