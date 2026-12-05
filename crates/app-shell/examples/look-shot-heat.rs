@@ -4,7 +4,7 @@ use std::sync::Arc;
 use app_harness::{FORMAT, Gpu, Offscreen, Shot};
 use app_shell::components::{Kit, tooltip};
 use scene_marks::{ArtId, Color, Fades, Point, Rect};
-use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
@@ -563,9 +563,7 @@ fn shoot_matrix(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, m: &MatrixSpecJs
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     for (id, ramp) in app_harness::heat_page::ramps(&tokens) {
         off.renderer.set_ramp(id, ramp);
     }
@@ -616,9 +614,7 @@ fn shoot_lanes(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, l: &LanesSpecJson
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     for (id, ramp) in app_harness::heat_page::ramps(&tokens) {
         off.renderer.set_ramp(id, ramp);
     }

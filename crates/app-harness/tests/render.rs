@@ -26,6 +26,7 @@ fn look(t: &Tokens, tier: GlassTier) -> Look {
         backdrop: BackdropSpec::ambient(&t.backdrop(), t.glass_saturation, 8.0),
         tier,
         text_gamma: (scene_render::TEXT_GAMMA[0], scene_render::TEXT_GAMMA[1]),
+        glass: t.lens,
     }
 }
 
@@ -1658,7 +1659,7 @@ fn a_lens_bends_what_is_under_its_rim_inward_and_the_solid_tier_drops_the_backdr
         off.renderer.set_lens(LensId(0), &lens);
         add_build(&mut off, Layer::Page, page());
         let mut b = SceneBuilder::new();
-        b.lens(Key::of("lens"), Rect::new(30.0, 40.0, 130.0, 80.0), 20.0, &LensGlass { lens: id, flat_tint: Color::hex(0x808080), frost: 0.5, through, refracts, lift: 1.0, fade: 0.0 });
+        b.lens(Key::of("lens"), Rect::new(30.0, 40.0, 130.0, 80.0), 20.0, &LensGlass { lens: id, flat_tint: Color::hex(0x808080), frost: 0.5, through, refracts, lift: 1.0, fade: 0.0, source: GlassSource::Live });
         let overlay = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Overlay }).expect("a widget handle");
         let mut scene = Scene::new();
         scene.reconcile(b.finish(), Fades::NONE);
@@ -1712,7 +1713,7 @@ fn glass_on_one_layer_blurs_each_region_by_its_own_frost() {
         add_build(&mut off, Layer::Page, stripes());
         let mut b = SceneBuilder::new();
         for (k, (x0, f)) in [(16.0, frost[0]), (128.0, frost[1])].into_iter().enumerate() {
-            let glass = LensGlass { lens: LensId(0), flat_tint: Color::hex(0x808080), frost: f, through: Through::frosted(1.0, 1.0), refracts: false, lift: 1.0, fade: 0.0 };
+            let glass = LensGlass { lens: LensId(0), flat_tint: Color::hex(0x808080), frost: f, through: Through::frosted(1.0, 1.0), refracts: false, lift: 1.0, fade: 0.0, source: GlassSource::Live };
             b.lens(Key::of(("lens", k)), Rect::new(x0, 24.0, x0 + 80.0, 112.0), 0.0, &glass);
         }
         add_build(&mut off, Layer::Overlay, b.finish());

@@ -201,13 +201,21 @@ pub struct Look {
     pub backdrop: BackdropSpec,
     pub tier: GlassTier,
     pub text_gamma: (f32, f32),
+    pub glass: scene_style::LiquidGlass,
+}
+
+impl Look {
+    pub fn dress(&self, renderer: &mut Renderer) {
+        renderer.set_backdrop(self.backdrop.clone());
+        renderer.set_tier(self.tier);
+        renderer.set_text_gamma(self.text_gamma.0, self.text_gamma.1);
+        renderer.set_faces(&self.glass);
+    }
 }
 
 pub fn render_scenes(gpu: &Gpu, text: &Arc<TextSystem>, size: (u32, u32), look: &Look, ramps: &[(scene_marks::RampId, &scene_style::Ramp)], scenes: Vec<(Placement, Build)>) -> Shot {
     let mut off = Offscreen::new(gpu, size, RendererOptions::default(), text.clone());
-    off.renderer.set_backdrop(look.backdrop.clone());
-    off.renderer.set_tier(look.tier);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     for (id, ramp) in ramps {
         off.renderer.set_ramp(*id, ramp);
     }

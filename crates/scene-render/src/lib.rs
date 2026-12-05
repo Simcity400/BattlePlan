@@ -817,6 +817,12 @@ impl Renderer {
         self.gens[0] += 1;
     }
 
+    pub fn set_faces(&mut self, glass: &scene_style::LiquidGlass) {
+        for role in scene_style::LensFaceRole::ALL {
+            self.set_lens(LensId::face(role), &Lens::face(glass, role));
+        }
+    }
+
     pub fn set_art(&mut self, queue: &wgpu::Queue, id: ArtId, name: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(), ArtError> {
         let limit = self.limits.storage(size_of::<ArtGpu>() as u64);
         if (u64::from(id.0) + 1) * size_of::<ArtGpu>() as u64 > limit {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use app_harness::{FORMAT, Gpu, Offscreen, Shot};
 use app_shell::components::{Kit, tooltip};
 use scene_marks::{ArtId, Fades, Point, Rect};
-use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
@@ -436,9 +436,7 @@ where
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     let (fw, fh) = ((styles.flow.flag_w * 2.0).round() as u32, (styles.flow.flag_h * 2.0).round() as u32);
     for (i, (key, flag)) in uploads.flags.iter().enumerate() {
         let id = ArtId(ART_BASE + u32::try_from(i).map_err(|e| e.to_string())?);

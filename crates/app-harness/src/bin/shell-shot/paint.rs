@@ -4,7 +4,7 @@ use crate::layout::{Ctl, Face, Font, Hover, InkRole, Kind, Laid, Placed, Plane, 
 use crate::look::{self, Look};
 use scene_style::{LensFaceRole, Mode};
 use crate::timeline::{self, LEVELS, PARENT, View};
-use scene_marks::{ArtId, Build, ClipId, Color, Hatch, Key, LensGlass, Point, Rect, RectStyle, SceneBuilder, Shadow, TextMeasure, Through};
+use scene_marks::{ArtId, Build, ClipId, Color, GlassSource, Hatch, Key, LensGlass, Point, Rect, RectStyle, SceneBuilder, Shadow, TextMeasure, Through};
 use scene_text::TextSystem;
 
 pub const MAP: ArtId = ArtId(100);
@@ -110,7 +110,7 @@ impl Painter<'_> {
             key,
             rect,
             radius,
-            &LensGlass { lens: Look::lens_id(face), flat_tint: g.flat.into(), frost: g.frost.blur, through, refracts: refracts && self.state.refract, lift, fade: 0.0 },
+            &LensGlass { lens: Look::lens_id(face), flat_tint: g.flat.into(), frost: g.frost.blur, through, refracts: refracts && self.state.refract, lift, fade: 0.0, source: GlassSource::Live },
         );
     }
 
@@ -249,7 +249,7 @@ impl Painter<'_> {
         if let Some(refracts) = self.state.stress {
             let g = &self.look.glass;
             let pane = self.r(self.laid.pane());
-            b.lens(Key::of("stress"), pane, 22.0 * self.s, &LensGlass { lens: look::PLAIN, flat_tint: g.flat.into(), frost: g.frost.blur, through: self.look.frosted(), refracts, lift: 1.0, fade: 0.0 });
+            b.lens(Key::of("stress"), pane, 22.0 * self.s, &LensGlass { lens: look::PLAIN, flat_tint: g.flat.into(), frost: g.frost.blur, through: self.look.frosted(), refracts, lift: 1.0, fade: 0.0, source: GlassSource::Live });
         }
         b.finish()
     }
@@ -263,7 +263,7 @@ impl Painter<'_> {
             Key::of("veil"),
             rect,
             0.0,
-            &LensGlass { lens: look::VEIL, flat_tint: v.fill.into(), frost: v.frost.blur, through: Through::frosted(v.frost.saturation, v.frost.brightness), refracts: false, lift: 1.0, fade: v.fade },
+            &LensGlass { lens: look::VEIL, flat_tint: v.fill.into(), frost: v.frost.blur, through: Through::frosted(v.frost.saturation, v.frost.brightness), refracts: false, lift: 1.0, fade: v.fade, source: GlassSource::Live },
         );
         b.finish()
     }

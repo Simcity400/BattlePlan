@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use app_harness::{Gpu, Offscreen, Shot};
 use scene_marks::{ArtId, Fades, Point, Rect};
-use scene_render::{GlassTier, Layer, Placement, RendererOptions};
+use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
@@ -201,9 +201,7 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
     panel.pose(&cx, &Clock::still(0.0));
     let mut off = Offscreen::new(gpu, spec.size, RendererOptions::default(), text.clone());
     let look = app_harness::family_page::look(&tokens);
-    off.renderer.set_backdrop(look.backdrop);
-    off.renderer.set_tier(GlassTier::Full);
-    off.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+    look.dress(&mut off.renderer);
     if let Some(icon) = &spec.icon {
         let path = if mode == Mode::Dark { icon.replace("{theme}", "dark") } else { icon.replace("{theme}", "light") };
         let (w, h, px) = icon_pixels(Path::new(&path))?;

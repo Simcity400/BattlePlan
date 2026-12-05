@@ -31,10 +31,7 @@ fn shot(gpu: &Gpu, text: &Arc<TextSystem>, kind: CardKind, mode: Mode, scale: f3
     let base = size(kind);
     let px = ((base.0 * scale).round(), (base.1 * scale).round());
     let mut off = Offscreen::new(gpu, (px.0 as u32, px.1 as u32), RendererOptions::default(), text.clone());
-    let l = look(&tokens);
-    off.renderer.set_backdrop(l.backdrop);
-    off.renderer.set_tier(l.tier);
-    off.renderer.set_text_gamma(l.text_gamma.0, l.text_gamma.1);
+    look(&tokens).dress(&mut off.renderer);
     for (id, w, h, pixels) in flags(&styles, &tokens) {
         off.renderer.set_art(&gpu.queue, id, &format!("flag {}", id.0), w, h, &pixels).expect("the flag uploads");
     }

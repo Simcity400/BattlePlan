@@ -782,9 +782,7 @@ impl Shell {
         if self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Solid {
             look.backdrop.lights.clear();
         }
-        self.renderer.set_backdrop(look.backdrop);
-        self.renderer.set_tier(look.tier);
-        self.renderer.set_text_gamma(look.text_gamma.0, look.text_gamma.1);
+        look.dress(&mut self.renderer);
         for kind in [scene_style::RampKind::Sequential, scene_style::RampKind::Diverging] {
             self.renderer.set_ramp(widget_core::paint::ramp_id(kind), self.tokens.ramp(kind));
         }
