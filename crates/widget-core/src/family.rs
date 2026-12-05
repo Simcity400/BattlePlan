@@ -198,7 +198,6 @@ impl Hash for Open {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Intent {
     Control(FrameControl),
-    SetView(u16),
     State(Action),
     OpenDetail(Open),
     Seek { hour: i32 },

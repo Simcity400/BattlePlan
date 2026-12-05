@@ -45,7 +45,6 @@
   "busyDotCount": 3,
   "busyPeriodMs": 1200,
   "busyLowOpacity": 0.25,
-  "viewSegmentCount": 3,
   "stateIconStroke": 1.5,
   "platePad": 12,
   "hatchPitch": 5,
@@ -55,7 +54,6 @@
   "chipHoverBand": "header-chip-hover",
   "gripHoverBand": "fill-control",
   "menuHoverBand": "lens-hover-glow",
-  "chipSelectedBand": "fill-control-selected",
   "chipInk": {
    "role": "text-primary",
    "on": ["panel", "chipBand", "chipHoverBand"]
@@ -63,14 +61,6 @@
   "chipHeldInk": {
    "role": "text-primary",
    "on": ["chipHoverBand"]
-  },
-  "viewInk": {
-   "role": "text-secondary",
-   "on": ["chipBand"]
-  },
-  "viewSelectedInk": {
-   "role": "text-primary",
-   "on": ["chipBand+chipSelectedBand"]
   },
   "viewMenuInk": {
    "role": "text-primary",
@@ -183,9 +173,6 @@
   "viewMenuGap": 4,
   "measurePadX": 8,
   "measureGap": 4,
-  "viewSegmentPad": 2,
-  "viewSegmentPadX": 10,
-  "viewSelectedEdge": "fill-control-selected",
   "headerRule": "hairline-strong",
   "panelEdge": "panel-rim",
   "panelHighlight": "panel-rim-top",
@@ -483,7 +470,6 @@
   "endLabelArt": 24,
   "endLabelInnerGap": 6,
   "endLabelPad": 6,
-  "endLabelRecencyCount": 48,
   "padTopRatio": 0.08,
   "padBelowRatio": 0.12,
   "fullAxisStepCount": 4,
@@ -1132,7 +1118,7 @@
   "hoverBand": "row-hover",
   "rowDivider": "hairline",
   "track": "bar-track",
-  "thresholdTick": "axis",
+  "thresholdTick": "text-tertiary",
   "endRule": "axis",
   "fill": {
    "role": "accent",
@@ -1900,6 +1886,8 @@
   "widgetMenuRowGap": 7,
   "widgetMenuIconSize": 13,
   "widgetSettingsRowHeight": 28,
+  "widgetSliderWidth": 70,
+  "widgetReadoutWidth": 34,
   "widgetControlHeight": 24,
   "widgetControlPadX": 9,
   "widgetTabHeight": 20,
@@ -2134,7 +2122,6 @@
   "switchOnBand": "accent",
   "switchLine": "hairline",
   "menuSwitchBand": "menu-switch",
-  "menuSwitchOnBand": "menu-switch-on",
   "menuSwitchLine": "menu-switch-line",
   "searchFlashMs": 1600,
   "emptyIconTileSize": 44,

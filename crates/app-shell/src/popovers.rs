@@ -1199,7 +1199,10 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         Popover::Countries => base.width(c.widget_countries_width),
         Popover::Time => match (placement.time, shown) {
             (TimeMode::Range { .. }, Some(entry)) if entry.times.contains(&TimeKind::Range) => base.width(c.time_popover_width),
-            (_, Some(entry)) => base.width(kit.menu_width(ctx, time_modes(&entry.times).map(|(_, label, _)| label).chain([popover_name(popover)]), false)),
+            (_, Some(entry)) => {
+                let windowed = crate::catalogue::live_window(&placement.view, &placement.options).is_some();
+                base.width(kit.menu_width(ctx, time_labels(&entry.times, windowed).chain([popover_name(popover), LIVE, FIXED]), false))
+            }
             (_, None) => base.min_width(c.widget_menu_min_width),
         },
         Popover::Measure => {
@@ -1354,7 +1357,7 @@ fn measure_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut Popov
     let mut focus_target = None;
     for (name, label) in crate::catalogue::labelled(&placement.view, spec.name) {
         let checked = name == current;
-        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(checked));
+        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(checked).reserve_icon_slot(false));
         enabled_ids.push(response.id);
         if focus_target.is_none() || checked {
             focus_target = Some(response.clone());
@@ -1445,6 +1448,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     if head.close {
         scope.close();
     }
+    kit_ui::menu_separator(ui, kit);
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(option));
     if !data.is_empty() || table.is_some() {
         kit_ui::group(ui, kit, DATA);
@@ -1478,7 +1482,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         crate::table_menu::options(ui, kit, menu, acts, set);
     }
     if !chart.is_empty() {
-        ui.add_space(c.popover_gap);
+        kit_ui::menu_separator(ui, kit);
         kit_ui::group(ui, kit, CHART);
     }
     for option in chart {
@@ -1486,7 +1490,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
-    ui.add_space(c.popover_gap);
+    kit_ui::menu_separator(ui, kit);
     kit_ui::group(ui, kit, WIDGET);
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(ui, field_id, placement.title.clone().unwrap_or_default());
@@ -1497,18 +1501,14 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         acts.push(set(Change::Title(given)));
     }
     campaign_field(ui, kit, app, placement, scope, acts, set);
-    let mut zoom = f32::from(placement.zoom);
-    let range = app_state::layout::ZOOMS;
-    let slider = setting_row(ui, kit, ZOOM, |ui| ui.add(egui::Slider::new(&mut zoom, f32::from(*range.start())..=f32::from(*range.end())).integer().suffix(PERCENT)));
-    slider.widget_info(|| WidgetInfo::slider(true, f64::from(zoom), ZOOM));
-    if slider.changed() && zoom.round() as u16 != placement.zoom {
-        acts.push(set(Change::Zoom(zoom.round() as u16)));
+    if let Some(zoom) = zoom_row(ui, kit, placement.zoom) {
+        acts.push(set(Change::Zoom(zoom)));
     }
-    ui.add_space(c.popover_gap);
+    kit_ui::menu_separator(ui, kit);
     let (export, add_below_btn) = ui
         .horizontal(|ui| {
-            let export = editing(app).is_none().then(|| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, crate::export::dialog::EXPORT_WIDGET));
-            (export, kit_ui::button(ui, kit, Kind::Quiet, Size::Small, ADD_BELOW))
+            let export = editing(app).is_none().then(|| kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Upload, crate::export::dialog::EXPORT_WIDGET));
+            (export, kit_ui::button_with_icon(ui, kit, Kind::Quiet, Size::Small, Icon::Plus, ADD_BELOW))
         })
         .inner;
     if export.is_some_and(|button| button.clicked()) {
@@ -1547,6 +1547,22 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             kit_ui::popover_close(ui.ctx(), add_below_id, false);
         }
     }
+}
+
+fn zoom_row(ui: &mut Ui, kit: &Kit, zoom: u16) -> Option<u16> {
+    let c = &kit.c;
+    let range = app_state::layout::ZOOMS;
+    let mut value = f32::from(zoom);
+    let slider = setting_row(ui, kit, ZOOM, |ui| {
+        ui.allocate_ui_with_layout(Vec2::new(c.widget_readout_width, c.row_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(kit.text(format!("{zoom}{PERCENT}"), TypeRole::Ui, c.overlay_quiet_ink));
+        });
+        ui.spacing_mut().slider_width = c.widget_slider_width;
+        ui.add(egui::Slider::new(&mut value, f32::from(*range.start())..=f32::from(*range.end())).integer().show_value(false))
+    });
+    slider.widget_info(|| WidgetInfo::slider(true, f64::from(value), ZOOM));
+    let next = value.round() as u16;
+    (slider.changed() && next != zoom).then_some(next)
 }
 
 pub fn option_control(ui: &mut Ui, kit: &Kit, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, scope: &mut PopoverScope) -> Option<OptionValue> {
@@ -1826,7 +1842,9 @@ fn top_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntr
         always_show(ui, kit, placement, follow, chooser, scope, acts, set);
     }
     let ranked = crate::catalogue::measure_label(&placement.view, &placement.options).map_or_else(|| RANKED.to_owned(), |measure| format!("{RANKED_BY} {} {ON_THE_DATE}", measure.to_lowercase()));
-    ui.add(egui::Label::new(kit.text(ranked, TypeRole::Label, c.overlay_quiet_ink)).wrap());
+    egui::Frame::new().inner_margin(Kit::margin(c.popover_compact_pad, c.popover_compact_pad)).show(ui, |ui| {
+        ui.add(egui::Label::new(kit.text(ranked, TypeRole::Label, c.overlay_quiet_ink)).wrap());
+    });
 }
 
 pub const RANKED: &str = "Ranked on the playback date.";
@@ -2307,6 +2325,14 @@ fn time_modes(supported: &[TimeKind]) -> impl Iterator<Item = (TimeKind, &'stati
     TIME_MODES.iter().copied().filter(|(kind, ..)| supported.contains(kind))
 }
 
+fn fixed_modes(supported: &[TimeKind], windowed: bool) -> impl Iterator<Item = (TimeKind, &'static str, &'static str)> + '_ {
+    time_modes(supported).filter(move |(kind, ..)| !windowed || *kind != TimeKind::Follow).map(move |(kind, label, tooltip)| (kind, if windowed && kind == TimeKind::Pin { UP_TO_A_DATE } else { label }, tooltip))
+}
+
+fn time_labels(supported: &[TimeKind], windowed: bool) -> impl Iterator<Item = &'static str> + '_ {
+    views::chart::WINDOWS.iter().filter(move |_| windowed).map(|(_, label)| *label).chain(fixed_modes(supported, windowed).map(|(_, label, _)| label))
+}
+
 fn time_mode_disabled_reason(kind: TimeKind, supported: bool, has_campaign: bool) -> Option<&'static str> {
     if !supported {
         return Some(match kind {
@@ -2558,7 +2584,7 @@ fn time_menu(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], 
         kit_ui::group(ui, kit, LIVE);
         for (key, label) in views::chart::WINDOWS {
             let selected = current == TimeKind::Follow && current_window == *key;
-            let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(selected));
+            let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(selected).reserve_icon_slot(false));
             enabled_ids.push(response.id);
             if focus_target.is_none() || selected {
                 focus_target = Some(response.clone());
@@ -2569,11 +2595,10 @@ fn time_menu(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], 
         }
         kit_ui::group(ui, kit, FIXED);
     }
-    for (kind, label, tooltip) in time_modes(supported).filter(|(kind, ..)| windowed.is_none() || *kind != TimeKind::Follow) {
-        let label = if windowed.is_some() && kind == TimeKind::Pin { UP_TO_A_DATE } else { label };
+    for (kind, label, tooltip) in fixed_modes(supported, windowed.is_some()) {
         let reason = time_mode_disabled_reason(kind, true, has_campaign);
         let selected = kind == current;
-        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(selected).disabled(reason.is_some()));
+        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(selected).disabled(reason.is_some()).reserve_icon_slot(false));
         if let Some(why) = reason {
             ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
         }

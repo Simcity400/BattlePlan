@@ -37,7 +37,6 @@ def first(table):
 
 PENDING = [
     "bars.needMark",
-    "meter.thresholdTick",
     "table.tertiaryInk",
     "timeChart.secondaryOpacity",
     "timeChart.stackFillOpacity",
@@ -259,16 +258,16 @@ class Design(unittest.TestCase):
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
         self.assertEqual([e["pairing"] for e in tokens["gate"]["pending"]], PENDING)
-        self.assertEqual(len(PENDING), 5)
+        self.assertEqual(len(PENDING), 4)
         self.assertTrue(all(e["reason"].strip() for e in tokens["gate"]["pending"]))
 
     def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             self.edit(root, "family-styles.json", lambda s: s["frame"].update(
-                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipSelectedBand", "chrome", "chrome+chipBand", "backdrop+chipBand"], "opacity": "heldOpacity"},
+                titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipHoverBand", "chrome", "chrome+chipBand", "backdrop+chipBand"], "opacity": "heldOpacity"},
                 chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
-                chipSelectedBand="accent-soft",
+                chipHoverBand="accent-soft",
                 heldOpacity=0.37,
                 pulseLowOpacity=0.25,
             ))
