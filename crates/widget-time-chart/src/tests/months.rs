@@ -160,6 +160,34 @@ fn month_bars_fold_long_unrecorded_runs_in_true_time_order_and_hatch_a_month_clo
 }
 
 #[test]
+fn a_month_with_no_reading_of_its_own_draws_nothing_and_never_repeats_an_earlier_months_figure() {
+    use game_base::calendar::{month_index, month_last_hour};
+    let kit = Kit::new();
+    let (origin, head) = (at(1936, 9, 1, 1), at(1941, 1, 1, 1));
+    let build = |yearly: bool| {
+        losses(origin, head, true, |b| {
+            b.by_year(yearly);
+            let (sep, oct) = (month_index(origin), month_index(origin) + 1);
+            b.line("G", who("Ground", 0)).readings([(month_last_hour(sep), known(323)), (month_last_hour(oct), known(113))]);
+            b.line("A", who("Air", 1)).readings([(month_last_hour(sep), known(0)), (month_last_hour(oct), Value::NotRecorded(reason("Combat log unread")))]);
+        })
+    };
+    let l = draw(&kit, &build(false), None, &ChartState::default(), 900.0, 300.0).layout;
+    let months = l.months.as_ref().unwrap();
+    assert_eq!(bar(&l, 10)[..1], [("G".to_owned(), 113)], "October draws its own reading");
+    let later: Vec<_> = months.cols.iter().filter(|c| c.month > month_index(origin) + 1).collect();
+    assert!(!later.is_empty() && later.iter().all(|c| !c.read && c.parts.is_empty() && c.missing.is_empty()), "a month the chart holds no reading for draws nothing, never October's 113 again");
+    assert!(months.slots.iter().any(|s| s.folded() && s.months.1 == month_index(head)), "the unrecorded run folds to the chart's hour");
+    let tip = crate::tooltip(&build(false), &l, &ChartTarget::Hour(at(1939, 6, 1, 1))).unwrap();
+    assert_eq!(tip_rows(&tip), [("Total", "Not Recorded"), ("Ground", "Not Recorded"), ("Air", "Not Recorded")].map(|(a, b)| (a.to_owned(), b.to_owned())), "the hover never repeats October's figure either");
+
+    let l = draw(&kit, &build(true), None, &ChartState::default(), 900.0, 300.0).layout;
+    let years = &l.months.as_ref().unwrap().cols;
+    assert_eq!(years.iter().map(|c| (c.year(), c.read)).collect::<Vec<_>>(), [(1936, true), (1937, false), (1938, false), (1939, false), (1940, false), (1941, false)], "a year with no month of its own is not drawn");
+    assert_eq!(bar(&l, 9), [("G".to_owned(), 436)], "1936 sums September and October once each; Air's unread October leaves its year not recorded");
+}
+
+#[test]
 fn an_unchanged_month_frame_builds_nothing_and_a_step_at_1500_lines_rebuilds_only_the_open_month() {
     let kit = Kit::new();
     let cx = kit.cx();

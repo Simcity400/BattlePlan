@@ -47,8 +47,6 @@ FIELDS = {
     "Choices": ("find",),
 }
 ANY_FIELDS = frozenset(("commit_label",))
-# (owner, call): the argument positions that are labels; owner "." is a method call only and
-# None is any receiver or path.
 CALLS = {
     ("Column", "new"): (1,),
     ("Named", "button"): (0,),

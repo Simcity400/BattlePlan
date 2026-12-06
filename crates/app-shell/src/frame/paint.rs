@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use scene_marks::{ArtSize, Build, ClipId, Color, GlassSource, Hatch, Key, LensGlass, LensId, Point, Rect, RectStyle, Shadow, ShapedText, Through};
-use scene_style::{ChromeStyle, ColourRole, GlassSurface, GlassTier, LensFaceRole, ShadowLayer, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, GlassSurface, GlassTier, LensFaceRole, RadiusRole, ShadowLayer, TypeRole};
 use widget_core::Ctx;
 use widget_core::date::Part;
 use widget_core::out::Out;
@@ -224,8 +224,8 @@ impl Painter<'_> {
             Kind::Box | Kind::Region(_) | Kind::Slot(_) | Kind::Slider | Kind::Timeline => {}
             Kind::Joined | Kind::Split => {
                 let r = self.r(placed.rect);
-                let face = if placed.kind == Kind::Split { Face::Tint } else { Face::Plain };
-                self.lens(&mut out.b, key, r, half(r.height()), face, 1.0, self.face_shadow(face, false), self.frosted());
+                let (face, radius) = if placed.kind == Kind::Split { (Face::Tint, self.c.bar_chip_radius) } else { (Face::Plain, self.cx.tokens.radius.get(RadiusRole::Round) + self.c.bar_joined_pad) };
+                self.lens(&mut out.b, key, r, (radius * self.s).min(half(r.height())), face, 1.0, self.face_shadow(face, false), self.frosted());
             }
             Kind::Dot(dot) => {
                 let r = self.r(placed.rect);

@@ -186,7 +186,7 @@ impl Pen<'_, '_> {
     fn words(&mut self, (x, width, dy): (f32, f32, f32), t: &TextValue, label: &str, (font, ink): (TypeRole, Color), field: Field) -> f32 {
         let f = text_of(t, label);
         let ink = if f.look.is_missing() { self.cx.ink(self.cx.styles.meter.missing_ink) } else { ink };
-        let shaped = self.cx.shape(&f.drawn, font, Some(width.max(0.0)));
+        let shaped = self.cx.fit_whole(&f.drawn, font, width.max(0.0));
         let end = x + shaped.width;
         self.text(x, dy, shaped, ink);
         self.shows(field, Shown::of(f.look));
@@ -298,7 +298,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     pen.shows(Field::Value, printed.shown);
     if columns.note > 0.0 && let Some((label, n)) = facts.note {
         let f = text_of(n, label);
-        let shaped = cx.shape(&f.drawn, st.note_font, Some(columns.note.max(0.0)));
+        let shaped = cx.fit_whole(&f.drawn, st.note_font, columns.note.max(0.0));
         let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
         let left = x1 - shaped.width;
         pen.text(left, 0.0, shaped, ink);
@@ -394,7 +394,7 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, cx: &Ctx<'_
     let mut right = x1;
     if let Some(c) = h.caption {
         let f = text_of(c, "Caption");
-        let t = cx.shape(&f.drawn, st.caption_font, Some((x1 - x0).max(0.0)));
+        let t = cx.fit_whole(&f.drawn, st.caption_font, (x1 - x0).max(0.0));
         right -= t.width;
         pen.text(right, dy, t, cx.ink(if f.look.is_missing() { st.missing_ink } else { st.caption_ink }));
         pen.shows(Field::Caption, Shown::of(f.look));

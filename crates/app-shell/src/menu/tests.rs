@@ -186,3 +186,89 @@ fn a_menu_widens_to_its_longest_one_line_row_while_a_long_note_wraps_inside_it()
     assert!(shown.height() > kit.tokens.type_scale.get(scene_style::TypeRole::Label).line_height * 1.5, "the note wraps: {shown:?}");
 }
 
+
+fn hovered_tip(modal_open: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let (ctx, kit) = (ctx(), kit());
+    let ghost = Id::new("test ghost");
+    let shape = Modal { id: Id::new("test modal"), label: "Test Modal", size: egui::vec2(600.0, 400.0), radius: scene_style::RadiusRole::Overlay };
+    let menu = Id::new("test menu");
+    let frame = |time: f64, events: Vec<egui::Event>| {
+        let mut button = egui::Rect::NOTHING;
+        let _ = ctx.run_ui(input(time, events), |ui| {
+            let draw = |m: &mut Menu<'_>| m.ghost(ghost, crate::icons::Icon::Plus, "Add Bars", false, 28.0, 16.0).rect;
+            button = if modal_open {
+                modal(ui.ctx(), &kit, &shape, draw).inner
+            } else {
+                let opener = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0));
+                popover(ui.ctx(), &kit, PopoverConfig::new(menu, AnchorRect::of(opener), "Test Menu"), draw).inner
+            };
+        });
+        button
+    };
+    frame(0.0, Vec::new());
+    let mut button = frame(0.1, Vec::new());
+    button = frame(0.2, vec![egui::Event::PointerMoved(button.center() - egui::vec2(1.0, 0.0))]);
+    for time in [0.3, 0.4, 0.5] {
+        button = frame(time, vec![egui::Event::PointerMoved(button.center())]);
+    }
+    let shown = ctx.memory(|memory| memory.area_rect(ghost.with("hover tip"))).expect("hovering the button shows its tooltip");
+    let surface = ctx.memory(|memory| memory.area_rect(if modal_open { shape.id } else { menu })).expect("the surface is shown");
+    (shown, button, surface)
+}
+
+#[test]
+fn a_tooltip_inside_a_modal_sits_at_its_control_and_one_inside_a_menu_sits_beside_the_menu() {
+    let (shown, button, modal) = hovered_tip(true);
+    let words = Mono.width("Add Bars", &kit().tokens.type_scale.get(scene_style::TypeRole::Label));
+    assert!(shown.width() >= words + 2.0 * kit().c.text_tooltip_pad_x - 0.5, "the tooltip is wide enough for its words: {shown:?} for {words}");
+    assert!(shown.intersects(modal) && shown.right() < modal.right(), "inside a modal the tooltip is not pushed beside the modal: {shown:?} for {modal:?}");
+    assert!((shown.center().x - button.center().x).abs() < 1.0 && shown.top() >= button.bottom(), "it sits under its button: {shown:?} for {button:?}");
+    let (shown, _, menu) = hovered_tip(false);
+    assert!(!shown.intersects(menu) && shown.left() >= menu.right(), "inside a menu the tooltip sits beside the menu: {shown:?} for {menu:?}");
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    Nothing,
+    Menu,
+    Modal,
+}
+
+fn field_clip(over: Over) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
+    let (ctx, kit) = (ctx(), kit());
+    let field = egui::Rect::from_min_size(egui::pos2(20.0, 60.0), egui::vec2(300.0, 28.0));
+    let menu = Id::new("test menu");
+    let mut clip = egui::Rect::NOTHING;
+    for time in [0.0, 0.1, 0.2] {
+        let _ = ctx.run_ui(input(time, Vec::new()), |ui| {
+            clip = crate::components::uncovered_clip(ui, field);
+            match over {
+                Over::Nothing => {}
+                Over::Menu => {
+                    let opener = egui::Rect::from_min_size(egui::pos2(200.0, 20.0), egui::vec2(80.0, 24.0));
+                    let _ = popover(ui.ctx(), &kit, PopoverConfig::new(menu, AnchorRect::of(opener), "Test Menu"), |m| m.item_as(ids()[0], &MenuItem::new(LABELS[0])).clicked());
+                }
+                Over::Modal => {
+                    let shape = Modal { id: Id::new("test modal"), label: "Test Modal", size: egui::vec2(600.0, 400.0), radius: scene_style::RadiusRole::Overlay };
+                    let _ = modal(ui.ctx(), &kit, &shape, |m| {
+                        let ink = m.kit.c.overlay_ink;
+                        m.text("Body", scene_style::TypeRole::Body, ink);
+                    });
+                }
+            }
+        });
+    }
+    (field, clip, ctx.memory(|memory| memory.area_rect(menu)))
+}
+
+#[test]
+fn an_egui_field_under_a_menu_is_clipped_to_its_uncovered_part_and_under_a_modal_is_hidden() {
+    let (field, clip, _) = field_clip(Over::Nothing);
+    assert_eq!(clip, field, "with no overlay open the field draws whole");
+    let (field, clip, menu) = field_clip(Over::Menu);
+    let menu = menu.expect("the menu is shown");
+    assert!(menu.intersects(field), "the menu opens over the field: {menu:?} {field:?}");
+    assert!(clip.is_positive() && !clip.intersects(menu) && clip.left() == field.left(), "the field keeps only the part left of the menu: {clip:?} beside {menu:?}");
+    let (_, clip, _) = field_clip(Over::Modal);
+    assert!(!clip.is_positive(), "under a modal's scrim the field draws nothing: {clip:?}");
+}

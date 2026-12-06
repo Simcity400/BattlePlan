@@ -121,14 +121,14 @@ impl CellCx<'_, '_> {
     }
 
     fn right_text(&mut self, right: f32, s: &str, role: TypeRole, ink: Color, room: f32) -> f32 {
-        let t = self.cx.fit_label(s, role, room);
+        let Some(t) = self.cx.fit_words(s, role, room) else { return right };
         let x = right - t.width;
         self.text_at(x, t, ink);
         x
     }
 
     fn left_text(&mut self, left: f32, s: &str, role: TypeRole, ink: Color, room: f32) -> f32 {
-        let t = self.cx.fit_label(s, role, room);
+        let Some(t) = self.cx.fit_words(s, role, room) else { return left };
         left + self.text_at(left, t, ink)
     }
 
@@ -466,11 +466,13 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let name_h = cc.cx.ty(role).line_height;
     if let Some(sub) = sub.filter(|_| !flag_only && name_h + sub_style.line_height <= cc.height) {
         let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
-        let name = cc.cx.fit_label(&f.drawn, role, (right - x).max(0.0));
-        cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
-        let under = cc.cx.fit_label(&sub.drawn, st.sub_font, (right - x).max(0.0));
-        let sub_ink = cc.ink(st.tertiary_ink);
-        cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });
+        if let Some(name) = cc.cx.fit_words(&f.drawn, role, (right - x).max(0.0)) {
+            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
+        }
+        if let Some(under) = cc.cx.fit_words(&sub.drawn, st.sub_font, (right - x).max(0.0)) {
+            let sub_ink = cc.ink(st.tertiary_ink);
+            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });
+        }
         cc.shown(Field::Note, facts::shown(&sub));
         return format!("{}, {}", f.drawn, sub.drawn);
     }
@@ -526,12 +528,13 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         drawn.push(i.text().exact.clone());
     } else if l.items.len() == 1 && l.arts[0].is_none() {
         let i = &l.items[0];
-        let t = cc.cx.fit_label(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0));
-        let h = st.action_height.min(cc.height);
-        let r = Rect::from_size(left, (cc.mid() - f32::midpoint(h, 0.0)).round(), t.width + st.action_pad_x + st.action_pad_x, h);
-        cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(st.control_band), radius: f32::midpoint(h, 0.0), eased: false });
-        let ink = cc.secondary();
-        cc.text_at(r.x0 + st.action_pad_x, t, ink);
+        if let Some(t) = cc.cx.fit_words(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0)) {
+            let h = st.action_height.min(cc.height);
+            let r = Rect::from_size(left, (cc.mid() - f32::midpoint(h, 0.0)).round(), t.width + st.action_pad_x + st.action_pad_x, h);
+            cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(st.control_band), radius: f32::midpoint(h, 0.0), eased: false });
+            let ink = cc.secondary();
+            cc.text_at(r.x0 + st.action_pad_x, t, ink);
+        }
         cc.shown(i.field, i.shown());
         drawn.push(i.text().exact.clone());
     } else {

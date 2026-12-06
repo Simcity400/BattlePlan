@@ -1,4 +1,4 @@
-use game_base::calendar::{MONTHS_PER_QUARTER, month_abbreviation, month_index, month_last_hour, month_name, month_year, year_in_century, year_months};
+use game_base::calendar::{MONTHS_PER_QUARTER, month_abbreviation, month_first_hour, month_index, month_last_hour, month_name, month_year, year_in_century, year_months};
 use scene_marks::{Color, Rect, ShapedText, Stamp};
 use widget_core::model::RowKey;
 use widget_core::{Ctx, Fixed};
@@ -191,6 +191,10 @@ fn stacked(parts: &mut [Part]) {
     }
 }
 
+pub fn earlier(answer: &Answer, month: i32) -> bool {
+    matches!(answer, Answer::At { hour, .. } | Answer::Listed { hour, .. } if *hour < month_first_hour(month))
+}
+
 fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], month: i32) -> MonthCol {
     let last = month_last_hour(month);
     let hour = last.min(model.hour());
@@ -203,6 +207,7 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
     for (key, &(colour, opacity)) in keys.iter().zip(colours) {
         match model.answer(key, hour) {
             None | Some(Answer::Absent { .. }) => {}
+            Some(answer) if earlier(&answer, month) => {}
             Some(Answer::At { value, .. }) if value.measured().is_some() => {
                 let value = value.measured().unwrap_or(Fixed::ZERO);
                 parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity });

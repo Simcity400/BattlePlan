@@ -297,7 +297,6 @@ pub struct HoverPlace {
     pub dots: Vec<Dot>,
     pub chip: Option<DateChip>,
     pub exact: Option<Exactly>,
-    /// The last exact reading, of another hour, held while this hour's is still being read.
     pub held: Option<Exactly>,
 }
 
