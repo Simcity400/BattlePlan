@@ -90,6 +90,10 @@ pub fn unshown(art: &Art, cx: &Ctx<'_>) -> Option<Arc<str>> {
     (!cx.art.shown(&art.handle)).then(|| art.short.clone())
 }
 
+pub fn missing(art: &Art, cx: &Ctx<'_>) -> bool {
+    art.why_missing().is_some() || cx.art.sprite(&art.handle, [1, 1]).is_some_and(|sprite| cx.art.placeholder(sprite))
+}
+
 pub fn pixels(rect: Rect) -> ArtSize {
     [rect.width().round().max(1.0) as u32, rect.height().round().max(1.0) as u32]
 }

@@ -107,7 +107,6 @@ fn run_chrome(
     let map = (!app.map().closed()).then(|| app.map().state().clone());
     let status = app.map().feedback().aircraft.as_ref();
     let empty_art = BTreeMap::new();
-    let empty_flags = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
@@ -124,7 +123,6 @@ fn run_chrome(
         spots: &[],
         tooltips: &[],
         tooltip_art: &empty_art,
-        country_flags: &empty_flags,
         row_choices: None,
         cells: None,
         unavailable: &empty_unavailable,

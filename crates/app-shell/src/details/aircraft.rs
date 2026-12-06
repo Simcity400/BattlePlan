@@ -91,6 +91,10 @@ fn was_open_id() -> Id {
     Id::new("aircraft_picker_was_open")
 }
 
+fn opener_id() -> Id {
+    Id::new("aircraft_picker_opener")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerState {
     Free,
@@ -668,11 +672,14 @@ pub fn chip(camera: &Camera, view: &View<'_>) -> crate::frame::AircraftChip {
     crate::frame::AircraftChip { title: title.unwrap_or_else(|| FREE_CAMERA_LABEL.to_owned()), spoken, tip, open: view.open, dot }
 }
 
-pub fn anchor_at(ctx: &egui::Context, rect: Rect, open: bool) {
-    ctx.data_mut(|data| data.insert_temp(trigger_rect_id(), rect));
+pub fn anchor_at(ctx: &egui::Context, rect: Rect, open: bool, opener: Id) {
+    ctx.data_mut(|data| {
+        data.insert_temp(trigger_rect_id(), rect);
+        data.insert_temp(opener_id(), opener);
+    });
     let was_open = ctx.data(|data| data.get_temp::<bool>(was_open_id())).unwrap_or(false);
     if was_open && !open {
-        ctx.memory_mut(|memory| memory.request_focus(trigger_id()));
+        ctx.memory_mut(|memory| memory.request_focus(opener));
         ctx.data_mut(|data| data.insert_temp(was_open_id(), false));
     }
 }
@@ -690,7 +697,7 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>,
         acts.push(Act::Aircraft(Action::Origin(None)));
     }
     let c = kit.compact().c;
-    let config = kit_ui::PopoverConfig::new(popover_id(), kit_ui::AnchorRect::of(anchor), AIRCRAFT_LIST).align(kit_ui::PopoverAlign::End).width(c.aircraft_popover_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(trigger_id()));
+    let config = kit_ui::PopoverConfig::new(popover_id(), kit_ui::AnchorRect::of(anchor), AIRCRAFT_LIST).align(kit_ui::PopoverAlign::End).width(c.aircraft_popover_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(ctx.data(|data| data.get_temp::<Id>(opener_id())).unwrap_or_else(trigger_id)));
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let c = m.kit.c;
         header_bar(m, camera, acts);
@@ -881,7 +888,6 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
     let title = if entry.kind == AircraftKind::Mesh { format!("{} · {NO_ANIMATION}", entry.label) } else { entry.label.clone() };
     let also = entry.also_titles();
     let detail = if also.is_empty() { origin_text.to_owned() } else { format!("{origin_text} · Also {}", also.join(", ")) };
-    let ctx = m.ctx();
     let style = Style { size: taffy::Size { width: auto(), height: length(c.aircraft_row_height) }, padding: build::pad(c.row_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Sm)) };
     let sense = if flyable { Sense::click() } else { Sense::hover() };
     let (response, ()) = m.hit(row_id(&entry.name), Look::Row { checked: picked, danger: false }, sense, style, |m, _| {
@@ -889,7 +895,7 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
             Some(tag) => {
                 let art = countries.iter().find(|country| country.tag == tag).map(|country| country.art.as_ref());
                 let art = match art {
-                    Some(handle) => crate::components::picker::flag_art(&ctx, handle, tag),
+                    Some(handle) => crate::components::picker::flag_art(handle, tag),
                     None => widget_core::art::Art::missing(tag, view.flags.get(tag).and_then(|held| held.as_ref().err()).map_or(crate::header::NO_FLAG, String::as_str)),
                 };
                 m.art(art, c.aircraft_flag_width, c.aircraft_flag_height, c.flag_radius);

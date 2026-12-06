@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{Id, Response, Sense, Vec2, WidgetInfo, WidgetType};
@@ -12,8 +11,6 @@ use crate::icons::Icon;
 use crate::menu::build;
 use crate::menu::{Look, Menu};
 
-const WANTED_ART_KEY: &str = "battleplan picker wanted art";
-const FLAG_REASONS_KEY: &str = "battleplan picker flag reasons";
 const COUNTRIES_STATUS_KEY: &str = "battleplan picker countries status";
 const HEADER_FLAG_KEY: &str = "battleplan header flag size";
 
@@ -74,55 +71,13 @@ struct PickerSession {
 }
 
 #[derive(Clone, Debug, Default)]
-struct WantedArt {
-    frame: u64,
-    handles: Vec<(Arc<str>, scene_marks::ArtSize)>,
-}
-
-#[derive(Clone, Debug, Default)]
 struct CountriesStatus {
     pending: bool,
     error: Option<String>,
 }
 
-pub fn record_wanted_art(ctx: &egui::Context, handles: impl IntoIterator<Item = Arc<str>>, size: Vec2) {
-    let frame = ctx.cumulative_frame_nr();
-    let size = kit_ui::pixels(size, ctx.pixels_per_point());
-    ctx.data_mut(|data| {
-        let mut held = data.get_temp::<WantedArt>(Id::new(WANTED_ART_KEY)).unwrap_or_default();
-        if held.frame != frame {
-            held.handles.clear();
-            held.frame = frame;
-        }
-        for handle in handles {
-            if !held.handles.iter().any(|(held, at)| *held == handle && *at == size) {
-                held.handles.push((handle, size));
-            }
-        }
-        data.insert_temp(Id::new(WANTED_ART_KEY), held);
-    });
-}
-
 pub fn header_flag_size(ctx: &egui::Context, kit: &Kit) -> Vec2 {
     ctx.data(|data| data.get_temp::<Vec2>(Id::new(HEADER_FLAG_KEY))).unwrap_or(Vec2::new(kit.c.header_flag_width, kit.c.header_flag_height))
-}
-
-pub fn wanted_art(ctx: &egui::Context) -> Vec<(Arc<str>, scene_marks::ArtSize)> {
-    let frame = ctx.cumulative_frame_nr();
-    ctx.data(|data| {
-        data.get_temp::<WantedArt>(Id::new(WANTED_ART_KEY))
-            .filter(|held| held.frame.saturating_add(1) >= frame)
-            .map(|held| held.handles)
-            .unwrap_or_default()
-    })
-}
-
-pub fn store_flag_reasons(ctx: &egui::Context, reasons: BTreeMap<Arc<str>, String>) {
-    ctx.data_mut(|data| data.insert_temp(Id::new(FLAG_REASONS_KEY), reasons));
-}
-
-pub fn flag_reason(ctx: &egui::Context, handle: &str) -> Option<String> {
-    ctx.data(|data| data.get_temp::<BTreeMap<Arc<str>, String>>(Id::new(FLAG_REASONS_KEY)).and_then(|map| map.get(handle).cloned()))
 }
 
 pub fn store_countries_status(ctx: &egui::Context, pending: bool, error: Option<String>) {
@@ -166,12 +121,9 @@ pub fn reveal_scroll(index: usize, scroll_top: f32, viewport_height: f32, row_he
     }
 }
 
-pub fn flag_art(ctx: &egui::Context, handle: Option<&Arc<str>>, tag: &str) -> Art {
+pub fn flag_art(handle: Option<&Arc<str>>, tag: &str) -> Art {
     match handle {
-        Some(handle) => match flag_reason(ctx, handle) {
-            Some(why) => Art::missing(tag, &why),
-            None => Art::new(Arc::clone(handle), tag),
-        },
+        Some(handle) => Art::new(Arc::clone(handle), tag),
         None => Art::missing(tag, crate::header::NO_FLAG),
     }
 }
@@ -200,11 +152,10 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
     let c = m.kit.c;
     let id = row_id(picker, entry.key);
     let style = Style { size: Size { width: auto(), height: length(c.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.picker_row_gap) };
-    let ctx = m.ctx();
     let (response, ()) = m.hit(id, Look::Row { checked: entry.selected, danger: false }, Sense::click(), style, |m, response| {
         let highlighted = response.hovered() || response.has_focus() || active || sole;
         if entry.tag.is_some() || entry.art.is_some() {
-            let art = flag_art(&ctx, entry.art, entry.tag.unwrap_or(entry.key));
+            let art = flag_art(entry.art, entry.tag.unwrap_or(entry.key));
             m.art(art, c.picker_row_flag_width, c.picker_row_flag_height, c.flag_radius);
         } else if let Some(icon) = entry.leading_icon {
             m.boxed(Style { size: build::sq(c.picker_row_flag_width, c.picker_row_flag_height), align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, flex_shrink: 0.0, ..Default::default() }, |m| {
@@ -396,14 +347,13 @@ pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenCountry<'_>]) -> 
         return None;
     }
     let c = m.kit.c;
-    let ctx = m.ctx();
     let mut removed = None;
     m.column(c.menu_item_gap, |m| {
         for item in chosen {
             let shown = item.name.unwrap_or(item.tag);
             let style = Style { size: Size { width: auto(), height: length(c.picker_chosen_row_height) }, padding: build::pad(c.picker_chosen_pad_x, 0.0), ..build::row(c.picker_chosen_gap) };
             m.hit(Id::new(("chosen row", salt, item.tag)), Look::Row { checked: false, danger: false }, Sense::hover(), style, |m, _| {
-                let art = if item.present { flag_art(&ctx, item.art, item.tag) } else { Art::missing(item.tag, item.subtitle.unwrap_or_default()) };
+                let art = if item.present { flag_art(item.art, item.tag) } else { Art::missing(item.tag, item.subtitle.unwrap_or_default()) };
                 m.art(art, c.picker_chosen_flag_width, c.picker_chosen_flag_height, c.flag_radius);
                 m.boxed(build::grow(build::column(0.0)), |m| {
                     m.label(shown, TypeRole::Body, c.row_ink, false);
@@ -585,12 +535,9 @@ mod tests {
     fn picker_virtualizes_1500_countries_and_names_missing_art() {
         let (kit, ctx) = harness();
         let countries: Vec<crate::header::Country> = (0..1_500)
-            .map(|i| crate::header::Country { tag: format!("Z{i:02}"), slot: i as u32, name: (i > 0).then(|| format!("Country {i:04}")), name_missing: (i == 0).then(|| "No recorded name".into()), art: Some(Arc::from(format!("flag-chain/1/Z{i:02}"))) })
+            .map(|i| crate::header::Country { tag: format!("Z{i:02}"), slot: i as u32, name: (i > 0).then(|| format!("Country {i:04}")), name_missing: (i == 0).then(|| "No recorded name".into()), art: (i > 0).then(|| Arc::from(format!("flag-chain/1/Z{i:02}"))) })
             .collect();
         let entries: Vec<PickerEntry<'_>> = countries.iter().map(|c| country_entry(c, false)).collect();
-        let mut reasons = BTreeMap::new();
-        reasons.insert(Arc::from("flag-chain/1/Z00"), crate::art::NO_GAME_FOLDER.to_owned());
-        store_flag_reasons(&ctx, reasons);
         let pop = Id::new("big_picker");
         let run = || shown(&ctx, &kit, pop, Vec::new(), |m| picker(m, config(pop.with("body"), None, false, kit.c.picker_list_max_height), &entries));
         run();
@@ -607,7 +554,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(arts.first().and_then(|art| art.why_missing()), Some(crate::art::NO_GAME_FOLDER), "the first flag names why it is missing");
+        assert_eq!(arts.first().and_then(|art| art.why_missing()), Some(crate::header::NO_FLAG), "the first flag names why it is missing");
         assert!(arts[1..].iter().all(|art| art.why_missing().is_none()), "the others ask for their flags");
         let texts: Vec<&str> = items
             .iter()

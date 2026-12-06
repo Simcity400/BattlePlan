@@ -119,6 +119,7 @@ pub struct Laid {
     pub pages: Option<(Rect, f32)>,
     pub library: Option<(Rect, f32)>,
     pub folded: Vec<Tool>,
+    pub aircraft_folded: bool,
     pub peeking: bool,
 }
 
@@ -483,24 +484,24 @@ impl Builder<'_> {
             kids.push(el(Style { size: tall(c.bar_joined_height), padding: pad(c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad), ..row(c.bar_joined_gap) }, Kind::Joined, vec![play, sep, speed]));
         }
         let mut right = Vec::new();
-        if let Some(chip) = &bar.aircraft {
+        let list = bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
+        let keep = list.len() - fold.min(list.len());
+        for &tool in &list[..keep] {
+            let icon = if tool == Tool::Mute && bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) { Icon::VolumeOff } else { super::tool_icon(tool) };
+            right.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_zoom_glyph_size));
+        }
+        if fold > 0 {
+            right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_zoom_glyph_size));
+        }
+        if let Some(chip) = bar.aircraft.as_ref().filter(|_| fold <= list.len()) {
             let mut kids = vec![self.icon(Icon::Plane, c.bar_zoom_glyph_size, Ink::Quiet), self.fill_text(&chip.title, c.bar_chip_font, Ink::Text)];
             if let Some(dot) = chip.dot {
                 kids.push(el(Style { size: sq(c.aircraft_status_dot_radius + c.aircraft_status_dot_radius, c.aircraft_status_dot_radius + c.aircraft_status_dot_radius), flex_shrink: 0.0, ..Default::default() }, Kind::Dot(dot), vec![]));
             }
             kids.push(self.chevron(false));
-            right.push(self.chip(Ctl::Aircraft, kids));
-        }
-        if let Some(tools) = &bar.tools {
-            let list = tools.list();
-            let keep = list.len() - fold.min(list.len());
-            for &tool in &list[..keep] {
-                let icon = if tool == Tool::Mute && tools.muted == Some(true) { Icon::VolumeOff } else { super::tool_icon(tool) };
-                right.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_zoom_glyph_size));
-            }
-            if keep < list.len() {
-                right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_zoom_glyph_size));
-            }
+            let mut chip = self.chip(Ctl::Aircraft, kids);
+            chip.style.flex_shrink = 0.0;
+            right.push(chip);
         }
         match bar.page_actions {
             super::PageActions::None => {}
@@ -660,17 +661,18 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
     let docked = model.side.as_ref().filter(|side| !side.peeking);
     let (mut items, mut contents) = shell(&b, model, size, 0);
     let mut folded = Vec::new();
+    let mut aircraft_folded = false;
     let over = deficit(&items, c);
-    if over >= 1.0
-        && let Some(tools) = &model.bar.tools
-    {
-        let list = tools.list();
+    let list = model.bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
+    let most = list.len() + usize::from(model.bar.aircraft.is_some());
+    if over >= 1.0 && most > 0 {
         let step = c.bar_ghost_size + c.bar_stub_gap;
-        let fold = (((over + step) / step).ceil() as usize).min(list.len());
+        let fold = (((over + step) / step).ceil() as usize).min(most);
         (items, contents) = shell(&b, model, size, fold);
-        folded = list[list.len() - fold..].to_vec();
+        folded = list[list.len() - fold.min(list.len())..].to_vec();
+        aircraft_folded = fold > list.len();
     }
-    let mut laid = Laid { size, folded, ..Laid::default() };
+    let mut laid = Laid { size, folded, aircraft_folded, ..Laid::default() };
     let side_box = docked.and_then(|_| region(&items, 0, Region::Side));
     laid.side = side_box.map(|at| items[at].rect);
     laid.bar = region(&items, 0, Region::Bar).map_or_else(|| Rect::new(0.0, 0.0, size.0, 0.0), |at| items[at].rect);
@@ -929,6 +931,30 @@ mod tests {
             assert!(narrow.find(Ctl::Tool(*tool)).is_none(), "{tool:?} lives in More, not the bar");
         }
         assert_eq!(&all[all.len() - narrow.folded.len()..], narrow.folded.as_slice(), "tools fold from the end");
+    }
+
+    #[test]
+    fn the_aircraft_chip_sits_with_the_map_tools_before_zoom_and_folds_into_more_after_them() {
+        let mut m = model(Location::Map, 3, 3, false);
+        m.bar.aircraft = Some(crate::frame::AircraftChip { title: "Free Camera".into(), spoken: "Aircraft: none, free camera".into(), tip: String::new(), open: false, dot: None });
+        let all = m.bar.tools.as_ref().expect("map tools").list();
+        let wide = laid(&m, (2400.0, 900.0), &Scroll::default());
+        let chip = wide.rect_of(Ctl::Aircraft).expect("the chip is in the bar");
+        let last = wide.rect_of(Ctl::Tool(all[all.len() - 1])).expect("the last tool");
+        assert!(last.x1 <= chip.x0 && chip.x1 <= wide.rect_of(Ctl::ZoomOut).expect("zoom").x0, "the chip follows the map tools and comes before zoom: {last:?} {chip:?}");
+        let speed = wide.rect_of(Ctl::Speed).expect("speed");
+        let first = wide.rect_of(Ctl::Tool(all[0])).expect("the first tool");
+        assert!(first.x0 > speed.x1 && first.x0 < chip.x0, "nothing but the map tools' own edge comes after play and speed");
+        for width in (700..=2400).rev().step_by(25) {
+            let l = laid(&m, (width as f32, 900.0), &Scroll::default());
+            assert_eq!(l.aircraft_folded, l.find(Ctl::Aircraft).is_none(), "{width}: the chip is either in the bar or in More");
+            assert!(!l.aircraft_folded || l.folded == all, "{width}: the chip folds only once every tool has");
+            if let (Some(chip), Some(speed)) = (l.rect_of(Ctl::Aircraft), l.rect_of(Ctl::Speed)) {
+                assert!(chip.x0 >= speed.x1, "{width}: the chip never slides under play and speed");
+            }
+        }
+        let narrow = laid(&m, (760.0, 900.0), &Scroll::default());
+        assert!(narrow.aircraft_folded && narrow.find(Ctl::More).is_some(), "out of room, the chip lives in More");
     }
 
     #[test]

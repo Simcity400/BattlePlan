@@ -13,7 +13,11 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
   `StaticPreset` struct literal;
 - each choice label, the second item of the `(key, label)` pairs of an `OptionKind::Choice` or
   `Plain::Choice` and of `between(...)`;
-- the `.label(...)` and `.unit(...)` of a chain that starts at `ColumnSpec::new(...)`.
+- the `.label(...)` and `.unit(...)` of a chain that starts at `ColumnSpec::new(...)`;
+- the `label` and `title` of a struct literal whose struct the same file declares, as a table
+  of column definitions does;
+- the `label` and `title` argument of each call to a `const fn` the same file declares, as a
+  helper that builds a column or an option does.
 
 A label written as a string is read; one written as a constant is read when the same file defines
 that constant as a string or a list of pairs. A word is the text between spaces or slashes, read
@@ -38,7 +42,8 @@ FIELDS = {
     "StaticPreset": ("title",),
 }
 PENDING = {}
-SITE = re.compile(r"\b(?:OptionSpec|View|StaticPreset)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b")
+NAMED = frozenset(("label", "title"))
+SITE = re.compile(r"\b(?:OptionSpec|View|StaticPreset)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/]+")
@@ -223,9 +228,29 @@ def fields(tokens, brace):
     return out
 
 
+def labelled(tokens):
+    """The structs this file declares with a label or title field, and the label or title
+    parameter positions of the const fns it declares."""
+    structs, makers = {}, {}
+    for i, (kind, value, _) in enumerate(tokens):
+        if kind != "ident" or i + 2 >= len(tokens) or tokens[i + 1][0] != "ident":
+            continue
+        if value == "struct" and tokens[i + 2][1] == "{":
+            names = NAMED.intersection(fields(tokens, i + 2))
+            if names:
+                structs[tokens[i + 1][1]] = names
+        elif value == "fn" and i and tokens[i - 1][1] == "const" and tokens[i + 2][1] == "(":
+            params = items(tokens, i + 3, closing(tokens, i + 2))
+            at = {tokens[a][1]: index for index, (a, _) in enumerate(params) if tokens[a][1] in NAMED}
+            if at:
+                makers[tokens[i + 1][1]] = at
+    return structs, makers
+
+
 def sites(tokens):
     """(token, site) for each label string in a Title Case site."""
     consts = constants(tokens)
+    structs, makers = labelled(tokens)
     out = []
     for i, (kind, value, _) in enumerate(tokens):
         if kind != "ident" or i + 1 >= len(tokens):
@@ -233,14 +258,19 @@ def sites(tokens):
         before = tokens[i - 1][1] if i else ""
         after = tokens[i + 1][1]
         if after == "{" and before not in ("struct", "enum", "impl", "for", "union", "trait"):
-            if value in FIELDS:
+            if value in FIELDS or value in structs:
                 for name, span in fields(tokens, i + 1).items():
-                    if name in FIELDS[value]:
+                    if name in FIELDS.get(value, ()) or name in structs.get(value, ()):
                         out += [(t, f"{value} {name}") for t in strings(tokens, span, consts)]
             elif value == "Choice" and before == "::" and i >= 2 and tokens[i - 2][1] in CHOICE_OWNERS:
                 span = fields(tokens, i + 1).get("choices")
                 if span:
                     out += [(t, "choice label") for t in pair_labels(tokens, span, consts)]
+        elif value in makers and after == "(" and before != "fn":
+            args = items(tokens, i + 2, closing(tokens, i + 1))
+            for name, index in makers[value].items():
+                if index < len(args):
+                    out += [(t, f"{value} {name}") for t in strings(tokens, args[index], consts)]
         elif value == "between" and after == "(" and before != "fn":
             args = items(tokens, i + 2, closing(tokens, i + 1))
             if len(args) == 1:

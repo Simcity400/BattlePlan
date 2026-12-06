@@ -27,6 +27,12 @@ pub const FLOW: OptionSpec = between(&[("in", "Imports in"), ("out", "Exports Ou
 mod tests {
     const T: OptionSpec = OptionSpec { name: "t", label: "test label", kind: OptionKind::Toggle { default: false } };
 }
+struct ColumnDef { key: &'static str, label: &'static str, hint: &'static str }
+const COLUMNS: [ColumnDef; 2] = [ColumnDef { key: "men", label: "Fielded manpower", hint: "a sentence" }, ColumnDef { key: "ic", label: "Factories", hint: "a sentence" }];
+const fn figure(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec { ColumnSpec::new(key, CellKind::Value, meaning).label(label) }
+pub const WON: ColumnSpec = figure("won", "Battles won", "a sentence");
+fn row(label: &str) -> Row { Row { label } }
+const SAID: Row = row("Look around");
 """
 
 
@@ -41,6 +47,8 @@ class Refusals(unittest.TestCase):
             (6, "ColumnSpec unit", "people"),
             (8, "StaticPreset title", "Factories: By type"),
             (10, "choice label", "Imports in"),
+            (17, "ColumnDef label", "Fielded manpower"),
+            (19, "figure label", "Battles won"),
         ])
 
     def test_small_words_pass_only_between_the_first_and_last_word_and_known_units_pass(self):
