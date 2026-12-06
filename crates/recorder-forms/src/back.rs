@@ -1102,6 +1102,16 @@ pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::L
     })
 }
 
+pub(crate) fn with_resolved_columns(mut columns: Vec<Column>, decl: &Decl, registration: Registration, naming: Option<&Naming>) -> Vec<Column> {
+    let Some(naming) = naming else { return columns };
+    for spec in registration.descriptor().columns {
+        if !kept(decl, spec) && naming.resolves(spec.key) && !columns.iter().any(|column| &*column.key == spec.key) {
+            columns.push(Column::new(spec.key, spec.label));
+        }
+    }
+    columns
+}
+
 const COUNTRY_CELLS: [&str; 4] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, dataset::TAG.key];
 
 fn dropped(decl: &Decl, registration: Registration) -> impl Iterator<Item = &'static str> + '_ {
@@ -1266,6 +1276,7 @@ impl FormedRead {
         let columns: Vec<Column> = bytes_of(&attr_row[usize::from(ATTR_COLUMNS)]).ok_or_else(|| damaged(name, "no columns")).and_then(|bytes| cells::columns_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let mut columns = crate::named::labelled(name, columns, attr_row.get(usize::from(ATTR_LABELS)).and_then(bytes_of).unwrap_or_default(), facts).map_err(|why| damaged(name, why))?;
         self.registration.descriptor().word(&mut columns);
+        let columns = with_resolved_columns(columns, self.decl, self.registration, self.naming);
         let missing = match &attr_row[usize::from(ATTR_MISSING)] {
             Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
             _ => None,
