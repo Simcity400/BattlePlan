@@ -5919,7 +5919,7 @@ mod tests {
             (Intent::Control(FrameControl::Title), IntentAction::ChromeOnly),
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
-            (Intent::State(Action::Choose("Choose a faction")), IntentAction::OpenPopover(Popover::Countries)),
+            (Intent::State(Action::Choose("Choose A Faction")), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseHolder), IntentAction::OpenPopover(Popover::Settings)),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),

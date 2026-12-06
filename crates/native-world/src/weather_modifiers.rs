@@ -371,7 +371,7 @@ fn scale() -> Scale {
 
 pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Level(scale), decimals: 3, names: &WEATHER_MODIFIERS };
 
-pub static MODIFIER_CHOICES: Choices = Choices { dataset: &MODIFIER_NAMES, key: "", label: "name", art: None, group: None, choose: "Choose a modifier", find: "Find A Modifier", every: None, unset: Unset::Choose };
+pub static MODIFIER_CHOICES: Choices = Choices { dataset: &MODIFIER_NAMES, key: "", label: "name", art: None, group: None, choose: "Choose A Modifier", find: "Find A Modifier", every: None, unset: Unset::Choose };
 pub const MODIFIER_OPTION: OptionSpec = OptionSpec { name: "modifier", label: "Modifier", kind: OptionKind::Row(&MODIFIER_CHOICES) };
 
 const READS: &[Read] = &[

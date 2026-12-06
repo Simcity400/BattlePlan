@@ -18,7 +18,7 @@ pub static WAR_CHOICES: Choices = Choices {
     label: LABEL.key,
     art: None,
     group: None,
-    choose: "Choose a war",
+    choose: "Choose A War",
     find: "Find A War",
     every: None,
     unset: Unset::Choose,

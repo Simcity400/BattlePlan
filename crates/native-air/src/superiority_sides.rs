@@ -88,7 +88,7 @@ const LEXICON_AT: usize = 7;
 
 type RowId = (u32, u8, u64);
 
-pub static SIDE_CHOICES: Choices = Choices { dataset: &SUPERIORITY_SIDES, key: COL_SIDE, label: COL_SIDE_NAME, art: None, group: None, choose: "Choose sides", find: "Find A Side", every: None, unset: Unset::Every };
+pub static SIDE_CHOICES: Choices = Choices { dataset: &SUPERIORITY_SIDES, key: COL_SIDE, label: COL_SIDE_NAME, art: None, group: None, choose: "Choose Sides", find: "Find A Side", every: None, unset: Unset::Every };
 
 pub const SIDES_OPTION: OptionSpec = OptionSpec { name: "sides", label: "Sides Compared", kind: OptionKind::Rows(&SIDE_CHOICES) };
 

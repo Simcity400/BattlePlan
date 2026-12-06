@@ -22,7 +22,7 @@ pub static FOLDER_CHOICES: Choices = Choices {
     label: NAME.key,
     art: None,
     group: None,
-    choose: "Choose folders",
+    choose: "Choose Folders",
     find: "Find A Research Folder",
     every: None,
     unset: Unset::Every,

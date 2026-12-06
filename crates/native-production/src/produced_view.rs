@@ -28,7 +28,7 @@ pub static TYPE_CHOICES: Choices = Choices {
     label: dataset::NAME.key,
     art: Some(dataset::ART.key),
     group: None,
-    choose: "Choose equipment",
+    choose: "Choose Equipment",
     find: "Find An Equipment Type",
     every: None,
     unset: Unset::Every,
