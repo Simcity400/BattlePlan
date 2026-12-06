@@ -72,7 +72,6 @@ collector-workers = { workspace = true, features = ["default", "executor_join_he
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
-replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
@@ -88,7 +87,6 @@ collector-workers = { workspace = true, features = ["default", "executor_join_he
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
-replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }

@@ -58,11 +58,6 @@ pub fn recorded_series(instance: &Instance) -> Option<CountrySeries> {
     }
 }
 
-pub fn read_live(registration: Registration) -> bool {
-    let descriptor = registration.descriptor();
-    dataset::live::whole(registration) || dataset::live::charted(registration, recorded_series(&descriptor.instance(descriptor.defaults()))).is_some()
-}
-
 pub fn views() -> impl Iterator<Item = &'static View> {
     let mut all: Vec<&'static View> = BATCHES.iter().flat_map(|b| b.views.iter().copied()).collect();
     all.sort_by_key(|v| (v.kind, v.view));

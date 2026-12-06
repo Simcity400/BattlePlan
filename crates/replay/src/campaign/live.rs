@@ -75,8 +75,8 @@ pub struct Applied<'a> {
     pub hour: Hour,
 }
 
-pub use replay_columnar::container::Revision;
-use super::file::{Position, ResumeState, Saved, blob, invalid, open_reading, put_blob, reading, revision_of};
+pub use recording_format::Revision;
+use super::file::{Position, ResumeState, Saved, blob, invalid, open_reading, put_blob, reading};
 pub use super::file::{Newest, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, holds_no_revision, holds_revision, newest, read_records, saved_revision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,7 +280,7 @@ pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]
     records::append(writer.file(), &records_chunk(records, &[])?)?;
     let revision = writer.commit(None, &ResumeState::outside(campaign).encode()?)?;
     writer.into_sink().into_inner().sync_all()?;
-    Ok(revision_of(revision))
+    Ok(revision)
 }
 
 pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, saved: bool) -> io::Result<Revision> {
@@ -288,7 +288,7 @@ pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, save
     let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(path)?);
     let recording = RecordingFile::open(read)?;
     file.set_len(recording.revision().length)?;
-    let taken = revision_of(recording.revision());
+    let taken = recording.revision();
     let (held_records, _) = read_records(&recording)?;
     let settings = match held_records.sessions.last() {
         Some(session) => hour_settings(session.capture_mode),
@@ -311,7 +311,7 @@ pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, save
     }
     let revision = writer.commit(None, &state.encode()?)?;
     writer.into_sink().into_inner().sync_all()?;
-    Ok(revision_of(revision))
+    Ok(revision)
 }
 
 pub fn attach_facts(path: &Path, session_facts: &[u8]) -> io::Result<bool> {
@@ -322,7 +322,7 @@ pub fn attach_facts(path: &Path, session_facts: &[u8]) -> io::Result<bool> {
     let (held, _) = read_records(&recording)?;
     let Some(session) = held.sessions.last() else { return Ok(false) };
     let Some(pack) = super::session_facts_for(session_facts, &session.identity) else { return Ok(false) };
-    let saved = saved_revision(&recording)? == Some(revision_of(recording.revision()));
+    let saved = saved_revision(&recording)? == Some(recording.revision());
     drop(recording);
     revise(path, None, Some(pack), saved)?;
     Ok(true)
@@ -353,7 +353,7 @@ pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {
     {
         return Err(invalid("existing replay belongs to a different campaign"));
     }
-    if saved_revision(&recording)? == Some(revision_of(recording.revision())) {
+    if saved_revision(&recording)? == Some(recording.revision()) {
         return Ok(false);
     }
     drop(recording);
@@ -749,7 +749,7 @@ impl LiveWriter {
         let own = source == self.source.as_bytes() && capture == self.capture;
         if self.finished && !own {
             if newest_kept {
-                self.kept = Some(revision_of(recording.revision()));
+                self.kept = Some(recording.revision());
             }
             return Ok(());
         }
@@ -758,7 +758,7 @@ impl LiveWriter {
             Some(_) => RecordingFile::open(Arc::new(reading(&self.path)?))?,
             None => recording,
         };
-        let taken = revision_of(recording.revision());
+        let taken = recording.revision();
         if newest_kept {
             self.kept = Some(taken);
         }
@@ -1499,7 +1499,6 @@ impl LiveWriter {
         let resume = self.resume_state(at, saves)?;
         let file = self.file.as_mut().expect("created");
         let revision = if finishing { file.finish_run(&resume)? } else { file.commit(Some(&self.store), &resume)? };
-        let revision = revision_of(revision);
         if saves {
             self.saved = Some(revision);
         }
@@ -1523,7 +1522,7 @@ impl LiveWriter {
         } else {
             self.cycles.at_commit(file, &reader)?;
         }
-        let Some(newest) = self.cycles.newest().filter(|newest| Some(*newest) != before).map(revision_of) else { return Ok(revision) };
+        let Some(newest) = self.cycles.newest().filter(|newest| Some(*newest) != before) else { return Ok(revision) };
         if self.saved == Some(revision) {
             self.saved = Some(newest);
         }

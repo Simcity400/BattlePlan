@@ -19,18 +19,14 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
-engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-land = { workspace = true, features = ["test-support"] }
-replay-derive = { workspace = true, features = ["test-support"] }
+engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-engine-executable = { workspace = true, features = ["test-support"] }
-engine-native-land = { workspace = true, features = ["test-support"] }
-replay-derive = { workspace = true, features = ["test-support"] }
+engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }

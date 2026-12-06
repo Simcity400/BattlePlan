@@ -5,4 +5,3 @@ pub mod control;
 pub mod recording_identity;
 pub mod records;
 pub mod schema;
-pub mod summaries;

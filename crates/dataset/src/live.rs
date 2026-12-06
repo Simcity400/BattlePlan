@@ -1,9 +1,4 @@
 use std::sync::Arc;
-use replay_columnar::summary::{Shape as Summarized, Source};
-use replay_data::rows::TableId;
-use crate::country_series::{CountrySeries, Key};
-use crate::stream::{Kind, StreamDataset};
-use crate::{Dataset, Registration, Seed, Shape};
 
 pub type Reason = Arc<str>;
 
@@ -12,12 +7,6 @@ pub struct Revision {
     pub number: u64,
     pub length: u64,
     pub root: [u8; 16],
-}
-
-impl From<replay_columnar::container::Revision> for Revision {
-    fn from(revision: replay_columnar::container::Revision) -> Self {
-        Self { number: revision.number, length: revision.length, root: revision.root }
-    }
 }
 
 impl Revision {
@@ -105,33 +94,6 @@ pub fn line_of(branch: u64, tip: u32, stretches: &[(u32, i32, i32)]) -> LineId {
 }
 
 pub const GAP: &str = "No session of this branch was recorded at this hour";
-
-pub fn serves(registration: Registration) -> Option<&'static Dataset> {
-    match registration {
-        Registration::Chain(dataset) if dataset.seed == Seed::HourBefore && dataset.descriptor.shape == Shape::Table => Some(dataset),
-        Registration::Chain(_) | Registration::Stream(_) => None,
-    }
-}
-
-pub fn whole(registration: Registration) -> bool {
-    serves(registration).is_some_and(|dataset| !dataset.series)
-}
-
-static SUMMARIES: std::sync::LazyLock<Option<Vec<(usize, Summarized)>>> = std::sync::LazyLock::new(|| replay_recording::summaries::registry().ok());
-
-pub fn summarized(table: TableId, column: usize) -> bool {
-    SUMMARIES.as_ref().is_some_and(|registry| {
-        registry.iter().any(|(held, shape)| *held == table.index() && matches!(shape, Summarized::Values(columns) if columns.iter().any(|summary| matches!(summary.source, Source::Cell(at) if at == column))))
-    })
-}
-
-pub fn charted(registration: Registration, series: Option<CountrySeries>) -> Option<(&'static StreamDataset, CountrySeries)> {
-    let (Registration::Stream(dataset), Some(series)) = (registration, series) else { return None };
-    let (table, value) = series.source();
-    let declared = std::ptr::eq(series.descriptor, dataset.descriptor) && dataset.kind == Kind::Series && dataset.seed == Seed::HourBefore;
-    let linear = matches!(series.parts, [part] if part.reasons.is_none() && part.scale().is_some());
-    (declared && series.key == Key::Slot && linear && summarized(table, value)).then_some((dataset, series))
-}
 
 #[cfg(test)]
 mod tests {

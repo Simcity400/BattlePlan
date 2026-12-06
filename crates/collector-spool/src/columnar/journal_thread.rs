@@ -1,4 +1,4 @@
-use replay_recording::capture::{Capture, Stop, capture_of};
+use replay_recording::capture::{Capture, Stop};
 use replay_journal::columnar_journal::{JournalWriter, Witness, segment_of};
 use std::{
     collections::VecDeque,
@@ -357,9 +357,7 @@ fn open(opening: &Opening) -> io::Result<JournalWriter> {
     let mut n = 0_u32;
     for entry in fs::read_dir(&opening.directory)? {
         let name = entry?.file_name();
-        let taken = capture_of(&name)
-            .map(|(taken, _)| taken)
-            .or_else(|| segment_of(&name).map(|(taken, _)| taken));
+        let taken = segment_of(&name).map(|(taken, _)| taken);
         if let Some(taken) = taken {
             let next = taken.checked_add(1);
             n = n.max(next.ok_or_else(|| io::Error::from(io::ErrorKind::StorageFull))?);
