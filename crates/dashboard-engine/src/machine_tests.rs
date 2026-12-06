@@ -17,10 +17,10 @@ use widget_core::{Body, Ctx, Direction, Family, Fixed, Format, Panel, Reason, Te
 use widget_table::{TableBuilder, TableFamily, TableModel};
 
 use crate::cadence::{Clock, on_grid, stride};
-use crate::core::{AHEAD, Content, Damage, Delivery, Found, Progress, Request};
+use crate::core::{AHEAD, Content, Delivery, Found, Request};
 use crate::hosted::{BuiltProgram, model};
 use crate::page::{Page, Placement};
-use crate::store::{Read, reach, window_at};
+use crate::store::{Read, window_at};
 use crate::stream_tests::{CHART, Memory, chart};
 use dataset::chart_read::{self, Edge};
 use dataset::stream::Reading as Said;
@@ -30,7 +30,6 @@ use widget_time_chart::TimeChart;
 
 const FIRST: i32 = 1_000;
 const LAST: i32 = 2_499;
-const UNIT: i32 = 168;
 const LATE: u64 = 3;
 const QUIET: usize = 6;
 const JUDGED: u64 = 8;
@@ -41,24 +40,6 @@ const TABLE_WIDGET: usize = 2;
 const STREAM_WIDGET: usize = 3;
 const DT: f32 = 1.0 / 60.0;
 const RECT: Rect = Rect::new(0.0, 0.0, 480.0, 300.0);
-
-fn unit_of(hour: i32) -> Span {
-    let first = FIRST + (hour - FIRST).div_euclid(UNIT) * UNIT;
-    Span::new(first, (first + UNIT - 1).min(LAST)).unwrap()
-}
-
-fn within(unit: Span, hour: i32) -> bool {
-    (unit.first()..=unit.last()).contains(&hour)
-}
-
-fn touched(scope: Option<&Scope>, hour: i32) -> (i32, i32) {
-    scope.map_or((hour, hour), |scope| reach(Span::new(FIRST, LAST).unwrap(), scope, hour))
-}
-
-fn blocked(unit: Span, scope: Option<&Scope>, hour: i32) -> bool {
-    let (first, last) = touched(scope, hour);
-    unit.first() <= last && unit.last() >= first
-}
 
 fn refused(hour: i32) -> bool {
     hour.rem_euclid(37) == 0
@@ -138,18 +119,9 @@ struct Frontiers {
     coarse: i32,
 }
 
-impl Frontiers {
-    fn progress(self) -> Progress {
-        let count = |through: i32| u64::try_from(through.min(LAST) - FIRST + 1).unwrap_or(0);
-        Progress { hours_baked: count(self.fine), hours: count(LAST), days_baked: count(self.coarse) / 24, days: count(LAST) / 24, revision: 0 }
-    }
-}
-
 struct World {
     now: Frontiers,
     states: HashMap<(u64, i32, u8), Arc<State>>,
-    damaged: Vec<Span>,
-    wounds: HashMap<i32, u64>,
     streams: HashMap<(u64, u8), Memory>,
     windows: HashMap<(u64, u8, Scope), (Arc<Window>, Edge, i32, u32)>,
 }
@@ -197,7 +169,7 @@ fn tagged(gains: Vec<chart_read::Gain>, shift: u32) -> Vec<(i32, Gain)> {
 
 impl World {
     fn new(now: Frontiers) -> Self {
-        World { now, states: HashMap::new(), damaged: Vec::new(), wounds: HashMap::new(), streams: HashMap::new(), windows: HashMap::new() }
+        World { now, states: HashMap::new(), streams: HashMap::new(), windows: HashMap::new() }
     }
 
     fn window(&mut self, generation: u64, quality: Quality, hour: i32, through: i32, scope: Scope) -> Content {
@@ -240,18 +212,9 @@ impl World {
     }
 
     fn answer(&mut self, at: Frontiers, request: &Request) -> Found {
-        let damaged = self.damaged.clone();
-        self.answer_with(at, &damaged, request)
-    }
-
-    fn answer_with(&mut self, at: Frontiers, damaged: &[Span], request: &Request) -> Found {
         let (hour, generation) = (request.hour, request.generation);
         if !recorded(hour) {
             return Found::Outside;
-        }
-        if let Some(unit) = damaged.iter().filter(|u| blocked(**u, request.window.as_ref(), hour)).min_by_key(|u| u.first()) {
-            let wound = self.wounds.get(&unit.first()).copied().unwrap_or(0);
-            return Found::Damaged { chunk: *unit, why: format!("synthetic damage {wound} of hours {} to {}", unit.first(), unit.last()), bake: 0 };
         }
         if let Some(scope) = request.window.clone() {
             if hour <= at.fine {
@@ -282,9 +245,6 @@ impl Read for World {
         Delivery { request: request.clone(), found }
     }
 
-    fn progress(&mut self, _: &Instance) -> Progress {
-        self.now.progress()
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -292,7 +252,6 @@ enum How {
     Now,
     Then,
     Fail,
-    Damage(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -300,14 +259,11 @@ enum Op {
     Play { advance: f64, speed: usize, playing: bool },
     Rate { thirty: bool },
     Seek { to: i32, playing: bool },
-    Bake { fine: i32, coarse: i32, report: bool },
-    Report,
+    Frame,
     Deliver { pick: usize },
     Fail { pick: usize },
-    Damage { pick: usize },
     DeliverAll,
     Retry,
-    Repair,
     Place { pick: usize },
     Hide { pick: usize },
     Show { pick: usize },
@@ -323,14 +279,11 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (0.0f64..30.0, 0..SPEEDS.len(), any::<bool>()).prop_map(|(advance, speed, playing)| Op::Play { advance, speed, playing }),
         1 => any::<bool>().prop_map(|thirty| Op::Rate { thirty }),
         1 => (FIRST - 40..LAST + 40, any::<bool>()).prop_map(|(to, playing)| Op::Seek { to, playing }),
-        1 => (0..60i32, 0..90i32, any::<bool>()).prop_map(|(fine, coarse, report)| Op::Bake { fine, coarse, report }),
-        1 => Just(Op::Report),
+        1 => Just(Op::Frame),
         4 => any::<usize>().prop_map(|pick| Op::Deliver { pick }),
         1 => any::<usize>().prop_map(|pick| Op::Fail { pick }),
-        1 => any::<usize>().prop_map(|pick| Op::Damage { pick }),
         1 => Just(Op::DeliverAll),
         1 => Just(Op::Retry),
-        1 => Just(Op::Repair),
         1 => any::<usize>().prop_map(|pick| Op::Place { pick }),
         1 => any::<usize>().prop_map(|pick| Op::Hide { pick }),
         1 => any::<usize>().prop_map(|pick| Op::Show { pick }),
@@ -345,7 +298,6 @@ fn op() -> impl Strategy<Value = Op> {
 #[derive(Clone, Debug)]
 struct Told {
     found: Found,
-    issued: u64,
     retried: bool,
     kept: bool,
 }
@@ -418,7 +370,6 @@ struct Pending {
     tag: u64,
     request: Request,
     then: Frontiers,
-    damaged: Vec<Span>,
 }
 
 struct Run {
@@ -432,15 +383,12 @@ struct Run {
     clock: Clock,
     pending: Vec<Pending>,
     tags: u64,
-    live: HashMap<u64, (Request, u64)>,
-    revisions: HashMap<usize, (Progress, u64)>,
+    live: HashMap<u64, Request>,
     told: HashMap<(usize, i32, u64), Told>,
     delivered: Vec<(usize, Drawn)>,
     taken: HashMap<usize, u64>,
     best: [Option<(u64, (i32, u8))>; WIDGETS],
     newest: [Option<u64>; WIDGETS],
-    reports: Vec<Damage>,
-    owed: Vec<(Instance, Span)>,
     motion: Option<(f64, bool, f64)>,
     hidden: [bool; WIDGETS],
     blind: [Vec<Drawn>; WIDGETS],
@@ -475,14 +423,11 @@ impl Run {
             pending: Vec::new(),
             tags: 0,
             live: HashMap::new(),
-            revisions: HashMap::new(),
             told: HashMap::new(),
             delivered: Vec::new(),
         taken: HashMap::new(),
             best: [None; WIDGETS],
             newest: [None; WIDGETS],
-            reports: Vec::new(),
-            owed: Vec::new(),
             motion: None,
             hidden: [false; WIDGETS],
             blind: std::array::from_fn(|_| Vec::new()),
@@ -509,19 +454,13 @@ impl Run {
         self.page.sources().map(|(s, _)| s).collect()
     }
 
-    fn known_damaged(&self, source: usize, hour: i32) -> Option<Span> {
-        let instance = self.page.engine().instance(source);
-        let scope = self.page.engine().scope(source);
-        self.reports.iter().map(|d| (&d.instance, d.chunk)).chain(self.owed.iter().map(|(i, c)| (i, *c))).filter(|(i, c)| *i == instance && blocked(*c, scope.as_ref(), hour)).map(|(_, c)| c).min_by_key(|c| c.first())
-    }
-
     fn told(&self, source: usize, hour: i32) -> Option<&Told> {
         self.told.get(&(source, hour, self.clock.generation)).filter(|t| !t.retried)
     }
 
     fn outstanding(&self, source: usize) -> impl Iterator<Item = i32> + '_ {
         let g = self.clock.generation;
-        self.live.values().filter(move |(r, _)| r.source == source && r.generation == g).map(|(r, _)| r.hour)
+        self.live.values().filter(move |r| r.source == source && r.generation == g).map(|r| r.hour)
     }
 
     fn at(&self, source: usize, at: &Expected) -> i32 {
@@ -535,13 +474,8 @@ impl Run {
         self.delivered.iter().filter(move |(s, _)| *s == source).map(|(_, d)| d)
     }
 
-    fn revision(&self, source: usize) -> u64 {
-        self.revisions.get(&source).map_or(0, |(_, r)| *r)
-    }
-
     fn forget_source(&mut self, source: usize) {
-        self.revisions.remove(&source);
-        self.live.retain(|_, (r, _)| r.source != source);
+        self.live.retain(|_, r| r.source != source);
         self.told.retain(|(s, _, _), _| *s != source);
         self.delivered.retain(|(s, _)| *s != source);
         self.due.retain(|(s, _)| *s != source);
@@ -549,29 +483,19 @@ impl Run {
 
     fn asked(&mut self) -> Result<Vec<Request>, String> {
         let frame = self.page.frame(&self.clock);
-        for damage in frame.damaged {
-            let Some(at) = self.owed.iter().position(|(i, c)| *i == damage.instance && *c == damage.chunk) else {
-                return Err(format!("the damage of {} for {:?} is reported again without a repair, or was never found", damage.instance, damage.chunk));
-            };
-            self.owed.remove(at);
-            self.reports.push(damage);
-        }
-        if let Some((instance, chunk)) = self.owed.first() {
-            return Err(format!("damage of {instance} for {chunk:?} found by a reply the engine took is not reported in the next frame"));
-        }
         let requests = frame.requests;
         let at = expected(&self.clock);
         let motion = (self.clock.speed, self.clock.playing, self.clock.frame_rate);
         let changed = self.motion.replace(motion).is_some_and(|m| m != motion);
         let (kept, g) = (at.slot.min(LAST), self.clock.generation);
         let ahead = |hour: i32| changed && hour > at.hour;
-        self.live.retain(|_, (r, _)| r.generation != g || r.hour >= kept && !ahead(r.hour));
+        self.live.retain(|_, r| r.generation != g || r.hour >= kept && !ahead(r.hour));
         self.told.retain(|(_, hour, generation), _| *generation != g || !ahead(*hour));
         self.delivered.retain(|(_, d)| d.generation != g || !ahead(d.shows));
         for ((_, hour, _), t) in &mut self.told {
             t.kept &= *hour >= kept;
         }
-        invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(self, &requests)?;
+        invariant_4_an_answered_hour_is_asked_again_only_on_retry(self, &requests)?;
         self.come_due();
         Ok(requests)
     }
@@ -583,14 +507,14 @@ impl Run {
             .into_iter()
             .map(|request| {
                 self.tags += 1;
-                self.live.insert(self.tags, (request.clone(), self.revision(request.source)));
-                self.pending.push(Pending { tag: self.tags, request, then: snapshot, damaged: self.world.damaged.clone() });
+                self.live.insert(self.tags, request.clone());
+                self.pending.push(Pending { tag: self.tags, request, then: snapshot });
                 self.tags
             })
             .collect();
         let g = self.clock.generation;
         for source in sources {
-            let mut asked: Vec<(i32, u64)> = self.live.iter().filter(|(_, (r, _))| r.source == source && r.generation == g).map(|(tag, (r, _))| (r.hour, *tag)).collect();
+            let mut asked: Vec<(i32, u64)> = self.live.iter().filter(|(_, r)| r.source == source && r.generation == g).map(|(tag, r)| (r.hour, *tag)).collect();
             if asked.len() > AHEAD + 1 {
                 asked.sort_unstable();
                 for (_, tag) in &asked[AHEAD + 1..] {
@@ -616,18 +540,6 @@ impl Run {
 
     fn shown(&self, widget: usize) -> Shown {
         shown_on(&self.page, self.index(widget))
-    }
-
-    fn report(&mut self) {
-        let progress = self.world.now.progress();
-        for source in self.sources() {
-            let (seen, revision) = self.revisions.entry(source).or_insert((Progress::default(), 0));
-            if *seen != progress {
-                *seen = progress;
-                *revision += 1;
-            }
-        }
-        self.page.progress(&mut self.world);
     }
 
     fn frame(&mut self) -> Result<(), String> {
@@ -695,28 +607,19 @@ impl Run {
     }
 
     fn hand(&mut self, at: usize, how: How) -> Result<(), String> {
-        let Pending { tag, request, then, damaged } = self.pending.remove(at);
+        let Pending { tag, request, then } = self.pending.remove(at);
         let found = match how {
             How::Now => self.world.answer(self.world.now, &request),
-            How::Then => self.world.answer_with(then, &damaged, &request),
+            How::Then => self.world.answer(then, &request),
             How::Fail => Found::Failed(FAILURE.into()),
-            How::Damage(pick) => {
-                let (first, last) = touched(request.window.as_ref(), request.hour);
-                let hour = first + i32::try_from(pick % usize::try_from(last - first + 1).unwrap_or(1)).unwrap_or(0);
-                if recorded(request.hour) && recorded(hour) && !self.world.damaged.contains(&unit_of(hour)) {
-                    self.world.damaged.push(unit_of(hour));
-                    *self.world.wounds.entry(unit_of(hour).first()).or_default() += 1;
-                }
-                self.world.answer(self.world.now, &request)
-            }
         };
         let (asking, g, source) = (self.live.remove(&tag), self.clock.generation, request.source);
-        let left = asking.as_ref().is_some_and(|(r, _)| r.generation != g);
-        let live = asking.filter(|(r, _)| r.generation == g);
+        let left = asking.as_ref().is_some_and(|r| r.generation != g);
+        let live = asking.filter(|r| r.generation == g);
         let current_before = self.page.engine().is_live(source) && { let shown = self.page.engine().decide(source, self.clock.playing); matches!(shown.body, Body::Picture) && shown.generation == Some(g) };
         let taken = self.page.deliver(Delivery { request: request.clone(), found: found.clone() });
         match (taken, live) {
-            (true, None) if !left => return Err(format!("a reply to {request:?} was taken although the asking it answers was released, retried, repaired or superseded in its own generation")),
+            (true, None) if !left => return Err(format!("a reply to {request:?} was taken although the asking it answers was released, retried or superseded in its own generation")),
             (true, None) => {
                 let Found::Reading { shows, quality, content } = &found else {
                     return Err(format!("a reply to {request:?}, whose asking the scrub has left, was taken although it is no reading: {found:?}"));
@@ -737,7 +640,7 @@ impl Run {
                 self.taken.insert(source, request.serial);
                 self.delivered.push((source, Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) }));
             }
-            (true, Some((_, issued))) => {
+            (true, Some(_)) => {
                 let newest = self.taken.entry(source).or_default();
                 *newest = (*newest).max(request.serial);
                 if let Found::Reading { shows, quality, content } = &found
@@ -745,15 +648,7 @@ impl Run {
                 {
                     self.delivered.push((source, Drawn { generation: request.generation, shows: *shows, grade: grade(*quality) }));
                 }
-                if let Found::Damaged { chunk, .. } = &found {
-                    let instance = self.page.engine().instance(source).clone();
-                    let known = self.reports.iter().any(|d| d.instance == instance && d.chunk == *chunk) || self.owed.contains(&(instance.clone(), *chunk));
-                    if !known {
-                        self.owed.push((instance, *chunk));
-                    }
-                } else {
-                    self.told.insert((source, request.hour, request.generation), Told { found, issued, retried: false, kept: true });
-                }
+                self.told.insert((source, request.hour, request.generation), Told { found, retried: false, kept: true });
             }
             (false, _) => {}
         }
@@ -768,7 +663,7 @@ impl Run {
         let failures = self.told.iter().any(|((s, _, generation), t)| *s == source && *generation == g && t.kept && !t.retried && matches!(t.found, Found::Failed(_)));
         let retried = self.page.retry(self.index(widget));
         if retried != failures {
-            return Err(format!("a retry {} where the source has {} failure besides damage", if retried { "cleared something" } else { "did nothing" }, if failures { "a" } else { "no" }));
+            return Err(format!("a retry {} where the source has {} failure", if retried { "cleared something" } else { "did nothing" }, if failures { "a" } else { "no" }));
         }
         if !retried {
             return self.check();
@@ -778,27 +673,7 @@ impl Run {
                 t.retried = true;
             }
         }
-        self.live.retain(|_, (r, _)| r.source != source);
-        self.check()
-    }
-
-    fn repair(&mut self, everything: bool) -> Result<(), String> {
-        if everything {
-            self.world.damaged.clear();
-        }
-        for damage in std::mem::take(&mut self.reports) {
-            self.world.damaged.retain(|u| *u != damage.chunk);
-            self.page.repaired(&damage);
-            let sources: Vec<usize> = self.sources().into_iter().filter(|&s| *self.page.engine().instance(s) == damage.instance).collect();
-            for source in sources {
-                self.live.retain(|_, (r, _)| r.source != source);
-                for ((s, hour, _), t) in &mut self.told {
-                    if *s == source && within(damage.chunk, *hour) && matches!(t.found, Found::Damaged { .. }) {
-                        t.retried = true;
-                    }
-                }
-            }
-        }
+        self.live.retain(|_, r| r.source != source);
         self.check()
     }
 
@@ -964,10 +839,8 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
             }
         }
         Body::Failed { failure, retry } => {
-            let instance = run.page.engine().instance(source).clone();
-            let why = match (run.known_damaged(source, hour), told.map(|t| &t.found)) {
-                (Some(chunk), _) | (None, Some(&Found::Damaged { chunk, .. })) => Some(format!("{instance} is damaged for hours {}..{}", chunk.first(), chunk.last())),
-                (None, Some(Found::Failed(why))) => Some(why.clone()),
+            let why = match told.map(|t| &t.found) {
+                Some(Found::Failed(why)) => Some(why.clone()),
                 _ => None,
             };
             if why.is_none() || failure.reason != why || Some(&failure.detail) != why.as_ref() || *retry != Retry::Local || s.chip != Some(TimeChip::Reading { hour, spinner: false }) || !undrawn {
@@ -1004,15 +877,13 @@ fn invariant_7_a_late_build_keeps_its_picture_then_shows_the_loading_dots(late: 
 fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
     let source = run.source_of(widget);
     let (clock, hour, g) = (at.hour, run.at(source, at), at.generation);
-    let damaged = run.known_damaged(source, hour).is_some();
-    if damaged || run.told(source, hour).is_some() {
+    if run.told(source, hour).is_some() {
         let t = run.told(source, hour);
         let outranked = run.delivered(source).any(|d| d.generation == g && d.shows <= clock && d.rank() > (hour, 2));
         let refused = t.and_then(|t| t.exact(hour)).is_some_and(|state| state.missing().is_some());
         let instead = match t.map(|t| &t.found) {
-            _ if damaged => Some(matches!(s.body, Body::Failed { .. })),
             Some(Found::Outside) => Some(matches!(s.body, Body::OutsideRecording { .. })),
-            Some(Found::Failed(_) | Found::Damaged { .. }) => Some(matches!(s.body, Body::Failed { .. })),
+            Some(Found::Failed(_)) => Some(matches!(s.body, Body::Failed { .. })),
             _ if refused || t.is_some_and(|t| t.exact(hour).is_some()) && !outranked && !drawable(widget, hour) => Some(matches!(s.body, Body::NotRecorded { .. })),
             _ if t.is_some_and(|t| t.drawable_exact(widget, hour)) && !outranked && !matches!(s.body, Body::Picture) => return Err(format!("the exact reading for {hour} is presented as {:?}", s.body)),
             _ => None,
@@ -1022,7 +893,7 @@ fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expecte
                 run.best[widget].take_if(|(generation, _)| *generation < g);
                 return Ok(());
             }
-            Some(false) => return Err(format!("the answer {:?} (damaged: {damaged}) for the clock hour {hour} is not presented; presented {:?}", t.map(|t| &t.found), s.body)),
+            Some(false) => return Err(format!("the answer {:?} for the clock hour {hour} is not presented; presented {:?}", t.map(|t| &t.found), s.body)),
             None => {}
         }
     }
@@ -1064,22 +935,18 @@ fn invariant_3_no_older_generation(run: &mut Run, widget: usize, s: &Shown, at: 
     Ok(())
 }
 
-fn invariant_4_asked_again_only_once_coverage_moves_or_the_user_retries(run: &mut Run, requests: &[Request]) -> Result<(), String> {
+fn invariant_4_an_answered_hour_is_asked_again_only_on_retry(run: &mut Run, requests: &[Request]) -> Result<(), String> {
     for r in requests {
         let key = (r.source, r.hour, r.generation);
         if r.generation != run.clock.generation {
             return Err(format!("{key:?} asked in generation {}", run.clock.generation));
         }
-        if let Some(chunk) = run.known_damaged(r.source, r.hour) {
-            return Err(format!("{key:?} asked inside {chunk:?}, which is damaged and not repaired"));
-        }
         if let Some(t) = run.told.get(&key)
-            && run.revision(r.source) <= t.issued
             && !t.retried
         {
-            return Err(format!("{key:?} asked again after {:?} (issued at coverage {}, now {}, retried {})", t.found, t.issued, run.revision(r.source), t.retried));
+            return Err(format!("{key:?} asked again after {:?}", t.found));
         }
-        run.live.retain(|_, (old, _)| (old.source, old.hour, old.generation) != key);
+        run.live.retain(|_, old| (old.source, old.hour, old.generation) != key);
     }
     Ok(())
 }
@@ -1091,7 +958,7 @@ fn invariant_5_at_rest_equals_fresh(run: &mut Run, seed: u64) -> Result<(), Stri
         run.arrange()?;
     }
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
-    run.report();
+    run.clock.generation += 1;
     run.frame()?;
     let mut seed = seed | 1;
     let mut next = move || {
@@ -1114,14 +981,13 @@ fn invariant_5_at_rest_equals_fresh(run: &mut Run, seed: u64) -> Result<(), Stri
             run.hand(last, if next() % 2 == 0 { How::Then } else { How::Now })?;
         }
         run.frame()?;
-        run.repair(true)?;
     }
     run.clock = Clock { playing: false, speed: 0.0, ..run.clock };
     let mut quiet = false;
     for _ in 0..QUIET {
         let requests = run.asked()?;
         let failing = run.shown_widgets().into_iter().any(|w| matches!(run.page.hosted(run.index(w)).body(), Body::Failed { .. }));
-        if requests.is_empty() && run.pending.is_empty() && run.owed.is_empty() && !failing {
+        if requests.is_empty() && run.pending.is_empty() && !failing {
             run.check()?;
             quiet = true;
             break;
@@ -1131,15 +997,13 @@ fn invariant_5_at_rest_equals_fresh(run: &mut Run, seed: u64) -> Result<(), Stri
             run.hand(0, How::Now)?;
         }
         run.check()?;
-        run.repair(true)?;
         run.retry()?;
     }
     if !quiet {
-        return Err(format!("paused with everything answered and repaired, the engine still asks after {QUIET} frames"));
+        return Err(format!("paused with everything answered, the engine still asks after {QUIET} frames"));
     }
     let mut fresh = Page::new(placements(&run.views, &run.present), Span::new(FIRST, LAST).unwrap()).map_err(|e| e.to_string())?;
     fresh.set_late(run.floor);
-    fresh.progress(&mut run.world);
     let cx = Ctx::new(&run.kit.tokens, &run.kit.styles, &run.kit.text, 0);
     for _ in 0..QUIET {
         let frame = fresh.frame(&run.clock);
@@ -1180,9 +1044,7 @@ fn invariant_6_ahead_of_the_clock(run: &mut Run, case: &Case) -> Result<(), Stri
         run.show(widget, true)?;
     }
     run.frame()?;
-    run.repair(true)?;
     run.world.now = Frontiers { fine: LAST, coarse: LAST };
-    run.report();
     let speed = SPEEDS[case.pace];
     let (frame_rate, steps): (f64, &[f64]) = match case.pacing {
         Pacing::Sixty => (60.0, &[1.0 / 60.0]),
@@ -1270,28 +1132,17 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.clock = Clock { position: f64::from(to) + 0.25, generation: run.clock.generation + 1, playing: playing && run.clock.speed > 0.0, ..run.clock };
                 run.frame()?;
             }
-            Op::Bake { fine, coarse, report } => {
-                run.world.now.fine += fine;
-                run.world.now.coarse = (run.world.now.coarse + coarse).max(run.world.now.fine);
-                if report {
-                    run.report();
-                }
-            }
-            Op::Report => {
-                run.report();
-                run.frame()?;
-            }
-            Op::Deliver { pick } | Op::Fail { pick } | Op::Damage { pick } if !run.pending.is_empty() => {
+            Op::Frame => run.frame()?,
+            Op::Deliver { pick } | Op::Fail { pick } if !run.pending.is_empty() => {
                 let at = pick % run.pending.len();
                 let how = match op {
                     Op::Fail { .. } => How::Fail,
-                    Op::Damage { pick } => How::Damage(pick / 7),
                     _ if case.then => How::Then,
                     _ => How::Now,
                 };
                 run.deliver(at, how)?;
             }
-            Op::Deliver { .. } | Op::Fail { .. } | Op::Damage { .. } => {}
+            Op::Deliver { .. } | Op::Fail { .. } => {}
             Op::DeliverAll => {
                 while !run.pending.is_empty() {
                     let last = run.pending.len() - 1;
@@ -1300,7 +1151,6 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.check()?;
             }
             Op::Retry => run.retry()?,
-            Op::Repair => run.repair(false)?,
             Op::Place { pick } => {
                 let widget = pick % WIDGETS;
                 if run.present[widget] {
@@ -1391,7 +1241,7 @@ fn a_reading_ahead_is_due_by_the_hour_it_shows() {
 #[test]
 fn a_failed_read_belongs_to_its_generation_and_is_asked_again_by_its_retry() {
     let case = quiet(1_010, LAST, LAST);
-    let failed = [Op::Report, Op::Deliver { pick: 0 }, Op::Seek { to: 1_100, playing: false }, Op::Fail { pick: 0 }, Op::Report, Op::Report];
+    let failed = [Op::Frame, Op::Deliver { pick: 0 }, Op::Seek { to: 1_100, playing: false }, Op::Fail { pick: 0 }, Op::Frame, Op::Frame];
     assert_eq!(play(&case, &failed), Ok(()), "stopped on the failure");
     let advanced = [&failed[..4], &[Op::Play { advance: 1.0, speed: 0, playing: false }]].concat();
     assert_eq!(play(&case, &advanced), Ok(()), "advanced past the failure");
@@ -1417,7 +1267,7 @@ fn a_cut_settles_what_an_earlier_transition_left_moving() {
         Op::Play { advance: 26.75, speed: 0, playing: false },
         Op::Play { advance: 0.0, speed: 1, playing: true },
         Op::Fail { pick: 1 },
-        Op::Report,
+        Op::Frame,
         Op::Play { advance: 0.0, speed: 3, playing: false },
         Op::DeliverAll,
         Op::Seek { to: 1_000, playing: false },
@@ -1431,7 +1281,7 @@ fn an_ask_the_bound_forgot_is_not_the_hour_a_stride_is_read_at() {
     let ops = [
         Op::Seek { to: 960, playing: false },
         Op::Seek { to: 1_076, playing: false },
-        Op::Report,
+        Op::Frame,
         Op::Play { advance: 14.681_659_561_220_894, speed: 0, playing: false },
         Op::Play { advance: 25.542_252_258_580_12, speed: 3, playing: true },
         Op::Play { advance: 11.308_041_273_333_775, speed: 3, playing: true },
@@ -1447,30 +1297,11 @@ fn a_kept_reading_survives_a_failure_and_its_retry() {
         Op::Deliver { pick: 0 },
         Op::Play { advance: 5.0, speed: 0, playing: false },
         Op::Deliver { pick: 0 },
-        Op::Bake { fine: 0, coarse: 24, report: true },
-        Op::Report,
+        Op::Frame,
         Op::Fail { pick: 0 },
         Op::Retry,
     ];
     assert_eq!(play(&quiet(1_001, 1_004, 1_004), &ops), Ok(()));
-}
-
-#[test]
-fn damage_found_again_after_a_repair_is_reported_once_per_finding() {
-    let case = Case { start: 1_000, fine: 950, coarse: 950, then: false, fail: false, fades: false, floor: 0, late: 0, pace: 1, pacing: Pacing::Sixty, from: 1_000, seed: 0 };
-    let ops = [
-        Op::Damage { pick: 0 },
-        Op::Retry,
-        Op::Play { advance: 0.0, speed: 0, playing: false },
-        Op::Place { pick: 0 },
-        Op::Place { pick: 0 },
-        Op::Play { advance: 7.012_316_793_043_909, speed: 1, playing: true },
-        Op::Deliver { pick: 230_281_341_688_857_880 },
-        Op::Deliver { pick: 85_098_944_712_980 },
-        Op::Repair,
-        Op::Damage { pick: 0 },
-    ];
-    assert_eq!(play(&case, &ops), Ok(()));
 }
 
 fn cases() -> u32 {
@@ -1485,49 +1316,4 @@ proptest! {
         let outcome = play(&case, &ops);
         prop_assert!(outcome.is_ok(), "{}", outcome.unwrap_err());
     }
-}
-
-#[test]
-fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_draws_the_picture() {
-    let kit = Kit::new();
-    let cx = Ctx::new(&kit.tokens, &kit.styles, &kit.text, 0);
-    let race = ::catalogue::view("factories", "race").unwrap();
-    let mut page = Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: RECT }], Span::new(FIRST, LAST).unwrap()).unwrap();
-    let mut world = World::new(Frontiers { fine: LAST, coarse: LAST });
-    let chunk = Span::new(FIRST, FIRST + 167).unwrap();
-    let instance = page.engine().instance(0).clone();
-    let named = format!("{instance} is damaged for hours {}..{}", chunk.first(), chunk.last());
-    let mut clock = Clock { position: 1_010.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
-    let mut reports = Vec::new();
-    for at in [1_010.5, 1_011.5, 1_012.5] {
-        clock.position = at;
-        let frame = page.frame(&clock);
-        reports.extend(frame.damaged);
-        for request in frame.requests {
-            page.deliver(Delivery { request, found: Found::Damaged { chunk, why: FAILURE.to_owned(), bake: 0 } });
-        }
-        page.update(&cx, &clock, DT, Fades::NONE, |_, _| {});
-        let Body::Failed { failure, retry } = page.hosted(0).body() else { panic!("at {at} the widget shows {:?}", page.hosted(0).body()) };
-        assert_eq!((failure.reason.as_deref(), &failure.detail, *retry), (Some(named.as_str()), &named, Retry::Local), "the body names the damaged unit");
-    }
-    reports.extend(page.frame(&clock).damaged);
-    assert_eq!(reports, [Damage { instance: instance.clone(), chunk }], "three damaged hours of one unit are one report");
-    assert!(page.frame(&clock).requests.is_empty(), "nothing asks again on its own");
-    assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
-    page.repaired(&reports[0]);
-    clock.position = f64::from(chunk.last()) + 0.5;
-    let frame = page.frame(&clock);
-    assert!(frame.damaged.is_empty());
-    for request in frame.requests {
-        let found = world.read(&instance, &request).found;
-        page.deliver(Delivery { request, found });
-    }
-    page.update(&cx, &clock, DT, Fades::NONE, |_, _| {});
-    assert_eq!(page.hosted(0).body(), &Body::Picture);
-    clock.generation += 1;
-    let frame = page.frame(&clock);
-    for request in frame.requests {
-        page.deliver(Delivery { request, found: Found::Damaged { chunk, why: FAILURE.to_owned(), bake: 0 } });
-    }
-    assert_eq!(page.frame(&clock).damaged.len(), 1, "damaged again after its repair, the unit is reported again");
 }

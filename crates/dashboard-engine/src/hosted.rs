@@ -12,7 +12,7 @@ use widget_core::body::Subject;
 use widget_core::model::Valid;
 use widget_core::{Body, CountryChip, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
 
-use crate::core::{Content, Decision, Progress, Reading, SourceId};
+use crate::core::{Content, Decision, Reading, SourceId};
 use crate::page::{Handled, Input, Placement};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
@@ -724,19 +724,12 @@ pub(crate) fn subject(view: &View) -> Subject {
     Subject { subject: view.title.to_lowercase(), things: "rows".into(), loading_label: None, pinned: false }
 }
 
-pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeChip>, presentation: &Presentation) -> FrameContent {
-    let summary = decision.and_then(|d| d.progress.map(|p: Progress| (p, d.waiting.as_deref()))).map(|(p, why)| {
-        let baked = format!("Baked {}", p.percents());
-        match why {
-            Some(why) => format!("{baked}. {why}"),
-            None => baked,
-        }
-    });
+pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presentation) -> FrameContent {
     let time = chip.map(|chip| if presentation.time_static { chip.as_static() } else { chip });
     FrameContent {
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
         icon: presentation.icon.clone(),
-        summary,
+        summary: None,
         country: presentation.country.clone(),
         views: presentation.views.clone(),
         time,
@@ -806,7 +799,7 @@ where
     pub(crate) fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
         let presentation = Presentation::default();
-        let panel = Panel::new(frame(placement.view, None, None, &presentation), subject(placement.view), size);
+        let panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
         let all_reads = placement.view.sides();
         let mut reads = Vec::new();
         let mut window_reads = Vec::new();
@@ -966,8 +959,6 @@ where
             && held.next == next.next
             && held.hour == next.hour
             && held.next_hour == next.next_hour
-            && held.progress == next.progress
-            && held.waiting == next.waiting
             && held.generation == next.generation
             && held.behind == next.behind
             && held.playback == next.playback
@@ -1317,7 +1308,7 @@ where
             }
             self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
             self.presentation = presentation;
-            self.panel.set_frame(frame(self.placement.view, self.decision.as_ref(), self.panel.frame().time, &self.presentation));
+            self.panel.set_frame(frame(self.placement.view, self.panel.frame().time, &self.presentation));
         }
     }
 
@@ -1485,7 +1476,7 @@ where
                 self.presented = Some(generation);
             }
         }
-        let frame = frame(self.placement.view, Some(&decision), Some(chip), &self.presentation);
+        let frame = frame(self.placement.view, Some(chip), &self.presentation);
         let retimed = std::mem::take(&mut self.retimed);
         if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
             self.work.applied += 1;

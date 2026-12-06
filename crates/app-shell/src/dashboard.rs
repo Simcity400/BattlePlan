@@ -4,7 +4,7 @@ use std::sync::Arc;
 use app_state::layout::{PageId, Placement, PlacementId};
 use app_state::session::{RecordingId, Role};
 use dashboard_engine::live::At;
-use dashboard_engine::{Clock, Damage, Delivery, ExactState, FrameStats, Input, Missing, Outstanding, Page, Participant, Progress, Question, Rejected, Reply, Request, SourceId, Wanted};
+use dashboard_engine::{Clock, Delivery, ExactState, FrameStats, Input, Missing, Outstanding, Page, Participant, Question, Rejected, Reply, Request, SourceId, Wanted};
 use video_export::readiness::{self, Readiness, Wait};
 use video_export::schedule::frame_plan::{Absence, ParticipantState, PlacementKey, PlannedFrame};
 use video_export::FrameKey;
@@ -216,7 +216,6 @@ pub struct Dashboard {
     pub bottom: f32,
     waiting: Vec<(u64, Vec<Delivery>)>,
     hovered: Option<usize>,
-    damaged: Vec<Damage>,
     kept: Option<(PlacementId, widget_table::Saved)>,
     spawn: Option<dashboard_engine::Spawn>,
     text: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
@@ -324,19 +323,6 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
 pub fn update_budget(frame_rate: f64, spent: u64) -> u64 {
     let frame = (1e9 / frame_rate / WEAKER) as u64;
     frame.saturating_sub(AFTER_UPDATE_NS).saturating_sub(spent)
-}
-
-pub fn aggregate(progress: &[(Instance, Progress)]) -> Progress {
-    let mut counted: Vec<&Instance> = Vec::with_capacity(progress.len());
-    let mut sum = Progress::default();
-    for (instance, p) in progress {
-        if counted.contains(&instance) {
-            continue;
-        }
-        counted.push(instance);
-        sum = Progress { hours_baked: sum.hours_baked + p.hours_baked, hours: sum.hours + p.hours, days_baked: sum.days_baked + p.days_baked, days: sum.days + p.days, revision: 0 };
-    }
-    sum
 }
 
 pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
@@ -741,7 +727,6 @@ impl Dashboard {
         let page = self.page.as_mut()?;
         page.set_outside(beyond);
         let frame = page.frame(clock);
-        self.damaged.extend(frame.damaged);
         for request in &frame.requests {
             *self.asked.entry(request.source).or_default() += 1;
         }
@@ -758,7 +743,6 @@ impl Dashboard {
         for part in &mut self.parts {
             part.page.set_outside(part.track.outside(clock.position));
             let frame = part.page.frame(&part.track.clock(clock));
-            self.damaged.extend(frame.damaged);
             for request in &frame.requests {
                 *part.asked.entry(request.source).or_default() += 1;
             }
@@ -771,10 +755,6 @@ impl Dashboard {
             out.push(Compared { role: part.track.role, branch: part.track.branch, asks: Asks { generation: part.generation, asks, wanted: part.page.wanted() } });
         }
         out
-    }
-
-    pub fn take_damaged(&mut self) -> Vec<Damage> {
-        std::mem::take(&mut self.damaged)
     }
 
     pub fn timed(&self) -> Vec<PlacementId> {
@@ -810,26 +790,6 @@ impl Dashboard {
     pub fn lookahead(&self, at: usize) -> Option<i32> {
         let (page, index) = self.page_of(&self.widgets.get(at)?.drawn)?;
         page.lookahead(index)
-    }
-
-    pub fn progressed(&mut self, generation: u64, progress: Vec<(Instance, Progress)>) {
-        let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) else { return };
-        for (instance, progress) in progress {
-            page.set_progress(&instance, progress);
-        }
-    }
-
-    pub fn unplanned(&mut self, generation: u64, reasons: Vec<(Instance, Option<std::sync::Arc<str>>)>) {
-        let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) else { return };
-        for (instance, why) in reasons {
-            page.set_waiting(&instance, why);
-        }
-    }
-
-    pub fn bake_ended(&mut self, generation: u64) {
-        if let Some(page) = self.page.as_mut().filter(|_| generation == self.generation) {
-            page.bake_ended();
-        }
     }
 
     pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
@@ -1331,21 +1291,8 @@ impl Export {
 
 #[cfg(test)]
 mod tests {
-    use dashboard_engine::Progress;
-    use dataset::catalogue::{ARMY, FACTORIES};
 
-    #[test]
-    fn adding_a_second_width_of_one_dataset_does_not_change_aggregate_bake_progress() {
-        let (score, subjects) = (FACTORIES.instance(FACTORIES.defaults()), ARMY.instance(ARMY.defaults()));
-        let baked = Progress { hours_baked: 1_000, hours: 1_000, days_baked: 42, days: 42, revision: 0 };
-        let unbaked = Progress { hours_baked: 0, hours: 1_000, days_baked: 0, days: 42, revision: 0 };
-        let one = super::aggregate(&[(score.clone(), baked), (subjects.clone(), unbaked)]);
-        let two = super::aggregate(&[(score.clone(), baked), (score, baked), (subjects, unbaked)]);
-        assert_eq!(one, Progress { hours_baked: 1_000, hours: 2_000, days_baked: 42, days: 84, revision: 0 }, "two datasets, one baked: half");
-        assert_eq!(two, one, "a second width of the baked chart is the same instance and counts once");
-    }
-
-    #[test]
+        #[test]
     fn the_newest_revision_of_the_shown_history_keeps_the_page_and_its_pictures() {
         let view = ::catalogue::view("army-size", "table").expect("the army table is listed");
         let placement = dashboard_engine::Placement { key: 0, view, options: view.options(Vec::new()).unwrap(), rect: scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0) };

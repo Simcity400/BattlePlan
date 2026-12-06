@@ -3,12 +3,10 @@ use dataset::level::{LEVELS, bucket_of, bucket_start};
 use timeline::Span;
 use views::Scope;
 
-use crate::core::{Delivery, Progress, Request};
+use crate::core::{Delivery, Request};
 
 pub trait Read {
     fn read(&mut self, instance: &Instance, request: &Request) -> Delivery;
-
-    fn progress(&mut self, instance: &Instance) -> Progress;
 }
 
 pub fn shift_for(hours: i64, px: u32) -> u32 {

@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, TimeChip, Value};
 
 use crate::cadence::{Clock, cadence, stride};
-use crate::core::{Content, Delivery, Engine, Found, Progress, Request, SourceId};
+use crate::core::{Content, Delivery, Engine, Found, Request, SourceId};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -32,7 +32,6 @@ fn state(hour: i32) -> Arc<State> {
     Arc::new(State::new(table))
 }
 
-const CHECKSUM: &str = "a stored hour fails its checksum";
 
 fn asks(requests: &[Request]) -> Vec<(SourceId, i32, u64)> {
     requests.iter().map(|r| (r.source, r.hour, r.generation)).collect()
@@ -149,23 +148,21 @@ fn in_a_drag_an_answer_slower_than_a_frame_still_shows_behind_and_the_newest_fin
 }
 
 #[test]
-fn past_the_frontier_the_newest_baked_reading_is_held_and_labelled() {
+fn past_the_frontier_the_newest_reading_is_held_and_labelled() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1, revision: 0 });
     let request = engine.frame(&clock(2_000.0, 0.0, false, 0)).requests.remove(0);
     assert!(engine.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, content: Content::Table(state(1_200)) } }).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Held { since: 1_200 });
     assert_eq!(decision.chip, TimeChip::Held { hour: 1_200 });
-    assert_eq!(decision.progress, Some(Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1, revision: 0 }));
     let coarse = engine.frame(&clock(2_010.0, 0.0, false, 0)).requests.remove(0);
     assert!(engine.deliver(Delivery { request: coarse, found: Found::Reading { shows: 1_991, quality: Quality::Coarse, content: Content::Table(state(1_991)) } }).accepted());
     assert_eq!(engine.decide(source, false).body, Body::Held { since: 1_991 });
 }
 
 #[test]
-fn with_nothing_baked_the_widget_waits_with_progress() {
+fn a_widget_waits_for_its_first_reading() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
     let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests.remove(0);
@@ -173,7 +170,6 @@ fn with_nothing_baked_the_widget_waits_with_progress() {
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Waiting);
     assert!(matches!(decision.chip, TimeChip::Reading { spinner: true, .. }));
-    assert!(decision.progress.is_some());
 }
 
 #[test]
@@ -307,9 +303,6 @@ impl Read for Fake {
         Delivery { request: request.clone(), found }
     }
 
-    fn progress(&mut self, _: &Instance) -> Progress {
-        Progress { hours_baked: 1, hours: 2, days_baked: 1, days: 1, revision: 0 }
-    }
 }
 
 #[test]
@@ -384,46 +377,6 @@ fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
     let view = ::catalogue::view(kind, view).unwrap();
     let options = view.options(Vec::new()).unwrap();
     Placement { key: key(view, &options), view, options, rect }
-}
-
-#[test]
-fn progress_computed_off_the_frame_thread_is_handed_in_for_each_source_the_page_names() {
-    let kit = Kit::new();
-    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
-    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("factories", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    let sources: Vec<(SourceId, String)> = page.sources().map(|(source, instance)| (source, instance.name().to_owned())).collect();
-    assert_eq!(sources, [(0, "land.army".to_owned()), (1, "world.factories".to_owned())]);
-    let paused = clock(2_000.0, 0.0, false, 0);
-    page.set_progress(&page.engine().instance(0).clone(), Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1, revision: 0 });
-    for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, content: Content::Table(state(1_200)) } });
-    }
-    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 25% hourly, 100% daily"));
-    assert!(page.requests(&paused).is_empty(), "nothing moved");
-    page.set_progress(&page.engine().instance(0).clone(), Progress { hours_baked: 2, hours: 4, days_baked: 1, days: 1, revision: 0 });
-    assert_eq!(asks(&page.requests(&paused)), [(0, 2_000, 0)], "new coverage asks again, for that source only");
-}
-
-#[test]
-fn a_source_no_bake_plans_says_why_it_waits_until_its_reading_comes() {
-    let kit = Kit::new();
-    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
-    let mut page = Page::new(vec![placement("army-size", "race", rect), placement("factories", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    let paused = clock(2_000.0, 0.0, false, 0);
-    let army = page.engine().instance(0).clone();
-    page.set_waiting(&army, Some(Arc::from("Waiting for the running bake to end.")));
-    for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Nothing });
-    }
-    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).body(), &Body::Waiting);
-    assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 0% hourly, 0% daily. Waiting for the running bake to end."), "a waiting source names why no bake prepares it");
-    assert_eq!(page.panel(1).frame().summary.as_deref(), Some("Baked 0% hourly, 0% daily"), "a source a bake plans shows only its progress");
-    assert!(page.requests(&paused).is_empty(), "the reason asks nothing again");
-    page.set_waiting(&army, None);
-    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).frame().summary.as_deref(), Some("Baked 0% hourly, 0% daily"), "once a bake plans it, the reason goes");
 }
 
 fn hosted(rect: Rect) -> Placement {
@@ -681,51 +634,6 @@ fn what_a_source_holds_is_bounded_across_a_silent_host_a_late_burst_a_frame_rate
 }
 
 #[test]
-fn a_repair_re_asks_damage_found_ahead_of_the_clock_which_is_reported_at_once_and_shown_only_when_reached() {
-    let kit = Kit::new();
-    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 10_000).unwrap()).unwrap();
-    let unit = timeline::Span::new(4_320, 4_487).unwrap();
-    let first = clock(4_319.25, 15.0, true, 0);
-    for request in page.frame(&first).requests {
-        let found = if request.hour == 4_320 { Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } } else { exact(&request).found };
-        page.deliver(Delivery { request, found });
-    }
-    page.update(&kit.cx(), &first, 1.0 / 60.0, Fades::NONE, |_, _| {});
-    let later = clock(4_319.5, 15.0, true, 0);
-    let frame = page.frame(&later);
-    page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
-    assert_eq!(frame.damaged.len(), 1, "damage found ahead is reported at once");
-    assert_eq!(page.panel(0).body(), &Body::Picture, "and not shown before the clock reaches it");
-    assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
-    page.repaired(&frame.damaged[0]);
-    let paused = clock(4_320.0, 0.0, false, 0);
-    for request in page.frame(&paused).requests {
-        page.deliver(exact(&request));
-    }
-    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!((page.panel(0).body(), page.panel(0).model().map(|m| m.hour)), (&Body::Picture, Some(4_320)));
-}
-
-#[test]
-fn a_damaged_unit_is_reported_once_per_generation_even_across_its_widgets_removal_and_return() {
-    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
-    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    let unit = timeline::Span::new(0, 167).unwrap();
-    let paused = clock(12.0, 0.0, false, 0);
-    let damage = |page: &mut Page| {
-        let frame = page.frame(&paused);
-        for request in frame.requests {
-            page.deliver(Delivery { request, found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
-        }
-        frame.damaged.len() + page.frame(&paused).damaged.len()
-    };
-    assert_eq!(damage(&mut page), 1);
-    page.arrange(Vec::new()).unwrap();
-    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
-    assert_eq!(damage(&mut page), 0, "the unit was reported in this generation already");
-}
-
-#[test]
 fn a_source_shown_again_does_not_take_the_reply_to_a_request_made_before_it_was_released() {
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
@@ -734,8 +642,6 @@ fn a_source_shown_again_does_not_take_the_reply_to_a_request_made_before_it_was_
     let before = page.frame(&paused).requests;
     page.arrange(Vec::new()).unwrap();
     page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
-    let (source, _) = page.sources().next().unwrap();
-    page.set_progress(&page.engine().instance(source).clone(), Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208, revision: 0 });
     let after = page.frame(&paused).requests;
     assert_eq!(after.len(), 1);
     assert!(!page.deliver(Delivery { request: before[0].clone(), found: Found::Nothing }), "the reply to a request made before the release is obsolete");
@@ -899,72 +805,15 @@ fn resume_rejects_the_abandoned_reply() {
     assert_eq!(late.iter().map(|r| r.hour).collect::<Vec<_>>(), [101]);
     let paused = clock(100.5, 0.0, false, 0);
     page.requests(&paused);
-    page.set_progress(&page.engine().instance(0).clone(), Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208, revision: 0 });
     let resumed = clock(100.75, 30.0, true, 0);
     let again = page.requests(&resumed);
-    assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101], "the dropped lookahead is asked again, and the answered hour too because the bake moved");
+    assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [101], "the dropped lookahead is asked again");
     assert!(!page.deliver(Delivery { request: late[0].clone(), found: Found::Nothing }), "the reply to the abandoned asking is not taken for the new one");
     assert!(again.iter().all(|request| page.deliver(exact(request))));
     let at = clock(101.0, 0.0, false, 0);
     page.requests(&at);
     page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
     assert_eq!((page.panel(0).body(), page.panel(0).model().map(|m| m.hour)), (&Body::Picture, Some(101)));
-}
-
-#[test]
-fn repair_covers_reads_already_in_flight() {
-    let kit = Kit::new();
-    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    let unit = timeline::Span::new(0, 167).unwrap();
-    let playing = clock(100.25, 15.0, true, 0);
-    let asked = page.requests(&playing);
-    assert_eq!(asked.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101]);
-    page.deliver(Delivery { request: asked[0].clone(), found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
-    page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
-    let later = clock(100.5, 15.0, true, 0);
-    let frame = page.frame(&later);
-    assert_eq!(frame.damaged.len(), 1);
-    repaired(&mut page, &frame.damaged[0]);
-    for request in page.requests(&later) {
-        page.deliver(exact(&request));
-    }
-    assert!(!page.deliver(Delivery { request: asked[1].clone(), found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } }), "a read made before the repair does not land after it");
-    let at = clock(101.0, 0.0, false, 0);
-    for request in page.requests(&at) {
-        page.deliver(exact(&request));
-    }
-    page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!((page.panel(0).body(), page.panel(0).model().map(|m| m.hour)), (&Body::Picture, Some(101)), "the repaired hour is drawn");
-}
-
-fn repaired(page: &mut Page, damage: &crate::core::Damage) {
-    page.repaired(damage);
-}
-
-#[test]
-fn repair_after_source_replacement() {
-    let kit = Kit::new();
-    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
-    let mut page = Page::new(vec![placement("army-size", "race", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
-    let unit = timeline::Span::new(0, 167).unwrap();
-    let paused = clock(12.0, 0.0, false, 0);
-    for request in page.requests(&paused) {
-        page.deliver(Delivery { request, found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
-    }
-    page.arrange(Vec::new()).unwrap();
-    page.arrange(vec![placement("army-size", "race", rect)]).unwrap();
-    let frame = page.frame(&paused);
-    assert_eq!(frame.damaged, [crate::core::Damage { instance: army(), chunk: unit }], "the report names the unit, not a source");
-    assert!(frame.requests.is_empty(), "nothing reads a unit known to be damaged");
-    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    assert!(matches!(page.panel(0).body(), Body::Failed { failure, .. } if failure.detail.contains("damaged")), "the restored widget shows the named failure: {:?}", page.panel(0).body());
-    assert!(!page.retry(0), "the user's retry does nothing to a damaged unit");
-    page.repaired(&frame.damaged[0]);
-    let asked = page.requests(&paused);
-    assert_eq!(asks(&asked), [(page.hosted(0).source(), 12, 0)], "the repair re-asks");
-    page.deliver(exact(&asked[0]));
-    page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-    assert_eq!(page.panel(0).body(), &Body::Picture);
 }
 
 #[test]
@@ -1471,7 +1320,7 @@ fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_bo
     for view in ::catalogue::views() {
         for country in [None, Some(chip.clone())] {
             let presentation = crate::Presentation { country, ..crate::Presentation::default() };
-            let content = crate::hosted::frame(view, None, Some(widget_core::TimeChip::Live { playing: false }), &presentation);
+            let content = crate::hosted::frame(view, Some(widget_core::TimeChip::Live { playing: false }), &presentation);
             let layout = widget_core::frame::layout(&content, 640.0, 320.0, true, &cx);
             let mut out: widget_core::Out<()> = widget_core::Out::new();
             widget_core::frame::marks(&content, &layout, None, false, false, &cx, &mut out);

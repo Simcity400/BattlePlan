@@ -427,9 +427,6 @@ fn refusal(instance: &Instance, hour: i32, found: Found) -> Refused {
         Found::Outside => Refused::asked(format!("Hour {} {OUTSIDE}", dated(hour))),
         Found::Gap(gap) => Refused::failed(gap.reason.to_string()),
         Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Refused::failed(why),
-        Found::Damaged { chunk, why, .. } => {
-            Refused::failed(format!("A baked part of {instance} (hours {} to {}) is damaged: {why}. Open the campaign in BattlePlan, which rebuilds it, then read again", chunk.first(), chunk.last()))
-        }
     }
 }
 
@@ -451,7 +448,7 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
     let side = match store.ask(&holders(), &request(hour, 0, None)) {
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
         Found::Nothing => Side::Without(Arc::from("world.holders was not recorded at this hour, so who held each slot is not known.")),
-        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::Damaged { why, .. } => Side::Without(Arc::from(why)),
+        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Side::Without(Arc::from(why)),
         Found::Gap(gap) => Side::Without(gap.reason),
         Found::Outside | Found::Reading { .. } => Side::Without(Arc::from("world.holders gave no table at this hour.")),
     };
@@ -585,7 +582,7 @@ fn notes(state: &State) -> Vec<(&'static str, Said)> {
         notes.push(("refused", Said { value: None, number: false, state: "not recorded", reason: Some(why.as_str().to_owned()) }));
     }
     if population.unplaced > 0 {
-        notes.push(("unplaced", number(population.unplaced.to_string(), "recorded", Some("Readings the bake could not place on a row at this hour".to_owned()))));
+        notes.push(("unplaced", number(population.unplaced.to_string(), "recorded", Some("Readings that could not be placed on a row at this hour".to_owned()))));
     }
     if let Some(why) = &population.breakdown {
         notes.push(("breakdown", Said { value: None, number: false, state: "not recorded", reason: Some(why.as_str().to_owned()) }));

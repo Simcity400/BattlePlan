@@ -17,7 +17,7 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
-use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Progress, Reading, Request, SourceId, TimeBind, Wanted};
+use crate::core::{Content, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Reading, Request, SourceId, TimeBind, Wanted};
 use crate::hosted::{At as PerHour, BuiltProgram, Hosted, Sided, Spawn, Steps, Widget, WindowSided};
 use crate::live::{At, Question, Refusal, Reply};
 use crate::store::Read;
@@ -50,7 +50,6 @@ pub struct Handled {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageFrame {
     pub requests: Vec<Request>,
-    pub damaged: Vec<Damage>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -529,7 +528,7 @@ impl Page {
     pub fn frame(&mut self, clock: &Clock) -> PageFrame {
         let frame = self.engine.frame(clock);
         self.due.extend(frame.due);
-        PageFrame { requests: frame.requests, damaged: frame.damaged }
+        PageFrame { requests: frame.requests }
     }
 
     pub fn wanted(&self) -> Wanted {
@@ -549,14 +548,6 @@ impl Page {
             }
             Delivered::Dropped => false,
         }
-    }
-
-    pub fn repaired(&mut self, damage: &Damage) {
-        self.engine.repaired(damage);
-    }
-
-    pub fn bake_ended(&mut self) {
-        self.engine.bake_ended();
     }
 
     pub fn retry(&mut self, widget: usize) -> bool {
@@ -619,27 +610,6 @@ impl Page {
 
     pub fn set_reduced(&mut self, reduced: bool) {
         self.reduced = reduced;
-    }
-
-    pub fn set_progress(&mut self, instance: &Instance, progress: Progress) {
-        self.engine.set_progress(instance, progress);
-    }
-
-    pub fn set_waiting(&mut self, instance: &Instance, why: Option<std::sync::Arc<str>>) {
-        self.engine.set_waiting(instance, why);
-    }
-
-    pub fn progress(&mut self, store: &mut dyn Read) {
-        let mut instances: Vec<Instance> = Vec::new();
-        for (_, instance) in self.sources() {
-            if !instances.contains(instance) {
-                instances.push(instance.clone());
-            }
-        }
-        for instance in instances {
-            let progress = store.progress(&instance);
-            self.set_progress(&instance, progress);
-        }
     }
 
     pub fn read(&mut self, store: &mut dyn Read, clock: &Clock) -> (usize, usize) {
