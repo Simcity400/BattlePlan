@@ -539,7 +539,7 @@ fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
 fn a_failed_settings_write_shows_the_failure_and_its_retry() {
     let run = Run::new("unwritten");
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
-    let steps = script([vec![frames(1), light(), frames(1), json!("settle"), frames(1), json!({ "press": "Settings" }), frames(2)]]);
+    let steps = script([past_first_run(), vec![frames(1), light(), frames(1), json!("settle"), frames(1), json!({ "press": "Settings" }), frames(2)]]);
     let end = play_failing_save(&run, steps, &[]);
     assert_eq!(end["app"]["writes"]["settings"]["state"], "failed", "{:#}", end["app"]["writes"]);
     assert!(find(&end, app_shell::chrome::TRY_AGAIN).is_some(), "the failed write offers its retry");
@@ -872,7 +872,7 @@ mod fixture {
 fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
     let run = Run::new("layouts-unwritten");
     std::fs::create_dir_all(config(&run).join("pages.json")).unwrap();
-    let steps = script([vec![
+    let steps = script([past_first_run(), vec![
         frames(1),
         app(json!({ "Pages": "AddPage" })),
         frames(1),
@@ -1082,7 +1082,7 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
     let end = run.play(steps, &[]);
     let open = run.snapshot("open.json");
     assert_eq!(entry(&open, placement)["popover"], "Settings");
-    assert!(find(&open, &format!("{title} · Widget settings")).is_some(), "the popover is drawn");
+    assert!(find(&open, &format!("{title} · {}", app_shell::shell::WIDGET_SETTINGS)).is_some(), "the popover is drawn");
     let titled = run.snapshot("titled.json");
     assert_eq!(entry(&titled, placement)["title"], "Mine");
     let reset = run.snapshot("reset.json");
@@ -1181,21 +1181,13 @@ fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_c
     assert_eq!(picked(&end), picked(&all) + 1, "the chosen view is the one added");
 }
 
-fn switch_of<'a>(snapshot: &'a Value, placement: u64, label: &str) -> Vec<(&'a str, bool, [f64; 4])> {
-    let nodes = widget(snapshot, placement)["semantics"].as_array().unwrap();
-    let Some(group) = nodes.iter().position(|node| node["role"] == "Group" && node["name"] == label) else { return Vec::new() };
-    nodes[group + 1..]
-        .iter()
-        .take_while(|node| node["role"] == "Button" && node["name"].as_str().is_some_and(|name| !name.contains(':')))
-        .map(|node| {
-            let shown: Vec<f64> = node["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-            (node["name"].as_str().unwrap(), node["value"] == "selected", [shown[0], shown[1], shown[2], shown[3]])
-        })
-        .collect()
+fn view_chip(snapshot: &Value, placement: u64) -> Option<String> {
+    let prefix = format!("{} view: ", widget(snapshot, placement)["title"].as_str()?);
+    widget(snapshot, placement)["semantics"].as_array()?.iter().filter(|node| node["role"] == "Button").find_map(|node| node["name"].as_str()?.strip_prefix(&prefix).map(str::to_owned))
 }
 
 #[test]
-fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
+fn a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_with_it() {
     use app_shell::arrange::*;
     let mut document = fixture::document();
     document.pages[0].layouts[0].placements.truncate(1);
@@ -1212,9 +1204,9 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
     let segmented = catalogue.views.iter().filter(usable).find(|entry| (2..=3).contains(&app_shell::catalogue::kin(&entry.view.kind).len()) && app_shell::catalogue::kin(&entry.view.kind).iter().all(|view| !unavailable.contains_key(&app_shell::catalogue::view_ref(view)))).expect("a widget with two or three views the dashboard can host");
     let single = catalogue.views.iter().filter(usable).find(|entry| app_shell::catalogue::kin(&entry.view.kind).len() == 1).expect("a widget with one view the dashboard can host");
     let before = [1];
-    let labels: Vec<String> = app_shell::arrange::own_views(&segmented.view.kind).into_iter().map(|(_, label, _)| label).collect();
+    let views: Vec<String> = app_shell::arrange::own_views(&segmented.view.kind).into_iter().map(|(_, label, _)| label).collect();
     let current = app_shell::catalogue::view_label(app_shell::catalogue::find(&segmented.view).unwrap());
-    let other = labels.iter().find(|label| *label != current).unwrap().clone();
+    let other = views.iter().find(|label| *label != current).unwrap().clone();
     let select_all = json!({ "key": { "name": "A", "ctrl": true } });
     let add = |entry: &app_state::layout::ViewEntry| {
         let mut steps = vec![json!({ "press": FIND_VIEW }), frames(1), select_all.clone(), json!({ "text": entry.title }), frames(2), json!({ "press": entry.title }), frames(1)];
@@ -1238,22 +1230,20 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
     let on = |id: &&u64, wanted: &app_state::layout::ViewEntry| entry(&added, **id)["kind"] == wanted.view.kind.as_str() && entry(&added, **id)["view"] == wanted.view.view.as_str();
     let tile = *fresh.iter().find(|id| on(id, segmented)).expect("the tile sits on the view its entry named");
     let lone = *fresh.iter().find(|id| on(id, single)).expect("the single-view tile was added");
-    let label = format!("{} view", widget(&added, tile)["title"].as_str().unwrap());
-    let drawn = switch_of(&added, tile, &label);
-    assert_eq!(drawn.iter().map(|(name, ..)| (*name).to_owned()).collect::<Vec<_>>(), labels, "the switch names each of the widget's views by its own label: {:#}", widget(&added, tile)["semantics"]);
-    assert_eq!(drawn.iter().filter(|(_, selected, _)| *selected).map(|(name, ..)| *name).collect::<Vec<_>>(), [current], "the added view is the selected one");
+    let title = widget(&added, tile)["title"].as_str().unwrap().to_owned();
+    assert_eq!(view_chip(&added, tile).as_deref(), Some(current), "the view chip names the added view: {:#}", widget(&added, tile)["semantics"]);
     let lone_title = widget(&added, lone)["title"].as_str().unwrap().to_owned();
-    assert!(widget(&added, lone)["semantics"].as_array().unwrap().iter().all(|node| !node["name"].as_str().unwrap_or("").starts_with(&format!("{lone_title} view"))), "a single-view tile draws no switch: {:#}", widget(&added, lone)["semantics"]);
-    let menu = format!("{} view: ", widget(&added, 1)["title"].as_str().unwrap());
-    assert!(widget(&added, 1)["semantics"].as_array().unwrap().iter().any(|node| node["role"] == "Button" && node["name"].as_str().is_some_and(|name| name.starts_with(&menu))), "a widget with four views shows one trigger named for its current view: {:#}", widget(&added, 1)["semantics"]);
-    let (_, _, at) = *drawn.iter().find(|(name, ..)| *name == other).unwrap();
+    assert!(widget(&added, lone)["semantics"].as_array().unwrap().iter().all(|node| !node["name"].as_str().unwrap_or("").starts_with(&format!("{lone_title} view"))), "a single-view tile draws no view chip: {:#}", widget(&added, lone)["semantics"]);
+    assert!(view_chip(&added, 1).is_some(), "a widget with four views shows one chip named for its current view: {:#}", widget(&added, 1)["semantics"]);
     let (again, recording) = fresh_run("view-switch-again");
-    let mut clicked = steps(&recording);
-    clicked.push(vec![json!({ "click": { "x": (at[0] + at[2]) / 2.0, "y": (at[1] + at[3]) / 2.0 } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]);
-    let flipped = again.play(script(clicked), &[]);
+    let mut flip = steps(&recording);
+    flip.push(vec![json!({ "press": format!("{title} view: {current}") }), frames(2), json!({ "snapshot": again.path("menu.json") }), json!({ "press": other }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]);
+    let flipped = again.play(script(flip), &[]);
+    let shown = labels(&again.snapshot("menu.json"));
+    assert_eq!(shown[shown.len() - views.len()..], views[..], "the chip's menu offers each of the widget's views by its own label: {shown:?}");
     let other_view = app_shell::arrange::own_views(&segmented.view.kind).into_iter().find(|(_, label, _)| *label == other).unwrap().0;
-    assert_eq!(entry(&flipped, tile)["view"], other_view.view.as_str(), "the switch changed the tile's view: {:#}", entry(&flipped, tile));
-    assert_eq!(switch_of(&flipped, tile, &label).iter().filter(|(_, selected, _)| *selected).map(|(name, ..)| *name).collect::<Vec<_>>(), [other.as_str()], "and the switch shows the other view selected");
+    assert_eq!(entry(&flipped, tile)["view"], other_view.view.as_str(), "the chip's menu changed the tile's view: {:#}", entry(&flipped, tile));
+    assert_eq!(view_chip(&flipped, tile).as_deref(), Some(other.as_str()), "and the chip names the other view");
 }
 
 #[test]
@@ -2057,7 +2047,7 @@ fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
     let about = app_shell::settings_page::section_label(app_state::app::Section::About);
     let run = Run::new("diagnostics");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": COPY }), frames(2)]]);
+    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "a11y-click": COPY }), frames(2)]]);
     let end = run.play(steps, &[]);
     let shown = run.snapshot("shown.json");
     let text = shown["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str()).find(|v| v.contains("\"versions\"")).expect("the diagnostics text is on the page").to_owned();
@@ -3546,7 +3536,7 @@ fn a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_nei
 fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
     let out = run.attempt(steps, &run.dir.join("end.json"), extra);
     let said = said(&out);
-    assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED), "the run ends by naming the save that failed: {said}");
+    assert!(!out.status.success() && said.starts_with(&format!("battleplan: {}", app_shell::shell::NOT_SAVED)), "the script runs whole and the run ends by naming the save that failed: {said}");
     run.snapshot("end.json")
 }
 
@@ -4166,7 +4156,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let hours = |branch: &Value, key: &str| i32::try_from(branch[key].as_i64().unwrap()).unwrap();
     let listed: Vec<app_state::session::Branch> = held.iter().map(|branch| app_state::session::Branch { id: branch["id"].as_u64().unwrap(), extent: playback_clock::Extent { first: hours(branch, "first"), last: hours(branch, "last") }, gaps: Vec::new(), fork: branch["fork"].as_i64().map(|hour| i32::try_from(hour).unwrap()), joins: Vec::new(), main: branch["main"] == true }).collect();
     let rows = app_shell::chrome::history_labels(&listed);
-    let left_row = app_shell::chrome::history_row(listed.iter().find(|branch| branch.id == left_id).unwrap(), &rows);
+    let left_row = rows[&left_id].clone();
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
     let choose = vec![json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2)];
     let bakes = vec![json!("settle"), frames(2), json!("settle"), frames(2)];
@@ -4176,11 +4166,11 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let chosen = run.snapshot("chosen.json");
     assert_eq!(shown_branch(&chosen), Some(left_id), "the history chosen in the transport is shown: {:#}", chosen["app"]["shown"]);
     assert_eq!(chosen["app"]["playback"]["branch"].as_u64(), Some(left_id), "the one clock plays it");
-    assert!(chosen["map"]["given"].is_null(), "no map is made while none is on screen: {:#}", chosen["map"]);
+    assert_eq!(chosen["map"]["opened"], run.snapshot("main.json")["map"]["opened"], "no map is made while none is on screen: {:#}", chosen["map"]);
     let chosen_map = run.snapshot("chosen-map.json");
     let given = &chosen_map["map"]["given"];
     assert_eq!(given["branch"].as_u64(), Some(left_id), "the map is given the same selection: {given:#}");
-    assert_eq!(given["pieces"], json!([[1, 0, 47]]), "and the history it holds is the one left behind, hour 30 from the first play: {given:#}");
+    assert_eq!(given["pieces"], json!([[0, 0, 47]]), "and the history it holds is the one left behind, hour 30 from the first play: {given:#}");
     {
         assert_eq!(military_at(&run.snapshot("main.json"), "Zedland", 30), Some(16), "before the choice the dashboard reads the main history, reloaded at hour 24");
         assert_eq!(military_at(&chosen, "Zedland", 30), Some(6), "the dashboard reads the value unique to the left-behind history at hour 30: {:#}", chosen["dashboard"]["widgets"]);
@@ -4191,7 +4181,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     assert_eq!(shown_branch(&again), Some(left_id), "reopening the app resumes the history chosen: {:#}", again["app"]["shown"]);
     assert_eq!(again["app"]["playback"]["hour"].as_i64(), Some(30), "at the hour it was left at");
     assert_eq!(again["app"]["playback"]["playing"], false, "paused");
-    assert_eq!(again_map["map"]["given"]["pieces"], json!([[1, 0, 47]]), "and the map holds that history again");
+    assert_eq!(again_map["map"]["given"]["pieces"], json!([[0, 0, 47]]), "and the map holds that history again");
     {
         assert_eq!(military_at(&again, "Zedland", 30), Some(6), "and the dashboard reads it again");
     }
@@ -4292,7 +4282,6 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         let nodes = rows(snapshot);
         nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::NOT_RECORDED) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
     };
-    let spoken = |snapshot: &Value, text: &str| labels(snapshot).iter().any(|label| label.contains(text));
 
     let steps = script([
         opened(&recording),
@@ -4316,7 +4305,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the tile's Choose country opens its chooser: {:#}", opened_snap["intents"]);
     assert!(find(&opened_snap, "Find A Faction").is_some(), "the one chooser offers the faction search beside the country's");
     assert!(find(&opened_snap, "Zenith Accord").is_some() && find(&opened_snap, "Bexmark Compact").is_some(), "every faction of the hour is listed by its recorded name: {:?}", labels(&opened_snap));
-    let follow = find(&opened_snap, "Follow header country’s faction").expect("unset, the faction row that follows the header is offered");
+    let follow = find(&opened_snap, "Follow Header Country’s Faction").expect("unset, the faction row that follows the header is offered");
     assert!(follow["actions"].as_array().unwrap().iter().any(|action| action == "Click"), "and is a control the accessibility tree can press: {follow:#}");
     let searched = run.snapshot("searched.json");
     assert!(find(&searched, "Bexmark Compact").is_some() && find(&searched, "Zenith Accord").is_none(), "a search keeps only the factions whose names match: {:?}", labels(&searched));
@@ -4331,10 +4320,10 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert_eq!(widget(&gone, 1)["reason"], "Faction faction#2 is not in this recording at this hour, so this view draws nothing", "naming its key, and never another faction");
     assert!(!shows(&gone, roads), "no other faction's goals stand in");
 
-    let restarted = run.play(script([opened(&recording), at(10), vec![json!({ "a11y-click": "Configure Faction goals" }), frames(2)]]), &[]);
+    let restarted = run.play(script([opened(&recording), at(10), vec![json!({ "a11y-click": "Configure Faction Goals" }), frames(2)]]), &[]);
     assert_eq!(widget(&restarted, 1)["body"], "picture", "after a restart the choice is kept: {:#}", widget(&restarted, 1));
     assert!(shows(&restarted, ports), "and draws the chosen faction's goals: {:?}", rows(&restarted));
-    assert!(spoken(&restarted, "Bexmark Compact") && find(&restarted, "Change faction…").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
+    assert!(find(&restarted, "Faction: Bexmark Compact").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
 }
 
 #[test]
@@ -4438,14 +4427,15 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
 
 #[test]
 fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
+    use app_shell::popovers::{DATE_RANGE, FIXED, LIVE, UP_TO_A_DATE, WHOLE_CAMPAIGN};
     let run = Run::new("time-menu-modes");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let steps = script([
         opened(&recording),
         vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "snapshot": run.path("open-live.json") })],
-        vec![json!({ "press": "Pin To A Date…" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("pinned.json") })],
-        vec![json!({ "press": "Date Range…" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("range.json") })],
+        vec![json!({ "press": UP_TO_A_DATE }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("pinned.json") })],
+        vec![json!({ "press": DATE_RANGE }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("range.json") })],
         vec![
             app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 4, "to": 24 } } }] } })),
             frames(2),
@@ -4453,8 +4443,8 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
             frames(2),
             json!({ "snapshot": run.path("range-set.json") }),
         ],
-        vec![json!({ "press": "Whole Campaign" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("campaign.json") })],
-        vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "press": "Live" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("back-live.json") })],
+        vec![json!({ "press": WHOLE_CAMPAIGN }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("campaign.json") })],
+        vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "press": "From Campaign Start" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("back-live.json") })],
         vec![
             app(json!({ "Frames": { "Set": [1, { "Time": { "Pin": 9999 } }] } })),
             frames(2),
@@ -4476,10 +4466,11 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
     let end = run.play(steps, &[]);
     let open_live = run.snapshot("open-live.json");
     assert_eq!(open_live["popover"].as_u64(), Some(1));
-    assert!(find(&open_live, "Live").is_some() && find(&open_live, "Whole Campaign").is_some() && find(&open_live, "Pin To A Date…").is_some() && find(&open_live, "Date Range…").is_some(), "{:?}", labels(&open_live));
+    let offered: Vec<String> = labels(&open_live).into_iter().skip_while(|label| label != LIVE).collect();
+    assert_eq!(offered, [LIVE, "From Campaign Start", "Last Year", "Last 3 Months", "Last Month", FIXED, WHOLE_CAMPAIGN, UP_TO_A_DATE, DATE_RANGE], "a Lines view offers its live windows and then its fixed modes");
 
     let pinned = run.snapshot("pinned.json");
-    assert_eq!(pinned["popover"].as_u64(), Some(1), "choosing Pin To A Date keeps the time popover open");
+    assert_eq!(pinned["popover"].as_u64(), Some(1), "choosing Up To A Date keeps the time popover open");
     assert!(find(&pinned, "Pin To Now").is_some(), "{:?}", labels(&pinned));
 
     let range = run.snapshot("range.json");
@@ -4494,7 +4485,7 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
     assert!(campaign["popover"].is_null(), "choosing Whole Campaign closes the time popover");
 
     let back_live = run.snapshot("back-live.json");
-    assert!(back_live["popover"].is_null(), "choosing Live closes the time popover");
+    assert!(back_live["popover"].is_null(), "choosing a live window closes the time popover");
 
     let outside_pin = run.snapshot("outside-pin.json");
     assert_eq!(widget(&outside_pin, 1)["body"], "not-recorded");

@@ -293,8 +293,7 @@ pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], 
 fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], placement: PlacementId, left: f64, acts: &mut Vec<Act>) {
     let title = spots.iter().find(|spot| spot.placement == placement).map(|spot| spot.title.clone()).unwrap_or_default();
     let text = format!("“{title}” was reset.");
-    let undo = format!("{UNDO} ({})", left.ceil().max(0.0) as u32);
-    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(&undo), lasts: false };
+    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(UNDO), countdown: Some(left.ceil().max(0.0) as u32), lasts: false };
     if crate::menu::toast::toast(ctx, kit, &shown) == crate::menu::toast::Outcome::Action {
         acts.push(frames(FramesEvent::Undo));
     }
@@ -957,7 +956,7 @@ fn automatic(view: &ViewRef, option: &str) -> Option<&'static str> {
 
 fn unset_summary(unset: app_state::layout::Unset, label: &str) -> String {
     match unset {
-        app_state::layout::Unset::Follow => format!("{FOLLOW_HEADER}’s {}", label.to_lowercase()),
+        app_state::layout::Unset::Follow => format!("{FOLLOW_HEADER}’s {label}"),
         app_state::layout::Unset::Choose => "None".to_owned(),
         app_state::layout::Unset::Every => "All".to_owned(),
     }

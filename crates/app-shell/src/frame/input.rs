@@ -360,6 +360,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let geometry = Geometry::of(c, tl, frame.view(timeline), timeline.position);
         let knob = geometry.knob_rect(c, tl, 1.0);
         responses.push((Ctl::Date, ui.interact(egui_rect(knob), id_of(Ctl::Date), sense(Ctl::Date))));
+        timeline_marks(ui, kit, timeline, tl, &geometry);
     }
     if let Some(rail) = rail(&laid, c.rail_width) {
         responses.push((Ctl::Rail, ui.interact(egui_rect(rail), id_of(Ctl::Rail), sense(Ctl::Rail)).on_hover_cursor(egui::CursorIcon::ResizeHorizontal)));
@@ -437,6 +438,26 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         ctx.request_repaint();
     }
     frame.look = look;
+}
+
+fn timeline_marks(ui: &egui::Ui, kit: &Kit, timeline: &super::Timeline, tl: Rect, geometry: &Geometry) {
+    let c = &kit.c;
+    let (left, right) = (geometry.left, geometry.right);
+    let reach = super::half(c.line_gap_height.max(c.line_mark_width));
+    for (k, (a, z, text)) in timeline.marks.iter().enumerate() {
+        let (x0, x1) = (geometry.scale.x(*a), geometry.scale.x(*z));
+        if x1 < left || x0 > right {
+            continue;
+        }
+        let (x0, x1) = (x0.clamp(left, right), x1.clamp(left, right));
+        let at = Rect::new(tl.x0 + x0 - reach, tl.y0 + c.line_base_y - reach, tl.x0 + x1 + reach, tl.y0 + c.line_base_y + reach);
+        let response = ui.interact(egui_rect(at), egui::Id::new(("frame timeline mark", k)), egui::Sense::hover());
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(Role::Label);
+            node.set_label(text.as_str());
+        });
+        let _ = kit_ui::on_hover_tooltip(response, kit, text, true);
+    }
 }
 
 fn enabled(model: &Model, ctl: Ctl) -> bool {
@@ -1125,27 +1146,13 @@ fn scroll(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid) {
     }
 }
 
-pub fn keep_shown(frame: &mut Frame, laid: &Laid, ctl: Ctl) {
-    let Some(rect) = laid.rect_of(ctl).or_else(|| laid.find(ctl).map(|p| p.rect)) else { return };
-    match ctl {
-        Ctl::Page(_) => {
-            if let Some((region, _)) = laid.pages {
-                if rect.y0 < region.y0 {
-                    frame.scroll.pages -= region.y0 - rect.y0;
-                } else if rect.y1 > region.y1 {
-                    frame.scroll.pages += rect.y1 - region.y1;
-                }
-            }
-        }
-        Ctl::Line(_) => {
-            if let Some((region, _)) = laid.library {
-                if rect.y0 < region.y0 {
-                    frame.scroll.library -= region.y0 - rect.y0;
-                } else if rect.y1 > region.y1 {
-                    frame.scroll.library += rect.y1 - region.y1;
-                }
-            }
-        }
-        _ => {}
-    }
+pub fn reveal_page(frame: &mut Frame, laid: &Laid, c: &scene_style::ChromeStyle, at: usize) -> bool {
+    let Some((region, content)) = laid.pages else { return false };
+    let top = c.nav_children_pad_top + at as f32 * (c.nav_child_height + c.side_nav_gap);
+    let bottom = top + c.nav_child_height;
+    let offset = frame.scroll.pages.clamp(0.0, (content - region.height()).max(0.0));
+    let next = if top < offset { top } else if bottom > offset + region.height() { bottom - region.height() } else { offset };
+    let moved = (next - frame.scroll.pages).abs() > f32::EPSILON;
+    frame.scroll.pages = next;
+    moved
 }

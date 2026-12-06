@@ -776,7 +776,7 @@ fn foot(m: &mut Menu<'_>, app: &App, shown: &Shown<'_>, acts: &mut Vec<Act>) {
 fn done_toast(ctx: &egui::Context, kit: &Kit, output: &Path, acts: &mut Vec<Act>) {
     let name = output.file_name().map_or_else(|| output.display().to_string(), |name| name.to_string_lossy().into_owned());
     let text = format!("Saved {name}");
-    let shown = Toast { id: Id::new("export done toast"), icon: Icon::Check, tone: kit.c.positive_ink, text: &text, action: Some(REVEAL), lasts: true };
+    let shown = Toast { id: Id::new("export done toast"), icon: Icon::Check, tone: kit.c.positive_ink, text: &text, action: Some(REVEAL), countdown: None, lasts: true };
     match toast(ctx, kit, &shown) {
         ToastOutcome::Shown => {}
         ToastOutcome::Action => {
