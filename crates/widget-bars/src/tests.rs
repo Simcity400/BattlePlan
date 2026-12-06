@@ -448,13 +448,32 @@ fn net_bars_show_the_in_out_pair_when_wide() {
     let m = b.build().unwrap();
     let wide = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 640.0, 240.0));
     assert!(wide.layout.geo.show_pair);
-    for fact in ["value", "caption", "in", "out"] {
+    for fact in ["value", "in", "out"] {
         assert_eq!(shown_as(&m, &wide.layout, "oil", fact), Some(Shown::Exact), "{fact}");
     }
+    assert_eq!(shown_as(&m, &wide.layout, "oil", "caption"), None, "a row's caption is read in its tooltip, not drawn on its line");
     assert_eq!(shown_as(&m, &wide.layout, "tungsten", "value"), Some(Shown::Withheld));
     let narrow = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 320.0, 220.0));
     assert!(!narrow.layout.geo.show_pair, "the in/out pair moves to the tooltip at minimum size");
     assert_eq!(shown_as(&m, &narrow.layout, "oil", "in"), None);
+}
+
+#[test]
+fn paired_bars_too_narrow_for_both_figure_columns_move_the_figures_to_the_tooltip() {
+    let kit = Kit::new();
+    let spec = ModelSpec { form: 3, rows: vec![(0, known(10), known(1_010_000), String::new())], ranked: true, sorted: false, parts: vec!["a", "b"], mirrored: false };
+    let m = model_of(&spec);
+    let d = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, 130.91628, 60.0));
+    assert!(!d.layout.geo.show_pair);
+    let labels: Vec<Rect> = d.layout.visible.iter().flat_map(|p| p.labels.iter().map(|r| r.translate(0.0, p.top))).collect();
+    for (i, a) in labels.iter().enumerate() {
+        assert!(labels[i + 1..].iter().all(|b| !a.intersects(b)), "{a:?} overlaps another label in {labels:?}");
+    }
+    assert_eq!((shown_as(&m, &d.layout, "R0", "left"), shown_as(&m, &d.layout, "R0", "right")), (None, None));
+    let tip = crate::tooltip(&m, &d.layout, &BarTarget::Side(RowKey::from("R0"), Side::Right)).unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure("1,010,000".into())), "{:?}", tip.rows);
+    let wide = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, 300.0, 60.0));
+    assert_eq!(shown_as(&m, &wide.layout, "R0", "right"), Some(Shown::Exact), "with room the figures sit beside the bars");
 }
 
 #[test]
@@ -1061,6 +1080,24 @@ fn placed(visible: &[crate::Placed]) -> Vec<String> {
     visible.iter().map(|p| format!("{:?} {:?}", (p.index, &p.key, p.top, p.height, &p.marks, &p.labels), (&p.areas, &p.spoken, p.section, p.axes, p.head, p.name_missing, p.ids))).collect()
 }
 
+
+fn kept_case(spec: ModelSpec, changes: &[(Change, Vec<PokeSpec>)], with_next: bool, size: (f32, f32), seed: u64) -> Result<(), String> {
+    let kit = Kit::new();
+    let view = |l: &BarsLayout| placed(&l.visible).join("\n");
+    let refused = bars_refused();
+    widget_core::testing::kept_matches_full(&bars_kit(&kit, &view, &refused, seed), &steps_of(spec, changes, with_next, size)).map(drop)
+}
+
+#[test]
+fn kept_rows_match_a_full_rebuild_where_the_property_found_a_difference() {
+    let zeros = |n: usize, ranked: bool| ModelSpec { form: 0, rows: (0..n).map(|i| (i, Value::Zero, Value::Zero, String::new())).collect(), ranked, sorted: false, parts: vec!["a", "b"], mirrored: false };
+    assert_eq!(kept_case(zeros(1, true), &[(Change::Edit(Edit::Value(0, Value::Zero)), vec![])], false, (200.0, 90.0), 0), Ok(()), "an unchanged ranked race keeps its rank cues");
+    assert_eq!(kept_case(zeros(1, false), &[(Change::Form(3), vec![])], false, (200.0, 90.0), 0), Ok(()), "a hovered butterfly head stays hovered when the panel settles");
+    let removed = [(Change::Edit(Edit::Value(1_089_063_933_760, Value::Zero)), vec![]), (Change::Form(2), vec![]), (Change::Edit(Edit::Remove(6_906_024_391_249_665_271)), vec![])];
+    assert_eq!(kept_case(zeros(4, false), &removed, true, (591.613_95, 532.261_7), 14_614_843_102_905_541_179), Ok(()), "the net baseline ends at the last row when a row leaves");
+    let partial = Value::partial(Fixed::integer(41), reason("2 days unread"), Bound::AtLeast);
+    assert_eq!(kept_case(zeros(1, false), &[(Change::Edit(Edit::Nothing), vec![]), (Change::Edit(Edit::Value(0, partial)), vec![])], true, (670.338_9, 327.046_7), 8_518_433_597_713_212_111), Ok(()), "axis labels are spaced for the scale they are drawn at");
+}
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(160))]
