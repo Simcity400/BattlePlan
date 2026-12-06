@@ -284,8 +284,8 @@ fn listed(unsaved: &crate::leaving::Unsaved) -> BTreeSet<Item> {
 fn target(settings: &crate::settings::Settings, use_for: &ImageUse) -> String {
     match use_for {
         ImageUse::Backdrop => "the theme being edited".into(),
-        ImageUse::SidebarIcon(id) => format!("{:?}", settings.sidebar_icons.get(id).map(|style| &style.icon)),
-        ImageUse::WidgetIcon(kind) => format!("{:?}", settings.widget_icons.get(kind).map(|style| &style.icon)),
+        ImageUse::SidebarIcon(id) => format!("{:?}", settings.sidebar_icons.get(id).and_then(|style| style.icon.as_ref())),
+        ImageUse::WidgetIcon(kind) => format!("{:?}", settings.widget_icons.get(kind).and_then(|style| style.icon.as_ref())),
     }
 }
 
