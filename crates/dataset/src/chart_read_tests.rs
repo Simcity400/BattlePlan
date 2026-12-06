@@ -193,58 +193,6 @@ fn steady(hours: usize) -> Vec<Hour> {
     (0..hours).map(|i| Hour::Lit { fresh: false, ops: vec![Op::Set((i % 6) as u8, (i % 5) as u8)] }).collect()
 }
 
-struct Stored {
-    _dir: Dir,
-    chunks: Vec<Span>,
-    files: Vec<Vec<timeline::StreamCursor>>,
-}
-
-struct Dir(std::path::PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn stored(memory: &Memory) -> Stored {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = Dir(std::env::temp_dir().join(format!("dataset-chart-read-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let mut files = Vec::new();
-    for (c, chunk) in memory.chunks.iter().enumerate() {
-        let mut each = Vec::new();
-        for f in 0..=LEVELS.len() {
-            let (span, entries) = if f == 0 { (*chunk, &memory.hours[c]) } else { (level_span(*chunk, LEVELS[f - 1]), &memory.levels[c][f - 1]) };
-            let path = dir.0.join(format!("{c}-{f}.bptl"));
-            let key = timeline::CacheKey::new(b"chart read".to_vec(), 1, timeline::ViewKey::new(format!("{c}-{f}")), 1);
-            let (first, rest) = entries.split_first().unwrap();
-            let mut writer = timeline::StreamWriter::create(&path, &key, span, &first.1).unwrap();
-            for (at, bytes) in rest {
-                writer.append_hour(*at, bytes).unwrap();
-            }
-            writer.close().unwrap();
-            each.push(timeline::StreamCursor::open(&path, &key, span).unwrap());
-        }
-        files.push(each);
-    }
-    Stored { _dir: dir, chunks: memory.chunks.clone(), files }
-}
-
-impl Source for Stored {
-    fn chunks(&self) -> &[Span] {
-        &self.chunks
-    }
-
-    fn hours(&mut self, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
-        self.files[chunk][0].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
-    }
-
-    fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
-        self.files[chunk][level + 1].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
-    }
-}
-
 fn hours_gained(gains: &[Gain]) -> Vec<i32> {
     gains
         .iter()
@@ -256,15 +204,12 @@ fn hours_gained(gains: &[Gain]) -> Vec<i32> {
 }
 
 #[test]
-fn a_single_hour_at_a_segment_checkpoint_reads_from_the_store() {
-    let (memory, _) = memory(0, &steady(1_000), &[]);
-    let mut store = stored(&memory);
+fn a_single_hour_at_a_segment_checkpoint_is_delivered_once() {
+    let (mut source, _) = memory(0, &steady(1_000), &[]);
     for shift in [0, 4, 8] {
-        let read = chart_read::read(&mut store, None, 256, 256, shift).unwrap_or_else(|e| panic!("shift {shift}: {e}"));
+        let read = chart_read::read(&mut source, None, 256, 256, shift).unwrap_or_else(|e| panic!("shift {shift}: {e}"));
         assert_eq!(hours_gained(&read.gains), [256], "shift {shift}: the read gains the one hour it was asked for");
     }
-    let (mut memory, _) = self::memory(0, &steady(1_000), &[]);
-    assert_eq!(hours_gained(&chart_read::read(&mut memory, None, 256, 256, 0).unwrap().gains), [256], "the in-memory source refuses what the store refuses, so the two agree");
 }
 
 #[test]

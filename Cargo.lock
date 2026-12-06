@@ -13302,16 +13302,6 @@ dependencies = [
 [[package]]
 name = "timeline"
 version = "0.1.0"
-dependencies = [
- "blake3",
- "crc32fast",
- "libc",
- "memmap2",
- "proptest",
- "test-unify",
- "windows-sys 0.61.2",
- "zstd",
-]
 
 [[package]]
 name = "tiny-skia"

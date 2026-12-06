@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc ac5a7d8979d87161d32d27bc5942c0461e7fc33da0a17ba1295f71a2dbf5ed0d # shrinks to seed = 0, hours = 374, ops = [Hours(14), Hours(38), Hours(27), Hours(58), Hours(9), Hours(46), Hours(38), Seek(1624066183), Hours(36), Commit, Hours(37), Seek(1865847757), Step(28), Hours(9), Commit, Seek(1122596757), Step(24), Seek(1302223674), Step(1), Days(3), Days(3), Days(2), Hours(42), Commit, Seek(4044944875), Commit, Hours(21), Step(12), Seek(1513094363), Commit, Commit, Days(2), Seek(4095259812), Seek(2860268465), Commit, Step(14), Seek(3333267305), Hours(29), Days(2), Seek(1973472443), Seek(4151463850), Step(28), Step(9), Step(2), Seek(85486573), Days(2), Hours(21), Hours(15), Hours(50), Hours(29), Commit, Commit, Days(3)]

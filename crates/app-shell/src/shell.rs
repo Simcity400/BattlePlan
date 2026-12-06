@@ -1685,7 +1685,7 @@ impl Shell {
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
         let census = self.detail_census();
         let report = serde_json::json!({
-            "versions": { "battleplan": env!("CARGO_PKG_VERSION"), "timelineFormat": timeline::FORMAT_VERSION },
+            "versions": { "battleplan": env!("CARGO_PKG_VERSION") },
             "folders": { "saved": settings.folders, "session": self.app.session() },
             "recordings": recordings,
             "cache": match &self.cache {
