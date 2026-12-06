@@ -646,7 +646,7 @@ fn an_export_page_renderer_draws_heat_cells_on_either_colour_ramp() {
     let gpu = offscreen_gpu();
     let text = Arc::new(TextSystem::bundled_only());
     let tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::new(1.0).expect("a unit scale"));
-    let mut renderer = app_shell::export::page_renderer(&app_shell::export::Device::of(&gpu), &text, &tokens).expect("an export page renderer");
+    let mut renderer = app_shell::export::page_renderer(&app_shell::export::Device::of(&gpu), &text, &tokens, None).expect("an export page renderer");
     let id = renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, 64.0, 32.0), layer: Layer::Page }).expect("a widget");
     let mut b = SceneBuilder::new();
     for (at, kind) in [RampKind::Sequential, RampKind::Diverging].into_iter().enumerate() {
