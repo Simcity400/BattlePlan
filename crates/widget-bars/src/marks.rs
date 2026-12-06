@@ -123,7 +123,11 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     out.b.set_clip(ClipId::WIDGET);
 
     if let Some((rect, entries)) = &l.legend {
-        let note = spec.unit.as_deref().filter(|_| spec.form != Form::Shares);
+        let note = match spec.form {
+            Form::Stacked => spec.unit.as_deref(),
+            Form::Race => spec.readout_header.as_deref().filter(|_| l.geo.show_readout),
+            _ => None,
+        };
         out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend")), *rect, entries, note, cx));
     }
     if let Some(foot) = &l.foot {
@@ -197,10 +201,12 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                 out.b.line(key(d), (Point::new(x, l.rows_top), Point::new(x, rows_bottom)), cx.hairline(), cx.ink(st.grid));
             }
         }
-        let labels = ticks.ticks.iter().map(|(d, label)| TickLabel { key: key(d).child("label"), at: d.to_f64() as f32, width: label.width }).collect();
+        let every = ticks.every.max(1);
+        let labelled = || ticks.ticks.iter().enumerate().filter(move |(i, _)| i % every == 0).map(|(_, t)| t);
+        let labels = labelled().map(|(d, label)| TickLabel { key: key(d).child("label"), at: d.to_f64() as f32, width: label.width }).collect();
         let shown = a.target.max(a.data.from).max(a.data.to);
-        let slots = out.ticks(Ticks { axis: axis_key(0), origin: a.origin, sign: a.sign, gap: st.value_gap, labels, opacity: 1.0 }, a.scale(), shown);
-        for ((d, label), slot) in ticks.ticks.iter().zip(slots) {
+        let slots = out.ticks(Ticks { axis: axis_key(0), origin: a.origin, sign: a.sign, gap: st.value_gap, reach: l.geo.gutter_right, labels, opacity: 1.0 }, a.scale(), shown);
+        for ((d, label), slot) in labelled().zip(slots) {
             out.b.set_slot(slot);
             out.b.text(key(d).child("label").child("text"), Point::new(0.0, baseline(ty, ticks.height, label)), label, muted);
         }

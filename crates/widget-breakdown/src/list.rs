@@ -492,8 +492,9 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
         let rest = c.whole.rest.clone().expect("a rest line has a rest");
         let sw = Rect::from_size(g.name_x, (mid - f32::midpoint(st.parts_swatch, 0.0)).round(), st.parts_swatch, st.parts_swatch);
         crate::layout::missing_swatch(k("swatch"), sw, st.swatch_radius, cx, &mut marks);
-        let name = cx.fit_label(facts::REST, st.name_font, (g.name_w - st.parts_swatch - st.parts_swatch_gap).max(0.0));
-        marks.push(text_mark(k("name"), sw.x1 + st.parts_swatch_gap, 0.0, h, name, ink.secondary));
+        if let Some(name) = cx.fit_words(facts::REST, None, false, st.name_font, (g.name_w - st.parts_swatch - st.parts_swatch_gap).max(0.0)) {
+            marks.push(text_mark(k("name"), sw.x1 + st.parts_swatch_gap, 0.0, h, name, ink.secondary));
+        }
         let fill = bar_fill(positive(&rest), max, g.bar_w, st.min_bar);
         marks.push(Mark::Fill { key: k("track"), rect: Tween::from(track), colour: cx.ink(st.track_ground), radius, corners: Corners::ROUND_RIGHT });
         if fill > 0.0 {
@@ -535,9 +536,10 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
     }
     let font = if line.depth > 1 { st.item_font } else { st.name_font };
     let tag = (!name.look.is_missing()).then(|| facts::country_of(&c.model.rows, &c.cols, i)).flatten();
-    let nt = cx.fit_group_label(&name.drawn, tag, g.use_tags, font, (g.name_x + g.name_w - x).max(0.0));
     let name_ink = if name.look.is_missing() || line.depth > 1 { ink.secondary } else { ink.primary };
-    marks.push(text_mark(k("name"), x, 0.0, h, nt, name_ink));
+    if let Some(nt) = cx.fit_words(&name.drawn, tag, g.use_tags, font, (g.name_x + g.name_w - x).max(0.0)) {
+        marks.push(text_mark(k("name"), x, 0.0, h, nt, name_ink));
+    }
     shown(&mut marks, &subject, "name", name.look);
 
     let f = it.value.text();

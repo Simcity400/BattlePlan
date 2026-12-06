@@ -21,6 +21,7 @@ pub const SUCCEEDED_PART: &str = "succeeded-part";
 pub const OTHER: &str = "other-launched";
 pub const READOUT: &str = "readout";
 const OTHER_LABEL: &str = "Other launched";
+pub const READOUT_KEY: &str = "Launched \u{b7} Succeeded";
 const UNSUBTRACTED: &str = "The launched and succeeded counts cannot be subtracted here";
 
 fn base(key: &RowKey) -> &str {
@@ -86,7 +87,7 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
         _ => Bind::race_with_parts(RAIDS.columns[0].key, Parts::Columns(vec![Arc::from(SUCCEEDED_PART), Arc::from(OTHER)])),
     };
     let both = !matches!(shown, "launched" | "succeeded");
-    let bind = Bind { ranks: true, readout: both.then(|| Arc::from(READOUT)), ..views::common::countries(measure, options) };
+    let bind = Bind { ranks: true, readout: both.then(|| Arc::from(READOUT)), readout_header: both.then(|| Arc::from(READOUT_KEY)), ..views::common::countries(measure, options) };
     let pop = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
     widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())
 }

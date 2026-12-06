@@ -46,6 +46,7 @@ pub struct Bind {
     pub facts: Vec<Arc<str>>,
     pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
+    pub readout_header: Option<Arc<str>>,
     pub hatched: Vec<Arc<str>>,
     pub counts: bool,
     pub segment_labels: bool,
@@ -75,6 +76,7 @@ impl Bind {
             facts: Vec::new(),
             info: None,
             readout: None,
+            readout_header: None,
             hatched: Vec::new(),
             counts: false,
             segment_labels: true,
@@ -578,6 +580,9 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         if bind.ranks {
             builder.ranked();
         }
+    }
+    if let Some(header) = bind.readout_header.as_deref().filter(|_| bind.readout.is_some()) {
+        builder.readout_header(header);
     }
     if let Some(unit) = &bind.unit {
         builder.unit(unit);
