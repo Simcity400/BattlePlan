@@ -94,7 +94,7 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-uuid = { workspace = true }
+unify-uuid-linux = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 viewer-foundation = { workspace = true, features = ["test-support"] }
 viewer-models = { workspace = true, features = ["test-support"] }

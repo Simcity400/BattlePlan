@@ -110,6 +110,6 @@ unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-uuid = { workspace = true }
+unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-link = { workspace = true }

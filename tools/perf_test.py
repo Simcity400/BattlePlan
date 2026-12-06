@@ -226,7 +226,7 @@ class Loading(unittest.TestCase):
 class Scenarios(unittest.TestCase):
     def test_the_committed_scenarios_load_and_their_budgets_name_known_scenarios(self):
         names = sorted(path.stem for path in perf.SCENARIOS.glob("*.toml"))
-        self.assertIn("engine-shared-read", names)
+        self.assertIn("map-top-speed", names)
         for name in names:
             perf.load_scenario(name)
         for entry in perf.load_budgets():

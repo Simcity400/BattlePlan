@@ -377,10 +377,7 @@ impl Kit {
 
 struct Expected {
     hour: i32,
-    grid: i32,
     slot: i32,
-    stride: i32,
-    playing: bool,
     generation: u64,
     next: Option<i32>,
     fraction: f32,
@@ -394,16 +391,16 @@ fn expected(clock: &Clock) -> Expected {
     let moving = playing && clock.speed > 0.0;
     let interval = |stride: i32| if moving { (f64::from(stride) / clock.speed) as f32 } else { f32::INFINITY };
     if playing && hour >= LAST {
-        return Expected { hour: LAST, grid: LAST, slot: LAST, stride: 1, playing, generation, next: None, fraction: 0.0, interval: interval(1) };
+        return Expected { hour: LAST, slot: LAST, generation, next: None, fraction: 0.0, interval: interval(1) };
     }
     let stride = if playing { stride(clock.speed, clock.frame_rate) } else { 1 };
     let grid = on_grid(hour, stride);
     let slot = grid.max(FIRST).min(hour);
     let interval = interval(stride);
     if playing && clock.speed < clock.frame_rate {
-        return Expected { hour, grid, slot, stride, playing, generation, next: Some(hour + 1), fraction: (clock.position - f64::from(hour)) as f32, interval };
+        return Expected { hour, slot, generation, next: Some(hour + 1), fraction: (clock.position - f64::from(hour)) as f32, interval };
     }
-    Expected { hour, grid, slot, stride, playing, generation, next: None, fraction: 0.0, interval }
+    Expected { hour, slot, generation, next: None, fraction: 0.0, interval }
 }
 
 #[derive(Debug, PartialEq)]
