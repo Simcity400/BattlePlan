@@ -157,6 +157,35 @@ pub fn format_hour_of_day(hour: i32) -> Option<String> {
     game_date(hour).map(|date| format_time(date.hour))
 }
 
+pub fn short_year(year: i32) -> String {
+    format!("'{:02}", year.rem_euclid(100))
+}
+
+const QUARTER_MONTHS: u8 = 3;
+
+pub fn quarter_of(hour: i32) -> Option<i32> {
+    let date = game_date(hour)?;
+    first_hour_of_month(date.year, date.month - (date.month - 1) % QUARTER_MONTHS)
+}
+
+const DAYS_PER_YEAR: i32 = 365;
+const MONTHS_FROM_DAYS: i32 = 60;
+const DAYS_PER_MONTH: f64 = 30.4;
+
+pub fn lasted(hours: i32) -> String {
+    let days = hours.max(0) / HOURS_PER_DAY;
+    let plural = |n: &str, one: &str, many: &str| if n == "1" { format!("{n} {one}") } else { format!("{n} {many}") };
+    if days >= DAYS_PER_YEAR {
+        let tenths = (days * 10 + DAYS_PER_YEAR / 2) / DAYS_PER_YEAR;
+        let n = if tenths % 10 == 0 { (tenths / 10).to_string() } else { format!("{}.{}", tenths / 10, tenths % 10) };
+        plural(&n, "Year", "Years")
+    } else if days >= MONTHS_FROM_DAYS {
+        plural(&((f64::from(days) / DAYS_PER_MONTH).round() as i32).to_string(), "Month", "Months")
+    } else {
+        plural(&days.to_string(), "Day", "Days")
+    }
+}
+
 pub fn year_tick(year: i32) -> String {
     year.to_string()
 }

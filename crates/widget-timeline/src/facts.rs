@@ -257,24 +257,6 @@ pub fn blanks(runs: impl Iterator<Item = (i32, i32)>, spec: &TimelineSpec, hour:
     out
 }
 
-const DAYS_PER_YEAR: i32 = 365;
-const MONTHS_FROM_DAYS: i32 = 60;
-const DAYS_PER_MONTH: f64 = 30.4;
-
-pub fn lasted(hours: i32) -> String {
-    let days = hours.max(0) / game_base::calendar::HOURS_PER_DAY;
-    let plural = |n: &str, one: &str, many: &str| if n == "1" { format!("{n} {one}") } else { format!("{n} {many}") };
-    if days >= DAYS_PER_YEAR {
-        let tenths = (days * 10 + DAYS_PER_YEAR / 2) / DAYS_PER_YEAR;
-        let n = if tenths % 10 == 0 { (tenths / 10).to_string() } else { format!("{}.{}", tenths / 10, tenths % 10) };
-        plural(&n, "Year", "Years")
-    } else if days >= MONTHS_FROM_DAYS {
-        plural(&((f64::from(days) / DAYS_PER_MONTH).round() as i32).to_string(), "Month", "Months")
-    } else {
-        plural(&days.to_string(), "Day", "Days")
-    }
-}
-
 pub fn fact_row(label: &str, t: &TextValue) -> TipRow {
     let f = said(t, label);
     TipRow::new(label, if f.look == Look::Figure && f.reason.is_none() { TipValue::Text(f.drawn) } else { TipValue::of(&f) })
@@ -368,7 +350,7 @@ impl RunFacts<'_> {
             Shape::Event => rows.push(TipRow::of(ON, &said(&self.began(), ON))),
             Shape::Bar if exact(&began) && exact(&ended) => {
                 let end = self.end.map_or(hour, |e| e).saturating_add(1);
-                rows.push(TipRow::new(format!("{} \u{2013} {}", began.drawn, ended.drawn), TipValue::Text(lasted(end.saturating_sub(self.start)))));
+                rows.push(TipRow::new(format!("{} \u{2013} {}", began.drawn, ended.drawn), TipValue::Text(widget_core::date::lasted(end.saturating_sub(self.start)))));
             }
             Shape::Bar => {
                 rows.push(TipRow::of(STARTED, &began));

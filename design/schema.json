@@ -1129,6 +1129,8 @@
    "minorGridOpacity",
    "subIconSize",
    "markStroke",
+   "quartersBelowYearsCount",
+   "quarterMonthsCount",
    "tickGap",
    "monthSteps",
    "playheadWidth",
