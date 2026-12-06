@@ -280,12 +280,24 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
     out.b.set_clip(ClipId::WIDGET);
     out.group(Key::of(("tc", "g", "month-labels")), m.labels, |out| {
         out.still();
-        for (s, label) in m.slots.iter().filter_map(|s| Some((s, s.label.as_ref()?))) {
-            let ink = cx.ink(if label.major { st.major_tick_ink } else { st.tick_ink });
-            let y = baseline(l.axis_band.y0, l.axis_band.height(), &label.shaped);
-            out.b.text(Key::of(("tc", "month-label", s.months.0)), Point::new((label.centre - f32::midpoint(label.shaped.width, 0.0)).round(), y), &label.shaped, ink);
+        let row_h = l.axis_band.height() / f32::from(m.rows.max(1));
+        for s in &m.slots {
+            for label in &s.labels {
+                let ink = cx.ink(if label.major { st.major_tick_ink } else { st.tick_ink });
+                let y = baseline(l.axis_band.y0 + row_h * f32::from(label.row), row_h, &label.shaped);
+                out.b.text(Key::of(("tc", "month-label", s.months.0, label.row)), Point::new((label.centre - f32::midpoint(label.shaped.width, 0.0)).round(), y), &label.shaped, ink);
+            }
+            if s.rule {
+                let x = s.x0.round();
+                out.b.line(Key::of(("tc", "month-rule", s.months.0)), (Point::new(x, l.plot.y1), Point::new(x, l.axis_band.y1)), cx.hairline(), cx.ink(st.grid));
+            }
         }
     });
+    if let Some(so_far) = &m.so_far {
+        let y = (l.y_px(so_far.value) - st.month_so_far_gap).round();
+        let at = Point::new((so_far.centre - f32::midpoint(so_far.shaped.width, 0.0)).round(), y);
+        out.b.text(Key::of(("tc", "month-so-far")), at, &so_far.shaped, cx.ink(st.month_so_far_ink));
+    }
     if let Some((rect, entries, placed)) = &l.legend {
         out.group(Key::of(("tc", "g", "legend")), l.stamps.legend, |out| legend_entries(out, *rect, entries, placed, model.spec().unit.as_deref(), cx));
     }
@@ -319,7 +331,7 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
 fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out: &mut Out<ChartTarget>) {
     let spec = model.spec();
     let (Some(first), Some(last)) = (m.cols.first(), m.cols.last()) else { return };
-    let name = format!("{}: {} series, {}", spec.measure, l.lines.len(), crate::months::span_title(first, last));
+    let name = format!("{}: {} series, {}", spec.measure, l.lines.len(), crate::months::span_title(first, last, m.columns));
     let chart = out.node(Node::new(Key::of(("tc", "chart")), Role::Chart, l.plot).name(name).hour(l.hour));
     for line in &l.lines {
         let mut node = Node::new(Key::of(("tc", "series-node", line.key.as_str())), Role::Series, l.plot).parent(chart).name(line.spoken.name.clone()).value(line.spoken.printed.clone(), line.spoken.spoken.clone());
@@ -335,7 +347,7 @@ fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out
         && let Some(said) = crate::facts::said_at(model, &key, m.hour_of(s))
     {
         let who = l.line(&key).map_or_else(String::new, |x| x.spoken.name.clone());
-        let when = if s.folded() { crate::months::span_title(&m.cols[s.cols.0], &m.cols[s.cols.1]) } else { crate::months::title(&m.cols[s.cols.0]) };
+        let when = if s.folded() { crate::months::span_title(&m.cols[s.cols.0], &m.cols[s.cols.1], m.columns) } else { crate::months::title(&m.cols[s.cols.0], m.columns) };
         let (printed, spoken) = said.node();
         out.node(Node::new(Key::of(("tc", "point")), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart).name(format!("{who}, {when}")).value(printed, spoken).hour(said.at));
     }

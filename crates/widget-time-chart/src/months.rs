@@ -1,9 +1,30 @@
-use game_base::calendar::{month_abbreviation, month_index, month_last_hour, month_name, month_year, opens_quarter, year_in_century};
+use game_base::calendar::{month_abbreviation, month_index, month_last_hour, month_name, month_year, year_in_century};
 use scene_marks::{Color, Rect, ShapedText, Stamp};
 use widget_core::model::RowKey;
 use widget_core::{Ctx, Fixed};
 
 use crate::model::{Answer, TimeChartModel};
+
+pub const SO_FAR: &str = "So Far";
+pub const DRILL_HINT: &str = "Click For Its Months";
+pub const BACK_HINT: &str = "Back To All Years";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Columns {
+    Months,
+    Years,
+    Year(i32),
+}
+
+impl Columns {
+    pub fn of(model: &TimeChartModel, drill: Option<i32>) -> Columns {
+        match (model.spec().months, drill) {
+            (Some(m), Some(year)) if m.yearly => Columns::Year(year),
+            (Some(m), None) if m.yearly => Columns::Years,
+            _ => Columns::Months,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
@@ -18,11 +39,13 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonthCol {
     pub month: i32,
+    pub last: i32,
     pub hour: i32,
     pub open: bool,
     pub dark: Option<RowKey>,
     pub read: bool,
     pub parts: Vec<Part>,
+    pub missing: Vec<RowKey>,
     pub stamp: Stamp,
 }
 
@@ -32,11 +55,22 @@ impl MonthCol {
     }
 
     fn same(&self, other: &MonthCol) -> bool {
-        self.month == other.month && self.open == other.open && self.dark == other.dark && self.read == other.read && self.parts == other.parts
+        self.month == other.month && self.last == other.last && self.open == other.open && self.dark == other.dark && self.read == other.read && self.parts == other.parts && self.missing == other.missing
     }
 
     pub fn extent(&self) -> (f32, f32) {
         self.parts.iter().fold((0.0f32, 0.0f32), |(lo, hi), p| (lo.min(p.lo), hi.max(p.hi)))
+    }
+
+    pub fn year(&self) -> i32 {
+        month_year(self.month).0
+    }
+
+    pub fn total(&self) -> Option<Fixed> {
+        if !self.missing.is_empty() {
+            return None;
+        }
+        self.parts.iter().try_fold(Fixed::ZERO, |sum, p| sum.checked_add(p.value).ok())
     }
 }
 
@@ -46,6 +80,7 @@ pub struct Label {
     pub shaped: ShapedText,
     pub major: bool,
     pub centre: f32,
+    pub row: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +90,8 @@ pub struct MonthSlot {
     pub x0: f32,
     pub x1: f32,
     pub bar: (f32, f32),
-    pub label: Option<Label>,
+    pub labels: Vec<Label>,
+    pub rule: bool,
     pub stamp: Stamp,
 }
 
@@ -66,11 +102,22 @@ impl MonthSlot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SoFar {
+    pub shaped: ShapedText,
+    pub centre: f32,
+    pub value: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct MonthsPlace {
+    pub columns: Columns,
     pub cols: Vec<MonthCol>,
+    pub months: Option<Vec<MonthCol>>,
     pub slots: Vec<MonthSlot>,
     pub colours: Vec<(Color, f32)>,
     pub labels: Stamp,
+    pub so_far: Option<SoFar>,
+    pub rows: u8,
 }
 
 impl MonthsPlace {
@@ -79,9 +126,13 @@ impl MonthsPlace {
         self.slots.get(i).filter(|s| s.x0 <= x).or_else(|| if x < self.slots.first()?.x0 { self.slots.first() } else { self.slots.last() })
     }
 
+    fn holds(&self, s: &MonthSlot, month: i32) -> bool {
+        (self.cols[s.cols.0].month..=self.cols[s.cols.1].last).contains(&month)
+    }
+
     pub fn slot_of(&self, hour: i32) -> Option<&MonthSlot> {
         let month = month_index(hour);
-        self.slots.iter().find(|s| (self.cols[s.cols.0].month..=self.cols[s.cols.1].month).contains(&month))
+        self.slots.iter().find(|s| self.holds(s, month))
     }
 
     pub fn hour_of(&self, slot: &MonthSlot) -> i32 {
@@ -90,24 +141,35 @@ impl MonthsPlace {
 
     pub fn index_of(&self, hour: i32) -> Option<usize> {
         let month = month_index(hour);
-        self.slots.iter().position(|s| (self.cols[s.cols.0].month..=self.cols[s.cols.1].month).contains(&month))
+        self.slots.iter().position(|s| self.holds(s, month))
+    }
+
+    pub fn drills(&self) -> bool {
+        self.columns == Columns::Years
+    }
+
+    pub fn monthly(&self) -> Vec<MonthCol> {
+        self.months.clone().unwrap_or_else(|| self.cols.clone())
     }
 }
 
-pub fn title(col: &MonthCol) -> String {
+pub fn title(col: &MonthCol, columns: Columns) -> String {
     let (year, month) = month_year(col.month);
-    let name = format!("{} {year}", month_name(month));
-    if col.open {
-        let day = widget_core::date::game_date(col.hour).map_or(0, |d| d.day);
-        format!("{name}, to {day} {}", month_name(month))
-    } else {
-        name
-    }
+    let name = match columns {
+        Columns::Years if month == 1 => year.to_string(),
+        Columns::Years => format!("{year}, From {}", month_name(month)),
+        Columns::Months | Columns::Year(_) => format!("{} {year}", month_name(month)),
+    };
+    if col.open { format!("{name} \u{b7} {SO_FAR}") } else { name }
 }
 
-pub fn span_title(first: &MonthCol, last: &MonthCol) -> String {
-    let ((y0, m0), (y1, m1)) = (month_year(first.month), month_year(last.month));
-    format!("{} {y0} \u{2013} {} {y1}", month_abbreviation(m0), month_abbreviation(m1))
+pub fn span_title(first: &MonthCol, last: &MonthCol, columns: Columns) -> String {
+    let ((y0, m0), (y1, m1)) = (month_year(first.month), month_year(last.last));
+    match columns {
+        Columns::Years if y0 == y1 => y0.to_string(),
+        Columns::Years => format!("{y0} \u{2013} {y1}"),
+        Columns::Months | Columns::Year(_) => format!("{} {y0} \u{2013} {} {y1}", month_abbreviation(m0), month_abbreviation(m1)),
+    }
 }
 
 fn gap_key(model: &TimeChartModel, hour: i32) -> Option<RowKey> {
@@ -115,30 +177,41 @@ fn gap_key(model: &TimeChartModel, hour: i32) -> Option<RowKey> {
     model.gap_spans().into_iter().find(|g| g.first == first).map(|g| g.key)
 }
 
-fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], month: i32) -> MonthCol {
-    let last = month_last_hour(month);
-    let hour = last.min(model.hour());
-    let open = model.hour() < last;
-    if let Some(key) = gap_key(model, hour) {
-        return MonthCol { month, hour, open, dark: Some(key), read: false, parts: Vec::new(), stamp: Stamp::fresh() };
-    }
-    let (mut up, mut down, mut read) = (0.0f32, 0.0f32, false);
-    let mut parts = Vec::new();
-    for (key, &(colour, opacity)) in keys.iter().zip(colours) {
-        let Some(Answer::At { value, .. }) = model.answer(key, hour) else { continue };
-        let Some(value) = value.measured() else { continue };
-        read = true;
-        let v = value.plotted();
-        let (lo, hi) = if v >= 0.0 {
+fn stacked(parts: &mut [Part]) {
+    let (mut up, mut down) = (0.0f32, 0.0f32);
+    for p in parts {
+        let v = p.value.plotted();
+        (p.lo, p.hi) = if v >= 0.0 {
             up += v;
             (up - v, up)
         } else {
             down += v;
             (down, down - v)
         };
-        parts.push(Part { key: key.clone(), lo, hi, value, colour, opacity });
     }
-    MonthCol { month, hour, open, dark: None, read, parts, stamp: Stamp::fresh() }
+}
+
+fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], month: i32) -> MonthCol {
+    let last = month_last_hour(month);
+    let hour = last.min(model.hour());
+    let open = model.hour() < last;
+    if let Some(key) = gap_key(model, hour) {
+        return MonthCol { month, last: month, hour, open, dark: Some(key), read: false, parts: Vec::new(), missing: keys.to_vec(), stamp: Stamp::fresh() };
+    }
+    let mut parts = Vec::new();
+    let mut missing = Vec::new();
+    for (key, &(colour, opacity)) in keys.iter().zip(colours) {
+        match model.answer(key, hour) {
+            None | Some(Answer::Absent { .. }) => {}
+            Some(Answer::At { value, .. }) if value.measured().is_some() => {
+                let value = value.measured().unwrap_or(Fixed::ZERO);
+                parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity });
+            }
+            Some(_) => missing.push(key.clone()),
+        }
+    }
+    stacked(&mut parts);
+    MonthCol { month, last: month, hour, open, dark: None, read: !parts.is_empty(), parts, missing, stamp: Stamp::fresh() }
 }
 
 pub fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
@@ -147,6 +220,16 @@ pub fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
     let a = month_index(at(window.0)).clamp(first, last);
     let z = month_index(at(window.1)).clamp(a, last);
     (a, z)
+}
+
+pub fn shown_for(columns: Columns, (a, z): (i32, i32)) -> (i32, i32) {
+    match columns {
+        Columns::Year(year) => {
+            let (jan, dec) = (year * 12, year * 12 + 11);
+            (a.max(jan).min(z), z.min(dec).max(a))
+        }
+        Columns::Months | Columns::Years => (a, z),
+    }
 }
 
 pub fn columns(model: &TimeChartModel, (a, z): (i32, i32), colours: &[(Color, f32)], kept: Option<(Vec<MonthCol>, i32)>) -> Vec<MonthCol> {
@@ -170,6 +253,56 @@ pub fn columns(model: &TimeChartModel, (a, z): (i32, i32), colours: &[(Color, f3
         }
     }
     out
+}
+
+fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head: i32) -> MonthCol {
+    let (first, last) = (&months[0], &months[months.len() - 1]);
+    let year = first.year();
+    let open = head < month_last_hour(year * 12 + 11);
+    let dark = months.iter().find_map(|c| c.dark.clone());
+    let mut parts = Vec::new();
+    let mut missing = Vec::new();
+    for (key, &(colour, opacity)) in keys.iter().zip(colours) {
+        let mut sum: Option<Fixed> = None;
+        let mut unread = false;
+        for c in months {
+            if c.missing.contains(key) {
+                unread = true;
+                break;
+            }
+            if let Some(p) = c.parts.iter().find(|p| &p.key == key) {
+                match sum.unwrap_or(Fixed::ZERO).checked_add(p.value) {
+                    Ok(v) => sum = Some(v),
+                    Err(_) => {
+                        unread = true;
+                        break;
+                    }
+                }
+            }
+        }
+        match (unread, sum) {
+            (true, _) => missing.push(key.clone()),
+            (false, Some(value)) => parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity }),
+            (false, None) => {}
+        }
+    }
+    stacked(&mut parts);
+    let read = dark.is_none() && !parts.is_empty();
+    MonthCol { month: first.month, last: last.month, hour: last.hour, open, dark, read, parts, missing, stamp: Stamp::fresh() }
+}
+
+pub fn years(model: &TimeChartModel, months: &[MonthCol], colours: &[(Color, f32)], before: &[MonthCol]) -> Vec<MonthCol> {
+    let keys: Vec<RowKey> = model.keys().cloned().collect();
+    months
+        .chunk_by(|a, b| a.year() == b.year())
+        .map(|group| {
+            let mut col = year_of(group, &keys, colours, model.hour());
+            if let Some(b) = before.iter().find(|b| b.month == col.month).filter(|b| b.same(&col)) {
+                col.stamp = b.stamp;
+            }
+            col
+        })
+        .collect()
 }
 
 pub fn extent(cols: &[MonthCol]) -> Option<(f64, f64)> {
@@ -203,76 +336,112 @@ fn groups(cols: &[MonthCol], fold: bool, at_least: usize) -> Vec<(usize, usize)>
     out
 }
 
-fn candidate(cols: &[MonthCol], g: (usize, usize), after_fold: bool, first: bool, last: bool, small: bool) -> Option<(String, bool)> {
+fn initial(name: &str) -> String {
+    name.chars().next().map(String::from).unwrap_or_default()
+}
+
+fn wanted(cols: &[MonthCol], g: (usize, usize), columns: Columns, narrow: bool, every: Option<u8>) -> Vec<(String, bool, u8)> {
     let (y0, m0) = month_year(cols[g.0].month);
-    if g.1 > g.0 {
-        let (y1, _) = month_year(cols[g.1].month);
-        let text = if y0 == y1 { y0.to_string() } else { format!("{y0}\u{2013}{:02}", year_in_century(y1)) };
-        return Some((text, true));
+    let (y1, _) = month_year(cols[g.1].last);
+    let year = |y: i32| if narrow { widget_core::date::short_year(y) } else { y.to_string() };
+    if g.1 > g.0 || cols[g.0].last > cols[g.0].month {
+        let text = if y0 == y1 { year(y0) } else if narrow { format!("{}\u{2013}{:02}", year(y0), year_in_century(y1)) } else { format!("{y0}\u{2013}{:02}", year_in_century(y1)) };
+        return vec![(text, true, 0)];
     }
-    if m0 == 1 {
-        return Some((y0.to_string(), true));
+    match columns {
+        Columns::Years => vec![(year(y0), true, 0)],
+        Columns::Year(_) => vec![(if narrow { initial(month_abbreviation(m0)) } else { month_abbreviation(m0).to_owned() }, false, 0)],
+        Columns::Months => {
+            let mut out = Vec::new();
+            if every.is_some_and(|n| (m0 - 1) % n == 0) {
+                let name = month_abbreviation(m0);
+                out.push((if narrow && every == Some(1) { initial(name) } else { name.to_owned() }, false, 0));
+            }
+            if m0 == 1 || g.0 == 0 {
+                out.push((year(y0), true, 1));
+            }
+            out
+        }
     }
-    let quarter = opens_quarter(m0);
-    if first || after_fold {
-        return Some((format!("{} {y0}", month_abbreviation(m0)), false));
-    }
-    if small && !last {
-        return None;
-    }
-    (quarter || cols[g.0].read).then(|| (month_abbreviation(m0).to_owned(), false))
 }
 
 pub struct Room {
     pub plot: Rect,
-    pub small: bool,
+    pub narrow: bool,
 }
 
 pub struct Before {
     pub slots: Vec<MonthSlot>,
     pub labels: Stamp,
     pub stamps: Vec<(i32, Stamp)>,
+    pub so_far: Option<SoFar>,
 }
 
-pub fn place(model: &TimeChartModel, cols: Vec<MonthCol>, colours: Vec<(Color, f32)>, room: &Room, before: Option<Before>, cx: &Ctx<'_>) -> MonthsPlace {
+pub fn rows(columns: Columns) -> u8 {
+    if columns == Columns::Months { 2 } else { 1 }
+}
+
+pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, months: Option<Vec<MonthCol>>, colours: Vec<(Color, f32)>, room: &Room, before: Option<Before>, cx: &Ctx<'_>) -> MonthsPlace {
     let st = &cx.styles.time_chart;
     let fold = model.spec().months.is_some_and(|m| m.fold);
-    let groups = groups(&cols, fold, st.month_fold_count.max(1) as usize);
+    let at_least = if columns == Columns::Years { 2 } else { st.month_fold_count.max(1) as usize };
+    let groups = groups(&cols, fold, at_least);
     let folds = groups.iter().filter(|g| g.1 > g.0).count();
     let singles = groups.len() - folds;
     let width = room.plot.width();
     let fold_w = if folds == 0 { 0.0 } else { st.month_fold_width.min(st.month_fold_min.max(width * st.month_fold_ratio / folds as f32)) };
     let slot_w = ((width - folds as f32 * fold_w) / singles.max(1) as f32).max(st.month_bar_min);
+    let bar_max = if columns == Columns::Years { st.month_year_bar_max } else { st.month_bar_max };
     let font = cx.ty(st.tick_font);
-    let Before { slots: mut before_slots, labels: before_labels, stamps: before_stamps } = before.unwrap_or(Before { slots: Vec::new(), labels: Stamp::fresh(), stamps: Vec::new() });
+    let every = if columns != Columns::Months {
+        None
+    } else if slot_w >= st.month_so_far_min {
+        Some(1)
+    } else if slot_w * 3.0 >= st.month_so_far_min {
+        Some(3)
+    } else {
+        None
+    };
+    let Before { slots: mut before_slots, labels: before_labels, stamps: before_stamps, so_far: before_so_far } =
+        before.unwrap_or(Before { slots: Vec::new(), labels: Stamp::fresh(), stamps: Vec::new(), so_far: None });
     let stamp_of = |month: i32| before_stamps.binary_search_by_key(&month, |s| s.0).ok().map(|i| before_stamps[i].1);
-    let said = |s: &MonthSlot| s.label.as_ref().map(|l| (l.text.clone(), l.centre, l.major));
-    let before_said: Vec<Option<(String, f32, bool)>> = before_slots.iter().map(said).collect();
+    let said = |s: &MonthSlot| s.labels.iter().map(|l| (l.text.clone(), l.centre, l.row)).collect::<Vec<_>>();
+    let before_said: Vec<Vec<(String, f32, u8)>> = before_slots.iter().map(said).collect();
     let mut slots = Vec::with_capacity(groups.len());
     let mut x = room.plot.x0;
-    let mut right_edge = f32::NEG_INFINITY;
-    for (i, &g) in groups.iter().enumerate() {
+    let mut right_edge = [f32::NEG_INFINITY; 2];
+    for &g in &groups {
         let w = if g.1 > g.0 { fold_w } else { slot_w };
-        let bar_w = (w * st.month_bar_ratio).clamp(st.month_bar_min, st.month_bar_max);
+        let bar_w = (w * st.month_bar_ratio).clamp(st.month_bar_min, bar_max);
         let bar = (x + f32::midpoint(w - bar_w, 0.0), x + f32::midpoint(w + bar_w, 0.0));
-        let months = (cols[g.0].month, cols[g.1].month);
+        let months = (cols[g.0].month, cols[g.1].last);
         let prior = before_slots.iter().find(|s| s.months == months && s.x0 == x && s.x1 == x + w && s.bar == bar).map(|s| s.stamp);
         let unchanged = cols[g.0..=g.1].iter().all(|c| stamp_of(c.month) == Some(c.stamp));
         let stamp = prior.filter(|_| unchanged).unwrap_or_else(Stamp::fresh);
-        let after_fold = i > 0 && groups[i - 1].1 > groups[i - 1].0;
         let centre = x + f32::midpoint(w, 0.0);
-        let label = candidate(&cols, g, after_fold, i == 0, i + 1 == groups.len(), room.small).and_then(|(text, major)| {
+        let mut labels = Vec::new();
+        for (text, major, row) in wanted(&cols, g, columns, room.narrow, every) {
             let half = f32::midpoint(cx.text.width(&text, &font), 0.0);
-            if centre - half < right_edge + st.month_label_gap {
-                return None;
+            let slot = usize::from(row.min(1));
+            let centre = if row == 1 && every.is_none() { (x + f32::midpoint(w, 0.0)).max(room.plot.x0 + half) } else { centre };
+            if centre - half < right_edge[slot] + st.month_label_gap {
+                continue;
             }
-            right_edge = centre + half;
-            let shaped = before_slots.iter_mut().find_map(|s| s.label.take_if(|l| l.text == text)).map_or_else(|| cx.text.shape(&text, &font, None), |l| l.shaped);
-            Some(Label { text, shaped, major, centre })
-        });
-        slots.push(MonthSlot { cols: g, months, x0: x, x1: x + w, bar, label, stamp });
+            right_edge[slot] = centre + half;
+            let shaped = before_slots.iter_mut().find_map(|s| s.labels.iter().position(|l| l.text == text).map(|i| s.labels.swap_remove(i))).map_or_else(|| cx.text.shape(&text, &font, None), |l| l.shaped);
+            labels.push(Label { text, shaped, major, centre, row });
+        }
+        let rule = columns == Columns::Months && g.0 > 0 && month_year(cols[g.0].month).1 == 1;
+        slots.push(MonthSlot { cols: g, months, x0: x, x1: x + w, bar, labels, rule, stamp });
         x += w;
     }
-    let labels = if before_said.len() == slots.len() && before_said.iter().zip(&slots).all(|(a, b)| *a == said(b)) { before_labels } else { Stamp::fresh() };
-    MonthsPlace { cols, slots, colours, labels }
+    let so_far = slots.iter().find(|s| !s.folded() && cols[s.cols.0].open && cols[s.cols.0].drawn() && s.x1 - s.x0 >= st.month_so_far_min).map(|s| {
+        let col = &cols[s.cols.0];
+        let value = col.extent().1;
+        let shaped = before_so_far.as_ref().map_or_else(|| cx.shape(SO_FAR, st.month_so_far_font, None), |b| b.shaped.clone());
+        SoFar { shaped, centre: f32::midpoint(s.x0, s.x1), value }
+    });
+    let now_said: Vec<Vec<(String, f32, u8)>> = slots.iter().map(said).collect();
+    let labels = if before_said == now_said { before_labels } else { Stamp::fresh() };
+    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, rows: rows(columns) }
 }

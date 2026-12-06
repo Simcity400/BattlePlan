@@ -40,6 +40,7 @@ fn content() -> FrameContent {
         measure: None,
         busy: false,
         window: None,
+        back: None,
     }
 }
 
