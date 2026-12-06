@@ -839,20 +839,7 @@ impl Shell {
 
     fn dress(&mut self) {
         let mut look = app_capture::look(&self.tokens);
-        let theme = &self.look.theme;
-        match &theme.style.backdrop {
-            app_state::settings::Backdrop::Solid => look.backdrop.lights.clear(),
-            app_state::settings::Backdrop::Image(name) => {
-                let half = theme.half(if self.look.mode == scene_style::Mode::Dark { app_state::settings::Half::Dark } else { app_state::settings::Half::Light });
-                look.backdrop.image = self.backdrop_pixels.as_ref().filter(|held| held.name == *name).map(|held| scene_render::BackdropImage {
-                    name: held.name.clone(),
-                    size: held.size,
-                    rgba: Arc::clone(&held.rgba),
-                    veil: crate::style::backdrop_veil(&self.chrome.kit().c, half.contrast, theme.style.glass),
-                });
-            }
-            app_state::settings::Backdrop::Ambient | app_state::settings::Backdrop::Clear => {}
-        }
+        look.backdrop = crate::style::backdrop(&self.tokens, crate::style::backdrop_image(&self.look.theme, self.look.mode, self.backdrop_pixels.as_ref()));
         look.dress(&mut self.renderer);
         load_ramps(&mut self.renderer, &self.tokens);
     }
@@ -4520,6 +4507,7 @@ impl Shell {
             profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
             folders: self.app.folders(),
             map: self.map_settings_of(MapSurface::Page),
+            backdrop: self.backdrop_pixels.as_ref(),
         };
         crate::export::Inputs::of(job, &chosen)
     }

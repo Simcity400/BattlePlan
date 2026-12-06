@@ -12,7 +12,7 @@ use app_state::settings::{ExportBackend, Settings};
 use dashboard_engine::live::Generation;
 use dashboard_engine::{Live, Question, Reply};
 use scene_marks::Rect;
-use scene_render::{BackdropSpec, GlassTier, Renderer, RendererOptions};
+use scene_render::{GlassTier, Renderer, RendererOptions};
 use scene_style::{ColourRole, FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Readiness, Waiting};
@@ -98,6 +98,7 @@ pub struct Inputs {
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
     pub map: dashboard_core::protocol::ResolvedMapSettings,
+    pub backdrop: Option<scene_render::BackdropImage>,
 }
 
 pub fn backend(settings: &Settings) -> (BackendChoice, Option<PathBuf>) {
@@ -129,6 +130,7 @@ pub struct Chosen<'a> {
     pub profile: ValidationProfile,
     pub folders: app_state::settings::Folders,
     pub map: dashboard_core::protocol::ResolvedMapSettings,
+    pub backdrop: Option<&'a crate::theme_file::Pixels>,
 }
 
 impl Inputs {
@@ -161,6 +163,7 @@ impl Inputs {
             game: chosen.folders.game.clone(),
             user: chosen.folders.user.clone(),
             map: chosen.map.clone(),
+            backdrop: crate::style::backdrop_image(&app_state::look::chosen(chosen.settings), chosen.mode, chosen.backdrop),
         })
     }
 }
@@ -577,9 +580,9 @@ struct Page {
     layout: DrawLayout,
 }
 
-pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens) -> Result<Renderer, String> {
+pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens, backdrop: Option<scene_render::BackdropImage>) -> Result<Renderer, String> {
     let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(text)).map_err(|error| crate::shell::unstarted(&error))?;
-    renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
+    renderer.set_backdrop(crate::style::backdrop(tokens, backdrop));
     renderer.set_faces(&tokens.lens);
     renderer.set_tier(GlassTier::Full);
     crate::shell::load_ramps(&mut renderer, tokens);
@@ -594,7 +597,7 @@ impl Page {
         let tokens = Tokens::resolve(&run.recipe.inputs.theme, scale);
         let styles = tokens.styles();
         let device = run.device;
-        let mut renderer = page_renderer(device, &run.text, &tokens)?;
+        let mut renderer = page_renderer(device, &run.text, &tokens, run.recipe.inputs.backdrop.clone())?;
         let page = ExactPage::of(content, rects, &mut renderer)?;
         let mut art = Art::default();
         let installed = run.art.as_ref().map(|_| PathBuf::new());
@@ -978,8 +981,10 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
         profile: ValidationProfile::Cli,
         folders: settings.folders.clone(),
         map,
+        backdrop: None,
     };
     let inputs = Inputs::of(&job, &chosen)?;
+    let mode = chosen.mode;
     let recipe_fps = match args.media {
         crate::args::Media::Video { fps, .. } => Some(fps),
         crate::args::Media::Picture { .. } => None,
@@ -994,6 +999,17 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let published = Published::default();
     published.set(crate::publish::Protection::of(vec![args.recording.clone()], &settings.folders, &app_state::settings::Folders::default()));
     let device = setup.device()?;
+    let theme = app_state::look::chosen(&settings);
+    let unshown = match &theme.style.backdrop {
+        app_state::settings::Backdrop::Image(name) => match crate::theme_file::backdrop_image(&cache, name, device.device.limits().max_texture_dimension_2d) {
+            Ok(pixels) => {
+                recipe.inputs.backdrop = crate::style::backdrop_image(&theme, mode, Some(&pixels));
+                None
+            }
+            Err(why) => Some(why),
+        },
+        _ => None,
+    };
     let worker = match recipe.media {
         Media::Video { .. } => setup.worker(),
         Media::Picture { .. } => None,
@@ -1002,5 +1018,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let art = setup.art(&reader, &settings, &cache);
     let control = Control::default();
     let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control: &control, work: Work { job: 1, generation: 1 } };
-    run(&job_run, watch).map_err(|stopped| stopped.why())
+    let mut finished = run(&job_run, watch).map_err(|stopped| stopped.why())?;
+    finished.warnings.extend(unshown);
+    Ok(finished)
 }
