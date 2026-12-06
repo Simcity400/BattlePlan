@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
-use dataset_fixtures::shapes::{HistoryState, Hours, LogState, OpenRun};
+use dataset_fixtures::shapes::{HistoryState, Hours, LogState, OpenRun, Want};
 use dataset::State;
 use dataset::log::{Child, Occurrence};
 use dataset::stream::{Dark, Reading};
@@ -503,6 +503,36 @@ fn real_at(own: &Hours, at: usize) -> bool {
     }
 }
 
+fn branched(recorded: &Recorded, dataset: &crate::Recorded) -> bool {
+    recorded.carried == Some(true) && crate::carried(dataset.decl, dataset.registration)
+}
+
+fn todays_folds(recorded: &Recorded, live: &[&crate::Recorded]) -> Vec<Vec<Option<Hours>>> {
+    let joins: Vec<i32> = recorded.stretches.iter().skip(1).map(|held| held.first).collect();
+    let mut owns: Vec<Vec<Option<Hours>>> = recorded.stretches.iter().map(|_| live.iter().map(|_| None).collect()).collect();
+    for (index, stretch) in recorded.stretches.iter().enumerate() {
+        for branch in [false, true] {
+            let picked: Vec<usize> = (0..live.len()).filter(|&at| branched(recorded, live[at]) == branch).collect();
+            if picked.is_empty() {
+                continue;
+            }
+            let from = if branch { recorded.stretches[0].first } else { stretch.first };
+            let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
+            let wants: Vec<Want<'_>> = picked
+                .iter()
+                .map(|&at| {
+                    let charted = charted_over_time(&live[at].registration);
+                    Want { registration: live[at].registration, instance: &live[at].instance, series: charted, joins: (branch && !charted).then_some(joins.as_slice()) }
+                })
+                .collect();
+            for (at, own) in picked.into_iter().zip(dataset_fixtures::shapes::folds(&recorded.campaign, &wants, &earlier, from..=stretch.last)) {
+                owns[index][at] = Some(own);
+            }
+        }
+    }
+    owns
+}
+
 fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
     let mut seeded = BTreeSet::new();
     let file = match RecordingFile::open(Arc::new(recorded.bytes.clone())) {
@@ -512,16 +542,15 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
     };
     let forms = RecordedForms::new(Facts::default());
     let reader = opened(recorded);
-    for dataset in &forms.datasets {
-        if dataset.decl.not_live.is_some() {
-            continue;
-        }
+    let live: Vec<_> = forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).collect();
+    let mut owns = todays_folds(recorded, &live);
+    for (at, dataset) in live.iter().enumerate() {
         let name = dataset.name.as_str();
-        for stretch in &recorded.stretches {
+        for (index, stretch) in recorded.stretches.iter().enumerate() {
             let line = reader.line(u64::from(stretch.run.0), &recording::Choices::default()).expect("the session's line");
             let dir = file.run_dir(stretch.run).expect("the run directory reads");
             let lexicon = file.lexicon(&dir).expect("the lexicon reads");
-            let branch = recorded.carried == Some(true) && crate::carried(dataset.decl, dataset.registration);
+            let branch = branched(recorded, dataset);
             if crate::carried(dataset.decl, dataset.registration) {
                 let form = file.root().forms.iter().position(|decl| decl.name == name).expect("the form is declared");
                 let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(FormId(form as u16))).expect("a carried dataset keeps its carry table");
@@ -537,14 +566,7 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
             let from = if branch { recorded.stretches[0].first } else { stretch.first };
             let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
             let charted = charted_over_time(&dataset.registration);
-            let own = match charted {
-                true => dataset_fixtures::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
-                false if branch => {
-                    let joins: Vec<i32> = recorded.stretches.iter().skip(1).map(|held| held.first).collect();
-                    dataset_fixtures::shapes::fold_joined(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last, &joins)
-                }
-                false => dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
-            };
+            let own = owns[index][at].take().expect("today's fold of every live dataset in every stretch");
             let form = if charted { format!("{name}{}", crate::SERIES) } else { name.to_owned() };
             if branch && stretch.run != recorded.stretches[0].run && real_at(&own, (stretch.first - from) as usize) {
                 seeded.insert(dataset.decl.name);

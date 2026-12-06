@@ -41,73 +41,107 @@ impl Folding {
     }
 }
 
-pub(crate) fn feed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, each: impl FnMut(i32, &mut Folding)) {
-    feed_joined(campaign, registration, instance, stretches, hours, None, each);
+pub(crate) fn feed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, mut each: impl FnMut(i32, &mut Folding)) {
+    feed_many(campaign, &[Fed { registration, instance, joins: None }], stretches, hours, |_, hour, fold| each(hour, fold));
 }
 
-pub(crate) fn feed_joined(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>, mut each: impl FnMut(i32, &mut Folding)) {
-    let mut fold = match registration {
-        Registration::Chain(d) => Folding::Chain((d.open)(instance, &campaign.facts)),
-        Registration::Stream(d) => Folding::Stream((d.open)(instance, &campaign.facts)),
-    };
+#[derive(Clone, Copy)]
+pub(crate) struct Fed<'a> {
+    pub registration: Registration,
+    pub instance: &'a Instance,
+    pub joins: Option<&'a [i32]>,
+}
+
+struct Feeding {
+    fold: Folding,
+    start: i32,
+    fields: Vec<Vec<usize>>,
+    holder_map: Option<Vec<usize>>,
+    holders: Holders,
+    stretch: Option<usize>,
+    ran: Option<(u32, i32)>,
+}
+
+pub(crate) fn feed_many(campaign: &Campaign, fed: &[Fed<'_>], stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, mut each: impl FnMut(usize, i32, &mut Folding)) {
     let first = *hours.start();
-    let start = match registration.seed() {
-        Seed::BranchStart => stretches.first().map_or(first, |&(_, start, _)| start.min(first)),
-        seed => stretches.iter().find(|&&(_, a, b)| (a..=b).contains(&first)).map_or(first, |&(_, a, _)| {
-            if seed == Seed::RunStart { a } else { first.saturating_sub(1).max(a) }
-        }),
-    };
-    let inputs = registration.inputs();
-    let fields: Vec<_> = inputs.iter().map(|input| {
-        let mut fields: Vec<_> = input.columns.iter().map(|name| column(input.table, name)).collect();
-        fields.sort_unstable();
-        fields
+    let mut feeding: Vec<Feeding> = fed.iter().map(|item| {
+        let registration = item.registration;
+        let fold = match registration {
+            Registration::Chain(d) => Folding::Chain((d.open)(item.instance, &campaign.facts)),
+            Registration::Stream(d) => Folding::Stream((d.open)(item.instance, &campaign.facts)),
+        };
+        let start = match registration.seed() {
+            Seed::BranchStart => stretches.first().map_or(first, |&(_, start, _)| start.min(first)),
+            seed => stretches.iter().find(|&&(_, a, b)| (a..=b).contains(&first)).map_or(first, |&(_, a, _)| {
+                if seed == Seed::RunStart { a } else { first.saturating_sub(1).max(a) }
+            }),
+        };
+        let inputs = registration.inputs();
+        let fields = inputs.iter().map(|input| {
+            let mut fields: Vec<_> = input.columns.iter().map(|name| column(input.table, name)).collect();
+            fields.sort_unstable();
+            fields
+        }).collect();
+        let holder_map = HOLDER_TABLES.iter().map(|h| inputs.iter().position(|input| {
+            h.table == input.table && (!h.keyed || input.keyed) && h.columns.iter().all(|c| input.columns.contains(c))
+        })).collect();
+        Feeding { fold, start, fields, holder_map, holders: Holders::default(), stretch: None, ran: None }
     }).collect();
-    let holder_map: Option<Vec<_>> = HOLDER_TABLES.iter().map(|h| inputs.iter().position(|input| {
-        h.table == input.table && (!h.keyed || input.keyed) && h.columns.iter().all(|c| input.columns.contains(c))
-    })).collect();
-    let mut holders = Holders::default();
+    let readers: Vec<_> = fed.iter().map(|item| item.registration.inputs()).collect();
     let mut cursor = None;
-    let mut stretch = None;
-    let mut ran: Option<(u32, i32)> = None;
+    let mut shared = None;
+    let Some(start) = feeding.iter().map(|item| item.start).min() else { return };
     for hour in start..=*hours.end() {
         let index = stretches.partition_point(|&(_, _, last)| last < hour);
-        if let Some(&(run, _, _)) = stretches.get(index).filter(|&&(_, a, _)| a <= hour) {
-            let fresh = stretch != Some(index);
-            if fresh { cursor = Some(campaign.recording.cursor(run, inputs)); }
-            if let (Some((held, last)), Folding::Chain(fold)) = (ran, &mut fold)
-                && joins.map_or(held != run, |joins| fresh && joins.contains(&hour))
-            {
-                fold.joined(last + 1 < hour);
-            }
-            ran = Some((run, hour));
-            stretch = Some(index);
-            let at = cursor.as_mut().expect("fixture stretch").at(hour, fresh).projecting(&fields);
-            let at = if let Some(indices) = &holder_map {
-                holders.update(&at.input(indices[0]), &at.input(indices[1]), hour, &campaign.facts.identities);
-                at.lending(&holders)
-            } else { at };
-            match &mut fold {
-                Folding::Chain(fold) => fold.hour(&at),
-                Folding::Stream(stream) => stream.hour(&at),
-            }
+        let within = stretches.get(index).filter(|&&(_, a, _)| a <= hour).map(|&(run, _, _)| run);
+        if let Some(run) = within {
+            if shared != Some(index) { cursor = Some(campaign.recording.cursors(run, &readers)); }
+            shared = Some(index);
+            cursor.as_mut().expect("fixture stretch").advance(hour);
         } else {
-            stretch = None;
-            holders.gap();
-            match &mut fold {
-                Folding::Chain(fold) => fold.gap_at(hour, dataset::live::GAP),
-                Folding::Stream(stream) => stream.gap(hour, dataset::live::GAP),
-            }
+            shared = None;
         }
-        if hour >= first {
-            each(hour, &mut fold);
-        } else {
-            match &mut fold {
-                Folding::Chain(fold) => {
-                    if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
-                    fold.take(&mut Vec::new());
+        for (at, (item, feeding)) in fed.iter().zip(&mut feeding).enumerate() {
+            if hour < feeding.start {
+                continue;
+            }
+            let fold = &mut feeding.fold;
+            if let Some(run) = within {
+                let fresh = feeding.stretch != Some(index);
+                if let (Some((held, last)), Folding::Chain(fold)) = (feeding.ran, &mut *fold)
+                    && item.joins.map_or(held != run, |joins| fresh && joins.contains(&hour))
+                {
+                    fold.joined(last + 1 < hour);
                 }
-                Folding::Stream(stream) => { stream.take(&mut Vec::new()); }
+                feeding.ran = Some((run, hour));
+                feeding.stretch = Some(index);
+                let read = cursor.as_mut().expect("fixture stretch").at(at, hour, fresh).projecting(&feeding.fields);
+                let read = if let Some(indices) = &feeding.holder_map {
+                    feeding.holders.update(&read.input(indices[0]), &read.input(indices[1]), hour, &campaign.facts.identities);
+                    read.lending(&feeding.holders)
+                } else { read };
+                match fold {
+                    Folding::Chain(fold) => fold.hour(&read),
+                    Folding::Stream(stream) => stream.hour(&read),
+                }
+            } else {
+                feeding.stretch = None;
+                feeding.holders.gap();
+                match fold {
+                    Folding::Chain(fold) => fold.gap_at(hour, dataset::live::GAP),
+                    Folding::Stream(stream) => stream.gap(hour, dataset::live::GAP),
+                }
+            }
+            if hour >= first {
+                each(at, hour, fold);
+            } else {
+                match fold {
+                    Folding::Chain(fold) => {
+                        if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
+                        fold.take(&mut Vec::new());
+                    }
+                    Folding::Stream(stream) => { stream.take(&mut Vec::new()); }
+                }
             }
         }
     }
