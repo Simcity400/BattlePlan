@@ -33,10 +33,13 @@ pub const NOTHING_ON_PAGE: &str = "No Widgets On This Page Yet";
 pub const ADD: &str = "Add";
 pub const LIST: &str = "List";
 pub const GALLERY: &str = "Gallery";
+const ONE: &str = "1";
 const TWO: &str = "2";
 const THREE: &str = "3";
+pub const ONE_PER_ROW: &str = "One Per Row";
 pub const TWO_PER_ROW: &str = "Two Per Row";
 pub const THREE_PER_ROW: &str = "Three Per Row";
+pub const NEEDS_WIDER: &str = "Needs A Wider Window";
 const MAP_LABEL: &str = "Map";
 const SHOWN_VIEWS: usize = 3;
 
@@ -252,15 +255,41 @@ fn flashing(at: Option<f64>, now: f64, ms: u32) -> bool {
     at.is_some_and(|at| now - at < f64::from(ms) / 1000.0)
 }
 
-pub fn columns(chosen: GalleryColumns, width: f32, kit: &Kit) -> usize {
-    let wanted = match chosen {
+fn wanted(chosen: GalleryColumns) -> usize {
+    match chosen {
         GalleryColumns::Two => 2,
         GalleryColumns::Three => 3,
-    };
+    }
+}
+
+pub fn fitting(width: f32, kit: &Kit) -> usize {
     let c = &kit.c;
     let room = width - c.catalogue_gallery_pad - c.catalogue_gallery_pad + c.catalogue_gallery_gap_x;
-    let fits = (room / (c.catalogue_tile_min_width + c.catalogue_gallery_gap_x)).floor().max(1.0) as usize;
-    wanted.min(fits)
+    (room / (c.catalogue_tile_min_width + c.catalogue_gallery_gap_x)).floor().max(1.0) as usize
+}
+
+pub fn columns(chosen: GalleryColumns, width: f32, kit: &Kit) -> usize {
+    wanted(chosen).min(fitting(width, kit))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnFace {
+    pub text: &'static str,
+    pub name: &'static str,
+    pub choice: Option<GalleryColumns>,
+    pub fits: bool,
+    pub shown: bool,
+}
+
+pub fn column_faces(chosen: GalleryColumns, fits: usize) -> Vec<ColumnFace> {
+    let shown = wanted(chosen).min(fits);
+    let one = (fits < 2).then_some(ColumnFace { text: ONE, name: ONE_PER_ROW, choice: None, fits: true, shown: true });
+    one.into_iter()
+        .chain([(TWO, TWO_PER_ROW, GalleryColumns::Two), (THREE, THREE_PER_ROW, GalleryColumns::Three)].map(|(text, name, choice)| {
+            let count = wanted(choice);
+            ColumnFace { text, name, choice: Some(choice), fits: count <= fits, shown: count == shown }
+        }))
+        .collect()
 }
 
 fn inside(rect: egui::Rect, view: egui::Rect) -> bool {
@@ -363,12 +392,15 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                 m.label(&crumb(query, &filter), TypeRole::BodyStrong, c.overlay_ink, false);
                 m.row(c.catalogue_switch_gap, |m| {
                     if gallery {
-                        let picked = switch(m, id.with("columns"), &[(None, TWO), (None, THREE)], &[TWO_PER_ROW, THREE_PER_ROW], usize::from(look.columns == GalleryColumns::Three));
-                        if let Some(at) = picked {
-                            chosen_look.columns = if at == 0 { GalleryColumns::Two } else { GalleryColumns::Three };
+                        let held = column_faces(look.columns, fitting(shape.main, &m.kit));
+                        let faces: Vec<Face<'_>> = held.iter().map(|face| Face { icon: None, text: face.text, name: face.name, fits: face.fits }).collect();
+                        let shown = held.iter().position(|face| face.shown).unwrap_or(0);
+                        if let Some(choice) = switch(m, id.with("columns"), &faces, shown).and_then(|at| held[at].choice) {
+                            chosen_look.columns = choice;
                         }
                     }
-                    let picked = switch(m, id.with("look"), &[(Some(Icon::List), ""), (Some(Icon::Grid), "")], &[LIST, GALLERY], usize::from(gallery));
+                    let faces = [Face { icon: Some(Icon::List), text: "", name: LIST, fits: true }, Face { icon: Some(Icon::Grid), text: "", name: GALLERY, fits: true }];
+                    let picked = switch(m, id.with("look"), &faces, usize::from(gallery));
                     if let Some(at) = picked {
                         chosen_look.look = if at == 0 { CatalogueLook::List } else { CatalogueLook::Gallery };
                     }
@@ -518,29 +550,39 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     }
 }
 
-fn switch(m: &mut Menu<'_>, id: Id, faces: &[(Option<Icon>, &str)], names: &[&str], selected: usize) -> Option<usize> {
+struct Face<'a> {
+    icon: Option<Icon>,
+    text: &'a str,
+    name: &'a str,
+    fits: bool,
+}
+
+fn switch(m: &mut Menu<'_>, id: Id, faces: &[Face<'_>], selected: usize) -> Option<usize> {
     let c = m.kit.c;
     let chip = m.kit.tokens.radius.get(c.chip_radius);
     let mut chosen = None;
     let track = m.add(Style { padding: pad(c.tab_track_pad, c.tab_track_pad), ..row(c.tab_gap) }, Kind::Fill { role: c.tab_track_band, radius: chip, opacity: 1.0 });
     m.inside(track, |m| {
-        for (at, (icon, text)) in faces.iter().enumerate() {
+        for (at, face) in faces.iter().enumerate() {
             let on = at == selected;
             let style = Style { size: Size { width: length(c.catalogue_switch_width), height: length(c.catalogue_switch_height) }, ..centred(row(0.0)) };
-            let (response, ()) = m.hit(id.with(at), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
+            let sense = if face.fits { Sense::click() } else { Sense::hover() };
+            let (response, ()) = m.hit(id.with(at), Look::Segment { selected: on }, sense, style, |m, _| {
                 let ink = if on { c.tab_selected_ink } else { c.tab_ink };
-                match icon {
-                    Some(icon) => m.icon(*icon, c.catalogue_switch_glyph_size, ink, false),
-                    None => m.text(text, c.tab_font, ink),
+                match face.icon {
+                    Some(icon) => m.icon(icon, c.catalogue_switch_glyph_size, ink, !face.fits),
+                    None => {
+                        m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: face.text.to_owned(), role: c.tab_font, ink, lines: Lines::One, dim: !face.fits });
+                    }
                 }
             });
-            let name = names.get(at).copied().unwrap_or(text);
             response.widget_info(|| {
-                let mut info = WidgetInfo::labeled(WidgetType::Button, true, name);
+                let mut info = WidgetInfo::labeled(WidgetType::Button, face.fits, face.name);
                 info.selected = on.then_some(true);
                 info
             });
-            if crate::components::on_hover_tooltip(response, &m.kit, name, false).clicked() && !on {
+            let tip = if face.fits { face.name.to_owned() } else { format!("{} · {NEEDS_WIDER}", face.name) };
+            if crate::components::on_hover_tooltip(response, &m.kit, &tip, false).clicked() && face.fits && !on {
                 chosen = Some(at);
             }
         }
@@ -877,5 +919,16 @@ mod tests {
         let opened: BTreeSet<PlacementId> = [PlacementId(3)].into();
         assert_eq!(newest(&opened, &placements), Some(PlacementId(12)));
         assert_eq!(newest(&[3, 9, 12].map(PlacementId).into(), &placements), None);
+    }
+
+    #[test]
+    fn the_column_switch_shows_the_columns_drawn_and_holds_back_what_does_not_fit() {
+        use app_state::settings::GalleryColumns::{Three, Two};
+        let seen = |chosen, fits| super::column_faces(chosen, fits).iter().map(|face| (face.text, face.fits, face.shown)).collect::<Vec<_>>();
+        assert_eq!(seen(Three, 3), [("2", true, false), ("3", true, true)]);
+        assert_eq!(seen(Three, 2), [("2", true, true), ("3", false, false)], "three chosen but two fit: two is what is drawn, and three can't be chosen");
+        assert_eq!(seen(Three, 1), [("1", true, true), ("2", false, false), ("3", false, false)], "one column is named even though it is never a choice");
+        assert_eq!(seen(Two, 1), seen(Three, 1));
+        assert_eq!(super::column_faces(Three, 1)[0].choice, None);
     }
 }
