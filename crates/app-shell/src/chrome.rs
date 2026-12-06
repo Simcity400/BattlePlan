@@ -14,7 +14,7 @@ use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 use crate::missing::RECORDING_GAP;
 use widget_core::date::{format_date_time, game_date};
 
-pub const SEARCH: &str = "Find a campaign";
+pub const SEARCH: &str = "Find A Campaign";
 pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No campaign open";
 pub const NO_CAMPAIGN_DETAIL: &str = "Choose a campaign from the library in the sidebar to explore it hour by hour.";

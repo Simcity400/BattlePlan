@@ -21,11 +21,12 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - the `find` field of a `Choices` literal and every `commit_label` field;
 - in the crates that build what the user sees (`native-*`, `views`, `app-shell`), the label
   argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
-  buttons, picker entries, a table's counted end note) and of every `.unit(...)`.
+  buttons, picker entries, search fields, a table's counted end note) and of every `.unit(...)`.
 
 A label written as a string is read; one written as a constant is read when the same file defines
-that constant as a string or a list of pairs, or when exactly one checked file defines a string
-constant of that name. A word is the text between spaces or slashes, read from its first letter.
+that constant as a string or a list of pairs, when its `crate::` path names the module of the same
+crate that defines it as a string, or when exactly one checked file defines a string constant of
+that name. A word is the text between spaces, slashes or hyphens, read from its first letter.
 It passes when that letter is uppercase or when it is a known unit (UNITS): every word is
 capitalised, small words too ("Find A Country", "Number Of Ships"). Exits 1 naming the file, line
 and label of each refusal.
@@ -57,13 +58,14 @@ CALLS = {
     (None, "stock"): (1,),
     (None, "unit"): (0,),
     (".", "counted"): (1, 2),
+    (".", "search"): (2, 3),
 }
 PENDING = {}
 NAMED = frozenset(("label", "title"))
 SITE = re.compile(r"\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
-WORD = re.compile(r"[^\s/]+")
+WORD = re.compile(r"[^\s/-]+")
 OPEN = {"(": ")", "[": "]", "{": "}"}
 CLOSE = frozenset(OPEN.values())
 
@@ -208,6 +210,34 @@ def constants(tokens):
 
 
 SHARED = {}
+MODULES = {}
+CRATE = [None]
+
+
+def module_of(relative):
+    """(crate, module path) of a checked file: crates/app-shell/src/frame/layout.rs is
+    ("app-shell", ("frame", "layout")); lib.rs and mod.rs name their folder."""
+    parts = relative.parts
+    if len(parts) < 4 or parts[2] != "src":
+        return None
+    inner = [*parts[3:-1], relative.stem]
+    if inner[-1] in ("lib", "main", "mod"):
+        inner.pop()
+    return parts[1], tuple(inner)
+
+
+def module_constants(paths, root):
+    """The string constants of each checked file, by (crate, module path)."""
+    out = {}
+    for path in paths:
+        at = module_of(path.relative_to(root))
+        if at is None:
+            continue
+        tokens = lex(path.read_text(encoding="utf-8"))
+        found = {name: tokens[a][1] for name, (a, b) in constants(tokens).items() if b - a == 1 and tokens[a][0] == "string"}
+        if found:
+            out[at] = found
+    return out
 
 
 def shared_constants(texts):
@@ -232,6 +262,11 @@ def strings(tokens, span, consts, seen=()):
         name = path[-1][1]
         if len(path) == 1 and name in consts and name not in seen:
             return strings(tokens, consts[name], consts, (*seen, name))
+        if len(path) > 1 and path[0][1] == "crate" and CRATE[0] is not None:
+            module = tuple(t[1] for t in path[2:-1:2])
+            found = MODULES.get((CRATE[0], module), {}).get(name)
+            if found is not None:
+                return [("string", found, path[-1][2])]
         if name in SHARED and (len(path) > 1 or name not in consts):
             return [("string", SHARED[name], path[-1][2])]
     return []
@@ -389,6 +424,8 @@ def scan(root):
     paths = [path for path in sorted((root / "crates").glob("**/*.rs")) if checked(path.relative_to(root))]
     SHARED.clear()
     SHARED.update(shared_constants(path.read_text(encoding="utf-8") for path in paths))
+    MODULES.clear()
+    MODULES.update(module_constants(paths, root))
     for name in sorted(PENDING):
         path = root / name
         if not path.is_file():
@@ -402,6 +439,7 @@ def scan(root):
         text = path.read_text(encoding="utf-8")
         if not SITE.search(text):
             continue
+        CRATE[0] = relative.parts[1]
         for line, site, label, word in refusals(text, product(relative)):
             lines.append(f"{relative.as_posix()}:{line}: {site} {label!r}: {word!r} starts in lowercase; write it in Title Case")
     return lines
