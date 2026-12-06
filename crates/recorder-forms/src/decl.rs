@@ -84,7 +84,7 @@ pub const DECLS: &[Decl] = &[
     decl("production.construction", Shape::Points, Carry::None, &[]),
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
     decl("production.spending-month-totals", Shape::Points, Carry::None, &[]),
-    decl("production.produced", Shape::Total, Carry::Local, &[]),
+    decl("production.produced", Shape::Total, Carry::None, &[]),
     decl("world.threat-events", Shape::Log, Carry::Concatenate, &[]),
     decl("politics.government-changes", Shape::Log, Carry::Local, &[]),
 ];
@@ -137,6 +137,7 @@ pub const CARRIED_FROM: &[(&str, u32)] = &[
     ("naval.sunk-classes", 2),
     ("production.repairs", 2),
     ("production.losses", 2),
+    ("production.produced", 3),
 ];
 
 pub const VERSION: &str = "#v";

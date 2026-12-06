@@ -940,3 +940,31 @@ fn equipment_losses_carry_across_a_load() {
     let at_least = whole(&missed[&9]);
     assert!(matches!(&at_least, Value::Partial { value, bound: Bound::AtLeast, reason } if *value == Fixed::new(9_200_000, 5).unwrap() && reason.as_str() == losses::MISSED_HOURS), "hours missed at the load make the carried losses a lower bound: {at_least:?}");
 }
+
+fn loaded_production(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 5 };
+        let read = from + i32::try_from(ordinal).unwrap();
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        let made = Recorded::Value(i64::from(ordinal + 1) * 10);
+        let rows = [
+            ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(from), as_of: Some(read), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: ProducedValueRow::WHOLE, units: made.clone(), units_without_refits: made, ..Default::default() },
+        ];
+        snapshot(synthetic, TableId::ProducedValues, &rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn the_produced_total_carries_across_a_load() {
+    let reg = Registration::Stream(&produced::DATASET);
+    let whole = produced::key_of(0, produced::WHOLE);
+    let carried = dataset_fixtures::series(&loaded_production(false), reg, &produced_instance("units", "without", "total"));
+    assert_eq!([4, 9].map(|hour| carried.at(hour, whole)), [amount(50), amount(100)], "the recorder counts production again from zero after a load, and the branch's total so far is carried on");
+
+    let missed = dataset_fixtures::series(&loaded_production(true), reg, &produced_instance("units", "without", "total"));
+    assert_eq!(missed.at(9, whole), Held::AtLeast(90 * produced::UNIT_SCALE, Arc::from(produced::MISSED_AT_LOAD)), "hours missed at the load make the carried total a lower bound");
+}

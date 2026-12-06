@@ -91,7 +91,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("production.construction", Shape::Points, Carry::None),
     ("production.spending-months", Shape::Total, Carry::None),
     ("production.spending-month-totals", Shape::Points, Carry::None),
-    ("production.produced", Shape::Total, Carry::Local),
+    ("production.produced", Shape::Total, Carry::None),
     ("world.threat-events", Shape::Log, Carry::Concatenate),
 ];
 
