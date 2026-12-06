@@ -707,22 +707,24 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         lay_lists(&b, side, &mut items, at, contents, scroll, &mut laid);
     }
     if let Some(side) = model.side.as_ref().filter(|side| side.peeking) {
-        let start = items.len();
-        let (el, mut pages, mut library) = b.sidebar(side, model.brand);
-        place(el, (0.0, 0.0), (side.width.min(size.0), size.1), Zone::Side, None, &mut items);
+        let (start, room) = (items.len(), (side.width.min(size.0), size.1));
+        let mut lists = place_side(&b, side, model.brand, room, &mut items);
         if !b.squeezed && settings_below(&items, start, size.1) {
             items.truncate(start);
-            let squeezed = Builder { squeezed: true, ..b };
-            let el;
-            (el, pages, library) = squeezed.sidebar(side, model.brand);
-            place(el, (0.0, 0.0), (side.width.min(size.0), size.1), Zone::Side, None, &mut items);
+            lists = place_side(&Builder { squeezed: true, ..b }, side, model.brand, room, &mut items);
         }
         laid.side = region(&items, start, Region::Side).map(|at| items[at].rect);
         laid.peeking = true;
-        lay_lists(&b, side, &mut items, start, (pages, library), scroll, &mut laid);
+        lay_lists(&b, side, &mut items, start, lists, scroll, &mut laid);
     }
     laid.items = items;
     laid
+}
+
+fn place_side(b: &Builder<'_>, side: &super::Side, brand: Option<scene_marks::ArtId>, room: (f32, f32), items: &mut Vec<Placed>) -> (f32, f32) {
+    let (el, pages, library) = b.sidebar(side, brand);
+    place(el, (0.0, 0.0), room, Zone::Side, None, items);
+    (pages, library)
 }
 
 fn settings_below(items: &[Placed], from: usize, height: f32) -> bool {
