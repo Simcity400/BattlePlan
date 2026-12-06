@@ -189,7 +189,12 @@
   "backHoverPlate": "fill-control-hover",
   "backMark": "text-secondary",
   "drilledMeasureWidth": 44,
-  "drilledFlagWidth": 680
+  "drilledFlagWidth": 680,
+  "foldTimeWidth": 230,
+  "crumbHeight": 20,
+  "crumbFont": "type-label",
+  "crumbInk": "text-secondary",
+  "crumbQuietInk": "text-tertiary"
  },
  "legend": {
   "rowHeight": 22,

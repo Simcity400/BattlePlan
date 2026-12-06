@@ -345,6 +345,8 @@ fn a_click_on_a_year_drills_into_its_months_and_the_back_chip_or_escape_returns_
     assert_eq!(labels(panel.layout().unwrap())[..3], ["Jan", "Feb", "Mar"]);
     let drill = TimeChart::back(panel.model().map(|m| &**m), panel.state()).expect("a drilled year");
     assert_eq!((drill.title("V"), drill.back("V"), drill.path("V")), ("V In 1941".to_owned(), "Back To V".to_owned(), "V \u{203a} 1941".to_owned()), "the drilled title names the year and the back button steps back to the widget");
+    let crumbs: Vec<String> = panel.semantics().into_iter().filter(|n| n.name == "Back To V").map(|n| n.name).collect();
+    assert_eq!(crumbs.len(), 2, "the back button and the foot's first crumb both step back to all years");
     let back = panel.semantics().into_iter().find(|n| n.name == "Back To V").expect("the back button takes the icon's slot");
     let _ = panel.activate(&cx, back.key);
     panel.rebuild(&cx, Fades::NONE);

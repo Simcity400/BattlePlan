@@ -284,7 +284,12 @@
    "backHoverPlate",
    "backMark",
    "drilledMeasureWidth",
-   "drilledFlagWidth"
+   "drilledFlagWidth",
+   "foldTimeWidth",
+   "crumbHeight",
+   "crumbFont",
+   "crumbInk",
+   "crumbQuietInk"
   ],
   "legend": [
    "rowHeight",
