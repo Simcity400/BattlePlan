@@ -41,7 +41,11 @@ impl Folding {
     }
 }
 
-pub(crate) fn feed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, mut each: impl FnMut(i32, &mut Folding)) {
+pub(crate) fn feed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, each: impl FnMut(i32, &mut Folding)) {
+    feed_joined(campaign, registration, instance, stretches, hours, None, each);
+}
+
+pub(crate) fn feed_joined(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>, mut each: impl FnMut(i32, &mut Folding)) {
     let mut fold = match registration {
         Registration::Chain(d) => Folding::Chain((d.open)(instance, &campaign.facts)),
         Registration::Stream(d) => Folding::Stream((d.open)(instance, &campaign.facts)),
@@ -65,11 +69,18 @@ pub(crate) fn feed(campaign: &Campaign, registration: Registration, instance: &I
     let mut holders = Holders::default();
     let mut cursor = None;
     let mut stretch = None;
+    let mut ran: Option<(u32, i32)> = None;
     for hour in start..=*hours.end() {
         let index = stretches.partition_point(|&(_, _, last)| last < hour);
         if let Some(&(run, _, _)) = stretches.get(index).filter(|&&(_, a, _)| a <= hour) {
             let fresh = stretch != Some(index);
             if fresh { cursor = Some(campaign.recording.cursor(run, inputs)); }
+            if let (Some((held, last)), Folding::Chain(fold)) = (ran, &mut fold)
+                && joins.map_or(held != run, |joins| fresh && joins.contains(&hour))
+            {
+                fold.joined(last + 1 < hour);
+            }
+            ran = Some((run, hour));
             stretch = Some(index);
             let at = cursor.as_mut().expect("fixture stretch").at(hour, fresh).projecting(&fields);
             let at = if let Some(indices) = &holder_map {

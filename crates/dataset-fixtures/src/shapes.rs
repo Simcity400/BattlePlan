@@ -17,7 +17,7 @@ use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
 use widget_core::model::{Cell, Codec, Column, RowKey, Writer};
 use widget_core::{Bound, Fixed, Reason, Value};
 
-use crate::feed::feed;
+use crate::feed::{feed, feed_joined};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -87,6 +87,8 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("politics.decisions", Shape::Log, Carry::Concatenate),
     ("politics.event-choices", Shape::Log, Carry::Concatenate),
     ("production.construction-log", Shape::Log, Carry::Concatenate),
+    ("production.spending", Shape::Points, Carry::None),
+    ("production.construction", Shape::Points, Carry::None),
     ("production.spending-months", Shape::Total, Carry::None),
     ("production.spending-month-totals", Shape::Points, Carry::None),
     ("production.produced", Shape::Total, Carry::Local),
@@ -342,6 +344,18 @@ pub fn fold(campaign: &Campaign, registration: Registration, instance: &Instance
         }
         Some(kind) => streamed(campaign, registration, instance, stretches, hours, kind),
     }
+}
+
+pub fn fold_joined(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: &[i32]) -> Hours {
+    if registration.streams().filter(|_| !registration.chain()).is_some() {
+        return fold(campaign, registration, instance, stretches, hours);
+    }
+    let mut states = Vec::new();
+    feed_joined(campaign, registration, instance, stretches, hours, Some(joins), |_, fold| {
+        fold.chain().take(&mut Vec::new());
+        states.push(fold.chain().shown().clone());
+    });
+    Hours::Chain(states)
 }
 
 pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
