@@ -57,6 +57,44 @@ impl Folding {
         known.then_some(changed)
     }
 
+    pub(crate) fn reach(&self) -> Option<u32> {
+        match self {
+            Folding::Chain(fold) => fold.reach(),
+            Folding::Stream(stream) => stream.reach(),
+            Folding::Off => None,
+        }
+    }
+
+    pub(crate) fn kept(&self) -> Option<Vec<(u128, Vec<u8>)>> {
+        let mut records = Vec::new();
+        let mut put = |key: u128, record: &[u8]| records.push((key, record.to_vec()));
+        let exported = match self {
+            Folding::Chain(fold) => fold.export_kept(&mut put),
+            Folding::Stream(stream) => stream.export_kept(&mut put),
+            Folding::Off => false,
+        };
+        exported.then_some(records)
+    }
+
+    pub(crate) fn changed_kept(&mut self) -> Option<Vec<(u128, Option<Vec<u8>>)>> {
+        let mut changed = Vec::new();
+        let mut put = |key: u128, record: Option<&[u8]>| changed.push((key, record.map(<[u8]>::to_vec)));
+        let known = match self {
+            Folding::Chain(fold) => fold.changed_kept(&mut put),
+            Folding::Stream(stream) => stream.changed_kept(&mut put),
+            Folding::Off => false,
+        };
+        known.then_some(changed)
+    }
+
+    pub(crate) fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        match self {
+            Folding::Chain(fold) => fold.import_kept(records),
+            Folding::Stream(stream) => stream.import_kept(records),
+            Folding::Off => Ok(()),
+        }
+    }
+
     pub(crate) fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         match self {
             Folding::Chain(fold) => fold.import(records),

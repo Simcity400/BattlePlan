@@ -269,6 +269,18 @@ impl DesignCosts {
         let first_cost = self.first_cost.changed(first + Banked::<u32, 4>::PARTS, out, put_cost);
         bank && first_cost
     }
+
+    pub(crate) fn export_kept(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.bank.export_kept(first, out)
+    }
+
+    pub(crate) fn import_kept(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.bank.import_kept(first, records)
+    }
+
+    pub(crate) fn changed_kept(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.bank.changed_kept(first, out)
+    }
 }
 
 fn rounded(numerator: i128, denominator: i128) -> Option<i128> {

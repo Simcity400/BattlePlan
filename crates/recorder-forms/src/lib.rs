@@ -23,6 +23,7 @@ use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use replay_data::rows::TableId as RecordedTable;
 use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter};
 
+use crate::back::Replayer;
 use crate::carry::CarryWriter;
 use crate::chain::ChainWriter;
 use crate::decl::{Decl, Shape};
@@ -314,6 +315,17 @@ impl RecordedForms {
         Ok(())
     }
 
+    fn whole<'r>(dataset: &Recorded, facts: &Facts, handed: carry::Handed, through: Hour, replayer: impl FnOnce() -> Result<&'r Replayer, String>) -> Result<Vec<(u128, Vec<u8>)>, String> {
+        let kept = match handed {
+            carry::Handed::Whole(records) => return Ok(records),
+            carry::Handed::Kept(kept) => kept,
+        };
+        let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
+        fold.import_kept(&kept.records)?;
+        let fold = replayer()?.replay((dataset.registration, &dataset.instance), facts, fold, kept.from..=through)?;
+        fold.records().ok_or_else(|| format!("{} keeps no whole state after its earlier hours were folded again", dataset.name))
+    }
+
     fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<()> {
         let Recorded { fold, writer, bytes, name, decl, reseed, .. } = &mut *dataset;
         let fault = match (fold, writer) {
@@ -341,6 +353,7 @@ impl RecordedForms {
                 }
             }
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
+                let reseeded = std::mem::take(reseed);
                 let changed = fold.take(chain.buffer());
                 match fold.fault() {
                     Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
@@ -356,9 +369,12 @@ impl RecordedForms {
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);
-                            if first {
+                            if first || reseeded {
                                 bytes.clear();
                                 out.seed(bytes);
+                            }
+                            if reseeded {
+                                series.restart();
                             }
                             series.hour(tables, hour, bytes, name)?;
                         }
@@ -369,9 +385,13 @@ impl RecordedForms {
             (Folding::Stream(stream), writer) => {
                 bytes.clear();
                 stream.take(bytes);
-                if first {
+                let reseeded = std::mem::take(reseed);
+                if first || reseeded {
                     bytes.clear();
                     stream.seed(bytes);
+                }
+                if let (true, Writer::Series(series)) = (reseeded, &mut *writer) {
+                    series.restart();
                 }
                 match writer {
                     Writer::Series(series) => series.hour(tables, hour, bytes, name)?,
@@ -401,6 +421,8 @@ impl Forms for RecordedForms {
     fn begin_run(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) -> io::Result<()> {
         self.driver.begin_run();
         self.last = None;
+        let facts = &self.facts;
+        let mut replayer: Option<Result<Replayer, String>> = None;
         for dataset in &mut self.datasets {
             Self::declare(dataset, tables);
             if let Some(why) = dataset.decl.not_live {
@@ -409,13 +431,13 @@ impl Forms for RecordedForms {
             }
             dataset.withheld = None;
             dataset.reseed = false;
-            dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
-            if dataset.carry.is_none() {
-                continue;
-            }
+            dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+            let Some(carry) = dataset.carry.as_mut() else { continue };
+            carry.reaches(dataset.fold.reach());
             let outcome = match (&begin.start.join, begin.committed) {
                 (None, _) => Ok(()),
-                (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name).and_then(|(records, read)| {
+                (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name, dataset.fold.reach()).and_then(|(handed, read)| {
+                    let records = Self::whole(dataset, facts, handed, read, || replayer.get_or_insert_with(|| Replayer::open(file, join.parent)).as_ref().map_err(Clone::clone))?;
                     dataset.fold.import(&records)?;
                     dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
                     for hour in carry::gaps(read, begin.start.first) {
@@ -426,7 +448,7 @@ impl Forms for RecordedForms {
                 (Some(_), _) => Err(carry::NOT_CARRIED.to_owned()),
             };
             if outcome.is_err() {
-                dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+                dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
             }
             if let Some(carry) = &dataset.carry {
                 carry.seeded(tables, outcome);
@@ -447,9 +469,10 @@ impl Forms for RecordedForms {
             if let Some(carry) = &mut dataset.carry
                 && !matches!(dataset.fold, Folding::Off)
             {
-                match dataset.fold.changed().filter(|_| !hour.first && !self.resumed) {
+                let changed = if carry.kept() { dataset.fold.changed_kept() } else { dataset.fold.changed() };
+                match changed.filter(|_| !hour.first && !self.resumed) {
                     Some(changed) => carry.changed(tables, changed),
-                    None => carry.hour(tables, dataset.fold.records()),
+                    None => carry.hour(tables, if carry.kept() { dataset.fold.kept() } else { dataset.fold.records() }),
                 }
             }
         }
@@ -529,6 +552,8 @@ impl Forms for RecordedForms {
         }
         let last = r.opt(save::hour_of).map_err(save::codec)?;
         self.driver.resume(&mut r).map_err(save::codec)?;
+        let facts = &self.facts;
+        let mut replayer: Option<Result<Replayer, String>> = None;
         for _ in 0..r.usize().map_err(save::codec)? {
             let name = r.str().map_err(save::codec)?;
             let dataset = self.datasets.iter_mut().find(|dataset| *dataset.name == *name).ok_or_else(|| save::invalid(format!("the derived forms saved {name}, which this build does not write")))?;
@@ -555,7 +580,7 @@ impl Forms for RecordedForms {
                 Writer::Series(series) => series.load(&mut r).map_err(save::codec)?,
                 Writer::Charted(series) => {
                     series.load(&mut r).map_err(save::codec)?;
-                    dataset.fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
+                    dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
                     dataset.reseed = true;
                     continue;
                 }
@@ -567,20 +592,29 @@ impl Forms for RecordedForms {
                 Writer::Counts(counts) => counts.load(&mut r).map_err(save::codec)?,
                 Writer::Withheld => {}
             }
-            let records = match r.u8().map_err(save::codec)? {
+            let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
+            let reach = fold.reach();
+            let stopped = |why: String| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name));
+            let (records, written) = match r.u8().map_err(save::codec)? {
                 0 => return Err(save::invalid(format!("{} cannot be continued after a stop: its fold keeps no state it can hand over", dataset.name))),
-                1 => save::records_of(&mut r).map_err(save::codec)?,
+                1 => {
+                    let records = save::records_of(&mut r).map_err(save::codec)?;
+                    (records.clone(), records)
+                }
                 2 => {
                     let table = carry.ok_or_else(|| save::invalid(format!("{}: saved state names a carry table that was not recorded", dataset.name)))?;
-                    carry::open_records(committed, table, &dataset.name).map_err(save::invalid)?
+                    let open = carry::open_records(committed, table, &dataset.name, reach).map_err(save::invalid)?;
+                    let records = Self::whole(dataset, facts, open.handed, open.through, || replayer.get_or_insert_with(|| Replayer::open(committed, open.run)).as_ref().map_err(Clone::clone)).map_err(stopped)?;
+                    (records, open.written)
                 }
                 tag => return Err(save::codec(CodecError::BadTag(tag))),
             };
-            let mut fold = Folding::open(dataset.registration, &dataset.instance, &self.facts);
-            fold.import(&records).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
+            fold.import(&records).map_err(stopped)?;
             dataset.fold = fold;
             if let Some(carry) = &mut dataset.carry {
-                carry.resume(Some(&records));
+                carry.reaches(reach);
+                carry.resume(Some(&written));
+                dataset.reseed = reach.is_some();
             }
         }
         self.engaged.load(&mut r)?;
