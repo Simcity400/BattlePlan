@@ -2057,7 +2057,7 @@ fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
     let about = app_shell::settings_page::section_label(app_state::app::Section::About);
     let run = Run::new("diagnostics");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": COPY }), frames(2)]]);
+    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "a11y-click": COPY }), frames(2)]]);
     let end = run.play(steps, &[]);
     let shown = run.snapshot("shown.json");
     let text = shown["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str()).find(|v| v.contains("\"versions\"")).expect("the diagnostics text is on the page").to_owned();
