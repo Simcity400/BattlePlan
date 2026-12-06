@@ -404,8 +404,8 @@ fn placements(views: &[(&'static View, Options)], present: &[bool; WIDGETS]) -> 
 
 impl Run {
     fn new(case: &Case) -> Self {
-        let race = ::catalogue::view("factories", "race").unwrap();
-        let country = ::catalogue::view("factories", "country").unwrap();
+        let race = crate::tests::view("factories", "race");
+        let country = crate::tests::view("factories", "country");
         let views = vec![(race, race.options(Vec::new()).unwrap()), (country, country.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap()), (&TABLE, TABLE.options(Vec::new()).unwrap()), (&CHART, CHART.options(Vec::new()).unwrap())];
         let present = [true; WIDGETS];
         let mut page = Page::new(placements(&views, &present), Span::new(FIRST, LAST).unwrap()).unwrap();
