@@ -13,21 +13,21 @@ use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::leaders::{Leader, Standing, person, portrait_key, portrait_of};
+use crate::leaders::{BattleBank, Leader, Standing, battle_columns, battle_counts, hold_battles, person, portrait_key, portrait_of};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
 pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and eligible for automatic top-general selection, 2 while present in UnitLeaders but withheld from automatic selection, 0 when no longer serving").label("Serving");
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Value, "The commander's skill level at this hour").label("Skill");
-pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won in this run").label("Won");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought in this run").label("Fought");
+pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Won");
+pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Fought");
 pub const COMPONENTS_SUM: ColumnSpec = ColumnSpec::new("components-sum", CellKind::Value, "Sum of the commander's four skill components").label("Components");
 
 pub const COLUMNS: [ColumnSpec; 9] = [NAME, ART, COUNTRY, KIND, SERVING, SKILL, WON, FOUGHT, COMPONENTS_SUM];
 
 pub static LEADER_CHOICES: Descriptor = Descriptor {
     name: "land.leader-choices",
-    version: 1,
+    version: 2,
     title: "Commander choices",
     shape: Shape::Table,
     key: "One row per army or navy commander observed up to this hour, keyed by its recorded 64-bit leader reference, carrying its latest name, portrait, country tag, serving state and ranking figures",
@@ -62,7 +62,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
         Input { table: TableId::Characters, columns: &["token"], keyed: true },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
-        Input { table: TableId::LeaderBattleTotals, columns: &["fought", "won"], keyed: true },
+        Input { table: TableId::LeaderBattleTotals, columns: &["fought", "won", "lost"], keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -185,6 +185,7 @@ impl Remembered {
 
 const SCALARS: u8 = handover::OWN;
 const REMEMBERED: u8 = handover::OWN + 1;
+const BANK: u8 = handover::OWN + 2;
 
 fn put_remembered(row: &Remembered, w: &mut Writer) {
     row.name.encode(w);
@@ -221,8 +222,8 @@ pub struct LeaderChoices {
     fields: [usize; 13],
     character: usize,
     portraits: usize,
-    fought: usize,
-    won: usize,
+    battles: [usize; 3],
+    bank: BattleBank,
     refused: bool,
     seen: u64,
     told: handover::Scalars,
@@ -285,8 +286,8 @@ impl LeaderChoices {
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
             character: fold::column(TableId::Characters, "token"),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
-            fought: fold::column(TableId::LeaderBattleTotals, "fought"),
-            won: fold::column(TableId::LeaderBattleTotals, "won"),
+            battles: battle_columns(),
+            bank: BattleBank::default(),
             refused: false,
             seen: u64::MAX,
             told: handover::Scalars::default(),
@@ -390,17 +391,7 @@ impl LeaderChoices {
             },
         };
 
-        let battles = at.input(5);
-        let (won, fought) = if battles.complete() {
-            let slot = battles.find(u128::from(handle));
-            (
-                integer(slot.and_then(|s| battles.number(self.won, s)).unwrap_or(0)),
-                integer(slot.and_then(|s| battles.number(self.fought, s)).unwrap_or(0)),
-            )
-        } else {
-            let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
-            (Value::NotRecorded(why.clone()), Value::NotRecorded(why))
-        };
+        let [fought, won, _] = battle_counts(&self.bank, &at.input(5), self.battles, handle);
         let skill = leader.skill.map_or_else(|| Value::NotRecorded(reason(SKILL_MISSING)), integer);
         let comp = integer(components_sum(leader.components.map(|v| i32::try_from(v).unwrap_or(0))));
         let next = Remembered { name, art, country, kind: leader.kind, serving, skill, won, fought, components_sum: comp };
@@ -425,6 +416,7 @@ impl Fold for LeaderChoices {
         let held = at.holders();
         let holding = held.holding();
         let (holders, leaders, characters, portraits, battles) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5));
+        hold_battles(&mut self.bank, &battles, self.battles);
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if leaders.whole {
             self.active.clear();
@@ -482,6 +474,7 @@ impl Fold for LeaderChoices {
         if all {
             dirty.extend(self.active.keys().copied());
             dirty.extend(self.remembered.keys().copied());
+            dirty.extend(self.bank.banked_keys().copied());
         }
         for handle in dirty {
             self.update_row(handle, held, at, was_refused);
@@ -499,16 +492,19 @@ impl Fold for LeaderChoices {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.remembered.settle();
         self.keyed.settle();
+        self.bank.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
         self.remembered.settle();
         self.keyed.settle();
+        self.bank.settle();
         self.shown.settle()
+    }
 
+    fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -529,11 +525,11 @@ impl Fold for LeaderChoices {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered) && self.bank.export(BANK, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the commander choices' loose fields are not one record".to_owned());
@@ -542,6 +538,7 @@ impl Fold for LeaderChoices {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.remembered.import(REMEMBERED, records, remembered_of)?;
+        self.bank.import(BANK, records)?;
         self.keyed.import(records)
     }
 
@@ -549,8 +546,9 @@ impl Fold for LeaderChoices {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
+        let bank = self.bank.changed(BANK, out);
         let keyed = self.keyed.changed(out);
-        scalars && shown && remembered && keyed
+        scalars && shown && remembered && bank && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {
