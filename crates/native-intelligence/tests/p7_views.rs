@@ -261,6 +261,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     assert_eq!(both.rows.cell(1, value).value(), Some(&Value::known(Fixed::from(1))));
     let said = |row: usize| both.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("2 · 0"), Some("1 · 1")), "the readout gives launches and successes together");
+    assert_eq!(both.spec.0.readout_header.as_deref(), Some(native_intelligence::raid_tally_race::READOUT_KEY), "and its key says which figure is which");
     let part = |row: usize, label: &str| {
         let at = both.rows.columns().iter().position(|c| c.key.starts_with(widget_bars::col::PART) && &*c.label == label).unwrap_or_else(|| panic!("a {label} part"));
         both.rows.cell(row, at).value().cloned()
