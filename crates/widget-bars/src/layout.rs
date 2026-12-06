@@ -931,7 +931,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let ticks = (want_axis && form == Form::Race).then(|| {
         let a = axes[0];
         let earlier = prior.as_mut().and_then(|p| {
-            let same = p.axes.first().is_some_and(|b| b.target == a.target);
+            let same = p.axes.first().is_some_and(|b| b.target == a.target && b.scale() == a.scale());
             p.ticks.take_if(|t| same && t.top == rows_bottom && t.height == axis_h)
         });
         ticks_kept = earlier.is_some();
