@@ -12,7 +12,7 @@ use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, LogWindow, Look, 
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_bars::{BarsBuilder, BarsModel, Who as BarWho};
 use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{ColourRole, Direction, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_core::{ColourRole, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 use widget_time_chart::{Form, TimeChartModel};
 
 pub const PART_CONTRIBUTION: u32 = 0;
@@ -270,8 +270,10 @@ const PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false,
 pub const SHARE_LOOK: Look = Look { measure: "Share of World Tension", format: PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
 pub const UNIT: &str = "World Tension";
+const FULL_TENSION: i128 = 100;
 
-const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, MARKERS, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1]];
+const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1]];
+const STACK_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
 
 pub const MARKERS: OptionSpec = OptionSpec { name: "markers", label: "Threat Markers", kind: OptionKind::Toggle { default: true } };
 
@@ -417,28 +419,15 @@ fn stack_lines(options: &Options, beside: &Beside<'_>) -> Lines {
 }
 
 fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    let markers = threat_markers(options, slice, beside, hour);
-    let mut model = series::chart_marked(&SHARE_LOOK, &stack_lines(options, beside), slice, hour, &markers)?.into_model();
+    let mut model = series::chart(&SHARE_LOOK, &stack_lines(options, beside), slice, hour)?.into_model();
     model.spec.0.form = Form::Stacked;
     model.spec.0.area = true;
+    model.spec.0.axis.full = Some(Fixed::integer(FULL_TENSION));
     Valid::new(model).map_err(|e| e.to_string())
 }
 
 fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    let lines = stack_lines(options, beside);
-    let filter = allowed_slots(options, &lines.labels);
-    series::step_with_log_markers(
-        &SHARE_LOOK,
-        &lines,
-        slice,
-        beside,
-        &crate::threat_events::THREAT_EVENTS,
-        options.toggle(MARKERS.name),
-        model,
-        gains,
-        hour,
-        |at, birth| step_threat_birth(at, birth, &lines.labels, filter.as_ref()),
-    )
+    series::step(&SHARE_LOOK, &stack_lines(options, beside), slice, model, gains, hour)
 }
 
 fn data_paint(paint: Option<Paint>) -> Option<Paint> {
@@ -585,7 +574,7 @@ pub static TENSION_STACK: View = View {
     group: "Diplomacy",
     label: "Contributions Over Time",
     family: Family::TimeChart,
-    reads: HISTORY_READS,
+    reads: STACK_READS,
     options: STACK_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: stack_project, step: stack_step, trailing: views::chart::trailing }),
@@ -800,12 +789,15 @@ mod tests {
 
         let stack_options = TENSION_STACK.options([]).unwrap();
         assert_eq!(stack_options.count(TOP.name), Some(9), "nine countries until another count is chosen");
+        assert!(TENSION_STACK.options.iter().all(|o| o.name != MARKERS.name), "the stack offers no threat markers to switch on");
         let one = TENSION_STACK.options([("top".to_owned(), OptionValue::Count(Some(1)))]).unwrap();
         for (options, drawn) in [(&stack_options, 3), (&one, 3)] {
             let mut stacked = stack_project(options, &slice, &beside, 9).unwrap();
             assert_eq!(stacked.spec.0.form, Form::Stacked);
             assert!(stacked.spec.0.area && stacked.spec.0.end_labels && !stacked.spec.0.legend, "end labels name the layers, so no legend");
             assert_eq!(stacked.spec.0.unit.as_deref(), Some(UNIT));
+            assert_eq!(stacked.spec.0.axis.full, Some(Fixed::integer(100)), "the stack tops out at the game's whole world tension, 100%, not at a padded 150%");
+            assert!(stacked.marker_hours().is_empty(), "the stack draws no row of threat flags along its time axis");
             assert_eq!(stacked.looks.len(), drawn, "every country's share of world tension, or the top one and Other");
             stack_step(options, &slice, &beside, &mut stacked, &[(10, gain_at_10.clone())], 10).unwrap();
             let direct = stack_project(options, &slice, &beside, 10).unwrap();

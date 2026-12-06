@@ -88,14 +88,21 @@ fn score_key(options: &Options) -> (&'static str, &'static str) {
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let (look, part) = line_measure(options);
-    let chart = series::chart(look, &Lines::part(options, beside, part), slice, hour)?;
-    let Some(why) = zeroed(beside, score_key(options).0) else { return Ok(chart) };
-    let mut model = chart.into_model();
-    model.spec.0.empty = Some(Arc::from(why));
-    Valid::new(model).map_err(|e| e.to_string())
+    match zeroed(beside, score_key(options).0) {
+        Some(why) => series::empty_chart(look, slice, hour, &why),
+        None => series::chart(look, &Lines::part(options, beside, part), slice, hour),
+    }
+}
+
+fn unscored(model: &TimeChartModel) -> bool {
+    model.keys().len() == 0 && model.spec().empty.as_deref() == Some(NO_SCORE)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    if unscored(model) || zeroed(beside, score_key(options).0).is_some() {
+        *model = project(options, slice, beside, hour)?;
+        return Ok(());
+    }
     let (look, part) = line_measure(options);
     series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
 }
@@ -151,14 +158,11 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         label: Some(Arc::from(label)),
         unit: Some(Arc::from("Points")),
         format: Some(Format::Integer),
+        nothing: zeroed(beside, by).map(Arc::from),
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let bars = widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())?;
-    let Some(why) = zeroed(beside, by) else { return Ok(bars) };
-    let mut model = bars.into_model();
-    model.spec.0.empty = Some(Arc::from(why));
-    Valid::new(model).map_err(|e| e.to_string())
+    widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {
