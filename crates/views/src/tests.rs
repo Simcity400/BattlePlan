@@ -24,7 +24,7 @@ fn registration_enumerates_every_declared_view_and_each_reads_a_registered_datas
     for view in all() {
         let options = view.options(Vec::new()).unwrap();
         let sources = view.sources(&options).unwrap();
-        assert_eq!((sources.len(), view.hosted()), (view.reads.len(), Ok(())), "{}: its first read and the tables beside it are hosted", view.id());
+        assert_eq!((sources.len(), view.hosted()), (1 + view.sides().len(), Ok(())), "{}: its first read and the tables beside it are hosted", view.id());
         assert!(std::ptr::eq(find(view.kind, view.view).unwrap(), view));
     }
 }

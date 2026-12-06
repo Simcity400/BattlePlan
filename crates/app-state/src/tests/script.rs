@@ -298,6 +298,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Cancel,
             ExportEvent::Retry,
             ExportEvent::Dismiss,
+            ExportEvent::Hide,
+            ExportEvent::Show,
         ]
         .map(AppEvent::Export),
     );

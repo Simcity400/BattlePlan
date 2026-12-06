@@ -396,8 +396,8 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     let named = strikes.iter().find(|o| words(&o.cells[column::EVENT]).as_deref() == Some("Sun Lance")).expect("the weapon named through its recorded token");
     assert_eq!((named.cells[column::ACTOR].clone(), named.cells[column::TARGET].clone()), (Cell::Int(0), Cell::Int(2)), "launcher and owner by holder slot");
     assert_eq!(detail(named, "Units hit")[column::AMOUNT], Cell::Value(Value::known(Fixed::from(1))));
-    assert_eq!(detail(named, "Manpower Lost")[column::AMOUNT], Cell::Value(Value::known(Fixed::from(630))), "units and air crews");
-    assert_eq!(detail(named, "Equipment Lost")[column::AMOUNT], Cell::Value(Value::known(Fixed::from_i64(250_000, 5).unwrap())));
+    assert_eq!(detail(named, "Manpower lost")[column::AMOUNT], Cell::Value(Value::known(Fixed::from(630))), "units and air crews");
+    assert_eq!(detail(named, "Equipment lost")[column::AMOUNT], Cell::Value(Value::known(Fixed::from_i64(250_000, 5).unwrap())));
     assert_eq!(detail(named, "War support change, percentage points")[column::AMOUNT], Cell::Value(Value::known(Fixed::from_i64(-7_500, 3).unwrap())));
     assert_eq!(detail(named, "Building levels destroyed")[column::AMOUNT], Cell::Value(Value::known(Fixed::new(25_000_000, 7).unwrap())), "building damage converted through game_model::nuclear_strikes");
     assert_eq!(words(&detail(named, "State")[column::EVENT]).as_deref(), Some("Glass Coast"));
@@ -409,9 +409,9 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     assert_eq!(why(&unnamed.cells[column::TARGET]).as_deref(), Some(feed::NO_ROLE), "a province without a state has no owner");
     assert_eq!(words(&detail(unnamed, "Province")[column::EVENT]).as_deref(), Some("Province 400"));
     assert!(why(&detail(unnamed, "Province")[column::EVENT]).is_some_and(|why| why.contains("absent")));
-    assert!(why(&detail(unnamed, "Equipment Lost")[column::AMOUNT]).is_some_and(|why| why.contains("synthetic refusal (2×)")), "a refused part is not recorded with its recorded reason");
+    assert!(why(&detail(unnamed, "Equipment lost")[column::AMOUNT]).is_some_and(|why| why.contains("synthetic refusal (2×)")), "a refused part is not recorded with its recorded reason");
     assert!(why(&detail(unnamed, "Building levels destroyed")[column::AMOUNT]).is_some_and(|why| why.contains("building hook unread (1×)")), "refused building damage names its recorded refusal");
-    assert!(why(&detail(unnamed, "Manpower Lost")[column::AMOUNT]).is_some());
+    assert!(why(&detail(unnamed, "Manpower lost")[column::AMOUNT]).is_some());
 }
 
 #[test]

@@ -27,7 +27,7 @@ fn params_take_defaults_and_refuse_by_name() {
     assert_eq!(army.params([("count", "host")]).unwrap().get("count"), Some("host"));
     assert!(matches!(army.params([("count", "both")]), Err(ParamError::Choice { name: "count", .. })));
     assert!(matches!(army.params([("country", "X")]), Err(ParamError::Unknown { .. })));
-    assert_eq!(army.instance(army.defaults()).to_string(), "land.army?count=owner");
+    assert_eq!(army.instance(army.defaults()).to_string(), "land.army?count=owner&parts=none");
     assert_eq!(catalogue::FACTORIES.instance(catalogue::FACTORIES.defaults()).to_string(), "world.factories");
     static OPEN: crate::Descriptor = crate::Descriptor {
         name: "test.open",

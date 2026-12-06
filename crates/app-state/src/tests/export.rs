@@ -159,6 +159,11 @@ fn cancelling_the_picker_starts_zero_jobs_and_a_chosen_name_gets_its_extension()
     let [ExportEffect::Pick { token, ref name, output: Output::Video }] = export.step(ExportEvent::Start).effects()[..] else { panic!("without a destination Start asks for one") };
     assert_eq!(name, "battleplan-overview-3.mp4");
     assert_eq!(export.step(ExportEvent::Start), Outcome::Ignored(Ignored::NotNow), "one picker at a time");
+    let [ExportEffect::RenderPreview { token: preview, .. }] = export.step(ExportEvent::Preview).effects()[..] else { panic!("a preview renders beside the picker") };
+    assert_eq!(export.step(ExportEvent::PreviewFailed { token, why: "no".into() }), Outcome::Ignored(Ignored::Stale), "the picker's token answers no preview");
+    assert_eq!(export.step(ExportEvent::Picked { token: preview, path: None }), Outcome::Ignored(Ignored::Stale), "the preview's token answers no picker");
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Rendering(rendering), picking: Some(picking), .. } if *rendering == preview && *picking == token), "both still wait: {:?}", export.state());
+    export.step(ExportEvent::PreviewShown { token: preview });
     assert!(export.step(ExportEvent::Picked { token, path: None }).effects().is_empty(), "a cancelled picker starts nothing");
     assert_eq!(export.kind(), "configuring");
     assert!(!export.running());

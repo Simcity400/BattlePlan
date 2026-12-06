@@ -242,9 +242,9 @@ fn national_focus_card_shows_the_focus_in_progress_then_completed_focuses_newest
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let at = |key: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key}: {keys:?}")), model.rows.column(column).unwrap()).clone();
     assert_eq!(words(&at("KRR#0/current", col::TITLE)).as_deref(), Some("Bridge Plan"));
-    assert_eq!(words(&at("KRR#0/current", col::STATE)).as_deref(), Some("In Progress"));
+    assert_eq!(words(&at("KRR#0/current", col::STATE)).as_deref(), Some("In progress"));
     assert_eq!(words(&at("KRR#0/current", col::SUB)).as_deref(), Some(&format!("Day 3 of 10 · due {}", widget_core::date::format_day(4 + 8 * 24))[..]));
-    assert_eq!(words(&at("KRR#0/current", col::FIGURE_LABEL)).as_deref(), Some("Days Left"));
+    assert_eq!(words(&at("KRR#0/current", col::FIGURE_LABEL)).as_deref(), Some("Days left"));
     assert_eq!(words(&at("KRR#0/current", col::FIGURE)).as_deref(), Some("8"));
     assert_eq!(at("KRR#0/current", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan"))));
     assert_eq!(at("KRR#0/done/1", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter"))));

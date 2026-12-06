@@ -381,10 +381,10 @@ fn territory_breakdown_supports_all_measures_owned_rule_parts_and_mosaic_forms_a
     let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("territory-breakdown is a breakdown") };
 
     for (measure, rule, form_key, expected_form, expected_label, expected_unit, expected_whole, expected_kaa) in [
-        ("provinces", "owned", "parts", Form::Parts, "Owned", "provinces", 63i64, 28i64),
+        ("provinces", "owned", "parts", Form::Parts, "Owned", "Provinces", 63i64, 28i64),
         ("victoryPoints", "controlled", "mosaic", Form::Mosaic, "Controlled", "VP", 140, 50),
-        ("area", "owned", "ring", Form::Ring, "Owned", "map cells", 2300, 900),
-        ("states", "owned", "parts", Form::Parts, "Owned", "states", 6, 2),
+        ("area", "owned", "ring", Form::Ring, "Owned", "Map Cells", 2300, 900),
+        ("states", "owned", "parts", Form::Parts, "Owned", "States", 6, 2),
     ] {
         let params = territory_breakdown::TERRITORY_REGIONS.params([("measure", measure), ("rule", rule)]).unwrap();
         let inst = territory_breakdown::TERRITORY_REGIONS.instance(params);

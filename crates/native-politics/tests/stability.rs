@@ -235,7 +235,7 @@ fn politics_stability_tracks_stability_and_war_support_per_holder_slot_with_miss
     assert_eq!(read.at(5, key(0, WAR_SUPPORT_PART)), Held::Value(36_250));
 
     assert_eq!(read.at(8, key(0, STABILITY_PART)), Held::Value(54_000));
-    assert!(matches!(read.at(8, key(0, WAR_SUPPORT_PART)), Held::Missing(why) if why.contains("War Support")));
+    assert!(matches!(read.at(8, key(0, WAR_SUPPORT_PART)), Held::Missing(why) if why.contains("War support")));
 
     assert!(matches!(read.dark(16), Some(Dark::Blind(why)) if why.contains("Country stability")));
     assert!(matches!(read.dark(18), Some(Dark::Blind(_))));
@@ -334,9 +334,9 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         drawn,
         [
             ("KRR~part0".to_owned(), Some("Korr Republic · Stability".to_owned()), Role::Primary, Paint::Series(0)),
-            ("KRR~part1".to_owned(), Some("Korr Republic · War support".to_owned()), Role::Comparison, Paint::Series(0)),
+            ("KRR~part1".to_owned(), Some("Korr Republic · War Support".to_owned()), Role::Comparison, Paint::Series(0)),
             ("MNN~part0".to_owned(), Some("Menn Directorate · Stability".to_owned()), Role::Primary, Paint::Series(1)),
-            ("MNN~part1".to_owned(), Some("Menn Directorate · War support".to_owned()), Role::Comparison, Paint::Series(1)),
+            ("MNN~part1".to_owned(), Some("Menn Directorate · War Support".to_owned()), Role::Comparison, Paint::Series(1)),
         ],
         "chosen countries are compared, each with stability and war support in its own colour, war support drawn as its comparison"
     );

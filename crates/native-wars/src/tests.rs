@@ -421,7 +421,7 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     let paired = (stepping.project)(&both("resistance"), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     assert_eq!(
         looks(&paired),
-        [line("KAA~part0", "Kandor", Role::Primary), line("KAA~part1", "Kandor · Average compliance", Role::Comparison), line("KCC~part0", "Covet", Role::Primary), line("KCC~part1", "Covet · Average compliance", Role::Comparison)],
+        [line("KAA~part0", "Kandor", Role::Primary), line("KAA~part1", "Kandor · Average Compliance", Role::Comparison), line("KCC~part0", "Covet", Role::Primary), line("KCC~part1", "Covet · Average Compliance", Role::Comparison)],
         "both measures draw each of the two most resisted occupiers twice: resistance, by which they are ranked, and compliance as its comparison"
     );
     assert_eq!(paired.paint(&RowKey::new("KAA~part0")), paired.paint(&RowKey::new("KAA~part1")), "a country's two lines share its colour");
@@ -432,7 +432,7 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     let by_compliance = (stepping.project)(&both("compliance"), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     assert_eq!(
         looks(&by_compliance),
-        [line("KAA~part0", "Kandor · Average resistance", Role::Comparison), line("KAA~part1", "Kandor", Role::Primary), line("KBB~part0", "Brell · Average resistance", Role::Comparison), line("KBB~part1", "Brell", Role::Primary)],
+        [line("KAA~part0", "Kandor · Average Resistance", Role::Comparison), line("KAA~part1", "Kandor", Role::Primary), line("KBB~part0", "Brell · Average Resistance", Role::Comparison), line("KBB~part1", "Brell", Role::Primary)],
         "ranking both by compliance draws the two occupiers with the most compliance, compliance as the ranked line"
     );
     let mut source = three_occupiers(12);

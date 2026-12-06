@@ -551,8 +551,9 @@ fn the_page_map_exists_only_while_a_map_is_on_screen_and_a_map_widget_takes_the_
     assert_eq!(app.map_place(), Some(MapSurface::Battle));
     assert_eq!(app.map_shows(widget), Shows::Plate { at: MapSurface::Battle }, "the tile names where the map is");
     assert_eq!(app.step(AppEvent::MapBorrowed(true)), Outcome::Ignored(Ignored::Unchanged));
-    assert!(destroyed(&app.step(AppEvent::Go(Location::Settings(crate::app::Section::About))).effects(), MapSurface::Battle), "a borrow holds the map only while its window is on screen");
-    assert!(created(&app.step(AppEvent::Go(Location::Analytics)).effects(), MapSurface::Battle).is_some());
+    let over = app.step(AppEvent::Go(Location::Settings(crate::app::Section::About))).effects();
+    assert!(!any_destroyed(&over) && app.map_place() == Some(MapSurface::Battle), "Settings opens over the page, so the battle window keeps the map under it: {over:?}");
+    assert!(!any_created(&app.step(AppEvent::Go(Location::Analytics)).effects()));
     let returned = app.step(AppEvent::MapBorrowed(false)).effects();
     assert!(!any_destroyed(&returned), "the map goes back to the tile when the battle window lets it go: {returned:?}");
     assert_eq!(app.map_place(), Some(widget));
@@ -642,9 +643,10 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
 #[test]
 fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_changes_something() {
     use crate::notice::{restored, NoticeEvent, Unreadable, Version};
-    let newer = r#"{"version":7,"document":{"whatever":true}}"#;
-    let pages = restored::<crate::layout::PagesDocument>(serde_json::from_str::<Version>(newer).map_err(|e| e.to_string()), || serde_json::from_str(newer).map_err(|e| e.to_string()));
-    assert_eq!(pages, Restored::Unreadable(Unreadable::UnknownVersion(7)), "the shell tells a newer file from a damaged one by its version alone");
+    let next = <crate::layout::PagesDocument as crate::document::Document>::VERSION + 1;
+    let newer = format!(r#"{{"version":{next},"document":{{"whatever":true}}}}"#);
+    let pages = restored::<crate::layout::PagesDocument>(serde_json::from_str::<Version>(&newer).map_err(|e| e.to_string()), || serde_json::from_str(&newer).map_err(|e| e.to_string()));
+    assert_eq!(pages, Restored::Unreadable(Unreadable::UnknownVersion(next)), "the shell tells a newer file from a damaged one by its version alone");
     let broken = r#"{"version":1,"document":{"appearance":3}}"#;
     let settings = restored::<Settings>(serde_json::from_str::<Version>(broken).map_err(|e| e.to_string()), || serde_json::from_str(broken).map_err(|e| e.to_string()));
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
@@ -653,7 +655,7 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
     assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
-    assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
+    assert_eq!(app.notices().shown()[0].text, format!("Couldn’t restore your saved pages and layouts: the file is version {next}, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something."));
     let mut writes = Vec::new();
     for event in [AppEvent::Tick(1.0), AppEvent::Tick(20.0), AppEvent::Go(Location::Analytics), AppEvent::Width(700), AppEvent::Visible(false)] {
         writes.extend(app.step(event).effects().into_iter().filter(|e| matches!(e, AppEffect::Layouts(_) | AppEffect::Settings(_) | AppEffect::Notes(_))));
@@ -1300,7 +1302,7 @@ fn a_reply_that_writes_while_a_restart_waits_is_kept_and_the_install_waits_for_i
     use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
     let mut app = start();
     downloaded(&mut app);
-    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::SidebarIcon("library".into()) }))).effects()[..] else { panic!() };
     assert!(!installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()), "a file job is in flight, so the install waits");
     let stored = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() }));
     let effects = stored.clone().effects();
@@ -1480,7 +1482,7 @@ fn discarding_failed_notes_does_not_discard_a_later_setting() {
     let notes = app.step(AppEvent::Note(crate::session::NoteEdit::Rename(crate::session::RecordingId("r".into()), "Plan Z".into()))).effects();
     let Some(token) = notes.iter().find_map(|e| match e { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{notes:?}") };
     app.step(AppEvent::NotesWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
-    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::SidebarIcon("library".into()) }))).effects()[..] else { panic!() };
     app.step(AppEvent::Leave(Leave::Close));
     app.step(AppEvent::Leaving(LeavingEvent::Discard));
     let stored = app.step(AppEvent::Files(FilesEvent::Stored { token: file, image: "img-1".into() })).effects();
@@ -2015,8 +2017,8 @@ fn the_one_map_moves_between_the_map_page_tiles_the_battle_window_and_the_pop_ou
     assert_eq!(app.map_place(), Some(MapSurface::Widget(second)));
     assert_eq!(made_and_dropped(&all), (1, 0), "every move kept the one map: {all:?}");
     assert_eq!(app.map().kind(), "ready");
-    let away = app.step(AppEvent::Go(Location::Settings(crate::app::Section::Folders))).effects();
-    assert_eq!(made_and_dropped(&away), (0, 1), "with no map place on screen the map is released");
+    let over = app.step(AppEvent::Go(Location::Settings(crate::app::Section::Folders))).effects();
+    assert_eq!((made_and_dropped(&over), app.map_place()), ((0, 0), Some(MapSurface::Widget(second))), "Settings opens over the page, so the tile keeps the map under it");
 }
 
 #[test]

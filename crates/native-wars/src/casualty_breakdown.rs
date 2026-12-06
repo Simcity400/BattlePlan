@@ -1045,7 +1045,7 @@ struct WarPart {
     children: Vec<ChildEntry>,
 }
 
-const NO_CASUALTIES: &str = "No war casualties by this date.";
+pub(crate) const NO_CASUALTIES: &str = "No war casualties by this date.";
 
 fn project_breakdown(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     if let Some(why) = &state.missing {

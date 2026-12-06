@@ -2654,7 +2654,7 @@ fn copying_diagnostics_twice_does_not_embed_the_first_copy() {
 #[test]
 fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes_it() {
     let run = Run::new("cache-size");
-    let open = || vec![app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2)];
+    let open = || vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2)];
     let leave = || vec![app(json!({ "Go": { "Settings": "Folders" } })), frames(2)];
     let steps = script([vec![frames(1), json!({ "fail-jobs": 1 })], open(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
     run.play(steps, &[]);
@@ -3334,7 +3334,7 @@ fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
     let recording = run.recording("campaign");
     let own = own_copy(&run, &recording);
     let moved = run.dir.join("moved.battleplan");
-    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": [moved.to_string_lossy()] }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
+    let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() })], opened(own.to_str().unwrap()), vec![json!({ "say": "ready" }), json!("wait-input"), app(json!({ "Campaign": [0, { "Moved": [moved.to_string_lossy()] }] })), frames(1), json!("settle"), frames(1), app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("moved.json") })]]);
     let script_path = run.dir.join("repoint.json");
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
@@ -3373,7 +3373,7 @@ fn replacing_a_recording_during_open_cannot_mix_two_campaigns() {
 fn touching_another_content_variant_does_not_change_the_dashboard_store() {
     let run = Run::new("content-variant");
     let recording = run.recording("campaign");
-    let look = |name: &str| vec![app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(2)];
+    let look = |name: &str| vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(2)];
     let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("first.json")]), &[]);
     drop(first);
     let named = diagnostics_report(&run.snapshot("first.json"))["recordings"][0]["contentShown"].as_str().map(str::to_owned);
@@ -3584,7 +3584,7 @@ fn a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement()
     for seed in [1u64, 2, 3, 4] {
         let run = Run::new(&format!("diagnostics-visits-{seed}"));
         let go = |section: &str| app(json!({ "Go": { "Settings": section } }));
-        let steps = script([vec![frames(1), json!("hold-pool"), go("Diagnostics"), frames(1), go("Folders"), frames(1), go("Diagnostics"), frames(1), json!("release-pool"), json!({ "scramble": seed }), frames(2), json!("settle"), frames(2)]]);
+        let steps = script([vec![frames(1), json!("hold-pool"), go("About"), frames(1), go("Folders"), frames(1), go("About"), frames(1), json!("release-pool"), json!({ "scramble": seed }), frames(2), json!("settle"), frames(2)]]);
         let end = run.play(steps, &[]);
         let cache = &diagnostics_report(&end)["cache"];
         assert_eq!(cache["visit"], 2, "seed {seed}: the shown measurement is the current visit's: {cache:#}");
