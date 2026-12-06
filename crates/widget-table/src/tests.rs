@@ -1534,17 +1534,18 @@ fn the_next_reading_is_matched_by_column_key_and_kind() {
         let _ = r;
         t.build().unwrap().into_model()
     };
+    let every = TableState { choices: std::sync::Arc::new(Choices { bars: Some(BarsMode::All), ..Choices::default() }), ..TableState::default() };
     let now = mk(1, &[("a", 50), ("b", 100)]);
     let lacking = mk(2, &[("b", 100)]);
-    let d = draw(&kit, &now, Some(&lacking), &TableState::default(), body(700.0, 300.0));
+    let d = draw(&kit, &now, Some(&lacking), &every, body(700.0, 300.0));
     let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 2);
     assert_eq!(bar.from, bar.to, "a column the next reading lacks holds its mark");
     let lacking_b = mk(2, &[("a", 50)]);
-    let d = draw(&kit, &now, Some(&lacking_b), &TableState::default(), body(700.0, 300.0));
+    let d = draw(&kit, &now, Some(&lacking_b), &every, body(700.0, 300.0));
     let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 3);
     assert_eq!(bar.from, bar.to, "a column past the end of the next reading holds its mark");
     let reordered = mk(2, &[("b", 10), ("a", 100)]);
-    let d = draw(&kit, &now, Some(&reordered), &TableState::default(), body(700.0, 300.0));
+    let d = draw(&kit, &now, Some(&reordered), &every, body(700.0, 300.0));
     let bar = behind_bar(d.layout.placed(&RowKey::from("x")).unwrap(), 2);
     let full = behind_bar(d.layout.placed(&RowKey::from("z")).unwrap(), 2);
     assert_eq!(bar.to.width(), full.from.width(), "the bar glides to the next reading of the same column");
