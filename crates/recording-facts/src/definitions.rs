@@ -70,7 +70,7 @@ fn scoped<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> T {
 
 pub const NO_REGISTRIES: &str = "The recording's trigger and effect registries are unavailable, so its scripts are not read";
 
-pub(crate) fn registries() -> Result<(), String> {
+pub fn registries() -> Result<(), String> {
     match executable_tables::current().map(|tables| tables.registries.as_ref()) {
         Some(Ok(_)) => Ok(()),
         Some(Err(withheld)) => Err(format!("{NO_REGISTRIES}: {withheld}")),

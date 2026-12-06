@@ -13,13 +13,22 @@ use widget_table::{Col, GroupId, TableBuilder, TableModel, TipLine, Who, kind};
 use widget_time_chart::TimeChartModel;
 
 use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL, SCORE, TOTAL};
-use crate::score_multipliers::{SCORE_MULTIPLIERS, all_zero};
+use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
 
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
-const ZEROED: &str = "The game score is zero for every country: this recording's game ran all six score multipliers at 0, as its mod sets them.";
+const TOTAL_ZEROED: &str = "The total score is zero for every country: this recording's game ran the total score multiplier at 0.";
+const TOTAL_PARTS_ZEROED: &str = "The total score is zero for every country: it adds only the army, navy and air scores, and this recording's game ran the army, navy and air score multipliers at 0.";
 
-fn zeroed(beside: &Beside<'_>) -> bool {
-    matches!(beside.of(&SCORE_MULTIPLIERS), Some(views::Side::Read(state)) if all_zero(state))
+fn zeroed(beside: &Beside<'_>, by: &str) -> Option<String> {
+    let Some(views::Side::Read(state)) = beside.of(&SCORE_MULTIPLIERS) else { return None };
+    let zero = |key: &str| score_multipliers::zero(state, key);
+    match by {
+        "total" if zero("total") => Some(TOTAL_ZEROED.to_owned()),
+        "total" if ["army", "navy", "air"].into_iter().all(zero) => Some(TOTAL_PARTS_ZEROED.to_owned()),
+        "total" => None,
+        part if zero(part) => Some(format!("The {part} score is zero for every country: this recording's game ran the {part} score multiplier at 0.")),
+        _ => None,
+    }
 }
 
 pub const RANK_BY: OptionSpec = OptionSpec {
@@ -83,11 +92,9 @@ fn score_key(options: &Options) -> (&'static str, &'static str) {
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let (look, part) = line_measure(options);
     let chart = series::chart(look, &Lines::part(options, beside, part), slice, hour)?;
-    if !zeroed(beside) {
-        return Ok(chart);
-    }
+    let Some(why) = zeroed(beside, score_key(options).0) else { return Ok(chart) };
     let mut model = chart.into_model();
-    model.spec.0.empty = Some(Arc::from(ZEROED));
+    model.spec.0.empty = Some(Arc::from(why));
     Valid::new(model).map_err(|e| e.to_string())
 }
 
@@ -151,11 +158,9 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
     let bars = widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())?;
-    if !zeroed(beside) {
-        return Ok(bars);
-    }
+    let Some(why) = zeroed(beside, by) else { return Ok(bars) };
     let mut model = bars.into_model();
-    model.spec.0.empty = Some(Arc::from(ZEROED));
+    model.spec.0.empty = Some(Arc::from(why));
     Valid::new(model).map_err(|e| e.to_string())
 }
 
@@ -360,8 +365,8 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         }
         r.tips([faction_tip(&faction)].into_iter().chain(tips.iter().cloned()).collect()).country(tag);
     }
-    if zeroed(beside) {
-        b.empty(ZEROED, None);
+    if let Some(why) = zeroed(beside, sort_key) {
+        b.empty(&why, None);
     } else if found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No countries scored at this date.", None);
     }

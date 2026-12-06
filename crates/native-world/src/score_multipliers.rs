@@ -47,11 +47,9 @@ pub static DATASET: Dataset = Dataset {
     open: |_, _| Box::new(Multipliers::new()),
 };
 
-pub fn all_zero(state: &State) -> bool {
+pub fn zero(state: &State, key: &str) -> bool {
     state.missing.is_none()
-        && state.table.rows().first().is_some_and(|row| {
-            row.cells.len() == MULTIPLIERS.len() && row.cells.iter().all(|cell| cell.value().and_then(Value::exact).is_some_and(Fixed::is_zero))
-        })
+        && state.table.column(key).zip(state.table.rows().first()).is_some_and(|(at, row)| row.cells.get(at).and_then(|cell| cell.value()).and_then(Value::exact).is_some_and(Fixed::is_zero))
 }
 
 pub struct Multipliers {
