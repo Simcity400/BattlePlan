@@ -93,7 +93,7 @@ pub const MONTH_OPENING_MISSING: &str = "The month's opening count was not recor
 pub const NEGATIVE_TOTAL: &str = "The recorded naval loss total is negative at this hour";
 pub(crate) const UNPLACED_WHY: &str = "Some naval losses could not be placed on a country because the country has no recorded link or holder at this hour";
 
-const COLUMN_KEYS: [(&str, &str); 6] = [("lost", "Lost"), ("sunk", "Sunk by"), ("lost:ships", "Ships"), ("lost:convoys", "Convoys"), ("sunk:ships", "Ships"), ("sunk:convoys", "Convoys")];
+const COLUMN_KEYS: [(&str, &str); 6] = [("lost", "Lost"), ("sunk", "Sunk By"), ("lost:ships", "Ships"), ("lost:convoys", "Convoys"), ("sunk:ships", "Ships"), ("sunk:convoys", "Convoys")];
 const COLUMN_PARTS: [(u8, u8); 6] = [(LOST, BOTH), (SUNK_BY, BOTH), (LOST, SHIPS), (LOST, CONVOYS), (SUNK_BY, SHIPS), (SUNK_BY, CONVOYS)];
 
 fn columns() -> Vec<Column> {

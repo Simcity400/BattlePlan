@@ -69,7 +69,7 @@ fn synthetic_losses_campaign() -> Campaign {
                 loss_row(0, KRR_ID, 10, 3, 0, 0, 400_000, 0),
                 loss_row(1, MNN_ID, 10, 2, 500_000, 0, 100_000, 0),
             ];
-            if hour == 2 {
+            if hour == 2 || hour == 4 {
                 rows.push(loss_row(1, MNN_ID, 10, 9, 0, 0, 150_000, 0));
             }
             if hour == 3 {
@@ -143,6 +143,7 @@ fn losses_dataset_aggregates_totals_causes_unattributed_overflow_refusals_rekey_
     assert!(matches!(stream.at(4, part_key(0, TAKEN_PART)), Held::Missing(why) if why.as_ref() == OVERFLOW_WHY));
 
     assert!(by_hour[&5].missing.as_deref().is_some_and(|why| why.contains("Air loss totals")));
+    assert!(by_hour[&5].table.column("cause:9").is_none(), "a refused hour heads only the proved causes, whatever unproved cause the hour before it showed, so it reads the same however it was reached");
     assert!(matches!(stream.dark(5), Some(Dark::Blind(_))));
     assert!(by_hour[&6].missing.as_deref().is_some_and(|why| why.contains("Who holds")));
     assert!(matches!(stream.dark(6), Some(Dark::Blind(_))));

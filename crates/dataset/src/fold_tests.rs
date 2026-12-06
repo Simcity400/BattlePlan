@@ -251,6 +251,25 @@ fn identity_is_never_carried_across_hours_where_it_was_unknown_through_the_fold(
 }
 
 #[test]
+fn holders_stepped_back_across_a_rename_name_the_country_as_it_was_named_at_the_earlier_hour() {
+    let held = recording(1, |synthetic, _| snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]));
+    let named = |name: &str| Identity { name: TextValue::Known(widget_core::Text::new(name).unwrap()), paint: widget_core::model::Paint::Series(1), art: None };
+    let mut identities = Identities::default();
+    identities.known(0, 20);
+    identities.push("AAA", 0, named("Alpha land"));
+    identities.push("AAA", 10, named("Alpha union"));
+    let mut cursor = held.cursor(0, &fold::HOLDER_TABLES);
+    let mut holders = fold::Holders::default();
+    let mut name_at = |ordinal: i32, hour: i32| {
+        let at = cursor.at(ordinal, ordinal == 0);
+        holders.update(&at.input(0), &at.input(1), hour, &identities);
+        holders.country(7).map(|country| country.cells[0].clone())
+    };
+    assert_eq!(name_at(0, 10).as_ref().and_then(text), Some("Alpha union"));
+    assert_eq!(name_at(1, 9).as_ref().and_then(text), Some("Alpha land"), "a reader stepping back an hour over the rename, with no holder changed, names the country as it was then");
+}
+
+#[test]
 fn why_a_breakdown_is_incomplete_is_kept_per_row_even_with_no_part_column() {
     let held = recording(2, |synthetic, _| {
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);

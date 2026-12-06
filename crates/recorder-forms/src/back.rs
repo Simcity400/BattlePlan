@@ -578,7 +578,10 @@ impl<'r> Rows<'r> {
         let plans = asked
             .into_iter()
             .map(|Asked { registration, instance, kept }| {
-                let needs_before = matches!(registration, Registration::Stream(dataset) if dataset.kind != Kind::Series);
+                let needs_before = match registration {
+                    Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
+                    Registration::Stream(dataset) => dataset.kind != Kind::Series,
+                };
                 let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
                 let way = match same {
                     Some(kept) if kept.hour == hour => Way::Reuse,
