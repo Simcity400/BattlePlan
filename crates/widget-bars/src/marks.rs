@@ -1,6 +1,8 @@
-use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use scene_marks::{ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, Stamp, Tween};
 use widget_core::out::{TickLabel, Ticks};
-use scene_style::TypeRole;
+use scene_style::{ShadowLayer, TypeRole};
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Ranked};
@@ -24,6 +26,15 @@ struct Cue {
 
 fn cue_keys(row: &str) -> Cue {
     Cue { plate: Key::of(("bars", "lift", row)), up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
+}
+
+fn plate_stamp(rect: Rect, radius: f32, fill: Color, layers: &[ShadowLayer]) -> Stamp {
+    let mut h = DefaultHasher::new();
+    ([rect.x0, rect.y0, rect.x1, rect.y1, radius].map(f32::to_bits), fill).hash(&mut h);
+    for s in layers {
+        ([s.x, s.y, s.blur, s.spread].map(f32::to_bits), Color::from(s.colour)).hash(&mut h);
+    }
+    Stamp::of(h.finish())
 }
 
 fn segmented(marks: &[Mark], axis: usize) -> bool {
@@ -114,8 +125,12 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             out.b.set_slot(plate);
             let rect = Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height);
             let radius = cx.radius(st.lift_radius);
-            shadow(out, keys.plate.child("shadow"), rect, radius, &cx.tokens.elevation.get(st.lift_shadow));
-            out.b.rect(keys.plate.child("plate"), rect, &RectStyle::fill(cx.tokens.colour(st.lift_plate).with_alpha(1.0).into()).radius(radius));
+            let layers = cx.tokens.elevation.get(st.lift_shadow);
+            let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
+            out.group(keys.plate.child("group"), plate_stamp(rect, radius, fill, &layers), |out| {
+                shadow(out, keys.plate.child("shadow"), rect, radius, &layers);
+                out.b.rect(keys.plate.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
+            });
             keys
         });
         out.b.set_slot(row_slot);
