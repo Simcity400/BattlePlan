@@ -193,6 +193,13 @@ pub struct FrameContent {
     pub back: Option<BackChip>,
 }
 
+fn time_date(t: &TimeChip, form: Form) -> Option<(String, i32)> {
+    match (form, t.unwrapped()) {
+        (Form::Full, TimeChip::Reading { hour, .. }) if crate::date::date_parts(hour).is_some() => Some((format!("{READING} \u{b7} "), hour)),
+        _ => None,
+    }
+}
+
 fn time_text(t: &TimeChip, window: Option<&str>, form: Form) -> String {
     match (form, t.unwrapped(), window) {
         (Form::Icon, ..) => String::new(),
@@ -204,7 +211,7 @@ fn time_text(t: &TimeChip, window: Option<&str>, form: Form) -> String {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
-    Chip { text: Option<ShapedText>, flag: Option<Rect>, chevron: bool, mark: Option<Rect>, glyph: Option<(Rect, Icon)> },
+    Chip { text: Option<ShapedText>, flag: Option<Rect>, chevron: bool, mark: Option<Rect>, glyph: Option<(Rect, Icon)>, date: Option<crate::states::SlottedDate> },
     Menu,
 }
 
@@ -301,6 +308,14 @@ impl Measure<'_, '_> {
         (self.measure_chrome() + self.cx.styles.frame.chip_icon_size).ceil()
     }
 
+    fn time_label(&self, t: &TimeChip, label: &str, form: Form) -> f32 {
+        let f = &self.cx.styles.frame;
+        match time_date(t, form) {
+            Some((lead, hour)) => self.w(&lead, f.time_font) + crate::states::slotted_date(hour, true, f.time_font, self.cx).width,
+            None => self.w(label, f.time_font),
+        }
+    }
+
     fn time(&self, t: &TimeChip, window: Option<&str>, form: Form, busy: bool) -> f32 {
         let f = &self.cx.styles.frame;
         let label = time_text(t, window, form);
@@ -314,7 +329,7 @@ impl Measure<'_, '_> {
                 parts.push(ms);
             }
             if !label.is_empty() {
-                parts.push(self.w(&label, f.time_font));
+                parts.push(self.time_label(t, &label, form));
             }
             let gaps = parts.len().saturating_sub(1) as f32 * f.time_gap;
             return (f.time_gap + parts.iter().sum::<f32>() + gaps + f.time_gap).ceil();
@@ -325,7 +340,7 @@ impl Measure<'_, '_> {
             parts.push(ms);
         }
         if !label.is_empty() {
-            parts.push(self.w(&label, f.time_font));
+            parts.push(self.time_label(t, &label, form));
         }
         parts.push(f.chevron_size);
         let gaps = parts.len().saturating_sub(1) as f32 * f.time_gap;
@@ -477,10 +492,10 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
         let rect = Rect::from_size(cursor + header_gap, (header.centre().y - f32::midpoint(f.control_height, 0.0)).round(), w, f.control_height).round();
         cursor = rect.x1;
         let look = match form {
-            Form::Full => Look::Chip { text: Some(cx.shape(label, TypeRole::Ui, None)), flag: None, chevron: true, mark: None, glyph: None },
+            Form::Full => Look::Chip { text: Some(cx.shape(label, TypeRole::Ui, None)), flag: None, chevron: true, mark: None, glyph: None, date: None },
             Form::Compact | Form::Icon => {
                 let glyph = Rect::from_size(rect.x0 + f.measure_pad_x, (rect.centre().y - f32::midpoint(f.chip_icon_size, 0.0)).round(), f.chip_icon_size, f.chip_icon_size);
-                Look::Chip { text: None, flag: None, chevron: true, mark: None, glyph: Some((glyph, Icon::Sliders)) }
+                Look::Chip { text: None, flag: None, chevron: true, mark: None, glyph: Some((glyph, Icon::Sliders)), date: None }
             }
         };
         Placed { control: FrameControl::Measure, rect, hit: hit_of(rect, f.hit_target, f.header_height), look, name: format!("{}: measure, {label}", content.title) }
@@ -533,7 +548,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             } else {
                 (Some(cx.shape(&current, TypeRole::Ui, None)), None)
             };
-            Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text, flag: None, chevron: true, mark: None, glyph } }
+            Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text, flag: None, chevron: true, mark: None, glyph, date: None } }
         }
         FrameControl::Country => {
             let c = content.country.as_ref().expect("country chip");
@@ -545,7 +560,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
                 (true, Some(n)) => Some(cx.shape(&n.to_string(), TypeRole::Ui, None)),
                 (true, None) => None,
             };
-            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None, glyph } }
+            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None, glyph, date: None } }
         }
         FrameControl::Time => {
             let t = content.time.expect("time chip");
@@ -562,15 +577,17 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
                 };
                 centred_box(x, size, size)
             });
-            let text = (!label.is_empty()).then(|| cx.shape(&label, f.time_font, None));
+            let dated = time_date(&t, st.time);
+            let text = (!label.is_empty()).then(|| cx.shape(dated.as_ref().map_or(label.as_str(), |(lead, _)| lead.as_str()), f.time_font, None));
+            let date = dated.map(|(_, hour)| crate::states::slotted_date(hour, true, f.time_font, cx));
             let name = if content.busy { format!("{title}: time, {}, {}", t.label(), READING.to_lowercase()) } else { format!("{title}: time, {}", t.label()) };
-            Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None } }
+            Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date } }
         }
         FrameControl::Back => {
             let b = content.back.as_ref().expect("back chip");
             let mark = centred_box(rect.x0 + f.view_menu_pad_left, f.chevron_size, f.chevron_size);
             let text = cx.shape(&b.label, TypeRole::Ui, None);
-            Placed { control, rect, hit, name: format!("{title}: {}, {}", b.name, b.label), look: Look::Chip { text: Some(text), flag: None, chevron: false, mark: Some(mark), glyph: None } }
+            Placed { control, rect, hit, name: format!("{title}: {}, {}", b.name, b.label), look: Look::Chip { text: Some(text), flag: None, chevron: false, mark: Some(mark), glyph: None, date: None } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
         FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
@@ -715,7 +732,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         let key = Key::of(("frame", p.control));
         let hovered = hover == Some(p.control);
         match &p.look {
-            Look::Chip { text, flag, chevron, mark, glyph } => {
+            Look::Chip { text, flag, chevron, mark, glyph, date } => {
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
                 let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));
                 if !is_static_time {
@@ -800,7 +817,14 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                         _ => f.chip_ink,
                     };
                     out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, cx.ink(ink));
-                    x += t.width + chevron_gap;
+                    x += t.width;
+                    if let Some(d) = date {
+                        for (i, (part, at)) in d.parts.iter().enumerate() {
+                            out.b.text(key.child(("date", i)), Point::new((x + at).round(), baseline(p.rect.y0, p.rect.height(), part)), part, cx.ink(ink));
+                        }
+                        x += d.width;
+                    }
+                    x += chevron_gap;
                 }
                 if *chevron {
                     let ch = Rect::from_size(x, (p.rect.centre().y - f32::midpoint(f.chevron_size, 0.0)).round(), f.chevron_size, f.chevron_size);
