@@ -20,6 +20,7 @@ pub struct Menu<'u> {
     origin: egui::Pos2,
     scrolls: Vec<Id>,
     groups: Vec<egui::Ui>,
+    in_hit: u32,
 }
 
 pub fn sq(w: f32, h: f32) -> Size<Dimension> {
@@ -53,7 +54,7 @@ fn centred(style: Style) -> Style {
 impl<'u> Menu<'u> {
     pub fn new(ui: &'u mut egui::Ui, kit: Kit, scope: PopoverScope, root: Id, style: Style, prev: Arc<Laid>, origin: egui::Pos2) -> Self {
         let node = Node { key: root, parent: None, style, kind: Kind::Box };
-        Self { ui, kit, scope, nodes: vec![node], stack: vec![0], counts: vec![0], prev, origin, scrolls: Vec::new(), groups: Vec::new() }
+        Self { ui, kit, scope, nodes: vec![node], stack: vec![0], counts: vec![0], prev, origin, scrolls: Vec::new(), groups: Vec::new(), in_hit: 0 }
     }
 
     pub fn finish(self) -> (Vec<Node>, PopoverScope) {
@@ -162,7 +163,7 @@ impl<'u> Menu<'u> {
         let mut child = self.surface().new_child(egui::UiBuilder::new().id_salt(id).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
         let inner = f(&mut child);
         let used = child.min_rect().size();
-        if (used - held).length() > 0.5 {
+        if (used - held).length() >= 1.0 {
             ctx.data_mut(|data| data.insert_temp(size_key, used));
             ctx.request_repaint();
         }
@@ -245,8 +246,20 @@ impl<'u> Menu<'u> {
         if let Kind::Hit { live: held, .. } = &mut self.nodes[at].kind {
             *held = live;
         }
+        self.in_hit += 1;
         let inner = self.inside(at, |m| f(m, &response));
+        self.in_hit -= 1;
         (response, inner)
+    }
+
+    fn speak(&mut self, at: usize, text: &str) {
+        if self.in_hit > 0 || text.is_empty() {
+            return;
+        }
+        let key = self.nodes[at].key;
+        let rect = self.shown_rect(key);
+        let response = self.surface().interact(rect, key, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
     }
 
     pub fn light(&mut self, id: Id, lit: bool) {
@@ -256,15 +269,25 @@ impl<'u> Menu<'u> {
     }
 
     pub fn text(&mut self, text: &str, role: TypeRole, ink: ColourRole) {
-        self.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
+        let at = self.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
+        self.speak(at, text);
     }
 
     pub fn label(&mut self, text: &str, role: TypeRole, ink: ColourRole, dim: bool) {
-        self.add(grow(Style::default()), Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim });
+        let at = self.add(grow(Style::default()), Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim });
+        self.speak(at, text);
     }
 
     pub fn wrapped(&mut self, text: &str, role: TypeRole, ink: ColourRole) {
-        self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: false });
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: false });
+        self.speak(at, text);
+    }
+
+    pub fn said(&mut self, text: &str, role: TypeRole, ink: ColourRole, access: egui::accesskit::Role) {
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: false });
+        self.speak(at, text);
+        let key = self.nodes[at].key;
+        self.ctx().accesskit_node_builder(key, |node| node.set_role(access));
     }
 
     pub fn icon(&mut self, icon: Icon, size: f32, ink: ColourRole, dim: bool) {
@@ -338,28 +361,10 @@ impl<'u> Menu<'u> {
     pub fn scroll<R>(&mut self, id: Id, max_height: f32, f: impl FnOnce(&mut Self) -> R) -> R {
         let style = Style { max_size: Size { width: auto(), height: length(max_height) }, overflow: taffy::Point { x: taffy::Overflow::Visible, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, flex_shrink: 1.0, display: Display::Flex, flex_direction: FlexDirection::Column, ..Default::default() };
         let at = self.put(id, style, Kind::Scroll { id });
-        self.wheel(id);
         self.scrolls.push(id);
         let inner = self.inside(at, |m| m.column(0.0, f));
         self.scrolls.pop();
         inner
-    }
-
-    fn wheel(&mut self, id: Id) {
-        let Some(view) = self.prev.scroll(id) else { return };
-        let rect = super::egui_rect(view.view.translate(self.origin.x, self.origin.y));
-        let ctx = self.ctx();
-        let hovered = ctx.pointer_hover_pos().is_some_and(|at| rect.contains(at)) && self.ui.rect_contains_pointer(rect);
-        if !hovered {
-            return;
-        }
-        let delta = ctx.input(|input| input.smooth_scroll_delta.y);
-        if delta.abs() > f32::EPSILON {
-            let most = (view.content - view.view.height()).max(0.0);
-            set_offset(&ctx, id, (view.offset - delta).clamp(0.0, most));
-            ctx.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
-            ctx.request_repaint();
-        }
     }
 
     pub fn list(&mut self, id: Id, count: usize, row_height: f32, max_height: f32, mut each: impl FnMut(&mut Self, usize)) {
@@ -369,7 +374,6 @@ impl<'u> Menu<'u> {
         let last = (((offset + view) / row_height).ceil() as usize + 1).min(count);
         let style = Style { size: Size { width: auto(), height: length(view) }, overflow: taffy::Point { x: taffy::Overflow::Visible, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, flex_shrink: 0.0, display: Display::Flex, flex_direction: FlexDirection::Column, ..Default::default() };
         let at = self.put(id, style, Kind::Scroll { id });
-        self.wheel(id);
         self.scrolls.push(id);
         let content = Style { padding: taffy::Rect { left: length(0.0), right: length(0.0), top: length(first as f32 * row_height), bottom: length((count - last) as f32 * row_height) }, ..column(0.0) };
         self.inside(at, |m| {
