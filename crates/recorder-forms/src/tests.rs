@@ -537,12 +537,10 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
             let from = if branch { recorded.stretches[0].first } else { stretch.first };
             let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
             let charted = charted_over_time(&dataset.registration);
+            let joins: Vec<i32> = recorded.stretches.iter().skip(1).map(|held| held.first).collect();
             let own = match charted {
-                true => dataset_fixtures::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
-                false if branch => {
-                    let joins: Vec<i32> = recorded.stretches.iter().skip(1).map(|held| held.first).collect();
-                    dataset_fixtures::shapes::fold_joined(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last, &joins)
-                }
+                true => dataset_fixtures::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last, branch.then_some(joins.as_slice())),
+                false if branch => dataset_fixtures::shapes::fold_joined(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last, &joins),
                 false => dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
             };
             let form = if charted { format!("{name}{}", crate::SERIES) } else { name.to_owned() };
