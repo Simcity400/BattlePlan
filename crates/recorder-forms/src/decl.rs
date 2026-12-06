@@ -50,7 +50,7 @@ pub const DECLS: &[Decl] = &[
     decl("intelligence.raids", Shape::Total, Carry::None, &[]),
     decl("intelligence.decryption", Shape::Points, Carry::Local, &[]),
     decl("air.aces", Shape::Points, Carry::Local, &["country", "aircraft", "killer"]),
-    decl("air.bombing", Shape::Total, Carry::Local, &[]),
+    decl("air.bombing", Shape::Total, Carry::None, &[]),
     decl("naval.losses", Shape::Points, Carry::None, &[]),
     decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
@@ -138,6 +138,7 @@ pub const CARRIED_FROM: &[(&str, u32)] = &[
     ("production.repairs", 2),
     ("production.losses", 2),
     ("production.produced", 3),
+    ("air.bombing", 3),
 ];
 
 pub const VERSION: &str = "#v";
