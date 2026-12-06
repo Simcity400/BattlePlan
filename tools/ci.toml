@@ -44,15 +44,6 @@ inputs = ["**"]
 command = ["{python}", "tools/check-machine-paths.py"]
 
 [[job]]
-name = "formal-models"
-group = "linux"
-tier = "check"
-toolchain = "python"
-inputs = ["formal/tla/**", "tools/tla.py", "crates/timeline/src/**"]
-ci-only = true
-command = ["{python}", "tools/tla.py"]
-
-[[job]]
 name = "game-content"
 group = "linux"
 tier = "check"

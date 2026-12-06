@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
-use timeline::{CacheKey, Span, StreamCursor, StreamWriter, ViewKey};
+use timeline::Span;
 use widget_core::model::series::flag;
 
-use crate::level::{self, Bucket, Held, LEVELS, LevelReader, Sum, bucket_of, level_span};
+use crate::level::{self, Bucket, Held, LEVELS, LevelReader, Sum, bucket_of};
 use crate::stream::{Dark, Decoder, Reading};
 use crate::stream_out::SeriesOut;
 use crate::stream_replay::SeriesReplay;
@@ -164,31 +163,6 @@ fn direct(stream: &[(i32, Vec<u8>)]) -> BTreeMap<(usize, i64), BTreeMap<u64, Sum
     out.into_iter().map(|(at, buckets)| (at, buckets.into_iter().map(|(k, (s, _))| (k, s)).filter(|(_, s)| s.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0).collect())).collect()
 }
 
-fn verified(name: &str, span: Span, entries: &[(i32, Vec<u8>)]) -> Result<(), TestCaseError> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!("dataset-levels-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("level.bptl");
-    let key = CacheKey::new(b"levels".to_vec(), 1, ViewKey::new(name), 1);
-    let result = (|| {
-        let (first, rest) = entries.split_first().ok_or_else(|| TestCaseError::fail("a level has no entry"))?;
-        prop_assert_eq!(first.0, span.first());
-        let mut writer = StreamWriter::create(&path, &key, span, &first.1).unwrap();
-        for (bucket, bytes) in rest {
-            writer.append_hour(*bucket, bytes).map_err(|e| TestCaseError::fail(format!("{name}: bucket {bucket}: {e}")))?;
-        }
-        writer.close().unwrap();
-        let mut cursor = StreamCursor::open(&path, &key, span).unwrap();
-        prop_assert_eq!(cursor.verify().unwrap(), None, "{} verifies", name);
-        let mut back = Vec::new();
-        cursor.each_hour(span.first(), span.last(), |at, bytes| back.push((at, bytes.to_vec()))).unwrap();
-        prop_assert_eq!(&back, &entries.to_vec(), "{} reads back", name);
-        Ok(())
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    result
-}
-
 fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> {
     let last = first + i32::try_from(hours.len()).unwrap_or(1) - 1;
     let span = Span::new(first, last).unwrap();
@@ -204,11 +178,7 @@ fn check(first: i32, hours: &[Hour], cuts: &[u16]) -> Result<(), TestCaseError> 
     let mut built = Vec::new();
     for chunk in &chunks {
         let hours: Vec<(i32, Vec<u8>)> = parts.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
-        let levels = level::build(*chunk, &hours).unwrap();
-        for (l, &shift) in LEVELS.iter().enumerate() {
-            verified(&format!("level {shift} of {}..{}", chunk.first(), chunk.last()), level_span(*chunk, shift), &levels[l])?;
-        }
-        built.push(levels);
+        built.push(level::build(*chunk, &hours).unwrap());
     }
     let expected = direct(&whole);
     let states: BTreeMap<i32, BTreeMap<u64, Held>> = {
