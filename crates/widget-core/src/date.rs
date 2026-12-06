@@ -77,11 +77,28 @@ pub struct DateSlots {
     pub width: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotWidths {
+    pub day: f32,
+    pub month: f32,
+    pub gap: f32,
+}
+
+impl SlotWidths {
+    pub fn measure(gap: f32, width: impl Fn(Part, &str) -> f32) -> Self {
+        let widest = |part: Part, texts: &mut dyn Iterator<Item = String>| texts.map(|t| width(part, &t)).fold(0.0_f32, f32::max);
+        Self { day: widest(Part::Day, &mut (1..=31).map(|d: u8| d.to_string())), month: widest(Part::Month, &mut (1..=12).map(|m: u8| short_month(m).to_owned())), gap }
+    }
+}
+
 pub fn date_slots(hour: i32, year: bool, time: bool, gap: f32, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
+    game_date(hour)?;
+    place_slots(hour, year, time, SlotWidths::measure(gap, &width), width)
+}
+
+pub fn place_slots(hour: i32, year: bool, time: bool, slots: SlotWidths, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
     let date = game_date(hour)?;
-    let widest = |part: Part, texts: &mut dyn Iterator<Item = String>| texts.map(|t| width(part, &t)).fold(0.0_f32, f32::max);
-    let day_slot = widest(Part::Day, &mut (1..=31).map(|d: u8| d.to_string()));
-    let month_slot = widest(Part::Month, &mut (1..=12).map(|m: u8| short_month(m).to_owned()));
+    let SlotWidths { day: day_slot, month: month_slot, gap } = slots;
     let day = date.day.to_string();
     let mut parts = vec![
         PlacedPart { part: Part::Day, x: day_slot - width(Part::Day, &day), text: day },
