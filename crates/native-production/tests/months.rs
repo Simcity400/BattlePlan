@@ -286,9 +286,9 @@ fn the_months_views_are_stepped_stacked_charts_of_one_countrys_parts() {
 
     let krr = || vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))];
     let model = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice(), &beside, 10).unwrap();
-    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_time_chart::Form::Stacked, false, Some(widget_time_chart::Months { fold: true, yearly: true })), "spending is month columns, By Year by default, never an area");
-    let monthly = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("columns".to_owned(), OptionValue::Choice(Arc::from("month"))), ("time".to_owned(), OptionValue::Choice(Arc::from("true")))];
-    assert_eq!((stepping.project)(&options(&DOCKYARD_MONTHS, monthly), &slice(), &beside, 10).unwrap().spec().months, Some(widget_time_chart::Months { fold: false, yearly: false }));
+    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_time_chart::Form::Stacked, true, None), "a coarse series read holds no exact month closing, so spending stays the running area until a month-closing source exists");
+    let last_year = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("window".to_owned(), OptionValue::Choice(Arc::from("year")))];
+    assert_eq!((stepping.trailing)(&options(&DOCKYARD_MONTHS, last_year)), Some(365 * 24), "the Lines time menu's windows reach the spending chart");
     assert_eq!(FACTORY_MONTHS.measure().map(|m| m.name), Some("equipment"), "Air and Land are the factory widget's measure");
     assert_eq!(named_parts(&DOCKYARD_MONTHS, krr()), ["New", "Refits", "Repairs", "Purpose not recorded", "Converted"]);
     assert_eq!(named_parts(&FACTORY_MONTHS, krr()), ["New", "Refits", "Purpose not recorded", "Converted"], "the factory view draws no repairs");
