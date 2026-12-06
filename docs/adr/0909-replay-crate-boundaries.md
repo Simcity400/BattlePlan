@@ -4,7 +4,7 @@
 `replay-journal` builds on that schema and owns the journal and native row visitors.
 `replay-capture-spool` owns spool recovery, spool writing and command analysis, using the shared metadata codecs.
 `replay` builds campaign playback on those layers and enables live writing through its `recording` feature, with derivation writers supplied by its callers.
-`replay-settings` owns recorder settings and packing, `replay-files` owns Windows file management, and `replay-tools` owns the measurement binaries.
+`replay-settings` owns recorder settings and packing. `replay-files` owns Windows file management.
 The crate boundaries leave the recording format and encoding paths intact.
 
 ## Rows and table operations

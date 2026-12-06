@@ -1,5 +1,3 @@
-
-pub mod block;
 pub mod envelope;
 pub mod leaf;
 pub mod manifest;
