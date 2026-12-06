@@ -514,6 +514,17 @@ fn stack_sum(model: &TimeChartModel, said: &[(&RowKey, Said<'_>)], hour: i32) ->
     total.map_or_else(|| Value::NotRecorded(widget_core::value::Reason::new(crate::facts::STACK_UNREAD).expect("fixed reason")), Value::known)
 }
 
+/// The stack's total from an hour's exact read: a layer the read does not hold has nothing at
+/// that hour, as an absent layer has.
+fn read_sum(model: &TimeChartModel, read: &TimeChartModel, said: &[(&RowKey, Said<'_>)], hour: i32) -> Value {
+    let mut total = Some(Fixed::ZERO);
+    for (key, _) in said.iter().filter(|(key, _)| model.role(key) != Role::Ceiling) {
+        let layer = if read.has_line(key) { layer_value(read, key, hour) } else { Some(Fixed::ZERO) };
+        total = total.zip(layer).and_then(|(sum, v)| sum.checked_add(v).ok());
+    }
+    total.map_or_else(|| Value::NotRecorded(widget_core::value::Reason::new(crate::facts::STACK_UNREAD).expect("fixed reason")), Value::known)
+}
+
 fn with_share(row: TipRow, share: &str) -> TipRow {
     let value = match row.value {
         TipValue::Figure(figure) => TipValue::Figure(format!("{share} \u{b7} {figure}")),
@@ -530,6 +541,7 @@ fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> imp
 pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
 pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour.";
 pub const READING_HOUR: &str = "This hour's exact reading is being read.";
+pub const UNHELD_AT_HOUR: &str = "Nothing of this part is held at this hour.";
 pub const PART_RANGED: &str = "This layer adds parts known here only as ranges; its value waits for the hour's exact readings.";
 
 fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
@@ -636,12 +648,15 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
     let reading = exact.is_none() && model.summarised(h);
     let waiting = |s: &Said<'_>| reading && s.span.is_some() && s.measured.is_none() && !s.range;
+    let exact_read = exact.and_then(|e| e.read.as_ref().ok());
+    let unheld = |key: &RowKey| exact_read.is_some_and(|r| !r.has_line(key));
     let lines: Vec<TipRow> = said
         .iter()
         .enumerate()
         .map(|(i, (key, s))| {
             let row = match shares.as_ref().and_then(|(parts, _)| parts[i].as_deref()) {
                 _ if waiting(s) => TipRow::new(s.name.drawn.clone(), TipValue::Pending(widget_core::value::Reason::from(READING_HOUR))),
+                _ if unheld(key) => TipRow::new(s.name.drawn.clone(), TipValue::NotApplicable(widget_core::value::Reason::from(UNHELD_AT_HOUR))),
                 Some(share) => with_share(s.row(), share),
                 None => s.row(),
             };
@@ -656,9 +671,10 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let stacked = model.spec().form != Form::Lines;
     let mut rows = Vec::with_capacity(lines.len() + 1);
     if stacked {
-        let total = match &shares {
-            Some((_, total)) => Value::known(*total),
-            None => stack_sum(model, &said, h),
+        let total = match (&shares, exact_read) {
+            (Some((_, total)), _) => Value::known(*total),
+            (None, Some(exact_read)) => read_sum(model, exact_read, &said, h),
+            (None, None) => stack_sum(model, &said, h),
         };
         let row = match total.measured() {
             None if said.iter().any(|(_, s)| waiting(s)) => TipRow::new(TOTAL, TipValue::Pending(widget_core::value::Reason::from(READING_HOUR))),
