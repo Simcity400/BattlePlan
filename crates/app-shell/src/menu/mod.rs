@@ -36,6 +36,7 @@ pub enum Look {
     Cell { selected: bool, ring: bool, band: bool, gap: bool },
     Slider,
     Card { selected: bool },
+    Tile { selected: bool, filled: bool },
     Search { holding: bool },
     Bare,
 }
@@ -47,6 +48,15 @@ pub struct Live {
     pub focused: bool,
     pub lit: bool,
     pub dim: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wire {
+    pub canvas: scene_marks::Color,
+    pub side: scene_marks::Color,
+    pub panel: scene_marks::Color,
+    pub line: scene_marks::Color,
+    pub accent: scene_marks::Color,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +74,10 @@ pub enum Kind {
     Field { placeholder: String, empty: bool },
     Scroll { id: Id },
     Swatch { colour: scene_marks::Color, radius: f32 },
+    Wire(Wire),
+    Dot { base: scene_marks::Color, accent: scene_marks::Color },
+    Spectrum { hue: Option<f32> },
+    Plate { fill: Option<(ColourRole, f32)>, line: Option<(ColourRole, f32)>, width: f32, radius: f32 },
     Thumb { at: f32 },
     Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
 }
@@ -91,8 +105,10 @@ pub struct Sheet {
     pub origin: (f32, f32),
     pub laid: Arc<Laid>,
     pub opacity: f32,
-    pub radius: scene_style::RadiusRole,
+    pub radius: Option<scene_style::RadiusRole>,
+    pub elevation: Option<scene_style::ElevationRole>,
     pub scrim: Option<Rect>,
+    pub layer: egui::LayerId,
 }
 
 impl Sheet {

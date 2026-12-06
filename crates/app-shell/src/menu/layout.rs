@@ -113,7 +113,7 @@ impl Text<'_> {
         let room = match available.width {
             AvailableSpace::Definite(w) => w,
             AvailableSpace::MinContent if matches!(lines, Lines::Wrap(_)) => text.split_whitespace().map(|word| self.width(word, role)).fold(0.0, f32::max),
-            AvailableSpace::MaxContent if matches!(lines, Lines::Wrap(_)) => full.min(wrap_at),
+            AvailableSpace::MaxContent if matches!(lines, Lines::Wrap(_)) && wrap_at > 0.0 => full.min(wrap_at),
             AvailableSpace::MinContent | AvailableSpace::MaxContent => full,
         };
         let width = known.width.unwrap_or_else(|| full.min(room.max(0.0)));
@@ -149,12 +149,11 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
         style.max_size = Size { width: length(bounds.max.0), height: length(bounds.max.1) };
         let _ = tree.set_style(root, style);
     }
-    let wrap_at = bounds.width.unwrap_or(if bounds.min_width > 0.0 { bounds.min_width } else { bounds.max.0 });
     let available = Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent };
     let measured = tree.compute_layout_with_measure(root, available, |inputs, _, context, style| {
         let at = context.map(|at| *at);
         taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match at.and_then(|at| nodes.get(at)).map(|node| &node.kind) {
-            Some(Kind::Text { text: words, role, lines, .. }) => text.size(words, *role, *lines, known, available, wrap_at),
+            Some(Kind::Text { text: words, role, lines, .. }) => text.size(words, *role, *lines, known, available, bounds.width.unwrap_or(bounds.min_width)),
             _ => Size::ZERO,
         })
     });

@@ -1,12 +1,11 @@
 use std::path::PathBuf;
 
-use app_state::app::App;
 use app_state::map_settings::{MapChange, MapScope, VisualMod};
 use content_reader_layers::content::visual::InstalledMod;
-use egui::{Align, Layout, Ui};
 use scene_style::TypeRole;
 
-use crate::components::{self as kit_ui, Kind, Kit, Size};
+use crate::components::{Kind, Size};
+use crate::menu::Menu;
 use crate::icons::Icon;
 use crate::map_gear::{Inputs, Scoped};
 use crate::chrome::Act;
@@ -102,107 +101,86 @@ pub fn count(chosen: usize) -> String {
     if chosen == 0 { "None enabled".to_owned() } else { format!("{chosen} enabled") }
 }
 
-pub fn section(ui: &mut Ui, kit: &Kit, _app: &App, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
-    let c = &kit.c;
+pub fn section(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Scoped, acts: &mut Vec<Act>) {
+    let c = m.kit.c;
     let chosen = chosen(scoped);
-    ui.horizontal(|ui| {
-        kit_ui::group(ui, kit, VISUAL_MODS);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(kit.text(count(chosen.len()), TypeRole::Label, c.quiet_ink));
-        });
+    m.row(c.menu_row_gap, |m| {
+        m.group(VISUAL_MODS);
+        m.filler();
+        m.text(&count(chosen.len()), TypeRole::Label, c.quiet_ink);
     });
     let reach = match scoped.scope {
         MapScope::Global => "every campaign’s maps and widgets",
         MapScope::Campaign(_) => "this recording’s maps and widgets",
         MapScope::Tile(_) => "this map only",
     };
-    ui.add(egui::Label::new(kit.text(format!("Use installed mods for artwork, fonts and interface text on {reach}. The recording supplies the map geometry and campaign data."), TypeRole::Label, c.quiet_ink)).wrap());
+    m.note(&format!("Use installed mods for artwork, fonts and interface text on {reach}. The recording supplies the map geometry and campaign data."));
     let installed = match inputs.mods {
         Mods::Unread => {
-            ui.label(kit.text(NO_FOLDERS, TypeRole::Label, c.quiet_ink));
+            m.note(NO_FOLDERS);
             return;
         }
         Mods::Reading { .. } => {
-            ui.label(kit.text(READING, TypeRole::Label, c.quiet_ink));
+            m.note(READING);
             return;
         }
         Mods::Failed { why, .. } => {
-            if crate::map_gear::failure(ui, kit, &format!("{UNREAD} {why}"), scoped.on_plate) {
+            if crate::map_gear::failure(m, &format!("{UNREAD} {why}")) {
                 acts.push(Act::RefreshVisualMods);
             }
             return;
         }
         Mods::Read { mods, .. } => mods,
     };
-    let query_id = egui::Id::new(("visual mod search", format!("{:?}", scoped.scope)));
-    let mut query = ui.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
-    ui.horizontal(|ui| {
-        if kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Refresh, REFRESH).clicked() {
+    let scope = format!("{:?}", scoped.scope);
+    let query_id = egui::Id::new(("visual mod search", scope.as_str()));
+    let ctx = m.ctx();
+    let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
+    m.row(c.button_gap, |m| {
+        if m.button_as(query_id.with("refresh"), Kind::Secondary, Size::Small, Some(Icon::Refresh), REFRESH, true).clicked() {
             acts.push(Act::RefreshVisualMods);
         }
-        if !installed.is_empty() && kit_ui::field(ui, kit, &mut query, SEARCH, query_id.with("field")).changed() {
-            ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
+        if !installed.is_empty() && m.field(query_id.with("field"), &mut query, SEARCH, SEARCH, Some(Icon::Search)).changed() {
+            ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
         }
     });
     let shown = rows(installed, &chosen, &query);
     for row in &shown {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(kit.text(row.name.as_str(), TypeRole::Body, c.overlay_ink));
-                if let Some(problem) = &row.problem {
-                    ui.label(kit.text(problem.as_str(), TypeRole::Label, c.quiet_ink));
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut on = row.chosen;
-                if kit_ui::switch(ui, kit, &mut on, &row.name).changed() {
-                    acts.push(Act::app(app_state::app::AppEvent::MapChoice(scoped.scope.clone(), MapChange::VisualMods(Some(toggled(&chosen, row))))));
-                }
-            });
+        crate::map_gear::line(m, &row.name, TypeRole::Body, |m| {
+            let mut on = row.chosen;
+            if m.switch(egui::Id::new(("visual mod", scope.as_str(), row.id.as_str())), &mut on, &row.name).changed() {
+                acts.push(Act::app(app_state::app::AppEvent::MapChoice(scoped.scope.clone(), MapChange::VisualMods(Some(toggled(&chosen, row))))));
+            }
         });
+        if let Some(problem) = &row.problem {
+            m.note(problem);
+        }
     }
     if shown.is_empty() {
-        ui.label(kit.text(if query.trim().is_empty() { NONE_FOUND } else { NONE_MATCH }, TypeRole::Label, c.quiet_ink));
+        m.note(if query.trim().is_empty() { NONE_FOUND } else { NONE_MATCH });
     }
-    inherit(ui, kit, scoped, &chosen, acts);
+    inherit(m, scoped, &chosen, acts);
 }
 
-fn inherit(ui: &mut Ui, kit: &Kit, scoped: &Scoped, chosen: &[VisualMod], acts: &mut Vec<Act>) {
-    let c = &kit.c;
+fn inherit(m: &mut Menu<'_>, scoped: &Scoped, chosen: &[VisualMod], acts: &mut Vec<Act>) {
     if scoped.own.visual_mods.is_none() {
         return;
     }
     let clear = || Act::app(app_state::app::AppEvent::MapChoice(scoped.scope.clone(), MapChange::VisualMods(None)));
     let opener = if scoped.scope == MapScope::Global { SHOW_NONE.to_owned() } else { format!("Use {} for mods", scoped.parent_label) };
     let key = egui::Id::new(("visual mods reset", format!("{:?}", scoped.scope)));
-    let confirming = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
-    if !confirming {
-        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &opener).clicked() {
-            if chosen.is_empty() {
-                acts.push(clear());
-            } else {
-                ui.data_mut(|data| data.insert_temp(key, true));
-            }
-        }
-        return;
-    }
     let names: Vec<String> = chosen.iter().map(|held| held.name.clone()).collect();
     let list = names.join(", ");
     let (title, detail, action) = match scoped.scope {
         MapScope::Global => (SHOW_NONE_TITLE.to_owned(), format!("{list} {} showing over every campaign’s maps and widgets. Mods chosen for a campaign or map widget stay.", if names.len() == 1 { "stops" } else { "stop" }), SHOW_NONE_ACTION),
         _ => (format!("Use {} for mods?", scoped.parent_label), format!("{list}, chosen here, {} cleared, and these maps show the mods from {}.", if names.len() == 1 { "is" } else { "are" }, scoped.parent_label), RESET_MODS),
     };
-    ui.label(kit.text(title, TypeRole::BodyStrong, c.overlay_ink));
-    ui.add(egui::Label::new(kit.text(detail, TypeRole::Label, c.quiet_ink)).wrap());
-    ui.horizontal(|ui| {
-        if kit_ui::button(ui, kit, Kind::Primary, Size::Small, action).clicked() {
-            acts.push(clear());
-            ui.data_mut(|data| data.remove::<bool>(key));
-        }
-        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, crate::map_gear::CANCEL).clicked() {
-            ui.data_mut(|data| data.remove::<bool>(key));
-        }
-    });
+    let asked = (!chosen.is_empty()).then_some(crate::map_gear::Ask { title: &title, detail: &detail, action });
+    match crate::map_gear::ask(m, key, &opener, None, asked) {
+        Some(crate::map_gear::Asked::Confirmed) => acts.push(clear()),
+        Some(crate::map_gear::Asked::Pressed) if chosen.is_empty() => acts.push(clear()),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
