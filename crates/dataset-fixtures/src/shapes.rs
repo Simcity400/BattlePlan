@@ -17,7 +17,7 @@ use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
 use widget_core::model::{Cell, Codec, Column, RowKey, Writer};
 use widget_core::{Bound, Fixed, Reason, Value};
 
-use crate::feed::{feed, feed_joined};
+use crate::feed::{Fed, feed, feed_many};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -338,42 +338,57 @@ pub enum Hours {
 }
 
 pub fn fold(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
-    match registration.streams().filter(|_| !registration.chain()) {
-        None => {
-            let mut states = Vec::new();
-            feed(campaign, registration, instance, stretches, hours, |_, fold| {
-                fold.chain().take(&mut Vec::new());
-                states.push(fold.chain().shown().clone());
-            });
-            Hours::Chain(states)
-        }
-        Some(kind) => streamed(campaign, registration, instance, stretches, hours, None, kind),
-    }
+    one(campaign, Want { registration, instance, series: false, joins: None }, stretches, hours)
 }
 
 pub fn fold_joined(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: &[i32]) -> Hours {
-    if let Some(kind) = registration.streams().filter(|_| !registration.chain()) {
-        return streamed(campaign, registration, instance, stretches, hours, Some(joins), kind);
-    }
-    let mut states = Vec::new();
-    feed_joined(campaign, registration, instance, stretches, hours, Some(joins), |_, fold| {
-        fold.chain().take(&mut Vec::new());
-        states.push(fold.chain().shown().clone());
-    });
-    Hours::Chain(states)
+    one(campaign, Want { registration, instance, series: false, joins: Some(joins) }, stretches, hours)
 }
 
 pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>) -> Hours {
-    streamed(campaign, registration, instance, stretches, hours, joins, Kind::Series)
+    one(campaign, Want { registration, instance, series: true, joins }, stretches, hours)
 }
 
-fn streamed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>, kind: Kind) -> Hours {
+#[derive(Clone, Copy)]
+pub struct Want<'a> {
+    pub registration: Registration,
+    pub instance: &'a Instance,
+    pub series: bool,
+    pub joins: Option<&'a [i32]>,
+}
+
+fn one(campaign: &Campaign, want: Want<'_>, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
+    folds(campaign, &[want], stretches, hours).pop().expect("one fold asked, one given")
+}
+
+pub fn folds(campaign: &Campaign, wants: &[Want<'_>], stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Vec<Hours> {
+    enum Kept {
+        States(Vec<State>),
+        Bytes(Kind, Vec<(i32, Vec<u8>)>),
+    }
     let first = *hours.start();
-    let mut bytes = Vec::new();
-    feed_joined(campaign, registration, instance, stretches, hours, joins, |hour, fold| {
-        bytes.push((hour, fold.stream_bytes(hour == first)));
+    let mut kept: Vec<Kept> = wants
+        .iter()
+        .map(|want| match want.registration.streams().filter(|_| !want.registration.chain()) {
+            _ if want.series => Kept::Bytes(Kind::Series, Vec::new()),
+            Some(kind) => Kept::Bytes(kind, Vec::new()),
+            None => Kept::States(Vec::new()),
+        })
+        .collect();
+    let fed: Vec<Fed<'_>> = wants.iter().map(|want| Fed { registration: want.registration, instance: want.instance, joins: want.joins }).collect();
+    feed_many(campaign, &fed, stretches, hours, |at, hour, fold| match &mut kept[at] {
+        Kept::States(states) => {
+            fold.chain().take(&mut Vec::new());
+            states.push(fold.chain().shown().clone());
+        }
+        Kept::Bytes(_, bytes) => bytes.push((hour, fold.stream_bytes(hour == first))),
     });
-    replay(kind, &bytes)
+    kept.into_iter()
+        .map(|kept| match kept {
+            Kept::States(states) => Hours::Chain(states),
+            Kept::Bytes(kind, bytes) => replay(kind, &bytes),
+        })
+        .collect()
 }
 
 pub fn chain_faults(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Vec<Option<String>> {
