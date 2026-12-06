@@ -676,6 +676,94 @@ impl<'u> Menu<'u> {
         response
     }
 
+    pub fn notice(&mut self, tone: kit_ui::Severity, text: &str, action: Option<&str>) -> bool {
+        let c = self.kit.c;
+        let (band, ink) = match tone {
+            kit_ui::Severity::Warning => (c.notice_band, c.notice_ink),
+            kit_ui::Severity::Error => (c.error_band, c.error_ink),
+        };
+        let radius = self.kit.tokens.radius.get(c.control_radius);
+        let at = self.add(Style { padding: pad(c.notice_pad_x, c.notice_pad_y), align_items: AlignItems::FLEX_START, ..row(c.notice_gap) }, Kind::Fill { role: band, radius, opacity: c.notice_opacity });
+        self.inside(at, |m| {
+            m.icon(Icon::Alert, c.menu_icon_size, ink, false);
+            m.boxed(grow(column(c.popover_compact_pad)), |m| {
+                m.said(text, TypeRole::Body, ink, egui::accesskit::Role::Alert);
+                action.is_some_and(|action| m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(0.0) }, |m| m.button(ButtonKind::Secondary, ButtonSize::Small, action).clicked()))
+            })
+        })
+    }
+
+    pub fn accent_note(&mut self, icon: Icon, text: &str) {
+        let c = self.kit.c;
+        let radius = self.kit.tokens.radius.get(c.control_radius);
+        let at = self.add(Style { padding: pad(c.settings_row_pad_x, c.settings_row_pad_y), ..row(c.notice_gap) }, Kind::Plate { fill: Some((c.placeholder_band, 1.0)), line: Some((c.guide_line, c.edit_line_opacity)), width: c.control_stroke, radius });
+        self.inside(at, |m| {
+            m.icon(icon, c.menu_icon_size, c.guide_line, false);
+            m.boxed(grow(column(0.0)), |m| m.wrapped(text, TypeRole::Body, c.overlay_ink));
+        });
+    }
+
+    pub fn reveal_key(&mut self, key: Id) -> bool {
+        let Some(scroll) = self.scrolls.last().copied() else { return true };
+        let (Some(placed), Some(view)) = (self.prev.get(key), self.prev.scroll(scroll)) else { return false };
+        let rect = placed.rect;
+        let centred = view.offset + f32::midpoint(rect.y0 + rect.y1, 0.0) - f32::midpoint(view.view.y0 + view.view.y1, 0.0);
+        set_offset(&self.ctx(), scroll, centred.clamp(0.0, (view.content - view.view.height()).max(0.0)));
+        self.ctx().request_repaint();
+        true
+    }
+
+    pub fn select<T: PartialEq + Clone>(&mut self, id: Id, label: &str, current: &T, options: &[(T, String)], width: f32) -> Option<T> {
+        let c = self.kit.c;
+        let shown = options.iter().find(|(value, _)| value == current).map_or("", |(_, name)| name.as_str());
+        let trigger_id = id.with("trigger");
+        let style = Style { size: Size { width: length(width), height: length(c.button_small_height) }, padding: pad(c.button_small_pad_x, 0.0), ..row(c.edit_button_gap) };
+        let (trigger, ()) = self.hit(trigger_id, Look::Button(ButtonKind::Secondary), Sense::click(), style, |m, _| {
+            m.label(shown, c.button_font, c.button_ink, false);
+            m.icon(Icon::ChevronDown, c.popover_small_icon_size, c.button_ink, false);
+        });
+        trigger.widget_info(|| {
+            let mut info = WidgetInfo::labeled(WidgetType::ComboBox, true, label);
+            info.current_text_value = Some(shown.to_owned());
+            info
+        });
+        let ctx = self.ctx();
+        if trigger.clicked() {
+            kit_ui::popover_toggle(&ctx, id, Some(trigger.id));
+        }
+        if !kit_ui::popover_is_open(&ctx, id) {
+            return None;
+        }
+        let mut chosen = None;
+        let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), label).align(kit_ui::PopoverAlign::End).min_width(trigger.rect.width()).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
+        let out = super::popover(&ctx, &self.kit, config, |m| {
+            let mut ids = Vec::new();
+            for (at, (value, name)) in options.iter().enumerate() {
+                let response = m.choice(id.with(("option", at)), name, value == current);
+                if value == current {
+                    m.scope.autofocus(&response);
+                }
+                ids.push(response.id);
+                if response.clicked() {
+                    if value != current {
+                        chosen = Some(value.clone());
+                    }
+                    m.scope.close();
+                }
+            }
+            kit_ui::menu_keys(&m.ctx(), &ids);
+        });
+        if out.closed {
+            kit_ui::popover_close(&ctx, id, true);
+        }
+        chosen
+    }
+
+    pub fn buttons<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let c = self.kit.c;
+        self.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_wrap: FlexWrap::Wrap, gap: Size { width: length(c.button_gap), height: length(c.button_gap) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(0.0) }, ..row(c.button_gap) }, f)
+    }
+
     pub fn confirm(&mut self, confirmation: Confirmation<'_>, just_entered: bool) -> ConfirmChoice {
         let c = self.kit.c;
         let base = self.next_key();

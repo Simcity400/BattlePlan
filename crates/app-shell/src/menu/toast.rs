@@ -67,7 +67,7 @@ pub fn toast(ctx: &egui::Context, kit: &Kit, toast: &Toast<'_>) -> Outcome {
         (eased, c.popover_in_offset * (1.0 - eased))
     };
     let viewport = ctx.content_rect();
-    let shape = Surface { id: toast.id, label: "", order: egui::Order::Foreground, padding: Vec2::new(c.notice_pad_x, c.popover_compact_pad), width: None, min_width: 0.0, max_height: None, interactable: true, scrim: false, radius: c.overlay_radius };
+    let shape = Surface { id: toast.id, label: "", order: egui::Order::Foreground, padding: Vec2::new(c.notice_pad_x, c.popover_compact_pad), width: None, min_width: 0.0, max_height: None, interactable: true, scrim: false, radius: Some(c.overlay_radius), elevation: None };
     let place = |size: Vec2| egui::pos2(viewport.center().x - size.x / 2.0, viewport.bottom() - c.toast_edge - size.y + rise);
     let Hosted { inner, rect, .. } = surface(ctx, &kit, &shape, PopoverScope::opened(just_shown, false), opacity, place, |m| body(m, toast));
     if ctx.input(|input| input.pointer.hover_pos().is_some_and(|at| rect.contains(at))) {

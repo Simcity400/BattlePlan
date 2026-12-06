@@ -33,6 +33,7 @@ pub const ALL_OPEN: &str = "Every recording in your folder is already open.";
 pub const READING_FOLDER: &str = "Reading your recordings folder…";
 pub const CHOOSE_CAMPAIGN: &str = "Choose the Widget’s Campaign";
 pub const NOT_LOADED: &str = "(not loaded)";
+pub const RENAME_PAGE: &str = "Rename Page";
 
 pub fn campaign_label(app: &App, reads: Reads) -> String {
     match reads {
@@ -302,27 +303,29 @@ fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], placement: Placeme
 }
 
 fn rename_page_modal(ctx: &egui::Context, kit: &Kit, label: &str, acts: &mut Vec<Act>) {
-    kit_ui::modal(ctx, kit, "rename page", |ui, kit| {
-        kit_ui::heading(ui, kit, "Rename Page");
+    let id = Id::new("rename page");
+    let field_id = Id::new("page name");
+    let out = crate::menu::modal::dialog(ctx, kit, id, RENAME_PAGE, |m| {
         let mut text = label.to_owned();
-        let response = kit_ui::field(ui, kit, &mut text, NAME, Id::new("page name"));
-        if !response.has_focus() && !response.lost_focus() && ui.memory(|memory| memory.focused().is_none()) {
+        let response = m.field(field_id, &mut text, NAME, "", None);
+        if m.scope.just_opened || (!response.has_focus() && !response.lost_focus() && m.ctx().memory(|memory| memory.focused().is_none())) {
             response.request_focus();
         }
         if response.changed() {
             acts.push(pages(PagesEvent::Name(text)));
         }
-        let entered = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        ui.horizontal(|ui| {
-            if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE).clicked() || entered {
-                acts.push(pages(PagesEvent::Confirm));
-            }
-            if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL).clicked() {
+        let (entered, escaped) = m.ctx().input(|input| (response.lost_focus() && input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
+        m.buttons(|m| {
+            if m.button(Kind::Secondary, Size::Regular, CANCEL).clicked() {
                 acts.push(pages(PagesEvent::Back));
             }
+            if m.button(Kind::Primary, Size::Regular, SAVE).clicked() || entered {
+                acts.push(pages(PagesEvent::Confirm));
+            }
         });
+        escaped
     });
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+    if out.dismissed || out.inner {
         acts.push(pages(PagesEvent::Back));
     }
 }

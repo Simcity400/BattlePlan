@@ -819,7 +819,7 @@ pub fn draw(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, viewpo
     let body_height = (size.y - c.export_head_height - c.export_foot_height - c.control_stroke - c.control_stroke).max(0.0);
     let room = Vec2::new(size.x - c.export_form_width - c.control_stroke - c.export_preview_pad - c.export_preview_pad, body_height - c.export_preview_pad - c.export_preview_pad);
     let mut close = false;
-    let out = modal(ctx, kit, &Modal { id: Id::new("export dialog"), label: &label, size, radius: Some(c.overlay_radius) }, |m| {
+    let out = modal(ctx, kit, &Modal { id: Id::new("export dialog"), label: &label, width: size.x, height: Some(size.y), radius: Some(c.overlay_radius) }, |m| {
         close = head(m, &crumbs);
         hair(m, true);
         m.boxed(Style { size: Size { width: auto(), height: length(body_height) }, align_items: AlignItems::STRETCH, ..build::row(0.0) }, |m| {

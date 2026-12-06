@@ -199,7 +199,7 @@ fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_di
                 m.item(&MenuItem::new("Over The Text"));
             });
             if modal_open {
-                let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("cover modal"), label: "Cover Modal", size: egui::vec2(200.0, 120.0), radius: None }, |m| m.space(10.0));
+                let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("cover modal"), label: "Cover Modal", width: 200.0, height: Some(120.0), radius: None }, |m| m.space(10.0));
             }
             super::host::cover(ui.ctx());
         });
@@ -222,7 +222,7 @@ fn a_modal_sheet_lifts_with_the_modal_elevation_and_a_full_window_one_has_square
     let (ctx, kit) = (ctx(), kit());
     let run = |radius| {
         let _ = ctx.run_ui(input(0.0, Vec::new()), |ui| {
-            let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("lift modal"), label: "Lift", size: egui::vec2(300.0, 200.0), radius }, |m| m.space(10.0));
+            let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("lift modal"), label: "Lift", width: 300.0, height: Some(200.0), radius }, |m| m.space(10.0));
         });
         sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("lift modal")).expect("the modal is shown")
     };

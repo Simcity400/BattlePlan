@@ -1447,6 +1447,7 @@ impl Shell {
         let aircraft_flags = self.aircraft_pass(header.as_ref());
         let aircraft_status = self.app.map().feedback().aircraft.as_ref();
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
+        let inks = if matches!(self.app.theme(), app_state::settings::ThemeEditor::Editing { .. }) { self.inks() } else { Vec::new() };
         let windows = if self.details_shown() {
             let mut windows = self.details.access(self.app.details(), self.pixels_per_point);
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
@@ -1487,6 +1488,7 @@ impl Shell {
             draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
             icon_menu: self.icon_menu.as_ref(),
+            inks: &inks,
             fonts: match &self.installed {
                 Installed::Ready(catalogue) => Some(catalogue.families()),
                 Installed::Unasked | Installed::Listing => None,
@@ -2792,15 +2794,26 @@ impl Shell {
         self.frame_wants = wants;
     }
 
+    fn inks(&self) -> Vec<(egui::Rect, Vec<scene_marks::Color>)> {
+        let s = self.pixels_per_point;
+        let points = |r: scene_marks::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 / s, r.y0 / s), egui::pos2(r.x1 / s, r.y1 / s));
+        let mut out: Vec<(scene_marks::Rect, Vec<scene_marks::Color>)> = self.frame_scenes.iter().flat_map(|(_, _, scene, _)| scene.inks()).collect();
+        out.extend(self.dashboard.inks());
+        if let Some((_, scene)) = &self.menu_scene {
+            out.extend(scene.inks());
+        }
+        out.into_iter().map(|(rect, colours)| (points(rect), colours)).collect()
+    }
+
     fn paint_menus(&mut self) {
-        let sheets = self.chrome.menus();
-        if sheets.is_empty() && self.menu_scene.is_none() {
+        let (sheets, outlines) = (self.chrome.menus(), self.chrome.outlines());
+        if sheets.is_empty() && outlines.is_empty() && self.menu_scene.is_none() {
             return;
         }
         let c = self.chrome.kit().c;
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         let painter = crate::menu::paint::Painter { cx: &cx, c: &c, s: self.pixels_per_point };
-        let (build, wants) = painter.build(sheets);
+        let (build, wants) = painter.build(sheets, outlines);
         let full = scene_marks::Rect::new(0.0, 0.0, self.size[0] as f32, self.size[1] as f32);
         let placement = scene_render::Placement { rect: full, layer: scene_render::Layer::Overlay };
         if self.menu_scene.is_none()
