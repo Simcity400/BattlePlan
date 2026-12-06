@@ -37,6 +37,7 @@ pub const COLOUR_BLIND_SAFE: &str = "Every pair stays apart for colour-blind vie
 pub const BACK_TO_DERIVED: &str = "Back To Derived";
 pub const STYLE: &str = "Style";
 pub const BACKDROP: &str = "Backdrop";
+pub const CLEAR_NOT_YET: &str = "Clear · Not Available Yet";
 pub const PATTERN: &str = "Pattern";
 pub const PANELS: &str = "Panels";
 pub const GLASS: &str = "Glass";
@@ -611,12 +612,15 @@ fn style(m: &mut Menu<'_>, theme: &Theme, acts: &mut Vec<Act>) {
         Backdrop::Clear => Kindof::Clear,
     };
     wrapping(m, BACKDROP, |m| {
-        choice(m, BACKDROP, backdrop, &[(Kindof::Ambient, "Ambient"), (Kindof::Solid, "Solid"), (Kindof::Image, "Image"), (Kindof::Clear, "Clear")], |picked| match picked {
-            Kindof::Ambient => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
-            Kindof::Solid => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
-            Kindof::Clear => edit(acts, with(&|t| t.style.backdrop = Backdrop::Clear)),
-            Kindof::Image => acts.push(Act::PickImage),
-        });
+        let kinds = [Kindof::Ambient, Kindof::Solid, Kindof::Image, Kindof::Clear];
+        let tips = ["", "", "", CLEAR_NOT_YET];
+        let picked = m.segments_held(egui::Id::new(("theme editor choice", BACKDROP)), &["Ambient", "Solid", "Image", "Clear"], &tips, kinds.iter().position(|kind| *kind == backdrop), false, &[3]);
+        match picked.map(|at| kinds[at]).filter(|kind| *kind != backdrop) {
+            Some(Kindof::Ambient) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
+            Some(Kindof::Solid) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
+            Some(Kindof::Image) => acts.push(Act::PickImage),
+            Some(Kindof::Clear) | None => {}
+        }
     });
     wrapping(m, PATTERN, |m| {
         choice(m, PATTERN, s.pattern, &[(Pattern::None, "None"), (Pattern::Grid, "Grid"), (Pattern::Grain, "Grain"), (Pattern::Contours, "Contours"), (Pattern::Scanlines, "Scan")], |pattern| edit(acts, with(&|t| t.style.pattern = pattern)));

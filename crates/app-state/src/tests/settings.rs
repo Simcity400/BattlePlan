@@ -121,6 +121,10 @@ fn the_theme_editor_holds_one_draft_and_saves_only_a_change() {
     assert_eq!(editor.unsaved(), None);
     editor.step(ThemeEvent::Edit(theme("dusk", " ", "#222222")));
     assert_eq!(editor.step(ThemeEvent::Save), Outcome::refuse(NAME_A_THEME));
+    let mut clear = theme("dusk", "Dawn", "#222222");
+    clear.style.backdrop = crate::settings::Backdrop::Clear;
+    editor.step(ThemeEvent::Edit(clear));
+    assert_eq!(editor.step(ThemeEvent::Save), Outcome::refuse(crate::settings::CLEAR_NOT_AVAILABLE), "a theme is never saved with a clear backdrop it can't draw");
     editor.step(ThemeEvent::Edit(theme("dusk", "Dawn", "#222222")));
     assert_eq!(editor.unsaved(), Some("Dawn"));
     assert_eq!(editor.step(ThemeEvent::Save).effects(), [ThemeEffect::Save { theme: theme("dusk", "Dawn", "#222222"), replacing: Some("dusk".into()) }]);

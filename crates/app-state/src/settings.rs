@@ -480,6 +480,7 @@ impl Document for Settings {
 }
 
 pub const NAME_A_THEME: &str = "Enter a theme name.";
+pub const CLEAR_NOT_AVAILABLE: &str = "A clear backdrop isn’t available yet. Choose another backdrop to save this theme.";
 
 pub fn built_in(name: &str) -> String {
     format!("“{name}” is the name of a built-in theme. Choose another name.")
@@ -649,6 +650,7 @@ impl Machine for ThemeEditor {
                 Outcome::none()
             }
             (ThemeEditor::Editing { draft, .. }, ThemeEvent::Save) if draft.name.trim().is_empty() => Outcome::refuse(NAME_A_THEME),
+            (ThemeEditor::Editing { draft, .. }, ThemeEvent::Save) if draft.style.backdrop == Backdrop::Clear => Outcome::refuse(CLEAR_NOT_AVAILABLE),
             (ThemeEditor::Editing { base, draft, .. }, ThemeEvent::Save) => {
                 let effect = (base.as_ref() != Some(draft)).then(|| ThemeEffect::Save { theme: draft.clone(), replacing: base.as_ref().map(|base| base.id.clone()) });
                 *self = ThemeEditor::Closed;
