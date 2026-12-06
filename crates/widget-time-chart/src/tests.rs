@@ -2748,6 +2748,15 @@ fn a_stacked_hover_waiting_for_its_hour_says_so_instead_of_dashes_and_stray_date
     let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
     assert!(matches!(row("Mobile Battalions").value, TipValue::Pending(_)) && row("Mobile Battalions").hour.is_none(), "a layer this column cannot sum waits for the hour, with no date of its own: {tip:?}");
     assert!(matches!(row(crate::family::TOTAL).value, TipValue::Pending(_)), "and so does the total: {tip:?}");
+
+    let mut r = TimeChartBuilder::stacked(at, at, "Line Battalions", Format::Integer);
+    r.line("inf", who("Infantry Battalions", 0)).reading(at, known(20));
+    let arrived = hovered.read(at, Ok(r.build().unwrap().into_model()));
+    let d = draw(&kit, &m, None, &arrived, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
+    assert!(matches!(row("Mobile Battalions").value, TipValue::NotApplicable(_)) && row("Mobile Battalions").hour.is_none(), "a layer the hour's read does not hold has nothing then, with no stray date: {tip:?}");
+    assert_eq!(row(crate::family::TOTAL).value, TipValue::Figure("20".into()), "and the total is the read's own sum: {tip:?}");
 }
 
 #[test]
