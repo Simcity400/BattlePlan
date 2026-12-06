@@ -1366,6 +1366,16 @@ fn answer_all(page: &mut Page, clock: &Clock) {
     }
 }
 
+/// Frames at 60 a second until the slowest follower (a ranked row's glide or an eased bar) has
+/// settled, so the next frame measures a page at rest.
+fn settle(page: &mut Page, kit: &Kit, at: &Clock) {
+    let followers = &kit.tokens.followers;
+    let ms = followers.rank_follower.max_ms.max(followers.bar_follower.settle_ms);
+    for _ in 0..=ms.div_ceil(1000 / 60) {
+        page.update(&kit.cx(), at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    }
+}
+
 fn work(stats: &crate::FrameStats) -> (usize, usize, usize, u64, usize) {
     (stats.updated, stats.rebuilt, stats.patch_bytes, stats.projections, stats.models)
 }
@@ -1378,6 +1388,7 @@ fn the_update_works_on_what_changed_none_on_an_unchanged_frame_and_k_of_n_in_pro
         let paused = clock(700.0, 0.0, false, 0);
         answer_all(&mut page, &paused);
         page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+        settle(&mut page, &kit, &paused);
         let still = page.update(&kit.cx(), &paused, 1.0 / 60.0, Fades::NONE, |_, _| {});
         let mut changed = Vec::new();
         for frame in 1..=4 {
@@ -1439,6 +1450,7 @@ fn a_frame_over_its_budget_applies_the_oldest_changes_keeps_the_rest_unmarked_fo
         }
     }
     assert_eq!(admitted, [(1, 4), (1, 3), (1, 2), (1, 1), (1, 0)], "one change a frame over a spent budget, never none, each widget in turn");
+    settle(&mut page, &kit, &moved);
     let quiet = page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!(work(&quiet), (0, 0, 0, 0, 0), "and once every change is applied the frame does nothing");
 }
@@ -1484,6 +1496,7 @@ fn a_projection_that_fits_the_frame_is_applied_in_it_and_one_that_does_not_keeps
     page.set_budget(u64::MAX);
     page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(crate::Shown::Hour(900)))), "and its picture once it lands");
+    settle(&mut page, &kit, &moved);
     let quiet = page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!(work(&quiet), (0, 0, 0, 0, 0), "then nothing");
 }
