@@ -1105,7 +1105,7 @@ fn dropped(decl: &Decl, registration: Registration) -> impl Iterator<Item = &'st
     registration.descriptor().columns.iter().filter(move |column| !kept(decl, column)).map(|column| column.key)
 }
 
-pub const COUNTRIES_AT_THE_HOUR: [&str; 3] = ["naval.losses", "naval.sunk-classes", "air.losses"];
+pub const COUNTRIES_AT_THE_HOUR: [&str; 4] = ["naval.losses", "naval.sunk-classes", "air.losses", "air.bombing-totals"];
 
 pub fn names_resolve(decl: &Decl, registration: Registration) -> Result<(), Refusal> {
     let at_the_hour = COUNTRIES_AT_THE_HOUR.contains(&registration.name());
