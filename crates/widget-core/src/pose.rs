@@ -229,18 +229,31 @@ impl Pose {
         for s in &picture.stacks {
             let Some(&domain) = domains.get(&s.axis) else { continue };
             let wanted = s.wanted(clock.fraction, domain);
-            for ((item, y), w) in s.items.iter().zip(s.placed(&wanted)).zip(wanted) {
-                let y = if s.glide {
-                    let fresh = Follower { position: y, velocity: 0.0 };
-                    let before = self.labels.get(&item.key).copied().unwrap_or(fresh);
-                    let f = if snap || quick { fresh } else { spring.step(before, y, clock.dt) };
+            let placed = s.placed(&wanted);
+            let mut at = placed.clone();
+            if s.glide {
+                let sprung: Vec<(Follower, Follower)> = s
+                    .items
+                    .iter()
+                    .zip(&placed)
+                    .map(|(item, &y)| {
+                        let fresh = Follower { position: y, velocity: 0.0 };
+                        let before = self.labels.get(&item.key).copied().unwrap_or(fresh);
+                        (before, if snap || quick { fresh } else { spring.step(before, y, clock.dt) })
+                    })
+                    .collect();
+                for (y, (_, f)) in at.iter_mut().zip(&sprung) {
+                    *y = f.position;
+                }
+                s.kept_apart(&mut at, &placed);
+                for ((item, &y), (before, f)) in s.items.iter().zip(&at).zip(sprung) {
+                    let f = Follower { position: y, ..f };
                     moved |= before != f;
                     self.labels.insert(item.key, f);
                     glided.insert(item.key);
-                    f.position
-                } else {
-                    y
-                };
+                }
+            }
+            for ((item, y), w) in s.items.iter().zip(at).zip(wanted) {
                 scene.set_transform(item.key, Transform { translate: Point::new(item.x, y), scale: Point::new(1.0, 1.0), opacity: s.opacity });
                 if let Some(leader) = item.leader {
                     scene.set_transform(leader.key, leader.transform(w, y, s.opacity));

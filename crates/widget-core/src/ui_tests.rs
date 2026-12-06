@@ -824,6 +824,39 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
 }
 
 #[test]
+fn glided_stack_labels_never_overlap_while_they_trade_places() {
+    use crate::project::{Domain, Stack, StackItem};
+    use scene_marks::Key;
+    let k = kit();
+    let axis = AxisKey(Key::of("y"));
+    let (a, b) = (Key::of("a"), Key::of("b"));
+    let build = |at_a: f32, at_b: f32| {
+        let mut out: Out<()> = Out::new();
+        out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
+        let item = |key, at| StackItem { key, x: 5.0, anchor: Tween::from(at), height: 10.0, leader: None };
+        out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item(a, at_a), item(b, at_b)] });
+        out.b.rect(Key::of("bar"), Rect::new(0.0, 0.0, 50.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let at = |scene: &Scene, key| scene.transform(key).unwrap().translate.y;
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (marks, picture) = build(20.0, 30.0);
+    scene.reconcile(marks, Fades::NONE);
+    pose.apply(&picture, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!((at(&scene, a), at(&scene, b)), (20.0, 32.0), "a still frame moves the colliding labels apart");
+    let (marks, picture) = build(80.0, 30.0);
+    scene.reconcile(marks, Fades::NONE);
+    let clock = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    for frame in 0..180 {
+        pose.apply(&picture, &clock, &k.tokens, &mut scene);
+        let (y_a, y_b) = (at(&scene, a), at(&scene, b));
+        assert!((y_a - y_b).abs() >= 12.0 - 1e-3, "frame {frame}: the labels overlap as they trade places, at {y_a} and {y_b}");
+    }
+    assert!((at(&scene, a) - 80.0).abs() < 1.0 && (at(&scene, b) - 30.0).abs() < 1.0, "each label settles at its own line");
+}
+
+#[test]
 fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_without_a_cue() {
     use crate::out::Ranked;
     use crate::pose::{Lift, Travel, cue_opacity, jumped, seconds};

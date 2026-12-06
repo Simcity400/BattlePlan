@@ -151,6 +151,11 @@ impl Stack {
         let heights: Vec<f32> = self.items.iter().map(|i| i.height).collect();
         decollide(wanted, &heights, self.lane, self.gap)
     }
+
+    pub fn kept_apart(&self, at: &mut [f32], placed: &[f32]) {
+        let heights: Vec<f32> = self.items.iter().map(|i| i.height).collect();
+        separate(at, &order_of(placed), &heights, self.lane, self.gap);
+    }
 }
 
 pub fn capacity(lane: (f32, f32), height: f32, gap: f32) -> usize {
@@ -159,23 +164,31 @@ pub fn capacity(lane: (f32, f32), height: f32, gap: f32) -> usize {
 }
 
 pub fn decollide(wanted: &[f32], heights: &[f32], lane: (f32, f32), gap: f32) -> Vec<f32> {
-    let mut order: Vec<usize> = (0..wanted.len()).collect();
-    order.sort_by(|&a, &b| wanted[a].total_cmp(&wanted[b]).then(a.cmp(&b)));
-    let mut at: Vec<f32> = wanted.to_vec();
+    let mut at = wanted.to_vec();
+    separate(&mut at, &order_of(wanted), heights, lane, gap);
+    at
+}
+
+fn order_of(at: &[f32]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..at.len()).collect();
+    order.sort_by(|&a, &b| at[a].total_cmp(&at[b]).then(a.cmp(&b)));
+    order
+}
+
+fn separate(at: &mut [f32], order: &[usize], heights: &[f32], lane: (f32, f32), gap: f32) {
     let half = |i: usize| f32::midpoint(heights[i], 0.0);
-    let down = |at: &mut Vec<f32>| {
+    let down = |at: &mut [f32]| {
         let mut floor = lane.0;
-        for &i in &order {
+        for &i in order {
             at[i] = at[i].max(floor + half(i));
             floor = at[i] + half(i) + gap;
         }
     };
-    down(&mut at);
+    down(at);
     let mut ceiling = lane.1;
     for &i in order.iter().rev() {
         at[i] = at[i].min(ceiling - half(i));
         ceiling = at[i] - half(i) - gap;
     }
-    down(&mut at);
-    at
+    down(at);
 }
