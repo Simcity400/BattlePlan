@@ -886,7 +886,7 @@ fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
 }
 
 #[test]
-fn politics_feed_holds_the_bakes_property_and_its_pin() {
+fn politics_feed_satisfies_the_log_shape() {
     let campaign = campaign();
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
     dataset_fixtures::shapes::property(&campaign, Registration::Stream(&DATASET), &instance, 16).unwrap();
