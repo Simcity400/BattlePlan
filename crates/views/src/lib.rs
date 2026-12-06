@@ -11,6 +11,7 @@ pub mod lanes;
 mod lines;
 pub mod log;
 pub mod matrix;
+pub mod months;
 mod options;
 pub mod pairs;
 pub mod series;

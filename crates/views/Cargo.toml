@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 dataset.workspace = true
+game-base.workspace = true
 widget-bars.workspace = true
 widget-breakdown.workspace = true
 widget-card.workspace = true
