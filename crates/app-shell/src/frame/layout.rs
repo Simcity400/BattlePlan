@@ -480,7 +480,7 @@ impl Builder<'_> {
         }
         let mut right = Vec::new();
         if stub > 0.0 {
-            right.push(el(Style { size: sq(stub, c.bar_row_height), flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Slot(Slot::Stub), vec![]));
+            right.push(el(Style { size: sq(stub, c.bar_row_height), flex_shrink: 0.0, ..Default::default() }, Kind::Slot(Slot::Stub), vec![]));
         }
         match bar.page_actions {
             super::PageActions::None => {}
@@ -511,7 +511,7 @@ impl Builder<'_> {
             ));
         }
         let clear = c.caption_width * CAPTIONS as f32 - c.bar_pad_right;
-        kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), ..row(c.bar_stub_gap) }.grown(), Kind::Box, right));
+        kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), ..row(c.bar_stub_gap) }, Kind::Box, right));
         let bar_row = el(Style { size: tall(c.bar_row_height), ..row(0.0) }, Kind::Box, kids);
         let mut column_kids = vec![bar_row];
         if model.timeline.is_some() {
@@ -884,6 +884,13 @@ mod tests {
         for (_, ctl, _, rect, _) in l.controls() {
             assert!(rect.x0 >= -0.5 && rect.x1 <= 900.5, "{ctl:?} at {rect:?} leaves a 900 pt window");
         }
+        let scale = Scale::new(1.0).expect("a unit scale");
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Light), scale);
+        let styles = FamilyStyles::at(scale);
+        let crowded = lay_out(&m, (1100.0, 760.0), &tokens, &styles.chrome, &Mono, &Scroll::default(), 150.0, true);
+        let (speed, stub) = (crowded.rect_of(Ctl::Speed).expect("speed"), crowded.slot(Slot::Stub).expect("a stub slot"));
+        assert!(speed.x1 <= stub.x0 + 0.5, "the controls kept in the stub never slide under play and speed: {speed:?} {stub:?}");
+        assert!((stub.width() - 150.0).abs() < 0.5, "the stub keeps the width its egui controls measured");
         let mut hidden = model(Location::Map, 3, 3, false);
         hidden.side = None;
         let l = laid(&hidden, (900.0, 700.0), &Scroll::default());
