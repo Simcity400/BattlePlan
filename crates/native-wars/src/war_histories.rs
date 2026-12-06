@@ -317,9 +317,6 @@ fn chosen_keys(options: &Options, countries: &Labels) -> Vec<String> {
     }
 }
 
-/// Which wars open at first, by whether each is ongoing: every war still being fought, or, when
-/// none is, every war, so the timeline opens on sides in their colours rather than on closed
-/// summary rows.
 pub(crate) fn opened(ongoing: &[bool]) -> Vec<bool> {
     let fighting = ongoing.contains(&true);
     ongoing.iter().map(|&on| on || !fighting).collect()

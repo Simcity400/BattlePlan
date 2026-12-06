@@ -124,10 +124,7 @@ fn widest_drawn(model: &TableModel, column: usize, drawn: Option<&[usize]>, cx: 
     (widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
-/// The widest figure a column draws, from the few largest values it holds (and the totals they
-/// are out of). None when the column holds no measured figure.
-fn drawn_sample(model: &TableModel, column: usize) -> Option<String> {
-    const LARGEST: usize = 8;
+fn drawn_sample(model: &TableModel, column: usize, largest: usize) -> Option<String> {
     let format = &model.columns()[column].format;
     let mut values: Vec<widget_core::Fixed> = (0..model.rows.len())
         .filter_map(|row| model.rows.cell(row, column).figure())
@@ -135,9 +132,9 @@ fn drawn_sample(model: &TableModel, column: usize) -> Option<String> {
         .flatten()
         .collect();
     let magnitude = |v: &widget_core::Fixed| v.approx_f64().abs();
-    if values.len() > LARGEST {
-        values.select_nth_unstable_by(LARGEST - 1, |a, b| magnitude(b).total_cmp(&magnitude(a)));
-        values.truncate(LARGEST);
+    if values.len() > largest && largest > 0 {
+        values.select_nth_unstable_by(largest - 1, |a, b| magnitude(b).total_cmp(&magnitude(a)));
+        values.truncate(largest);
     }
     values.iter().filter_map(|&v| widget_core::format::format_shown(v, format).ok()).max_by_key(|text| text.chars().count())
 }
@@ -191,9 +188,6 @@ pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ct
     natural_with(model, column, sorted, true, false, cx)
 }
 
-/// A column's width at rest. Figures are sized for the widest number their format can show, so
-/// columns keep still while values change; `drawn` sizes them for the numbers they hold instead,
-/// which a table too narrow for its columns uses before it gives any column up.
 fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, drawn: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let look = model.look(column);
@@ -222,7 +216,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
         let w = hinted.max(sampled);
         (w > 0.0).then_some(w)
     };
-    let sample = drawn.then(|| drawn_sample(model, column)).flatten().unwrap_or_else(|| widest_sample(&col.format));
+    let sample = drawn.then(|| drawn_sample(model, column, st.figure_sample_count as usize)).flatten().unwrap_or_else(|| widest_sample(&col.format));
     let content = match look.kind {
         Kind::Figure => widest(&sample),
         Kind::OutOf => {

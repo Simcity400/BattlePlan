@@ -416,7 +416,7 @@ impl Builder<'_> {
                 ],
             );
             library_content = side.library.len() as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap;
-            let list_min = (LIBRARY_KEPT * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(library_content.max(0.0));
+            let list_min = (c.lib_kept_rows_count as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(library_content.max(0.0));
             let library_min = c.lib_pad_top + c.lib_head_height + c.lib_search_height + c.lib_search_gap + c.lib_list_gap + c.lib_list_gap + list_min;
             let list = el(
                 Style { flex_basis: length(library_content.max(0.0)), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(list_min) }, ..Default::default() },
@@ -735,10 +735,6 @@ fn ancestor(items: &[Placed], at: usize, of: usize) -> bool {
     }
     false
 }
-
-/// Library lines that stay in view however many pages crowd the sidebar: enough for a recording,
-/// a note and its action.
-const LIBRARY_KEPT: f32 = 3.0;
 
 fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from: usize, contents: (f32, f32), scroll: &Scroll, laid: &mut Laid) {
     let c = b.c;
