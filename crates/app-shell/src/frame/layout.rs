@@ -508,7 +508,10 @@ impl Builder<'_> {
         }
         match bar.page_actions {
             super::PageActions::None => {}
-            super::PageActions::View => {
+            super::PageActions::View { narrow } => {
+                if narrow {
+                    right.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_zoom_glyph_size));
+                }
                 right.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_zoom_glyph_size));
                 right.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_zoom_glyph_size));
             }
@@ -833,7 +836,7 @@ mod tests {
                 country: Some(crate::frame::CountryChip { title: "Germany".into(), note: None, flag: None, spoken: "Germany".into(), open: false }),
                 transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_open: false }),
                 history: None,
-                page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
+                page_actions: if location == Location::Analytics { crate::frame::PageActions::View { narrow: false } } else { crate::frame::PageActions::None },
                 aircraft: None,
                 exporting: None,
                 tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
@@ -1014,5 +1017,19 @@ mod tests {
         }
         let centre = l.rect_of(Ctl::DoneMenu).expect("menu").centre();
         assert_eq!(l.hit(centre.x, centre.y), Some(Ctl::DoneMenu), "the menu half of Done is its own target");
+    }
+
+    #[test]
+    fn a_narrow_page_offers_add_widget_beside_an_edit_held_back_by_name() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        m.bar.page_actions = crate::frame::PageActions::View { narrow: true };
+        let l = laid(&m, (680.0, 760.0), &Scroll::default());
+        let (add, edit) = (l.rect_of(Ctl::AddWidget).expect("Add Widget is offered on a stacked page"), l.rect_of(Ctl::Edit).expect("Edit stays in place"));
+        assert!(add.x1 <= edit.x0 + 0.5, "add comes before edit");
+        assert_eq!(m.bar.page_actions.held_back(Ctl::Edit), Some(app_state::layout::WIDEN_TO_EDIT), "and edit says why it can't be used");
+        assert_eq!(m.bar.page_actions.held_back(Ctl::AddWidget), None);
+        let wide = crate::frame::PageActions::View { narrow: false };
+        m.bar.page_actions = wide;
+        assert!(laid(&m, (1600.0, 900.0), &Scroll::default()).find(Ctl::AddWidget).is_none() && wide.held_back(Ctl::Edit).is_none(), "a wide page edits as before");
     }
 }

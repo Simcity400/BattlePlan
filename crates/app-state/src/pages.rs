@@ -561,6 +561,7 @@ impl Pages {
             (_, PagesEvent::AddBelow { source, view }) => self.added_below(source, view),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
+            (Edit::Viewing, PagesEvent::Picker) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Picker { query: String::new(), chosen: None } }),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) if dirty => self.saved_as(SaveAs::Update),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Done) => self.set_edit(Edit::Viewing),
             (Edit::Editing { panel: Panel::Closed, .. }, PagesEvent::Save(how)) => self.saved_as(how),
