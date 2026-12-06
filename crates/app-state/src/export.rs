@@ -270,6 +270,15 @@ pub enum Preview {
     Failed(String),
 }
 
+impl Preview {
+    fn rendering(&self) -> Option<Token> {
+        match self {
+            Preview::Rendering(token) | Preview::RenderingWhole(token) => Some(*token),
+            Preview::Stale | Preview::Shown | Preview::Whole | Preview::Failed(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     #[default]
@@ -557,6 +566,12 @@ impl Machine for Export {
                 *preview = Preview::RenderingWhole(token);
                 Outcome::one(ExportEffect::RenderPreview { token, job: job.whole() })
             }
+            (Exporting::Configuring { preview, .. }, ExportEvent::PreviewShown { token } | ExportEvent::PreviewFailed { token, .. })
+                if preview.rendering() != Some(token) =>
+            {
+                Outcome::Ignored(Ignored::Stale)
+            }
+            (Exporting::Configuring { picking, .. }, ExportEvent::Picked { token, .. }) if *picking != Some(token) => Outcome::Ignored(Ignored::Stale),
             (Exporting::Configuring { preview, .. }, ExportEvent::PreviewShown { .. }) => {
                 *preview = if matches!(preview, Preview::RenderingWhole(_)) { Preview::Whole } else { Preview::Shown };
                 Outcome::none()

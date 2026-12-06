@@ -88,9 +88,10 @@ fn failure(app: &App, request: &Request, token: Token) -> AppEvent {
         Request::Layouts => AppEvent::LayoutsWrite(SaveEvent::NotWritten(token, why)),
         Request::Settings => AppEvent::SettingsWrite(SaveEvent::NotWritten(token, why)),
         Request::Notes => AppEvent::NotesWrite(SaveEvent::NotWritten(token, why)),
-        Request::Export => match snapshot.export.state {
-            "running" => AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None }),
-            _ => AppEvent::Export(ExportEvent::PreviewFailed { token, why }),
+        Request::Export => match app.export().state() {
+            Exporting::Configuring { picking: Some(picking), .. } if *picking == token => AppEvent::Export(ExportEvent::Picked { token, path: None }),
+            Exporting::Configuring { .. } => AppEvent::Export(ExportEvent::PreviewFailed { token, why }),
+            _ => AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None }),
         },
         Request::Update => match snapshot.update.state {
             "downloading" => AppEvent::Update(UpdateEvent::NotDownloaded { token, why }),
