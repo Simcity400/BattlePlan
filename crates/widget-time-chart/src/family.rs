@@ -584,6 +584,13 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
 
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
 pub const OUTSIDE: &str = "Not a country in this time.";
+
+fn at_least(row: TipRow) -> TipRow {
+    match row.value {
+        TipValue::Partial { figure, reason } => TipRow { value: TipValue::Partial { figure: format!("\u{2265} {figure}"), reason }, ..row },
+        _ => row,
+    }
+}
 pub const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
 
 fn unread(why: &'static str) -> Value {
@@ -601,7 +608,7 @@ fn year_rows(model: &TimeChartModel, col: &months::MonthCol) -> Vec<TipRow> {
                 None => return None,
             };
             let name = crate::facts::name_of(model.name(key)).drawn;
-            Some(TipRow::of(name, &formatted(&value, model)).swatch(model.paint(key)).art(model.art(key).cloned()))
+            Some(at_least(TipRow::of(name, &formatted(&value, model))).swatch(model.paint(key)).art(model.art(key).cloned()))
         })
         .collect()
 }
@@ -646,7 +653,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
             Some(total) => Value::known(total),
             None => unread(MONTH_TOTAL_UNREAD),
         };
-        rows.insert(0, TipRow::of(TOTAL, &formatted(&value, model)).strong());
+        rows.insert(0, at_least(TipRow::of(TOTAL, &formatted(&value, model))).strong());
     }
     let hint = (m.drills() && !s.folded()).then(|| months::DRILL_HINT.to_owned());
     Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).note(hint))

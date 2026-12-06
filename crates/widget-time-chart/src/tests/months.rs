@@ -393,7 +393,7 @@ fn a_year_missing_months_is_at_least_its_sum_and_months_before_a_country_existed
     };
     assert_eq!(year_tip(&build(true, false)), TipValue::Figure("600".to_owned()), "the months before the country existed are no gap, so its year is whole");
     assert!(
-        matches!(year_tip(&build(true, true)), TipValue::Partial { figure, reason } if figure.contains("400") && reason.as_str() == crate::family::YEAR_PART_UNREAD),
+        matches!(year_tip(&build(true, true)), TipValue::Partial { figure, reason } if figure.starts_with('\u{2265}') && figure.contains("400") && reason.as_str() == crate::family::YEAR_PART_UNREAD),
         "a year whose September and October were not read is at least the months it holds, never a plain total"
     );
 
