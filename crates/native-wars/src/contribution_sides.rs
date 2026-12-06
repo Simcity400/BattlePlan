@@ -33,8 +33,8 @@ pub const SIDES_MEASURES: [(&str, &str, &str, usize); 10] = [
     ("casualties", "Casualties", "Casualties Inflicted", CASUALTIES),
     ("strategic-bombing", "Bombing", "Strategic Bombing", STRATEGIC_BOMBING),
     ("convoy-damage", "Convoys", "Convoy Raiding", CONVOY_DAMAGE),
-    ("lend-lease-sent", "Lend-lease Out", "Lend-lease Sent", LEND_LEASE_SENT),
-    ("lend-lease-received", "Lend-lease In", "Lend-lease Received", LEND_LEASE_RECEIVED),
+    ("lend-lease-sent", "Lend-Lease Out", "Lend-Lease Sent", LEND_LEASE_SENT),
+    ("lend-lease-received", "Lend-Lease In", "Lend-Lease Received", LEND_LEASE_RECEIVED),
 ];
 
 fn measure_specs() -> [SideMeasure; 10] {

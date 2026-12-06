@@ -89,6 +89,8 @@ class Refusals(unittest.TestCase):
         self.assertEqual(lc.lowercase_word("Taken by"), "by")
         self.assertEqual(lc.lowercase_word("Losses (ours)"), "(ours)")
         self.assertEqual(lc.lowercase_word("Kills/losses"), "losses")
+        self.assertEqual(lc.lowercase_word("Lend-lease Agreements"), "lease")
+        self.assertIsNone(lc.lowercase_word("Lend-Lease Agreements"))
 
 
 class Scan(unittest.TestCase):
@@ -102,16 +104,21 @@ class Scan(unittest.TestCase):
             lines = [line for line in lc.scan(root) if "PENDING" not in line]
         self.assertEqual(lines, ["crates/native-demo/src/view.rs:2: OptionSpec label 'Area fill': 'fill' starts in lowercase; write it in Title Case"])
 
-    def test_a_constant_another_file_defines_is_read_where_it_is_used_unless_two_files_define_it(self):
+    def test_a_constant_another_file_defines_is_read_by_its_crate_path_or_by_a_name_only_one_file_defines(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = root / "crates" / "app-shell" / "src"
-            source.mkdir(parents=True)
+            (source / "frame").mkdir(parents=True)
             (source / "header.rs").write_text('pub const FOLLOW: &str = "Follow the Player";\npub const TWICE: &str = "Go to date";\n', encoding="utf-8")
             (source / "other.rs").write_text('pub const TWICE: &str = "Go elsewhere";\n', encoding="utf-8")
-            (source / "chrome.rs").write_text('fn entries() {\n    picker::unset_entry(crate::header::FOLLOW, Icon::Globe, true);\n    Named::button(TWICE);\n}\n', encoding="utf-8")
+            (source / "frame" / "mod.rs").write_text('pub const TWICE: &str = "Find a campaign";\n', encoding="utf-8")
+            (source / "chrome.rs").write_text('fn entries() {\n    picker::unset_entry(crate::header::FOLLOW, Icon::Globe, true);\n    Named::button(TWICE);\n    Named::button(crate::frame::TWICE);\n    m.search(id, &mut text, crate::other::TWICE, "Search", "/");\n}\n', encoding="utf-8")
             lines = lc.scan(root)
-        self.assertEqual(lines, ["crates/app-shell/src/chrome.rs:2: unset_entry label 'Follow the Player': 'the' starts in lowercase; write it in Title Case"])
+        self.assertEqual(lines, [
+            "crates/app-shell/src/chrome.rs:2: unset_entry label 'Follow the Player': 'the' starts in lowercase; write it in Title Case",
+            "crates/app-shell/src/chrome.rs:4: button label 'Find a campaign': 'a' starts in lowercase; write it in Title Case",
+            "crates/app-shell/src/chrome.rs:5: search label 'Go elsewhere': 'elsewhere' starts in lowercase; write it in Title Case",
+        ])
 
     def test_a_pending_file_is_skipped_while_it_refuses_and_fails_once_it_does_not(self):
         name = "crates/native-demo/src/rebuilt.rs"
