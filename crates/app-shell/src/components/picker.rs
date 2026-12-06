@@ -353,8 +353,6 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     picked
 }
 
-/// The width a row needs to show every entry whole, so a picker fits its longest name: measured
-/// once per list, not per shown row, so the menu keeps one width while it scrolls.
 fn widest_row(m: &Menu<'_>, entries: &[PickerEntry<'_>]) -> f32 {
     let c = m.kit.c;
     let words = entries
