@@ -9,7 +9,23 @@ pub use crate::components::colour;
 pub fn backdrop_veil(c: &ChromeStyle, contrast: u8, glass: u8) -> f32 {
     let along = |value: u8, range: std::ops::RangeInclusive<u8>| f32::from(value.clamp(*range.start(), *range.end()) - range.start()) / f32::from((range.end() - range.start()).max(1));
     let reach = f32::midpoint(along(contrast, app_state::look::CONTRAST), along(glass, app_state::look::GLASS));
-    c.backdrop_image_veil_min + (c.backdrop_image_veil_max - c.backdrop_image_veil_min) * reach
+    c.backdrop_image_veil_min_opacity + (c.backdrop_image_veil_max_opacity - c.backdrop_image_veil_min_opacity) * reach
+}
+
+pub fn backdrop_image(theme: &app_state::settings::Theme, mode: Mode, pixels: Option<&crate::theme_file::Pixels>) -> Option<scene_render::BackdropImage> {
+    let app_state::settings::Backdrop::Image(name) = &theme.style.backdrop else { return None };
+    let half = theme.half(if mode == Mode::Dark { app_state::settings::Half::Dark } else { app_state::settings::Half::Light });
+    let chrome = FamilyStyles::at(Scale::ONE).chrome;
+    pixels.filter(|held| held.name == *name).map(|held| scene_render::BackdropImage { name: held.name.clone(), size: held.size, rgba: Arc::clone(&held.rgba), veil: backdrop_veil(&chrome, half.contrast, theme.style.glass) })
+}
+
+pub fn backdrop(tokens: &Tokens, image: Option<scene_render::BackdropImage>) -> scene_render::BackdropSpec {
+    let mut spec = app_capture::look(tokens).backdrop;
+    if tokens.appearance.backdrop == scene_style::BackdropStyle::Solid {
+        spec.lights.clear();
+    }
+    spec.image = image;
+    spec
 }
 
 fn radius(tokens: &Tokens, role: scene_style::RadiusRole) -> CornerRadius {
@@ -313,11 +329,13 @@ mod tests {
         let c = FamilyStyles::at(Scale::new(1.0).expect("a unit scale")).chrome;
         let (low, high) = (*app_state::look::CONTRAST.start(), *app_state::look::CONTRAST.end());
         let (clear, frosted) = (*app_state::look::GLASS.start(), *app_state::look::GLASS.end());
-        assert_eq!(backdrop_veil(&c, low, clear), c.backdrop_image_veil_min);
-        assert_eq!(backdrop_veil(&c, high, frosted), c.backdrop_image_veil_max);
+        assert_eq!(backdrop_veil(&c, low, clear), c.backdrop_image_veil_min_opacity);
+        assert_eq!(backdrop_veil(&c, high, frosted), c.backdrop_image_veil_max_opacity);
         let reference = backdrop_veil(&c, app_state::look::REFERENCE_CONTRAST, 78);
-        assert!(c.backdrop_image_veil_min < reference && reference < c.backdrop_image_veil_max, "{reference}");
+        assert!(c.backdrop_image_veil_min_opacity < reference && reference < c.backdrop_image_veil_max_opacity, "{reference}");
         assert!(backdrop_veil(&c, high, clear) > backdrop_veil(&c, low, clear) && backdrop_veil(&c, low, frosted) > backdrop_veil(&c, low, clear));
+        let doubled = FamilyStyles::at(Scale::new(2.0).expect("a double scale")).chrome;
+        assert_eq!(backdrop_veil(&doubled, high, frosted), backdrop_veil(&c, high, frosted), "the veil is an opacity, so a window and an export at another scale veil alike");
     }
 
     fn catalogue() -> scene_text::Catalogue {

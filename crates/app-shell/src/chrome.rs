@@ -22,6 +22,8 @@ pub const OPENING: &str = "Opening the campaign";
 pub const OPENING_DETAIL: &str = "The map appears here as soon as it’s ready.";
 pub const TRY_AGAIN: &str = "Try Again";
 pub const DISMISS: &str = "Dismiss";
+pub const COVERED_BY_DIALOG: &str = "an open dialog";
+pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
 pub const NOTICES_MORE: &str = "more notices";
 pub const NO_LIBRARY: &str = "No recordings folder yet.";
 pub const CHOOSE_LIBRARY: &str = "Choose Recordings Folder";
@@ -389,9 +391,35 @@ impl Chrome {
     }
 
     pub fn find(&self, label: &str) -> Option<egui::Pos2> {
+        self.found(label).and_then(|node| node.bounds).map(|bounds| bounds.center())
+    }
+
+    fn found(&self, label: &str) -> Option<A11y> {
         let tree = self.tree();
         let named = |node: &&A11y| (node.label.as_deref() == Some(label) || node.value.as_deref() == Some(label)) && node.bounds.is_some();
-        tree.iter().filter(named).rfind(|node| !["Label", "Group", "TextRun"].contains(&node.role.as_str())).or_else(|| tree.iter().filter(named).next_back()).and_then(|node| node.bounds).map(|bounds| bounds.center())
+        tree.iter().filter(named).rfind(|node| !["Label", "Group", "TextRun"].contains(&node.role.as_str())).or_else(|| tree.iter().filter(named).next_back()).cloned()
+    }
+
+    pub fn cover(&self, label: &str, at: egui::Pos2) -> Option<&'static str> {
+        let top = self.ctx.layer_id_at(at)?;
+        let own = self.found(label).and_then(|node| {
+            self.ctx.viewport(|viewport| {
+                let held = |widgets: &egui::WidgetRects| widgets.layers().find_map(|(layer, rects)| rects.iter().any(|rect| rect.id.value() == node.id.0).then_some(*layer));
+                held(&viewport.this_pass.widgets).or_else(|| held(&viewport.prev_pass.widgets))
+            })
+        });
+        if own == Some(top) {
+            return None;
+        }
+        self.ctx.memory(|memory| {
+            let place = |layer: egui::LayerId| (layer.order, memory.layer_ids().position(|held| held == layer));
+            match (own, memory.top_modal_layer()) {
+                (Some(layer), Some(_)) if !memory.is_above_modal_layer(layer) => Some(COVERED_BY_DIALOG),
+                (None, Some(modal)) if top == modal => Some(COVERED_BY_DIALOG),
+                (Some(layer), _) if place(top) > place(layer) => Some(COVERED_BY_OVERLAY),
+                _ => None,
+            }
+        })
     }
 
     pub fn find_id(&self, label: &str) -> Option<egui::accesskit::NodeId> {

@@ -603,7 +603,7 @@ fn a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_co
 fn start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it() {
     let run = Run::new("notices");
     std::fs::write(config(&run).join("pages.json"), br#"{"version":99,"document":{}}"#).unwrap();
-    let steps = script([vec![frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": "Dismiss" }), frames(2)]]);
+    let steps = script([past_first_run(), vec![frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": "Dismiss" }), frames(2)]]);
     let end = run.play(steps, &[]);
     let shown = run.snapshot("shown.json");
     let text = notices(&shown).into_iter().find(|text| text.contains("version 99")).expect("the unreadable file is named");
@@ -2175,7 +2175,7 @@ fn a_refused_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
 }
 
 #[test]
-fn a_press_on_a_control_outside_the_window_fails_by_name() {
+fn a_press_on_a_control_outside_the_window_or_under_a_dialog_fails_by_name() {
     let run = Run::new("press-outside");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::stacked());
@@ -2184,8 +2184,12 @@ fn a_press_on_a_control_outside_the_window_fails_by_name() {
     let label = format!("{} “{}”", app_shell::arrange::RESIZE, below["name"].as_str().unwrap());
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "press": app_shell::arrange::EDIT }), frames(3), json!({ "press": label })]]);
     let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
-    let said = said(&out);
-    assert!(!out.status.success() && said.contains(&format!("“{label}” is not on screen")), "the press fails by name, never presses nothing: {said}");
+    let outside = said(&out);
+    assert!(!out.status.success() && outside.contains(&format!("“{label}” is not on screen")), "the press fails by name, never presses nothing: {outside}");
+    let covered = run.attempt(script([opened(&recording), vec![frames(2), json!({ "press": "Settings" }), frames(3), json!({ "press": app_shell::arrange::EDIT })]]), &run.dir.join("covered.json"), &[]);
+    let under = said(&covered);
+    let refusal = format!("“{}” is covered by {}", app_shell::arrange::EDIT, app_shell::chrome::COVERED_BY_DIALOG);
+    assert!(!covered.status.success() && under.contains(&refusal), "a press under an open dialog fails by name, never presses the dialog's backdrop: {under}");
 }
 
 macro_rules! every_widget_on {

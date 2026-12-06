@@ -318,6 +318,7 @@ pub struct TableLayout {
     pub next_scales: Vec<Option<Scale>>,
     pub next_shown: Option<Vec<bool>>,
     pub fit: Fit,
+    pub drawn: Vec<usize>,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
     pub heads: Vec<Head>,
@@ -596,29 +597,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let pane_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
     let same_model = before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model));
     let top_n = state.top.or(spec.top);
-    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && b.body.height() == body.height() && b.state.top == state.top && b.state.list.scroll == state.list.scroll && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c));
-    let fit = match old.as_mut() {
-        Some(o) if fit_reused => std::mem::take(&mut o.fit),
-        _ => {
-            let kept: Vec<&order::Line> = match order::retained(model, &order, 0..order.lines.len(), top_n).0 {
-                Some(pick) => pick.iter().filter_map(|&l| order.lines.get(l as usize)).collect(),
-                None => order.lines.iter().collect(),
-            };
-            let base = row_height(model, &state.choices, st).max(1.0);
-            let first = (state.list.scroll.max(0.0) / base).floor() as usize;
-            let count = (body.height().max(0.0) / base).ceil() as usize + 1;
-            let drawn: Vec<usize> = kept.into_iter().filter(|l| l.is_row()).skip(first).take(count).map(|l| l.row as usize).collect();
-            fit::fit(model, pane_w, sorted, Some(&drawn), &state.choices, cx)
-        }
-    };
-    let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
-    let max_scroll_x = (fit.content - pane_w).max(0.0);
-    let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
-    let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
-    let noticed = notice(model, &order);
-    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == noticed.as_ref());
-    let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
+    let noticed = notice(model, &order);
     widget_core::states::withhold(&spec.warnings, Some(model.hour));
     let mut y = body.y0;
     let notice = noticed.map(|words| {
@@ -639,14 +619,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let rows_top = y;
     let viewport = (body.y1 - rows_top - end_note_h).max(1.0);
     let base = row_height(model, &state.choices, st);
-
-    let kept_chrome = match old.as_mut() {
-        Some(o) if chrome_kept => {
-            let titles: Vec<_> = o.panes.iter_mut().map(|p| p.title.take()).collect();
-            Some((std::mem::take(&mut o.heads), o.foot.take(), titles, o.chrome))
-        }
-        _ => None,
-    };
     let mut panes = Vec::with_capacity(pane_count);
     for p in 0..pane_count {
         let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
@@ -655,6 +627,37 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         let x = body.x0 + p as f32 * (pane_w + gutter);
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
     }
+    let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
+    let held = spec.log.and(state.anchor.as_ref()).filter(|a| a.scroll == state.list.scroll && state.list.scroll > 0.0).and_then(|a| {
+        let line = order.position(&LineId::Row(a.key.clone()))?;
+        panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| top + a.offset)
+    });
+    let scroll = held.unwrap_or(state.list.scroll).clamp(0.0, (extent - viewport).max(0.0));
+
+    let drawn: Vec<usize> = panes
+        .iter()
+        .flat_map(|p| (p.geo.first_below(scroll)..p.geo.count).take_while(move |&i| p.geo.top(i) < scroll + viewport).map(move |i| p.line(i)))
+        .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
+        .collect();
+    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.drawn == drawn);
+    let fit = match old.as_mut() {
+        Some(o) if fit_reused => std::mem::take(&mut o.fit),
+        _ => fit::fit(model, pane_w, sorted, Some(&drawn), &state.choices, cx),
+    };
+    let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
+    let max_scroll_x = (fit.content - pane_w).max(0.0);
+    let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
+    let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
+    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == notice.as_ref().map(|n| &n.2));
+    let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
+
+    let kept_chrome = match old.as_mut() {
+        Some(o) if chrome_kept => {
+            let titles: Vec<_> = o.panes.iter_mut().map(|p| p.title.take()).collect();
+            Some((std::mem::take(&mut o.heads), o.foot.take(), titles, o.chrome))
+        }
+        _ => None,
+    };
     let foot = (!model.is_empty()).then(|| {
         let (left, right) = foot_words(model, &order, sorted, top_n);
         let rect = Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1);
@@ -689,12 +692,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             (heads, Stamp::fresh())
         }
     };
-    let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
-    let held = spec.log.and(state.anchor.as_ref()).filter(|a| a.scroll == state.list.scroll && state.list.scroll > 0.0).and_then(|a| {
-        let line = order.position(&LineId::Row(a.key.clone()))?;
-        panes.iter().find_map(|p| p.local(line).map(|i| p.geo.top(i))).map(|top| top + a.offset)
-    });
-    let scroll = held.unwrap_or(state.list.scroll).clamp(0.0, (extent - viewport).max(0.0));
     let fresh = (spec.log.is_some() && scroll > 0.0)
         .then(|| state.anchor.as_ref().and_then(|a| a.newest))
         .flatten()
@@ -801,6 +798,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_scales,
         next_shown,
         fit,
+        drawn,
         panes,
         head,
         heads,

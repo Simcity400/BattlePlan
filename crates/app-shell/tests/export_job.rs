@@ -140,6 +140,7 @@ fn gui(job: &Job, document: &PagesDocument, recording: &Recording, reader: &app_
         profile: ValidationProfile::Gui,
         folders: settings.folders.clone(),
         map: app_shell::map_settings::resolve(&Default::default(), app_state::map::MapScopes { global: &settings.map.choices, campaign: None, tile: None }),
+        backdrop: None,
     };
     app_shell::export::freeze(Inputs::of(job, &chosen)?, reader)
 }
