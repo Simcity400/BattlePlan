@@ -120,13 +120,9 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
     let of = t.figure_as("of", "Of", Format::Integer, Kind::OutOf).id();
-    let sum = t.stock("sum", "Sum", Format::Integer, StockForm::Sum).id();
-    let ai = t.stock("ai", "Run by the game", Format::Integer, StockForm::Sum).id();
     t.scroll_when_narrow();
-    let odd = Stock { produced: Value::Pending(reason("Production loading")), need: Value::NotApplicable(reason("Nothing needed")), balance: known(-4), share: None, ai: false };
-    let run = Stock { produced: known(10), need: known(14), balance: known(-4), share: None, ai: true };
-    t.row("a").who(who, Who::named("A")).figure(of, Figure::of(known(3)).out_of(at_least(20))).stock(sum, odd).stock(ai, run.clone());
-    t.row("b").who(who, Who::named("B")).figure(of, Figure::of(Value::NotRecorded(reason("Losses unread"))).out_of(known(20))).stock(sum, run.clone()).stock(ai, run);
+    t.row("a").who(who, Who::named("A")).figure(of, Figure::of(known(3)).out_of(at_least(20)));
+    t.row("b").who(who, Who::named("B")).figure(of, Figure::of(Value::NotRecorded(reason("Losses unread"))).out_of(known(20)));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
     assert_eq!(shown(&m, &d, "a", "of of"), Some(Shown::Exact), "a lower-bound denominator is a plain number");
@@ -134,11 +130,6 @@ fn each_operand_of_a_compound_cell_keeps_its_own_state() {
     let b = cell_of(placed(&d, "b"), of.index());
     assert!(b.printed.contains("20") && b.spoken.contains("20"), "a missing numerator still draws and speaks its recorded denominator: {b:?}");
     assert_eq!((shown(&m, &d, "b", "of"), shown(&m, &d, "b", "of of")), (Some(Shown::Missing), Some(Shown::Exact)));
-    assert_eq!((shown(&m, &d, "a", "sum produced"), shown(&m, &d, "a", "sum need")), (Some(Shown::Missing), Some(Shown::Withheld)));
-    assert!(!marks_of(placed(&d, "a"), sum.index()).iter().any(|k| matches!(k, Mark::Hatch { .. })), "pending and not applicable operands draw their own marks, not the not-recorded hatch");
-    let run_by_game = cell_of(placed(&d, "a"), ai.index());
-    assert_eq!(copy(&m, "a", ai.index()), "10", "a sum run by the game reports the operand it draws");
-    assert!(!run_by_game.spoken.contains("needed"), "and does not speak what it does not draw: {}", run_by_game.spoken);
 }
 
 #[test]
@@ -257,15 +248,12 @@ fn sort_ranks_on_what_is_reported() {
 
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
-    let bal = t.stock("b", "Output", Format::Integer, StockForm::Balance).id();
     let win = t.win_rate("w", "Won\u{2013}lost").id();
-    t.row("r").who(who, Who::named("A")).stock(bal, Stock { produced: known(10), need: known(14), balance: known(-4), share: None, ai: true }).win_rate(win, Value::partial(Fixed::integer(7), reason("Some battles unread"), Bound::Partial), known(1));
+    t.row("r").who(who, Who::named("A")).win_rate(win, Value::partial(Fixed::integer(7), reason("Some battles unread"), Bound::Partial), known(1));
     let huge = Value::known(Fixed::integer(i128::MAX / 2 + 1));
-    t.row("s").who(who, Who::named("B")).stock(bal, Stock { produced: known(1), need: known(1), balance: known(0), share: None, ai: false }).win_rate(win, huge.clone(), huge);
+    t.row("s").who(who, Who::named("B")).win_rate(win, huge.clone(), huge);
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(1400.0, 300.0));
-    let t_r = row_tip(&m, &d, "r");
-    assert!(has_row(&t_r, |r| r.label == "Balance" && r.value == TipValue::Figure("\u{2212}4".into())), "the measure a stock ranks on is shown: {}", rows_said(&t_r));
     assert!(!marks_of(placed(&d, "r"), win.index()).iter().any(|k| matches!(k, Mark::Fill { .. })), "a rate the model withholds draws no bar");
     assert_eq!((shown(&m, &d, "r", "w won"), shown(&m, &d, "r", "w rate")), (Some(Shown::Exact), Some(Shown::Missing)), "a partial count is a plain number, and the withheld rate is missing");
     let s = m.rows().position(&RowKey::from("s")).unwrap();
@@ -378,7 +366,6 @@ struct Every {
     lists: (u8, u8, bool, bool),
     absent: (Value, Value),
     notes: (bool, bool, bool),
-    ai: bool,
     declared: bool,
 }
 
@@ -390,10 +377,9 @@ fn arb_every() -> impl Strategy<Value = Every> {
         (0u8..5, 0u8..5, any::<bool>(), any::<bool>()),
         (arb_value(), arb_value()),
         (any::<bool>(), any::<bool>(), any::<bool>()),
-        any::<bool>(),
         prop::bool::weighted(0.2),
     )
-        .prop_map(|(values, texts, counts, lists, absent, notes, ai, declared)| Every { values, texts, counts, lists, absent, notes, ai, declared })
+        .prop_map(|(values, texts, counts, lists, absent, notes, declared)| Every { values, texts, counts, lists, absent, notes, declared })
 }
 
 fn every_kind(e: &Every) -> TableModel {
@@ -414,13 +400,9 @@ fn every_kind(e: &Every) -> TableModel {
     let lost = t.icons("ia", "Ideas").absent_as(e.absent.1.clone()).id();
     let date = t.date("d", "Date").id();
     let rate = t.win_rate("wr", "Won\u{2013}lost").id();
-    let net = t.stock("sn", "Net", Format::Integer, StockForm::Net).id();
-    let sum = t.stock("ss", "Sum", Format::Integer, StockForm::Sum).id();
-    let bal = t.stock("sb", "Balance", Format::Integer, StockForm::Balance).id();
     let status = t.status("st", "Status").id();
     let pair = t.pair("pr", "Battles", Format::Integer, ("Won", "Lost")).id();
     t.scroll_when_narrow();
-    let stock = |k: usize| Stock { produced: v(k), need: v(k + 1), balance: v(k + 2), share: Fixed::new(-3, 1).ok(), ai: e.ai };
     let mut figure = Figure::of(v(0)).out_of(v(1));
     if e.notes.0 {
         figure = figure.note("in port").prefix("Fleet").tips(vec![TipLine::value("Ships", v(2), Format::Integer).indent()]);
@@ -445,9 +427,6 @@ fn every_kind(e: &Every) -> TableModel {
         .icons(icons, marks(e.lists.1))
         .date(date, whole_hour(v(9)))
         .win_rate(rate, count(v(10)), count(v(11)))
-        .stock(net, stock(12))
-        .stock(sum, stock(15))
-        .stock(bal, stock(18))
         .status(status, Status { word: e.texts[4].clone(), mark: StatusMark::Dot, tone: Tone::Positive })
         .pair(pair, v(21), v(22), Vec::new());
     let r = if e.notes.2 { r.text_note(text, e.texts[5].clone(), "draft") } else { r.text(text, e.texts[5].clone()) };

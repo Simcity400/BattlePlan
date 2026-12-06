@@ -7,20 +7,16 @@ use widget_core::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_text};
 use widget_core::model::Paint;
 use widget_core::tooltip::{TipRow, TipValue, Tone};
 use widget_core::value::Reason;
-use widget_core::{Art, Fact, Fixed, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
+use widget_core::{Art, Fact, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
 
-use crate::model::{Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Segment, SortKey, Status, StockForm, TableCell, TableModel, TipFigure, TipLine, TipTone, Who};
+use crate::model::{Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Who};
 
 pub const RANK: &str = "Rank";
 pub const NONE: &str = "None";
-pub const PRODUCED: &str = "Produced";
-pub const NEEDED: &str = "Needed";
-pub const BALANCE: &str = "Balance";
 pub const WON: &str = "Won";
 pub const LOST: &str = "Lost";
 pub const RATE: &str = "Win rate";
 pub const DATE: &str = "Date";
-pub const SUM: &[Field] = &[Field::Produced, Field::Need, Field::Balance];
 
 pub fn incomplete(n: usize) -> String {
     if n == 1 { "The ranking is incomplete: 1 contender is not fully recorded.".to_owned() } else { format!("The ranking is incomplete: {n} contenders are not fully recorded.") }
@@ -40,9 +36,6 @@ pub enum Field {
     Won,
     Lost,
     Rate,
-    Produced,
-    Need,
-    Balance,
     A,
     B,
     Art(u32),
@@ -60,9 +53,6 @@ impl Field {
             Field::Won => format!("{column} won"),
             Field::Lost => format!("{column} lost"),
             Field::Rate => format!("{column} rate"),
-            Field::Produced => format!("{column} produced"),
-            Field::Need => format!("{column} need"),
-            Field::Balance => format!("{column} balance"),
             Field::A => format!("{column} a"),
             Field::B => format!("{column} b"),
             Field::Art(k) => format!("{column} art {k}"),
@@ -243,7 +233,6 @@ pub enum Shape<'a> {
     Absent(Item<'a>),
     Date(Item<'a>, &'a Value),
     WinRate { won: Item<'a>, lost: Item<'a>, rate: Item<'a> },
-    Stock { form: StockForm, operands: Vec<Item<'a>>, ranked: Option<Item<'a>>, ai: bool, share: Option<Fixed> },
     Pair { a: Item<'a>, b: Item<'a>, heads: (&'a str, &'a str), split: &'a [Segment] },
     Action(Item<'a>),
     Mark(&'a MarkCell),
@@ -351,21 +340,6 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
             lost: Item::figure(Field::Lost, LOST, &w.lost, format),
             rate: Item::new(Field::Rate, RATE, Of::Rate(Share::new(w.rate.clone()))),
         },
-        TableCell::Stock(s) => {
-            let form = match look.kind {
-                Kind::Stock(form) => form,
-                _ => StockForm::Sum,
-            };
-            let produced = || Item::figure(Field::Produced, PRODUCED, &s.produced, format);
-            let balance = || Item::figure(Field::Balance, BALANCE, &s.balance, format);
-            let operands = match (form, s.ai) {
-                (StockForm::Sum, false) => vec![produced(), Item::figure(Field::Need, NEEDED, &s.need, format), balance()],
-                (StockForm::Sum | StockForm::Balance, true) => vec![produced()],
-                (StockForm::Balance | StockForm::Net, _) => vec![balance()],
-            };
-            let ranked = (!operands.iter().any(|o| o.field == Field::Balance)).then(balance);
-            Shape::Stock { form, operands, ranked, ai: s.ai, share: s.share }
-        }
         TableCell::Pair(p) => {
             let (la, lb) = heads(look);
             Shape::Pair { a: Item::figure(Field::A, format!("{label} ({la})"), &p.a, format), b: Item::figure(Field::B, format!("{label} ({lb})"), &p.b, format), heads: (la, lb), split: &p.split }
@@ -399,7 +373,6 @@ pub fn sort_key(cell: &TableCell) -> SortKey<'_> {
         TableCell::Who(w) => SortKey::Text(&w.name),
         TableCell::Hour(v) => SortKey::Value(v),
         TableCell::WinRate(w) => SortKey::Rate(&w.rate),
-        TableCell::Stock(s) => SortKey::Value(&s.balance),
         TableCell::Status(s) => SortKey::Text(&s.word),
         TableCell::Pair(p) => SortKey::Value(&p.a),
         _ => SortKey::None,
@@ -449,7 +422,6 @@ impl CellFacts<'_> {
             Shape::List(l) => std::iter::once(&l.list).chain(&l.items).collect(),
             Shape::Absent(i) | Shape::Date(i, _) | Shape::Action(i) => vec![i],
             Shape::WinRate { won, lost, rate } => vec![won, lost, rate],
-            Shape::Stock { operands, ranked, .. } => operands.iter().chain(ranked).collect(),
             Shape::Pair { a, b, .. } => vec![a, b],
         }
     }
@@ -474,7 +446,6 @@ impl CellFacts<'_> {
             Shape::List(l) => said(l.list.text()).to_owned(),
             Shape::Absent(i) | Shape::Date(i, _) | Shape::Action(i) => said(i.text()).to_owned(),
             Shape::WinRate { won, lost, rate } => format!("{} won, {} lost, win rate {}", said(won.text()), said(lost.text()), said(rate.text())),
-            Shape::Stock { operands, ranked, .. } => operands.iter().chain(ranked).map(|o| format!("{} {}", o.label.to_lowercase(), said(o.text()))).collect::<Vec<_>>().join(", "),
             Shape::Pair { a, b, heads: (la, lb), .. } => format!("{la} {}, {lb} {}", said(a.text()), said(b.text())),
         };
         body
@@ -494,10 +465,6 @@ impl CellFacts<'_> {
             Shape::List(l) => said(l.list.text()).to_owned(),
             Shape::Absent(i) | Shape::Date(i, _) | Shape::Action(i) => said(i.text()).to_owned(),
             Shape::WinRate { won, lost, rate } => format!("{}\u{2013}{}, {} {}", said(won.text()), said(lost.text()), RATE.to_lowercase(), said(rate.text())),
-            Shape::Stock { operands, .. } => match operands.as_slice() {
-                [p, n, b] => format!("{} \u{2212} {} = {}", said(p.text()), said(n.text()), said(b.text())),
-                other => other.iter().map(|o| said(o.text())).collect::<Vec<_>>().join(", "),
-            },
             Shape::Pair { a, b, .. } => format!("{} / {}", said(a.text()), said(b.text())),
         }
     }
@@ -533,13 +500,6 @@ impl CellFacts<'_> {
             }
             Shape::Absent(i) | Shape::Date(i, _) => rows.push(tone(i.row())),
             Shape::WinRate { won, lost, rate } => rows.extend([won.row(), lost.row(), tone(rate.row())]),
-            Shape::Stock { operands, ranked, .. } => {
-                rows.extend(operands.iter().map(Item::row));
-                rows.extend(ranked.iter().map(Item::row));
-                if let Some(last) = rows.pop() {
-                    rows.push(tone(last));
-                }
-            }
             Shape::Pair { a, b, .. } => rows.extend([a.row(), b.row()]),
         }
         rows
