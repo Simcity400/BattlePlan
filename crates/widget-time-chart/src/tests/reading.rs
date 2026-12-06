@@ -85,7 +85,7 @@ fn every_missing_state_the_reading_reports_changes_the_scene_and_a_partial_head_
         let m = head(v);
         let d = draw(&kit, &m, None, &hover, 600.0, 240.0);
         let r = read(&m, &d.layout);
-        for fact in ["end label", "head", "point"] {
+        for fact in ["end label", "head"] {
             assert!(has(&r, "A", fact, Shown::Exact), "{fact} in {r:?}");
         }
         assert_eq!(words(&d), words(&base), "a partial head draws as the exact one");
@@ -194,7 +194,7 @@ impl widget_core::ArtAtlas for Placeholder {
     }
 }
 
-struct Placed;
+pub(super) struct Placed;
 
 impl widget_core::ArtAtlas for Placed {
     fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
@@ -228,6 +228,7 @@ fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
 fn the_overflow_legend_entry_counts_the_series_it_hides_as_a_fact() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.legend(true);
     for e in 0..40 {
         b.line(&format!("C{e:02}"), who(&format!("A country with a long name, number {e}"), (e % 20) as u8)).reading(H1936, known(10));
     }

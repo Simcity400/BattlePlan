@@ -349,8 +349,8 @@ impl Pose {
         let same_rows = self.order.len() == wanted.len() && wanted.keys().all(|key| self.order.contains_key(key));
         let placed = self.order.iter().all(|(key, &y)| self.glides.get(key).is_none_or(|f| (f.position - y).abs() < 1.0));
         if fresh || !same_rows || (placed && self.order_age >= settle) {
+            self.reordered |= picture.painted.iter().any(|rows| crate::out::paint_order(rows, &picture.layers) != crate::out::paint_order(rows, &wanted));
             self.order = wanted;
-            self.reordered = true;
             self.order_age = if fresh { f32::INFINITY } else { 0.0 };
             return true;
         }

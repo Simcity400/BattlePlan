@@ -538,7 +538,6 @@ fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> imp
 
 pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
 pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour.";
-pub const READING_HOUR: &str = "This hour's exact reading is being read.";
 pub const UNHELD_AT_HOUR: &str = "Nothing of this part is held at this hour.";
 pub const PART_RANGED: &str = "This layer adds parts known here only as ranges; its value waits for the hour's exact readings.";
 
@@ -668,8 +667,6 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         said.sort_by(|a, b| b.1.measured.cmp(&a.1.measured));
     }
     let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
-    let reading = exact.is_none() && model.summarised(h);
-    let waiting = |s: &Said<'_>| reading && s.span.is_some() && s.measured.is_none() && !s.range;
     let exact_read = exact.and_then(|e| e.read.as_ref().ok());
     let unheld = |key: &RowKey| exact_read.is_some_and(|r| !r.has_line(key));
     let lines: Vec<TipRow> = said
@@ -677,7 +674,6 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         .enumerate()
         .map(|(i, (key, s))| {
             let row = match shares.as_ref().and_then(|(parts, _)| parts[i].as_deref()) {
-                _ if waiting(s) => TipRow::new(s.name.drawn.clone(), TipValue::Pending(widget_core::value::Reason::from(READING_HOUR))),
                 _ if unheld(key) => TipRow::new(s.name.drawn.clone(), TipValue::NotApplicable(widget_core::value::Reason::from(UNHELD_AT_HOUR))),
                 Some(share) => with_share(s.row(), share),
                 None => s.row(),
@@ -698,11 +694,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
             (None, Some(exact_read)) => read_sum(model, exact_read, &said, h),
             (None, None) => stack_sum(model, &said, h),
         };
-        let row = match total.measured() {
-            None if said.iter().any(|(_, s)| waiting(s)) => TipRow::new(TOTAL, TipValue::Pending(widget_core::value::Reason::from(READING_HOUR))),
-            _ => TipRow::of(TOTAL, &formatted(&total, model)),
-        };
-        rows.push(row.strong());
+        rows.push(TipRow::of(TOTAL, &formatted(&total, model)).strong());
     }
     let ordered: Vec<(&(&RowKey, Said<'_>), TipRow)> = if stacked { said.iter().zip(lines).rev().collect() } else { said.iter().zip(lines).collect() };
     for ((key, _), row) in ordered {

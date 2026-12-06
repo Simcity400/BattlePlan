@@ -1527,7 +1527,7 @@ fn date_chip(c: &Context<'_, '_>) -> Option<(widget_core::states::SlottedDate, R
     if c.scale.is_none() || x < geo.plot.0 || x > geo.plot.1 {
         return None;
     }
-    let date = widget_core::states::slotted_date(c.model.hour, !geo.compact, st.date_chip_font, cx);
+    let date = widget_core::states::slotted_date(c.model.hour, !geo.compact, st.date_chip_font, cx, None);
     let w = (date.width + st.date_chip_pad + st.date_chip_pad).ceil();
     let x0 = (x - f32::midpoint(w, 0.0)).round().min(geo.plot.1 - w).max(geo.plot.0);
     let y0 = (geo.axis.centre().y - f32::midpoint(st.date_chip_height, 0.0)).round();
