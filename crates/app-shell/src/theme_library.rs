@@ -152,15 +152,22 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     }
 }
 
-fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+pub fn columns(kit: &crate::components::Kit, room: f32) -> usize {
+    let c = &kit.c;
+    let gap = kit.tokens.space.get(SpaceRole::Sm);
+    let fit = ((room + gap) / (c.settings_theme_card_min_width + gap)).floor().max(1.0) as usize;
+    fit.min(c.settings_theme_columns_count.max(1) as usize)
+}
+
+fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, room: f32, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     if cards.is_empty() {
         return;
     }
     let gap = m.kit.tokens.space.get(SpaceRole::Sm);
+    let columns = columns(&m.kit, room);
     m.column(gap, |m| {
         m.text(title, c.group_font, c.quiet_ink);
-        let columns = c.settings_theme_columns_count.max(1) as usize;
         for chunk in cards.chunks(columns) {
             m.row(gap, |m| {
                 for one in chunk {
@@ -174,14 +181,14 @@ fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, 
     });
 }
 
-pub fn library(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
+pub fn library(m: &mut Menu<'_>, settings: &Settings, room: f32, out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
     let gap = m.kit.tokens.space.get(SpaceRole::Sm);
     m.column(gap, |m| {
         let yours: Vec<Card<'_>> = settings.themes.iter().map(|theme| Card { theme, subtitle: page::CUSTOM, built_in: false }).collect();
         let built: Vec<(Theme, &'static scene_style::BuiltInTheme)> = app_state::look::built_ins().map(|built| (app_state::look::built_in_theme(built), built)).collect();
         let of = |kinds: &[ThemeKind]| built.iter().filter(|(_, b)| kinds.contains(&b.kind)).map(|(theme, b)| Card { theme, subtitle: b.mood, built_in: true }).collect::<Vec<_>>();
-        grid(m, page::YOURS, &yours, settings, out, acts);
-        grid(m, page::BUILT_IN_GROUP, &of(&[ThemeKind::BuiltIn, ThemeKind::Palette]), settings, out, acts);
-        grid(m, page::SIGNATURE, &of(&[ThemeKind::Signature]), settings, out, acts);
+        grid(m, page::YOURS, &yours, settings, room, out, acts);
+        grid(m, page::BUILT_IN_GROUP, &of(&[ThemeKind::BuiltIn, ThemeKind::Palette]), settings, room, out, acts);
+        grid(m, page::SIGNATURE, &of(&[ThemeKind::Signature]), settings, room, out, acts);
     });
 }
