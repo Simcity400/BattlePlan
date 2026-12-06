@@ -1,4 +1,5 @@
 use views::common::COUNTRY;
+use views::chart::MONTH_CHART;
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, Options, Param, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
@@ -14,14 +15,14 @@ const FACTORY_LOOK: Look = Look { measure: "Military Factory IC per Month", form
 const DOCKYARD_PARTS: Parts = Parts {
     names: Names::Columns(&MONTHS),
     form: Form::Stacked,
-    area: true,
+    area: false,
     drawn: &[(NEW, Role::Primary), (REFIT, Role::Primary), (REPAIR, Role::Primary), (UNRECORDED, Role::Primary), (CONVERTED, Role::Primary)],
 };
 
 const FACTORY_PARTS: Parts = Parts {
     names: Names::Columns(&MONTHS),
     form: Form::Stacked,
-    area: true,
+    area: false,
     drawn: &[(NEW, Role::Primary), (CONVERTED, Role::Primary), (UNRECORDED, Role::Primary), (REFIT, Role::Primary)],
 };
 
@@ -46,12 +47,12 @@ pub static DOCKYARD_MONTHS: View = View {
     view: "months",
     title: "Dockyard Spending",
     group: "Economy",
-    label: "By Month",
+    label: "Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Fixed("dockyards"))] }, HOLDERS],
-    options: &[COUNTRY],
-    choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its dockyard spending by month." }),
-    program: Program::TimeChart(Stepping { project: dockyard, step: dockyard_step, trailing: |_| None }),
+    options: &[COUNTRY, MONTH_CHART[0], MONTH_CHART[1], MONTH_CHART[2]],
+    choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its dockyard spending over time." }),
+    program: Program::TimeChart(Stepping { project: dockyard, step: dockyard_step, trailing: views::chart::trailing }),
 };
 
 pub static FACTORY_MONTHS: View = View {
@@ -59,10 +60,10 @@ pub static FACTORY_MONTHS: View = View {
     view: "months",
     title: "Military Factory Spending",
     group: "Economy",
-    label: "By Month",
+    label: "Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Option("equipment"))] }, HOLDERS],
-    options: &[COUNTRY, EQUIPMENT],
-    choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its military factory spending by month." }),
-    program: Program::TimeChart(Stepping { project: factory, step: factory_step, trailing: |_| None }),
+    options: &[COUNTRY, EQUIPMENT, MONTH_CHART[0], MONTH_CHART[1], MONTH_CHART[2]],
+    choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its military factory spending over time." }),
+    program: Program::TimeChart(Stepping { project: factory, step: factory_step, trailing: views::chart::trailing }),
 };

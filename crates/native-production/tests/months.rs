@@ -271,7 +271,7 @@ fn named_parts(view: &'static View, pairs: Vec<(String, OptionValue)>) -> Vec<St
 #[test]
 fn the_months_views_are_stepped_stacked_charts_of_one_countrys_parts() {
     for (view, kind) in [(&DOCKYARD_MONTHS, "dockyard-spending"), (&FACTORY_MONTHS, "military-factory-spending")] {
-        assert_eq!((view.kind, view.view, view.group, view.label), (kind, "months", "Economy", "By Month"));
+        assert_eq!((view.kind, view.view, view.group, view.label), (kind, "months", "Economy", "Over Time"));
         assert_eq!(view.hosted(), Ok(()));
     }
     assert_eq!((DOCKYARD_MONTHS.title, FACTORY_MONTHS.title), ("Dockyard Spending", "Military Factory Spending"));
@@ -285,6 +285,11 @@ fn the_months_views_are_stepped_stacked_charts_of_one_countrys_parts() {
     assert!((stepping.project)(&options(&DOCKYARD_MONTHS, Vec::new()), &slice(), &beside, 10).is_err(), "a country must be chosen");
 
     let krr = || vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))];
+    let model = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice(), &beside, 10).unwrap();
+    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_time_chart::Form::Stacked, false, Some(widget_time_chart::Months { fold: true, yearly: true })), "spending is month columns, By Year by default, never an area");
+    let monthly = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("columns".to_owned(), OptionValue::Choice(Arc::from("month"))), ("time".to_owned(), OptionValue::Choice(Arc::from("true")))];
+    assert_eq!((stepping.project)(&options(&DOCKYARD_MONTHS, monthly), &slice(), &beside, 10).unwrap().spec().months, Some(widget_time_chart::Months { fold: false, yearly: false }));
+    assert_eq!(FACTORY_MONTHS.measure().map(|m| m.name), Some("equipment"), "Air and Land are the factory widget's measure");
     assert_eq!(named_parts(&DOCKYARD_MONTHS, krr()), ["New", "Refits", "Repairs", "Purpose not recorded", "Converted"]);
     assert_eq!(named_parts(&FACTORY_MONTHS, krr()), ["New", "Refits", "Purpose not recorded", "Converted"], "the factory view draws no repairs");
 }
