@@ -50,17 +50,19 @@ pub const DECLS: &[Decl] = &[
     decl("intelligence.raids", Shape::Total, Carry::None, &[]),
     decl("intelligence.decryption", Shape::Points, Carry::Local, &[]),
     decl("air.aces", Shape::Points, Carry::Local, &["country", "aircraft", "killer"]),
-    decl("air.bombing", Shape::Total, Carry::Local, &[]),
-    decl("naval.losses", Shape::Points, Carry::Local, &[]),
-    decl("naval.sunk-classes", Shape::Total, Carry::Local, &[]),
+    decl("air.bombing", Shape::Total, Carry::None, &[]),
+    decl("naval.losses", Shape::Points, Carry::None, &[]),
+    decl("air.losses", Shape::Points, Carry::None, &[]),
+    decl("air.bombing-totals", Shape::Points, Carry::None, &[]),
+    decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
     decl("politics.focus", Shape::Points, Carry::Local, &[]),
     decl("politics.idea-names", Shape::Log, Carry::Union, &["category", "slot", "description"]),
     decl("politics.active-ideas", Shape::Spans, Carry::Local, &["category", "slot", "description"]),
     decl("politics.power-spending", Shape::Total, Carry::Local, &[]),
-    decl("production.losses", Shape::Total, Carry::Local, &[]),
-    decl("production.repairs", Shape::Total, Carry::Local, &[]),
+    decl("production.losses", Shape::Total, Carry::None, &[]),
+    decl("production.repairs", Shape::Total, Carry::None, &[]),
     decl("research.technologies", Shape::Log, Carry::Local, &["folder-name"]),
     decl("research.projects", Shape::Points, Carry::Local, &["scientist", "specialization"]),
     decl("research.project-names", Shape::Log, Carry::Local, &["specialization"]),
@@ -84,7 +86,7 @@ pub const DECLS: &[Decl] = &[
     decl("production.construction", Shape::Points, Carry::None, &[]),
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
     decl("production.spending-month-totals", Shape::Points, Carry::None, &[]),
-    decl("production.produced", Shape::Total, Carry::Local, &[]),
+    decl("production.produced", Shape::Total, Carry::None, &[]),
     decl("world.threat-events", Shape::Log, Carry::Concatenate, &[]),
     decl("politics.government-changes", Shape::Log, Carry::Local, &[]),
 ];
@@ -114,7 +116,6 @@ pub const CHAIN_SERIES: &[Decl] = &[
     decl("land.army", Shape::Series, Carry::Local, &[]),
     decl("world.factories", Shape::Series, Carry::Local, &[]),
     decl("air.force-parts", Shape::Series, Carry::Local, &[]),
-    decl("air.losses", Shape::Series, Carry::Local, &[]),
     decl("air.superiority", Shape::Series, Carry::Local, &[]),
     decl("air.superiority-sides", Shape::Series, Carry::Local, &[]),
     decl("naval.convoys", Shape::Series, Carry::Local, &[]),
@@ -126,7 +127,22 @@ pub const CHAIN_SERIES: &[Decl] = &[
     decl("world.weather-modifiers", Shape::Series, Carry::Local, &[]),
 ];
 
-pub const CARRIED_FROM: &[(&str, u32)] = &[("wars.casualty-totals", 2), ("wars.casualty-pairs", 2), ("wars.casualty-breakdown", 2)];
+pub const CARRIED_FROM: &[(&str, u32)] = &[
+    ("wars.casualty-totals", 2),
+    ("wars.casualty-pairs", 2),
+    ("wars.casualty-breakdown", 2),
+    ("land.leader-choices", 2),
+    ("land.leader-career", 3),
+    ("land.division-choices", 2),
+    ("naval.losses", 2),
+    ("naval.sunk-classes", 2),
+    ("production.repairs", 2),
+    ("production.losses", 2),
+    ("production.produced", 3),
+    ("air.bombing", 3),
+    ("air.losses", 3),
+    ("air.bombing-totals", 2),
+];
 
 pub const VERSION: &str = "#v";
 

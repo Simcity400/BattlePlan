@@ -695,7 +695,8 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
     assert!(matches!(m3.spec.0.whole, Value::Partial { bound: Bound::Partial, .. }), "incomplete_from at hour +3 marks air losses and whole partial");
 
     let m11 = project(&dest_states[&(BASE_HOUR + 11)], Some("KQA"), "destruction", BASE_HOUR + 11).unwrap();
-    assert_eq!(row_val(&m11, "sunk-ships"), Value::known(Fixed::new(100_000, 5).unwrap()), "ship losses reset across gap into stretch 2");
+    assert_eq!(row_val(&m11, "sunk-ships"), Value::known(Fixed::new(300_000, 5).unwrap()), "ship losses go on across the gap into stretch 2");
+    assert!(matches!(&m11.spec.0.whole, Value::Partial { bound: Bound::AtLeast, reason, .. } if reason.as_str() == losses::MISSED_HOURS), "and the hours the gap left unread make the whole a lower bound: {:?}", m11.spec.0.whole);
 
     assert!(dest_states[&(BASE_HOUR + 5)].missing.as_deref().is_some_and(|m| m.contains("Equipment loss totals")));
 
@@ -883,4 +884,87 @@ fn production_losses_number_ship_listings_first_read_in_one_hour_by_their_record
     for ((hour, one), (_, other)) in low_first.iter().zip(&high_first) {
         assert!(one == other, "hour {hour}: the same two ship listings first read together hand over different records for another storage order");
     }
+}
+
+fn loaded_losses(missed: bool) -> Campaign {
+    let rifle = variant_handle(11);
+    let ship = variant_handle(14);
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 5 };
+        let hour = from + i32::try_from(ordinal).unwrap();
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: KQA, canonical_slot: 0 }]);
+        snapshot(synthetic, TableId::CountryAppearance, &[CountryAppearanceRow { country: KQA, ..Default::default() }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 41, literal: b"zq_carbine_arch".to_vec() }, LexicalTokenRow { token: 43, literal: b"zq_skiff_arch".to_vec() }]);
+        let variants = [
+            VariantDefinitionRow { id: rifle, equipment_token: 41, archetype_token: 41, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Keqqa Mk1".to_vec(), ..Default::default() },
+            VariantDefinitionRow { id: ship, equipment_token: 43, archetype_token: 43, creator_link: KQA, classifier_flags: EquipmentDomain::Naval.flags(), display_name: b"Wave Runner".to_vec(), ..Default::default() },
+        ];
+        snapshot(synthetic, TableId::VariantDefinitions, &variants);
+        let destroyed = EquipmentLossTotalRow {
+            slot: 0,
+            country: KQA,
+            source: EquipmentLossTotalRow::DESTRUCTION + EquipmentDestructionCause::LandCombat as u8,
+            variant: Some(11),
+            total: Recorded::Value((i64::from(ordinal) + 1) * 1_000_000),
+            incomplete_from: None,
+            freed: Recorded::Value(0),
+        };
+        snapshot(synthetic, TableId::EquipmentLossTotals, &[destroyed]);
+        let counting = EquipmentLossCoverageRow {
+            slot: EquipmentLossCoverageRow::RUN,
+            country: EquipmentLossCoverageRow::RUN,
+            counted_from: Recorded::Value(Some(from)),
+            withheld_from: Recorded::Value(None),
+            drain_state: Recorded::Value(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE),
+            unread: Recorded::Value(0),
+            ..Default::default()
+        };
+        snapshot(synthetic, TableId::EquipmentLossCoverage, &[counting]);
+        let sunk = if ordinal == 1 { vec![ShipLossRow { slot: 0, country: KQA, hour, signature: 70 + u64::from(run), sink_hour: hour, variant: ship, count: 1, check: 50 + u64::from(run) }] } else { Vec::new() };
+        snapshot(synthetic, TableId::ShipLosses, &sunk);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn equipment_losses_carry_across_a_load() {
+    let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
+    let whole = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
+    let carried = dataset_fixtures::states(&loaded_losses(false), Registration::Chain(&losses::DATASET), &instance);
+    assert_eq!([4, 9].map(|hour| whole(&carried[&hour])), [Value::known(Fixed::new(5_100_000, 5).unwrap()), Value::known(Fixed::new(10_200_000, 5).unwrap())], "the recorder counts losses again from zero after a load, and its ship tally starts again too; the branch's losses so far are carried on");
+
+    let missed = dataset_fixtures::states(&loaded_losses(true), Registration::Chain(&losses::DATASET), &instance);
+    let at_least = whole(&missed[&9]);
+    assert!(matches!(&at_least, Value::Partial { value, bound: Bound::AtLeast, reason } if *value == Fixed::new(9_200_000, 5).unwrap() && reason.as_str() == losses::MISSED_HOURS), "hours missed at the load make the carried losses a lower bound: {at_least:?}");
+}
+
+fn loaded_production(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 5 };
+        let read = from + i32::try_from(ordinal).unwrap();
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        let made = Recorded::Value(i64::from(ordinal + 1) * 10);
+        let rows = [
+            ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(from), as_of: Some(read), ..Default::default() },
+            ProducedValueRow { country: KQA, archetype: ProducedValueRow::WHOLE, units: made.clone(), units_without_refits: made, ..Default::default() },
+        ];
+        snapshot(synthetic, TableId::ProducedValues, &rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn the_produced_total_carries_across_a_load() {
+    let reg = Registration::Stream(&produced::DATASET);
+    let whole = produced::key_of(0, produced::WHOLE);
+    let carried = dataset_fixtures::series(&loaded_production(false), reg, &produced_instance("units", "without", "total"));
+    assert_eq!([4, 9].map(|hour| carried.at(hour, whole)), [amount(50), amount(100)], "the recorder counts production again from zero after a load, and the branch's total so far is carried on");
+
+    let missed = dataset_fixtures::series(&loaded_production(true), reg, &produced_instance("units", "without", "total"));
+    assert_eq!(missed.at(9, whole), Held::AtLeast(90 * produced::UNIT_SCALE, Arc::from(produced::MISSED_AT_LOAD)), "hours missed at the load make the carried total a lower bound");
 }

@@ -198,7 +198,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     ));
 
     assert!(taken[&8].missing.is_some());
-    assert_eq!(cell(&taken[&9], "QRR#0", parts::VALUE), &Cell::Value(Value::Zero));
+    assert_eq!(cell(&taken[&9], "QRR#0", parts::VALUE), cell(&taken[&7], "QRR#0", parts::VALUE), "a new stretch, as after a gap or a load, goes on with the branch's damage, at least that much for the hours it did not read");
 }
 
 #[test]

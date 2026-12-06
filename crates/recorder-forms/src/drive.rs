@@ -66,8 +66,10 @@ impl Folding {
     }
 
     pub(crate) fn joined(&mut self, missed: bool) {
-        if let Folding::Chain(fold) = self {
-            fold.joined(missed);
+        match self {
+            Folding::Chain(fold) => fold.joined(missed),
+            Folding::Stream(stream) => stream.joined(missed),
+            Folding::Off => {}
         }
     }
 

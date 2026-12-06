@@ -22,7 +22,7 @@ pub const DIRECTION: ParamSpec = ParamSpec {
 const VALUE_SPEC: ColumnSpec = ColumnSpec::new(
     parts::VALUE,
     CellKind::Value,
-    "Cumulative applied aircraft bombing damage in this stretch, in ten-millionths of a building level",
+    "Cumulative applied aircraft bombing damage since the branch began, across loads, in ten-millionths of a building level",
 )
 .label("Bombing Damage")
 .unit("Building Levels")
@@ -32,15 +32,15 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);
 
 pub static BOMBING: Descriptor = Descriptor {
     name: "air.bombing",
-    version: 2,
+    version: 3,
     title: "Bombing damage breakdown",
     shape: Shape::Table,
-    key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage in this stretch",
+    key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[DIRECTION],
-    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in this stretch, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become partial with their named reason (or not recorded when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
+    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become partial with their named reason (or not recorded when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
 };
 
 const BOMBING_FIELDS: [&str; 6] = ["attacker", "victim", "state", "building_type", "cause", "amount_raw"];
@@ -60,7 +60,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
     ],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {
         let dealt = instance.params.get(DIRECTION.name) == Some("dealt");
@@ -377,23 +377,6 @@ impl Bombing {
         self.keyed.settle();
     }
 
-    fn reset_stretch(&mut self) {
-        self.damage.clear();
-        self.tokens.clear();
-        self.emitted.clear();
-        self.shown.clear();
-        self.shown.populate(Population::default());
-        self.shown.refuse(None);
-        self.seen_observed = false;
-        self.had_gap_before = false;
-        self.unattributed = false;
-        self.unsupported_all = false;
-        self.unsupported_slots.clear();
-        self.seen_holders = u64::MAX;
-        self.refused = false;
-        self.keyed.clear();
-    }
-
     fn refuse(&mut self, why: &str) {
         self.emitted.clear();
         self.shown.clear();
@@ -594,7 +577,7 @@ impl Bombing {
 impl Fold for Bombing {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.reset_stretch();
+            self.seen_holders = u64::MAX;
         }
         let held = at.holders();
         let holding = held.holding();
@@ -713,8 +696,14 @@ impl Fold for Bombing {
     }
 
     fn gap(&mut self, why: &str) {
-        self.reset_stretch();
+        self.had_gap_before |= self.seen_observed;
+        self.seen_holders = u64::MAX;
         self.refuse(why);
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.had_gap_before |= missed && self.seen_observed;
+        self.seen_holders = u64::MAX;
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

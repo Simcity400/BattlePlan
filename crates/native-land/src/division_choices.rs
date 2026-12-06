@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::banked::Banked;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
@@ -29,14 +30,14 @@ pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value
 pub const LEVEL: ColumnSpec = ColumnSpec::new("level", CellKind::Value, "Zero-based experience level from NMilitary.UNIT_EXP_LEVELS").label("Level");
 pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name").label("Experience Level");
 pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "Casualties taken by the division as shown on its panel").label("Casualties Taken").unit("Casualties");
-pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men killed by the division in recorded battles, rounded to whole men").label("Enemy Killed").unit("Casualties");
+pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men killed by the division in recorded battles since the branch began, across loads, rounded to whole men: DivisionKills.killed_raw of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Enemy Killed").unit("Casualties");
 pub const AWARDS: ColumnSpec = ColumnSpec::new("awards", CellKind::Text, "Summary of the division's identified medals and counts").label("Honours");
 
 pub const COLUMNS: [ColumnSpec; 15] = [NAME, ART, COUNTRY, FLAG, TEMPLATE, SERVING, REMOVED, LAST_SEEN, MEDALS, EXPERIENCE, LEVEL, LEVEL_NAME, CASUALTIES, KILLED, AWARDS];
 
 pub static DIVISION_CHOICES_DESC: Descriptor = Descriptor {
     name: "land.division-choices",
-    version: 1,
+    version: 2,
     title: "Division choices",
     shape: Shape::Table,
     key: "One row per revealed division observed up to this hour in the branch, keyed by its recorded 64-bit id, carrying its latest name, counter, country, active status and service summary figures",
@@ -168,12 +169,32 @@ impl Remembered {
     }
 }
 
+pub const MISSED_AT_LOAD: &str = "Kills in hours the recording missed at a load are not counted";
+
+type KillBank = Banked<u64, 2>;
+
+fn kills_of(kills: &In<'_>, columns: [usize; 2], slot: u32) -> [i64; 2] {
+    [kills.number(columns[0], slot).unwrap_or(0), i64::from(kills.number(columns[1], slot).is_some())]
+}
+
+fn killed(bank: &KillBank, kills: &In<'_>, columns: [usize; 2], id: u64) -> Value {
+    if !kills.complete() {
+        return Value::NotRecorded(reason(&format!("Enemy killed is not known at this hour: {}", kills.refusal(TableId::DivisionKills))));
+    }
+    let now = kills.find(u128::from(id)).map_or([0; 2], |slot| kills_of(kills, columns, slot));
+    match bank.total(&id, now) {
+        [_, unknown] if unknown > 0 => Value::NotRecorded(reason(game_model::division_career::KILLS_UNKNOWN)),
+        [raw, _] => bank.value(Fixed::integer(i128::from(enemy_killed_men(raw))), &reason(MISSED_AT_LOAD)),
+    }
+}
+
 const SCALARS: u8 = handover::OWN;
 const ACTIVE: u8 = handover::OWN + 1;
 const MEDALS_PART: u8 = handover::OWN + 2;
 const AWARDS_PART: u8 = handover::OWN + 3;
 const REMOVALS: u8 = handover::OWN + 4;
 const REMEMBERED: u8 = handover::OWN + 5;
+const BANK: u8 = handover::OWN + 6;
 
 fn put_active(div: &ActiveDivision, w: &mut Writer) {
     w.u64(u64::from(div.owner));
@@ -295,6 +316,7 @@ pub struct DivisionChoices {
     manpower: usize,
     history: [usize; 6],
     kills: [usize; 2],
+    bank: KillBank,
     template: [usize; 2],
     icon: [usize; 3],
     event: [usize; 2],
@@ -453,6 +475,7 @@ impl DivisionChoices {
             manpower: fold::column(TableId::DivisionLandInputs, "manpower"),
             history: HISTORY_FIELDS.map(|f| fold::column(TableId::DivisionHistory, f)),
             kills: KILL_FIELDS.map(|f| fold::column(TableId::DivisionKills, f)),
+            bank: KillBank::default(),
             template: ["name", "name_key"].map(|f| fold::column(TableId::DivisionTemplates, f)),
             icon: ICON_FIELDS.map(|f| fold::column(TableId::DivisionTemplateIcons, f)),
             event: EVENT_FIELDS.map(|f| fold::column(TableId::DivisionEvents, f)),
@@ -478,6 +501,7 @@ impl DivisionChoices {
         self.awards.settle();
         self.removals.settle();
         self.remembered.settle();
+        self.bank.settle();
         self.keyed.settle();
     }
 
@@ -737,15 +761,7 @@ impl DivisionChoices {
         let row = RowKey::new(id.to_string());
         self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, experience_key, manpower_key, awards_key]));
 
-        let killed = if kills.complete() {
-            match kills.find(u128::from(id)) {
-                None => Value::known(Fixed::integer(0)),
-                Some(slot) if kills.number(self.kills[1], slot).is_some() => Value::NotRecorded(reason(game_model::division_career::KILLS_UNKNOWN)),
-                Some(slot) => Value::known(Fixed::integer(i128::from(enemy_killed_men(kills.number(self.kills[0], slot).unwrap_or(0))))),
-            }
-        } else {
-            Value::NotRecorded(reason(&format!("Enemy killed is not known at this hour: {}", kills.refusal(TableId::DivisionKills))))
-        };
+        let killed = killed(&self.bank, &kills, self.kills, id);
 
         let next = Remembered {
             name,
@@ -784,6 +800,8 @@ impl Fold for DivisionChoices {
         let held = at.holders();
         let holding = held.holding();
         let (holders, divisions, history, events) = (at.input(0), at.input(DIVISIONS), at.input(HISTORY), at.input(EVENTS));
+        let kills = at.input(KILLS);
+        self.bank.read(&kills, |key| key as u64, |slot| kills_of(&kills, self.kills, slot));
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
 
         if divisions.complete() {
@@ -954,6 +972,11 @@ impl Fold for DivisionChoices {
 
     }
 
+    fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
+        self.seen = u64::MAX;
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take_day(out)
     }
@@ -978,11 +1001,12 @@ impl Fold for DivisionChoices {
             && self.awards.export(AWARDS_PART, out, put_awards)
             && self.removals.export(REMOVALS, out, put_removal)
             && self.remembered.export(REMEMBERED, out, put_remembered)
+            && self.bank.export(BANK, out)
             && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, REMOVALS, REMEMBERED, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, REMOVALS, REMEMBERED, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the division choices' loose fields are not one record".to_owned());
@@ -997,6 +1021,7 @@ impl Fold for DivisionChoices {
         self.awards.import(AWARDS_PART, records, awards_of)?;
         self.removals.import(REMOVALS, records, removal_of)?;
         self.remembered.import(REMEMBERED, records, remembered_of)?;
+        self.bank.import(BANK, records)?;
         self.keyed.import(records)?;
         self.by_template.clear();
         for (&id, div) in self.active.iter() {
@@ -1013,8 +1038,9 @@ impl Fold for DivisionChoices {
         let awards = self.awards.changed(AWARDS_PART, out, put_awards);
         let removals = self.removals.changed(REMOVALS, out, put_removal);
         let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
+        let bank = self.bank.changed(BANK, out);
         let keyed = self.keyed.changed(out);
-        scalars && shown && active && medals && awards && removals && remembered && keyed
+        scalars && shown && active && medals && awards && removals && remembered && bank && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

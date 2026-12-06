@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::banked::Banked;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
@@ -25,7 +26,7 @@ pub const SOURCE: ParamSpec = ParamSpec {
     meaning: "Which source supplies land equipment losses: every recorded equipment destruction event (destruction) or the game's Combat Log (combat-log)",
 };
 
-const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipment units lost since the stretch began counting (EquipmentLossTotals.total and ShipLosses.count, five decimals)")
+const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipment units lost since the branch began, across loads (EquipmentLossTotals.total of this run added to what earlier runs handed over at each carried join, and every ShipLosses.count the branch read), five decimals")
     .label("Lost")
     .decimals(5)
     .unit("Units");
@@ -34,7 +35,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(LOST);
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 1,
+    version: 2,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -42,7 +43,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SOURCE],
-    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated from the stretch start (Seed::RunStart), resetting at every gap and fresh stretch. Cause labels from GUI window texts fall back to plain labels marked partial until GUI texts are exposed to folds; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Cause labels from GUI window texts fall back to plain labels marked partial until GUI texts are exposed to folds; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -82,7 +83,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &LOSSES,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {
         let mode = Mode::of(instance.params.get(SOURCE.name).unwrap_or(SOURCE.default));
@@ -90,6 +91,7 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
+pub const MISSED_HOURS: &str = "Losses in hours the recording did not read, at a gap or a load, are not counted";
 const SCALE: u8 = 5;
 const AMOUNT_SCALE: i128 = 100_000;
 const LEND_LEASE_SUNK_CODE: u8 = EquipmentLossTotalRow::LEND_LEASE + 1;
@@ -334,6 +336,16 @@ const EVERY: u32 = u32::MAX;
 const HEADER: u128 = (handover::OWN as u128) << 120;
 const COVERAGE_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
 const SHIP_RECORD: u128 = (handover::OWN as u128 + 2) << 120;
+const LOSS_BANK: u8 = handover::OWN + 3;
+const SHIP_BANK: u8 = handover::OWN + 6;
+
+fn variant_code(variant: Option<u32>) -> u64 {
+    variant.map_or(0, |variant| u64::from(variant) + 1)
+}
+
+fn variant_of(code: u64) -> Option<u32> {
+    code.checked_sub(1).and_then(|variant| u32::try_from(variant).ok())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ShipEntry {
@@ -361,6 +373,7 @@ struct CountryCoverage {
 
 #[derive(Clone, Copy, Debug)]
 struct Loss {
+    source: u8,
     cause: Cause,
     variant: Option<u32>,
     total: Option<i64>,
@@ -533,6 +546,8 @@ pub struct Losses {
     wakes: BTreeSet<(i32, u32)>,
     records: Records,
     keyed: Keyed,
+    loss_bank: Banked<(u32, u32, u8, u64), 2>,
+    ship_bank: Banked<(u32, u32, u64), 1>,
 }
 
 impl Losses {
@@ -562,7 +577,42 @@ impl Losses {
             wakes: BTreeSet::new(),
             records: Records { reset: true, dirty: BTreeSet::new() },
             keyed: Keyed::default(),
+            loss_bank: Banked::default(),
+            ship_bank: Banked::default(),
         }
+    }
+
+    fn mirror_ships(&mut self) {
+        self.ship_bank.hold_all(self.sunk.iter().flat_map(|(&(slot, id), by_variant)| by_variant.iter().map(move |(&variant, &(sum, _))| ((slot, id, variant_code(variant)), [i64::try_from(sum).unwrap_or(i64::MAX)]))));
+    }
+
+    fn banked_pairs(&self) -> BTreeSet<Pair> {
+        self.loss_bank.banked_keys().map(|&(slot, id, _, _)| (slot, id)).chain(self.ship_bank.banked_keys().map(|&(slot, id, _)| (slot, id))).collect()
+    }
+
+    fn ship_counts(&self, pair: Pair) -> Vec<(Option<u32>, i128)> {
+        let mut counts: BTreeMap<u64, i128> = self.sunk.get(&pair).map(|by_variant| by_variant.iter().map(|(&variant, &(sum, _))| (variant_code(variant), sum)).collect()).unwrap_or_default();
+        for &(slot, id, variant) in self.ship_bank.banked_keys().filter(|&&(slot, id, _)| (slot, id) == pair) {
+            let [before] = self.ship_bank.banked(&(slot, id, variant)).copied().unwrap_or([0]);
+            *counts.entry(variant).or_default() += i128::from(before);
+        }
+        counts.into_iter().map(|(variant, sum)| (variant_of(variant), sum)).collect()
+    }
+
+    fn loss_entries(&self, pair: Pair) -> Vec<Loss> {
+        let mut entries: Vec<Loss> = self.totals.get(&pair).map(|rows| rows.values().copied().collect()).unwrap_or_default();
+        for &(slot, id, source, variant) in self.loss_bank.banked_keys().filter(|&&(slot, id, _, _)| (slot, id) == pair) {
+            let [before, lost] = self.loss_bank.banked(&(slot, id, source, variant)).copied().unwrap_or([0; 2]);
+            let before = (lost == 0).then_some(before);
+            match entries.iter_mut().find(|loss| loss.source == source && variant_code(loss.variant) == variant) {
+                Some(loss) => loss.total = loss.total.zip(before).and_then(|(now, before)| now.checked_add(before)),
+                None => {
+                    let Some(cause) = Cause::from_source(source).filter(|cause| cause.shown_in(self.mode)) else { continue };
+                    entries.push(Loss { source, cause, variant: variant_of(variant), total: before, incomplete_from: None });
+                }
+            }
+        }
+        entries
     }
 
     fn reset(&mut self) {
@@ -786,13 +836,16 @@ impl Losses {
         let pair = pair_of_total(key);
         let total = totals.number(self.fields.total, row);
         let incomplete_from = totals.number(self.fields.incomplete_from, row).and_then(|v| i32::try_from(v).ok());
-        self.totals.entry(pair).or_default().insert(row, Loss { cause, variant, total, incomplete_from });
+        self.totals.entry(pair).or_default().insert(row, Loss { source: source_code, cause, variant, total, incomplete_from });
+        self.loss_bank.hold((pair.0, pair.1, source_code, variant_code(variant)), [total.unwrap_or(0), i64::from(total.is_none())]);
         Some(pair)
     }
 
     fn index_delta(&mut self, totals: &In<'_>, dirty: &mut Dirty) {
         for &(row, key) in totals.deleted() {
             let pair = pair_of_total(key);
+            let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
+            self.loss_bank.release(&(pair.0, pair.1, (key >> 33) as u8, variant_code(variant)));
             if let Some(rows) = self.totals.get_mut(&pair) {
                 if rows.remove(&row).is_some() {
                     dirty.slots.insert(pair.0);
@@ -866,6 +919,8 @@ impl Losses {
     fn build_whole(&mut self, at: &Hour<'_>, ctx: &Context, defs: &In<'_>, totals: &In<'_>) {
         self.handles_whole(defs);
         self.totals.clear();
+        self.loss_bank.fresh();
+        self.loss_bank.clear_held();
         for (row, key) in totals.rows() {
             self.index_row(totals, row, key);
         }
@@ -892,7 +947,8 @@ impl Losses {
                 self.wakes.insert((from, EVERY));
             }
         }
-        let slots: BTreeSet<u32> = self.ships.keys().chain(self.country_cov.keys()).chain(self.totals.keys()).map(|&(slot, _)| slot).collect();
+        let banked = self.banked_pairs();
+        let slots: BTreeSet<u32> = self.ships.keys().chain(self.country_cov.keys()).chain(self.totals.keys()).chain(&banked).map(|&(slot, _)| slot).collect();
         for slot in slots {
             self.build(at, ctx, slot);
         }
@@ -913,7 +969,8 @@ impl Losses {
                 ids.insert(id);
             }
         }
-        for &(_, id) in self.totals.range(within).map(|(pair, _)| pair) {
+        let banked: Vec<Pair> = self.banked_pairs().into_iter().filter(|&(held, _)| held == slot).collect();
+        for &(_, id) in self.totals.range(within).map(|(pair, _)| pair).chain(&banked) {
             if placed(id) {
                 ids.insert(id);
             } else {
@@ -983,7 +1040,7 @@ impl Losses {
                 }
             }
 
-            let ship_counts: Vec<(Option<u32>, i128)> = self.sunk.get(&pair).map(|by_variant| by_variant.iter().map(|(&variant, &(sum, _))| (variant, sum)).collect()).unwrap_or_default();
+            let ship_counts = self.ship_counts(pair);
             let ship_part = self.cause_part(Cause::SunkShips);
             let mut had_ship = false;
             for (variant, count) in ship_counts {
@@ -1007,11 +1064,11 @@ impl Losses {
                 tree.add(&[ship_part], &Value::NotRecorded(reason(why)));
             }
 
-            let entries: Vec<Loss> = self.totals.get(&pair).map(|rows| rows.values().copied().collect()).unwrap_or_default();
+            let entries = self.loss_entries(pair);
             let mut domain_unresolved_causes: BTreeSet<Cause> = BTreeSet::new();
             let mut emitted_convoys = false;
             let mut emitted_lend = false;
-            for Loss { cause, variant, total, incomplete_from } in entries {
+            for Loss { cause, variant, total, incomplete_from, .. } in entries {
                 if let Some(from) = incomplete_from.filter(|&from| from > ctx.hour) {
                     self.wakes.insert((from, slot));
                 }
@@ -1100,6 +1157,9 @@ impl Losses {
         {
             let part = Part::named(900, "~destruction-unread", "Unread destruction losses", None);
             tree.add(&[part], &Value::NotRecorded(reason(why)));
+        }
+        if self.loss_bank.missed() || self.ship_bank.missed() {
+            tree.at_least(MISSED_HOURS);
         }
         tree
     }
@@ -1194,6 +1254,9 @@ impl Fold for Losses {
         let mut dirty = Dirty::default();
         self.ingest_ships(at, &mut dirty);
         self.reveal(at.hour, &mut dirty);
+        if !dirty.slots.is_empty() {
+            self.mirror_ships();
+        }
         self.ingest_coverage(at, &mut dirty);
         self.wake(at.hour, &mut dirty);
         if let Some(why) = holders.holding().refused() {
@@ -1202,6 +1265,7 @@ impl Fold for Losses {
         }
         let totals = at.input(TOTALS);
         if !totals.complete() {
+            self.loss_bank.stale();
             let why = totals.refusal(TableId::EquipmentLossTotals);
             return self.refuse(&why);
         }
@@ -1244,14 +1308,23 @@ impl Fold for Losses {
     }
 
     fn gap(&mut self, why: &str) {
+        self.ship_bank.joined(true);
         self.reset();
         self.refuse(why);
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.loss_bank.joined(missed);
+        self.ship_bank.joined(missed);
+        self.whole = true;
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         let taken = self.shown.take(out);
         tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
+        self.loss_bank.settle();
+        self.ship_bank.settle();
         taken
     }
 
@@ -1259,6 +1332,8 @@ impl Fold for Losses {
         let settled = self.shown.settle();
         tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.keyed.settle();
+        self.loss_bank.settle();
+        self.ship_bank.settle();
         settled
     }
 
@@ -1291,15 +1366,18 @@ impl Fold for Losses {
                 out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
             }
         }
-        self.keyed.export(out)
+        self.loss_bank.export(LOSS_BANK, out) && self.ship_bank.export(SHIP_BANK, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS])?;
+        let banks = [LOSS_BANK, LOSS_BANK + 1, LOSS_BANK + 2, SHIP_BANK, SHIP_BANK + 1, SHIP_BANK + 2];
+        handover::claimed(records, &[&[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
         self.reset();
         self.shown.import(handover::SHOWN, records)?;
         self.keyed.import(records)?;
-        for (key, bytes) in records.iter().filter(|(key, _)| ![handover::SHOWN, handover::KEYS].contains(&handover::part(*key))) {
+        self.loss_bank.import(LOSS_BANK, records)?;
+        self.ship_bank.import(SHIP_BANK, records)?;
+        for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1, handover::OWN + 2].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.records = Records::default();
@@ -1309,6 +1387,7 @@ impl Fold for Losses {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let shown = self.shown.changed(handover::SHOWN, out);
         let keyed = self.keyed.changed(out);
+        let banks = self.loss_bank.changed(LOSS_BANK, out) & self.ship_bank.changed(SHIP_BANK, out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
@@ -1316,7 +1395,7 @@ impl Fold for Losses {
         for key in std::mem::take(&mut self.records.dirty) {
             out(key, self.record(key).as_deref());
         }
-        shown && keyed
+        shown && keyed && banks
     }
 
     fn keys(&self) -> Option<&Keyed> {
