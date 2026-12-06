@@ -15,6 +15,7 @@ use crate::{Descriptor, Identities, Instance, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seed {
+    Hour,
     HourBefore,
     RunStart,
     BranchStart,
