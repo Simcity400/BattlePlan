@@ -12,12 +12,12 @@ const fn multiplier(key: &'static str, label: &'static str, meaning: &'static st
 }
 
 pub const MULTIPLIERS: [ColumnSpec; 6] = [
-    multiplier("total", "Total multiplier", "The game's multiplier on the total score, as the recorded game ran it"),
-    multiplier("army", "Army multiplier", "The game's multiplier on the army score, as the recorded game ran it"),
-    multiplier("navy", "Navy multiplier", "The game's multiplier on the navy score, as the recorded game ran it"),
-    multiplier("air", "Air multiplier", "The game's multiplier on the air score, as the recorded game ran it"),
-    multiplier("industry", "Industry multiplier", "The game's multiplier on the industry score, as the recorded game ran it"),
-    multiplier("land", "Land multiplier", "The game's multiplier on the land score, as the recorded game ran it"),
+    multiplier("total", "Total Multiplier", "The game's multiplier on the total score, as the recorded game ran it"),
+    multiplier("army", "Army Multiplier", "The game's multiplier on the army score, as the recorded game ran it"),
+    multiplier("navy", "Navy Multiplier", "The game's multiplier on the navy score, as the recorded game ran it"),
+    multiplier("air", "Air Multiplier", "The game's multiplier on the air score, as the recorded game ran it"),
+    multiplier("industry", "Industry Multiplier", "The game's multiplier on the industry score, as the recorded game ran it"),
+    multiplier("land", "Land Multiplier", "The game's multiplier on the land score, as the recorded game ran it"),
 ];
 
 pub static SCORE_MULTIPLIERS: Descriptor = Descriptor {

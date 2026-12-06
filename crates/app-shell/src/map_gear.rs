@@ -66,7 +66,7 @@ pub const GROUPS: &[(&str, &[Item])] = &[
         item(Switch::Trees, "Trees"),
         Item { switch: Switch::Railways, label: "Railways", parts: &[(Switch::Rails, "Rails"), (Switch::RailwayBridges, "Railway Bridges"), (Switch::SupplyTrains, "Supply Trains")] },
         item(Switch::CitySprawl, "City Sprawl"),
-        item(Switch::Buildings, "3D buildings"),
+        item(Switch::Buildings, "3D Buildings"),
         item(Switch::MapTable, "Map Table"),
         item(Switch::NuclearStrikes, "Nuclear Strikes"),
         item(Switch::BombardmentExplosions, "Bombardment Explosions"),
