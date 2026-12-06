@@ -601,25 +601,96 @@ pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewpo
     egui::pos2(left.clamp(min_x, max_x), top.clamp(min_y, max_y))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Overlay {
+    Popover,
+    Modal,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Active {
+    id: egui::Id,
+    seen: u64,
+    overlay: Overlay,
+}
+
 pub(crate) fn record_active_popover(ctx: &egui::Context, id: egui::Id, active: bool) {
+    record_active(ctx, id, active.then_some(Overlay::Popover));
+}
+
+pub(crate) fn record_active(ctx: &egui::Context, id: egui::Id, open: Option<Overlay>) {
     let frame = ctx.cumulative_frame_nr();
     ctx.data_mut(|data| {
-        let mut list: Vec<(egui::Id, u64)> = data.get_temp(egui::Id::new(ACTIVE_POPOVERS_KEY)).unwrap_or_default();
-        list.retain(|(entry, seen)| *entry != id && seen.saturating_add(1) >= frame);
-        if active {
-            list.push((id, frame));
+        let mut list: Vec<Active> = data.get_temp(egui::Id::new(ACTIVE_POPOVERS_KEY)).unwrap_or_default();
+        list.retain(|entry| entry.id != id && entry.seen.saturating_add(1) >= frame);
+        if let Some(overlay) = open {
+            list.push(Active { id, seen: frame, overlay });
         }
         data.insert_temp(egui::Id::new(ACTIVE_POPOVERS_KEY), list);
     });
 }
 
-fn popover_surface(ctx: &egui::Context, layer: egui::LayerId) -> Option<egui::Rect> {
+fn active(ctx: &egui::Context) -> Vec<Active> {
     let frame = ctx.cumulative_frame_nr();
-    let open = ctx.data(|data| {
-        data.get_temp::<Vec<(egui::Id, u64)>>(egui::Id::new(ACTIVE_POPOVERS_KEY))
-            .is_some_and(|list| list.iter().any(|(entry, seen)| *entry == layer.id && seen.saturating_add(1) >= frame))
+    let mut list: Vec<Active> = ctx.data(|data| data.get_temp(egui::Id::new(ACTIVE_POPOVERS_KEY))).unwrap_or_default();
+    list.retain(|entry| entry.seen.saturating_add(1) >= frame);
+    list
+}
+
+pub fn uncovered(mut shown: egui::Rect, covers: impl IntoIterator<Item = egui::Rect>) -> Option<egui::Rect> {
+    for cover in covers {
+        if !shown.intersect(cover).is_positive() {
+            continue;
+        }
+        let tall = cover.top() <= shown.top() && cover.bottom() >= shown.bottom();
+        let wide = cover.left() <= shown.left() && cover.right() >= shown.right();
+        let parts = [
+            (tall, egui::Rect::from_min_max(shown.min, egui::pos2(cover.left(), shown.bottom()))),
+            (tall, egui::Rect::from_min_max(egui::pos2(cover.right(), shown.top()), shown.max)),
+            (wide, egui::Rect::from_min_max(shown.min, egui::pos2(shown.right(), cover.top()))),
+            (wide, egui::Rect::from_min_max(egui::pos2(shown.left(), cover.bottom()), shown.max)),
+        ];
+        shown = parts.into_iter().filter(|(spans, part)| *spans && part.is_positive()).map(|(_, part)| part).max_by(|a, b| a.area().total_cmp(&b.area()))?;
+    }
+    Some(shown)
+}
+
+pub fn uncovered_clip(ui: &Ui, rect: egui::Rect) -> egui::Rect {
+    let ctx = ui.ctx();
+    let layer = ui.layer_id();
+    let screen = ctx.content_rect();
+    let list = active(ctx);
+    let covers: Vec<egui::Rect> = ctx.memory(|memory| {
+        let order: Vec<egui::LayerId> = memory.layer_ids().collect();
+        let rank = |at: egui::LayerId| (at.order, order.iter().position(|seen| *seen == at));
+        list.iter()
+            .filter_map(|entry| {
+                let over = order.iter().copied().find(|seen| seen.id == entry.id)?;
+                if over == layer || rank(over) <= rank(layer) {
+                    return None;
+                }
+                match entry.overlay {
+                    Overlay::Modal => Some(screen),
+                    Overlay::Popover => memory.area_rect(entry.id),
+                }
+            })
+            .collect()
     });
-    if open { ctx.memory(|memory| memory.area_rect(layer.id)) } else { None }
+    uncovered(ui.clip_rect().intersect(rect), covers).unwrap_or(egui::Rect::NOTHING)
+}
+
+pub fn put_uncovered(ui: &mut Ui, rect: egui::Rect, widget: impl egui::Widget) -> Response {
+    let clip = uncovered_clip(ui, rect);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)), |ui| {
+        ui.set_clip_rect(clip);
+        ui.add(widget)
+    })
+    .inner
+}
+
+fn popover_surface(ctx: &egui::Context, layer: egui::LayerId) -> Option<egui::Rect> {
+    let beside = active(ctx).iter().any(|entry| entry.id == layer.id && entry.overlay == Overlay::Popover);
+    if beside { ctx.memory(|memory| memory.area_rect(layer.id)) } else { None }
 }
 
 fn managed_map(ctx: &egui::Context) -> Vec<(egui::Id, ManagedPopover)> {
@@ -690,12 +761,7 @@ pub fn popover_opener(ctx: &egui::Context, id: egui::Id) -> Option<egui::Id> {
 }
 
 pub fn any_popover_open(ctx: &egui::Context) -> bool {
-    let frame = ctx.cumulative_frame_nr();
-    let active = ctx.data(|data| {
-        data.get_temp::<Vec<(egui::Id, u64)>>(egui::Id::new(ACTIVE_POPOVERS_KEY))
-            .is_some_and(|list| list.iter().any(|(_, seen)| seen.saturating_add(1) >= frame))
-    });
-    active || managed_map(ctx).into_iter().any(|(_, state)| state.open)
+    !active(ctx).is_empty() || managed_map(ctx).into_iter().any(|(_, state)| state.open)
 }
 
 pub fn popover_motion_out(ctx: &egui::Context, id: egui::Id, kit: &Kit) -> Option<(f32, f32)> {
@@ -1298,6 +1364,9 @@ pub fn field(ui: &mut Ui, kit: &Kit, text: &mut String, name: &str, id: egui::Id
     let response = ui
         .scope(|ui| {
             ui.spacing_mut().interact_size.y = c.field_height;
+            let estimated = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), c.field_height));
+            let clip = uncovered_clip(ui, estimated);
+            ui.set_clip_rect(clip);
             ui.add(
                 egui::TextEdit::singleline(text)
                     .id(id)
@@ -1833,6 +1902,21 @@ mod tests {
         let left = tip(tooltip_origin(c, tab_at_edge, Some(edge), size, viewport));
         assert_eq!(left.right(), edge.left() - c.popover_gap, "with no room on the right it takes the left");
         assert!(!left.intersects(edge));
+    }
+
+    #[test]
+    fn a_field_under_an_overlay_keeps_only_the_band_the_overlay_leaves_whole_or_hides() {
+        let field = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(300.0, 130.0));
+        let at = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+        assert_eq!(uncovered(field, []), Some(field), "with nothing over it a field shows whole");
+        assert_eq!(uncovered(field, [at(400.0, 0.0, 500.0, 500.0)]), Some(field), "an overlay beside it leaves it whole");
+        assert_eq!(uncovered(field, [at(0.0, 0.0, 1000.0, 1000.0)]), None, "a modal's scrim hides it");
+        assert_eq!(uncovered(field, [at(220.0, 50.0, 400.0, 300.0)]), Some(at(100.0, 100.0, 220.0, 130.0)), "a menu over its right end leaves its left part");
+        assert_eq!(uncovered(field, [at(0.0, 50.0, 140.0, 300.0)]), Some(at(140.0, 100.0, 300.0, 130.0)), "a menu over its left end leaves its right part");
+        assert_eq!(uncovered(field, [at(150.0, 50.0, 180.0, 300.0)]), Some(at(180.0, 100.0, 300.0, 130.0)), "a menu across its middle leaves the larger side");
+        assert_eq!(uncovered(field, [at(50.0, 120.0, 400.0, 300.0)]), Some(at(100.0, 100.0, 300.0, 120.0)), "a menu over its lower edge leaves the band above");
+        assert_eq!(uncovered(field, [at(250.0, 120.0, 400.0, 300.0)]), None, "a menu over one corner hides it rather than draw over the menu");
+        assert_eq!(uncovered(field, [at(220.0, 50.0, 400.0, 300.0), at(0.0, 50.0, 140.0, 300.0)]), Some(at(140.0, 100.0, 220.0, 130.0)), "two menus each take their end");
     }
 
     #[test]

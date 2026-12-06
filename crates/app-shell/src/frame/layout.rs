@@ -1,5 +1,5 @@
 use scene_marks::{Rect, TextMeasure};
-use scene_style::{ChromeStyle, Tokens, TypeRole};
+use scene_style::{ChromeStyle, RadiusRole, Tokens, TypeRole};
 use taffy::prelude::*;
 use widget_core::art::Art;
 use widget_core::icons::Icon;
@@ -229,6 +229,10 @@ impl Builder<'_> {
         self.text.width(text, &self.tokens.type_scale.get(role)).ceil()
     }
 
+    fn round(&self, size: f32) -> f32 {
+        self.tokens.radius.get(RadiusRole::Round).min(super::half(size))
+    }
+
     fn text(&self, text: &str, role: TypeRole, ink: Ink) -> El {
         let style = Style { size: sq(self.width(text, role), self.line_height(role)), flex_shrink: 0.0, ..Default::default() };
         el(style, Kind::Text { text: text.to_owned(), role, ink }, vec![])
@@ -269,7 +273,7 @@ impl Builder<'_> {
     }
 
     fn ghost(&self, ctl: Ctl, size: f32, round: bool, icon: Icon, glyph: f32) -> El {
-        let skin = Skin::plain(Hover::Fill, if round { super::half(size) } else { self.c.bar_ghost_radius });
+        let skin = Skin::plain(Hover::Fill, if round { self.round(size) } else { self.c.bar_ghost_radius });
         el(centred(size, size), Kind::Control(ctl, skin), vec![self.icon(icon, glyph, Ink::Quiet)])
     }
 
@@ -468,7 +472,7 @@ impl Builder<'_> {
         let mut kids = vec![left];
         if let Some(transport) = &bar.transport {
             let play_icon = if transport.playing { Icon::Pause } else { Icon::Play };
-            let play = el(centred(c.bar_play_size, c.bar_play_size), Kind::Control(Ctl::Play, Skin::glass(Face::Tint, Hover::Lift { raise: false, shadow: false }, super::half(c.bar_play_size))), vec![self.icon(play_icon, c.bar_play_glyph_size, Ink::Tint)]);
+            let play = el(centred(c.bar_play_size, c.bar_play_size), Kind::Control(Ctl::Play, Skin::glass(Face::Tint, Hover::Lift { raise: false, shadow: false }, self.round(c.bar_play_size))), vec![self.icon(play_icon, c.bar_play_glyph_size, Ink::Tint)]);
             let sep = el(Style { size: sq(c.bar_sep_width, c.bar_sep_height), margin: edge(c.bar_sep_margin_left, c.bar_sep_margin_right, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
             let speed_text = el(
                 Style { size: sq(self.width(&transport.speed, c.bar_speed_font).max(c.bar_speed_min_width), self.line_height(c.bar_speed_font)), flex_shrink: 0.0, ..Default::default() },
@@ -882,6 +886,15 @@ mod tests {
         }
         let play = l.rect_of(Ctl::Play).expect("play");
         assert_ne!(l.hit(play.x0 + 0.5, play.y0 + 0.5), Some(Ctl::Play), "the round play button misses at its box corner");
+        for id in ["cyanotype", "situation-room"] {
+            let theme = scene_style::BuiltInTheme::find(id).expect("a square-cornered built-in theme");
+            let styled = Theme::overridden(theme.half(Mode::Light).inputs, &theme.overrides(Mode::Light)).expect("the theme clears the gate").with_appearance(&scene_style::Appearance::of(&theme.style, scene_style::ChartMotion::Smooth));
+            let tokens = Tokens::resolve(&styled, Scale::new(1.0).expect("a unit scale"));
+            let square = lay_out(&m, (1600.0, 1000.0), &tokens, &tokens.styles().chrome, &Mono, &Scroll::default(), true);
+            let play = square.rect_of(Ctl::Play).expect("play");
+            let corner = tokens.radius.get(RadiusRole::Round);
+            assert_eq!(square.hit(play.x0 + corner, play.y0 + corner), Some(Ctl::Play), "under {id} the play button takes the theme's round radius, so it is hit near its box corner");
+        }
     }
 
     #[test]
