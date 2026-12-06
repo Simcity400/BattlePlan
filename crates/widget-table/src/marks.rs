@@ -231,18 +231,8 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
             }
             if let Some(d) = head.sorted {
-                let s = st.chevron_size;
                 let ax = (head.x - f32::midpoint(st.sort_arrow_width, 0.0)).round();
-                let my = f32::midpoint(h.y0, h.y1);
-                let down = d == widget_core::value::Direction::Descending;
-                let reach = s + f32::midpoint(s, 0.0);
-                let (tip, tail) = if down { (my + reach, my - reach) } else { (my - reach, my + reach) };
-                let back = if down { tip - s } else { tip + s };
-                let w = cx.hairline() + f32::midpoint(cx.hairline(), 0.0);
-                let ink = cx.ink(st.accent_mark);
-                out.b.line(key.child("arrow-shaft"), (Point::new(ax, tail), Point::new(ax, tip)), w, ink);
-                out.b.line(key.child("arrow-a"), (Point::new(ax - s, back), Point::new(ax, tip)), w, ink);
-                out.b.line(key.child("arrow-b"), (Point::new(ax, tip), Point::new(ax + s, back)), w, ink);
+                widget_core::paint::sort_arrow(out, key, Point::new(ax, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(st.tertiary_ink));

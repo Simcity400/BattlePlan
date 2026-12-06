@@ -30,6 +30,7 @@ pub static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
     group: None,
     choose: "Choose doctrine folders",
     find: "Find a doctrine folder",
+    every: None,
     unset: Unset::Every,
 };
 

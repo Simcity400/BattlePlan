@@ -16,7 +16,11 @@ pub const NO_ROW: &str = "No row of this resource was recorded for this country 
 
 const NO_NAME: &str = "Resource name not recorded";
 const READS: &[Read] = &[Read { dataset: &RESOURCES, params: &[] }, LABELS];
-pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide Unused Resources", kind: views::OptionKind::Toggle { default: false } };
+pub const HIDE_UNUSED: views::OptionSpec = views::OptionSpec { name: "hideEmpty", label: "Hide Unused Resources", kind: views::OptionKind::Toggle { default: true } };
+pub const RESOURCE_HEAD: &str = "Resource";
+pub const BALANCE_HEAD: (&str, &str) = ("Surplus Or Shortage", "Balance");
+pub const NET_HEAD: &str = "Net";
+pub const UNIT: &str = "Units Per Day";
 const OPTIONS: &[views::OptionSpec] = &[COUNTRY, HIDE_UNUSED];
 
 fn scaled(value: &Value) -> Option<i128> {
@@ -33,9 +37,10 @@ fn scaled(value: &Value) -> Option<i128> {
 
 fn summary(short: usize, unrecorded: usize) -> String {
     match (short, unrecorded) {
-        (s, _) if s > 0 => format!("{s} short"),
-        (_, 0) => "No shortages".to_owned(),
-        _ => widget_core::missing::DASH.to_owned(),
+        (0, 0) => "No Shortages".to_owned(),
+        (s, 0) => format!("{s} Short"),
+        (0, n) => format!("{n} Not Recorded"),
+        (s, n) => format!("{s} Short \u{b7} {n} Not Recorded"),
     }
 }
 
@@ -47,7 +52,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    let (slot, country_name) = chosen_slot(options, beside, NO_COUNTRY)?;
+    let (slot, _) = chosen_slot(options, beside, NO_COUNTRY)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.resources holds no {key} column"));
     let (slot_col, res_col, name_col, paint_col, art_col, net_col, supply_col, demand_col) = (
@@ -95,9 +100,8 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
 
     let net_fmt = Format::Number(NumberFormat::new(2).signed());
     let flow_fmt = Format::Number(NumberFormat::new(2));
-    let mut b = BarsBuilder::net(hour, "Net a day", net_fmt, ("In", "Out"), flow_fmt);
-    b.unit("Units per Day");
-    b.caption(country_name, Some(&summary(short, unrecorded)));
+    let mut b = BarsBuilder::net(hour, NET_HEAD, net_fmt, ("In", "Out"), flow_fmt);
+    b.unit(UNIT).name_header(RESOURCE_HEAD).bar_header(BALANCE_HEAD.0, BALANCE_HEAD.1).balance().foot(&summary(short, unrecorded));
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
     }

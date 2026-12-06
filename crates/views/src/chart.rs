@@ -57,7 +57,9 @@ pub const AREA_CHART: [OptionSpec; 2] = [WINDOW, END_LABELS];
 pub const fn area_counts(default: &'static str) -> [OptionSpec; 6] {
     [WINDOW, show_as(default), END_LABELS, COUNT_AXIS, AXIS_FROM, AXIS_TO]
 }
-pub const CHART: &[&str] = &[SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name];
+pub const RATIO: OptionSpec = OptionSpec { name: "ratio", label: "Ratio", kind: OptionKind::Toggle { default: true } };
+pub const RATIO_DECIMALS: u8 = 2;
+pub const CHART: &[&str] = &[SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name];
 
 pub const fn split(label: &'static str) -> OptionSpec {
     OptionSpec { name: "split", label, kind: OptionKind::Toggle { default: false } }

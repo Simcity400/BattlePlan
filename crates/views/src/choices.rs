@@ -247,7 +247,8 @@ mod tests {
         group: None,
         choose: "Choose an item",
         find: "Find an item",
-        unset: Unset::Choose,
+        every: None,
+    unset: Unset::Choose,
     };
 
     const ITEM: OptionSpec = OptionSpec { name: "item", label: "Item", kind: OptionKind::Row(&MIXED_CHOICES) };
@@ -303,7 +304,8 @@ mod tests {
         group: Some("country"),
         choose: "Choose a leader",
         find: "Find a leader",
-        unset: Unset::Scoped(crate::Scoped { country: "country", follow: Some(best_among), automatic: "Top general" }),
+        every: None,
+    unset: Unset::Scoped(crate::Scoped { country: "country", follow: Some(best_among), automatic: "Top general" }),
     };
 
     static ANY_LEADER: Choices = Choices {
@@ -314,7 +316,8 @@ mod tests {
         group: Some("country"),
         choose: "Choose a leader",
         find: "Find a leader",
-        unset: Unset::Scoped(crate::Scoped { country: "country", follow: None, automatic: "" }),
+        every: None,
+    unset: Unset::Scoped(crate::Scoped { country: "country", follow: None, automatic: "" }),
     };
 
     static ELSEWHERE: Choices = Choices {
@@ -325,7 +328,8 @@ mod tests {
         group: None,
         choose: "Choose a leader",
         find: "Find a leader",
-        unset: Unset::Scoped(crate::Scoped { country: "owner", follow: None, automatic: "" }),
+        every: None,
+    unset: Unset::Scoped(crate::Scoped { country: "owner", follow: None, automatic: "" }),
     };
 
     #[test]

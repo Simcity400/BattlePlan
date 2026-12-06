@@ -37,12 +37,19 @@ impl Family for Bars {
     }
 
     fn reduce(model: &BarsModel, layout: &BarsLayout, state: &BarsState, input: &Input<BarTarget>, cx: &Ctx<'_>) -> (BarsState, Vec<Intent>) {
-        let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
+        if matches!(list.focus, Some(BarTarget::Head(_))) {
+            list.focus.clone_from(&state.list.focus);
+        }
+        let mut sort = state.sort;
         let mut intents = Vec::new();
         for e in events {
             match e {
+                ListEvent::Activate(BarTarget::Head(head)) => {
+                    sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort }, head);
+                }
                 ListEvent::Activate(target) => {
-                    let row = target.row();
+                    let Some(row) = target.row() else { continue };
                     let Some(i) = model.rows.position(row) else { continue };
                     if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
                         let subject = match &target {
@@ -55,11 +62,11 @@ impl Family for Bars {
                     }
                 }
                 ListEvent::Menu { target, at } => {
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()), hour: None });
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.as_ref().and_then(BarTarget::row).map(|k| k.0.clone()), hour: None });
                 }
             }
         }
-        (BarsState { list }, intents)
+        (BarsState { list, sort }, intents)
     }
 
     fn hover(state: &BarsState) -> Option<BarTarget> {
@@ -81,7 +88,7 @@ impl Family for Bars {
     }
 
     fn settle(model: &BarsModel, layout: &BarsLayout, state: &BarsState) -> BarsState {
-        BarsState { list: state.list.settled(&layout.rows(model)) }
+        BarsState { list: state.list.settled(&layout.rows(model)), sort: state.sort }
     }
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {
@@ -116,15 +123,16 @@ impl Family for Bars {
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
     let t = &model.rows;
     let c = &l.cols;
-    let i = t.position(target.row())?;
+    let key = target.row()?;
+    let i = t.position(key)?;
     if !matches!(cell(t, i, c.section), Cell::Empty) {
         return None;
     }
     let mut facts = facts::compose(t, c, &model.spec.0, i);
-    let placed = l.placed(target.row());
+    let placed = l.placed(key);
     facts.art = placed.and_then(|p| p.art.clone());
     facts.opp_art = placed.and_then(|p| p.opp_art.clone());
-    let anchor = l.index_of(model, target.row()).map_or(l.body, |r| l.row_rect(r));
+    let anchor = l.index_of(model, key).map_or(l.body, |r| l.row_rect(r));
     let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
     let lit = |about: &facts::About| match (about, target) {
         (facts::About::Part(k), BarTarget::Part(_, p)) => k == p,

@@ -223,6 +223,7 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
                 no_match: &|query| format!("{query} isn’t in this recording at this date."),
                 gone: &[],
                 autofocus_search: true,
+                head: None,
                 retry: false,
             },
             &entries,

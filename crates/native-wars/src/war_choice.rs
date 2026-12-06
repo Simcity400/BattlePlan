@@ -20,6 +20,7 @@ pub static WAR_CHOICES: Choices = Choices {
     group: None,
     choose: "Choose a war",
     find: "Find a war",
+    every: None,
     unset: Unset::Choose,
 };
 

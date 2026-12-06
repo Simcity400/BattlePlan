@@ -4,9 +4,9 @@ use game_model::air_statistics::PAIRS;
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_bars::{BarsBuilder, BarsModel, Readout, Who};
+use widget_bars::{BarsBuilder, BarsModel, RatioTone, Who};
 use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::region_label;
@@ -20,11 +20,7 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
     kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) },
 };
 
-pub const RATIO: OptionSpec = OptionSpec {
-    name: "ratio",
-    label: "Ratio Column",
-    kind: OptionKind::Toggle { default: true },
-};
+pub const RATIO: OptionSpec = views::chart::RATIO;
 
 pub const READS: &[Read] = &[
     Read { dataset: &STATISTICS, params: &[] },
@@ -91,20 +87,6 @@ fn activity_of(left: &Value, right: &Value) -> Option<Fixed> {
     l.checked_add(r).ok()
 }
 
-fn ratio_readout(ours: &Value, enemy: &Value) -> Option<Readout> {
-    let l = ours.measured()?;
-    let r = enemy.measured()?;
-    let scale = l.scale().max(r.scale());
-    let mine = l.units().checked_mul(10_i128.pow(u32::from(scale - l.scale())))?;
-    let theirs = r.units().checked_mul(10_i128.pow(u32::from(scale - r.scale())))?;
-    if mine <= 0 || theirs < 0 {
-        return None;
-    }
-    let hundredths = theirs.checked_mul(100)?.checked_add(mine / 2)? / mine;
-    let text = Text::new(format!("{}.{:02}", hundredths / 100, hundredths % 100)).ok()?;
-    Some(Readout::of(TextValue::Known(text)))
-}
-
 struct Entry {
     region: u32,
     name: TextValue,
@@ -164,9 +146,8 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
     let right_header = state.table.columns()[enemy_col].label.as_ref();
     let format = Format::Number(NumberFormat::new(2));
     let mut b = BarsBuilder::butterfly(hour, left_header, right_header, format);
-    let show_ratio = options.toggle(RATIO.name);
-    if show_ratio {
-        b.readout_header("Ratio");
+    if options.toggle(RATIO.name) {
+        b.ratio(RatioTone::Neutral, views::chart::RATIO_DECIMALS);
     }
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
@@ -178,11 +159,7 @@ pub fn project(options: &Options, state: &State, population: &Population, beside
             Some(paint) => Who::new(entry.name, paint),
             None => Who::unpainted(entry.name),
         };
-        let readout = show_ratio.then(|| ratio_readout(&entry.ours, &entry.enemy)).flatten();
-        let row = b.sides_row(&entry.region.to_string(), who, entry.ours, entry.enemy);
-        if let Some(readout) = readout {
-            row.readout(readout);
-        }
+        b.sides_row(&entry.region.to_string(), who, entry.ours, entry.enemy);
     }
     b.build().map_err(|e| e.to_string())
 }

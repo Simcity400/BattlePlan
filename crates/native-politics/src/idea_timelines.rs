@@ -64,6 +64,7 @@ pub static CATEGORY_CHOICES: Choices = Choices {
     group: None,
     choose: "Choose an idea category",
     find: "Find a category",
+    every: None,
     unset: Unset::Follow(first_category),
 };
 

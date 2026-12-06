@@ -46,7 +46,6 @@ pub static VIEWS: &[&views::View] = &[
     &losses_view::LINES,
     &bombing_view::DEFAULT,
     &losses_view::BUTTERFLY,
-    &losses_view::PAIRED,
     &losses_view::BREAKDOWN,
     &bombing_totals_view::DEFAULT,
     &superiority_region::REGION,
