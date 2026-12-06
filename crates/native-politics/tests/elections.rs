@@ -286,4 +286,3 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
     let bare = State::new(Table::new(vec![Column::new("name", "name")]));
     assert!(program(&options, &bare, &Population::default(), &Beside::NONE, hour_a).unwrap_err().contains("election dates"));
 }
-

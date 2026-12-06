@@ -103,4 +103,3 @@ fn market_inventory_view_shows_seller_equipment_amount_and_level_sorted_by_amoun
         assert_eq!((&*detail.detail, &*detail.subject), (crate::market::DETAIL, format!("{}{}", crate::market::INVENTORY_SUBJECT, model.rows().key(row).as_str()).as_str()));
     }
 }
-

@@ -114,4 +114,3 @@ fn market_requests_view_leads_with_the_buyer_and_sorts_by_amount() {
         assert_eq!((&*detail.detail, &*detail.subject), (crate::market::DETAIL, format!("{}{}", crate::market::REQUEST_SUBJECT, model.rows().key(row).as_str()).as_str()));
     }
 }
-

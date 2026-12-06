@@ -557,4 +557,3 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let m4 = project(&unheld, h0, &Population::default(), &beside, 0).unwrap();
     assert!(matches!(entry_at(&m4, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
 }
-

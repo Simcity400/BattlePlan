@@ -228,4 +228,3 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first_and
     assert!(program(&krr, refused, &refused.population, &beside, i32::try_from(RES_GONE).unwrap()).is_err());
     assert_eq!((BARS_VIEW.kind, BARS_VIEW.view, BARS_VIEW.group, BARS_VIEW.label), ("resource-balance", "bars", "Economy", "Bars"));
 }
-

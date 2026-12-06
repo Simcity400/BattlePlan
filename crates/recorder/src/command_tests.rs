@@ -33,4 +33,3 @@ fn exact_metrics_cli_routes_both_forms_and_refuses_recorded_failure() {
             .contains("recorded failures")
     );
 }
-

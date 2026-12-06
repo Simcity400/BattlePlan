@@ -275,4 +275,3 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
     assert!(program(&all, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
     assert_eq!((MATRIX_VIEW.kind, MATRIX_VIEW.view, MATRIX_VIEW.group, MATRIX_VIEW.label), ("trade-flows", "matrix", "Economy", "Matrix"));
 }
-
