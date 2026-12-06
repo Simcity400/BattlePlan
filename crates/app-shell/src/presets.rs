@@ -13,14 +13,6 @@ struct StaticPreset {
 
 const STATIC_PRESETS: &[StaticPreset] = &[
     StaticPreset {
-        id: "world-tension:values=recorded",
-        kind: "world-tension",
-        view: "tension",
-        title: "World Tension Contributions",
-        category: "Diplomacy",
-        choices: &[("values", "recorded")],
-    },
-    StaticPreset {
         id: "faction-strength:measure=territory",
         kind: "faction-strength",
         view: "race",
