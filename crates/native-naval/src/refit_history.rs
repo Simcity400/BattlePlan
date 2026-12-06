@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use dataset::categories;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -21,7 +22,7 @@ pub const REFITTED: ColumnSpec = ColumnSpec::new("refitted", CellKind::Value, "O
 pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "The ships read on the line with the source design, on a line's row of all its sources, from NavalRefitShips and ShipModels").label("Ships").unit("Ships");
 pub const DOCKYARDS: ColumnSpec = ColumnSpec::new("dockyards", CellKind::Value, "On a running line's row, the dockyards working it now (ProductionLines.active_factories); not applicable on an ended line or a source row").label("Dockyards").unit("Dockyards");
 
-pub const COLUMNS: [ColumnSpec; 11] = [COUNTRY, PARENT, TYPE, FROM, FROM_ART, TO, TO_ART, SPENT, REFITTED, SHIPS, DOCKYARDS];
+pub const COLUMNS: [ColumnSpec; 15] = [COUNTRY, PARENT, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE, FROM, FROM_ART, TO, TO_ART, SPENT, REFITTED, SHIPS, DOCKYARDS];
 
 pub static REFIT_HISTORY: Descriptor = Descriptor {
     name: "naval.refit-history",
@@ -265,6 +266,7 @@ impl RefitHistory {
             let archetype = archetypes.find(u128::from(line.target)).and_then(|row| archetypes.number(self.cols.archetype, row)).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
             let kind = Cell::Text(equipment_type(&self.names, &lexical, self.cols.literal, archetype));
             let to = self.designs.design(at, holders, line.target);
+            let category = to.category_cells(&self.names);
             let since = line.runs.keys().map(|&(since, _)| since).min().unwrap_or(first);
             let partial = |value: Value| match value {
                 Value::Known(fixed) if since > first => Value::partial(fixed.get(), reason(&counted_since(since)), Bound::AtLeast),
@@ -291,9 +293,9 @@ impl RefitHistory {
                 None => (Cell::Text(TextValue::NotRecorded(reason(NO_SHIP))), Cell::Empty),
             };
             let key = format!("{}/t{archetype}/v{}/r{handle}", country.key.as_str(), line.target);
-            let cells = vec![
-                tag.clone(),
-                Cell::Empty,
+            let mut cells = vec![tag.clone(), Cell::Empty];
+            cells.extend(category.clone());
+            cells.extend([
                 kind.clone(),
                 from,
                 from_art,
@@ -303,13 +305,13 @@ impl RefitHistory {
                 Cell::Value(refitted),
                 Cell::Value(Value::known(Fixed::integer(ships as i128))),
                 Cell::Value(dockyards),
-            ];
+            ]);
             self.shown.set(Id::Line(handle), RowKey::new(key.clone()), cells);
             for (&source, on) in &line.sources {
                 let design = self.designs.design(at, holders, source);
-                let cells = vec![
-                    tag.clone(),
-                    key_text(&key),
+                let mut cells = vec![tag.clone(), key_text(&key)];
+                cells.extend(category.clone());
+                cells.extend([
                     kind.clone(),
                     design.name_cell(),
                     design.art_cell(),
@@ -319,7 +321,7 @@ impl RefitHistory {
                     Cell::Value(Value::NotApplicable(reason(NOT_SPLIT))),
                     Cell::Value(Value::known(Fixed::integer(on.len() as i128))),
                     Cell::Value(Value::NotApplicable(reason(SEVERAL))),
-                ];
+                ]);
                 self.shown.set(Id::Source(handle, source), RowKey::new(format!("{key}/v{source}")), cells);
             }
         }

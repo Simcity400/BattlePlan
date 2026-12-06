@@ -83,8 +83,16 @@ impl DefinitionSource for BuildingDefs {
         }
     }
 
+    fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+        Ok(match token {
+            "zq_rifle_kit" => Some("interface_category_land".to_owned()),
+            "zq_fighter_frame" => Some("interface_category_air".to_owned()),
+            _ => None,
+        })
+    }
+
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
-        hash.update(b"native-production-test-buildings-v2");
+        hash.update(b"native-production-test-buildings-v3");
     }
 }
 
@@ -96,6 +104,7 @@ fn names() -> Names {
     names.insert("zq_plant_civil", "Zeqq civil works");
     names.insert("zz_rocket_pad", "Zeqq Rocket Pad");
     names.insert("rail_way", "Zeqq Iron Way");
+    names.insert("PRODUCTION_EQUIPMENT_FILTER", "Zeqq infantry kit");
     names
 }
 
@@ -248,6 +257,18 @@ fn military_production_splits_what_military_factories_spent_by_land_and_air_type
     assert_eq!(name(h2, "KRR#0/land/t7"), TextValue::Known(Text::new("Zeqq rifle kit").unwrap()));
     assert_eq!(name(h2, "KRR#0/land/t7/v1001"), TextValue::Known(Text::new("Zarvel").unwrap()));
     assert!(matches!(cell(h2, "KRR#0/land/t7/v1001", dataset::parts::ART.key), Cell::Art(_)));
+    let text = |key: &str, column: &str| match cell(h2, key, column) {
+        Cell::Text(TextValue::Known(text)) => Some(text.as_str().to_owned()),
+        _ => None,
+    };
+    for key in ["KRR#0/land/t7", "KRR#0/land/t7/v1001"] {
+        assert_eq!(text(key, "category").as_deref(), Some("Zeqq infantry kit"), "{key} is named by the game's production filter heading");
+        assert_eq!(text(key, "category-key").as_deref(), Some("interface_category_land"));
+        assert_eq!(text(key, "factory").as_deref(), Some("Military Factories"));
+        assert!(matches!(cell(h2, key, "category-art"), Cell::Art(_)));
+    }
+    assert_eq!(text("KRR#0/air/t8/v1002", "category-key").as_deref(), Some("interface_category_air"));
+    assert!(matches!(cell(h2, "KRR#0/land", "category"), Cell::Empty), "a source part has no category");
     assert!(says(value(h2, "MNN#1/land/t7/v1001"), "Final production output was not recorded"));
     assert!(matches!(value(h2, "MNN#1"), Value::NotRecorded(_)), "a whole of nothing but unrecorded parts is not recorded");
     assert_eq!(h2.population.unplaced, 1, "the stray country's production is counted as unplaced");

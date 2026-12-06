@@ -64,6 +64,18 @@ fn equipment_types_keep_the_types_they_convert_from_in_written_order() {
 }
 
 #[test]
+fn equipment_types_keep_their_production_interface_category() {
+    let database = read(&[(
+        "categories.txt",
+        "equipments={chassis={is_archetype=yes interface_category=interface_category_armor} chassis_1={archetype=chassis} gun={interface_category=interface_category_land}}",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    assert_eq!(database.named("chassis").unwrap().interface_category, b"interface_category_armor");
+    assert_eq!(database.named("gun").unwrap().interface_category, b"interface_category_land");
+    assert!(database.named("chassis_1").unwrap().interface_category.is_empty(), "a type keeps only its own category; the game's archetype fallback is applied when it is asked");
+}
+
+#[test]
 fn category_names_invert_the_table_and_refuse_unknown_bits() {
     content_reader_script::test_game::enter();
     for &(name, bit) in engine_executable::executable_tables::get()

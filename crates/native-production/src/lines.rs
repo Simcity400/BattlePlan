@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use dataset::categories;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
@@ -24,7 +25,7 @@ pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "Industria
 pub const MIO: ColumnSpec = ColumnSpec::new("mio", CellKind::Text, "Assigned military industrial organisation name, or not applicable when none is assigned").label("MIO");
 pub const MIO_ART: ColumnSpec = ColumnSpec::new("mio-art", CellKind::Art, "Assigned military industrial organisation sprite handle").label("MIO Icon");
 
-const COLUMNS: [ColumnSpec; 13] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, ACTIVE, MAX, REQUESTED, EFFICIENCY, OUTPUT, PRODUCED, PRIORITY, COST, MIO, MIO_ART];
+const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, ACTIVE, MAX, REQUESTED, EFFICIENCY, OUTPUT, PRODUCED, PRIORITY, COST, MIO, MIO_ART];
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
@@ -314,10 +315,9 @@ impl ProductionLines {
                 (id.name, id.art.map_or(Cell::Empty, Cell::Art))
             };
             let row_key = RowKey::new(format!("{}/{handle}", country.key.as_str()));
-            let cells = vec![
-                design.name_cell(),
-                design.art_cell(),
-                Cell::Text(equipment),
+            let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];
+            cells.extend(design.category_cells(&self.names));
+            cells.extend([
                 Cell::Value(active),
                 Cell::Value(max),
                 Cell::Value(requested),
@@ -328,7 +328,7 @@ impl ProductionLines {
                 Cell::Value(cost),
                 Cell::Text(mio_name),
                 mio_art,
-            ];
+            ]);
             by_key.insert((country_slot, handle), (row_key, cells));
         }
         self.shown.clear();
