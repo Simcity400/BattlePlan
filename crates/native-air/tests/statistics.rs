@@ -283,4 +283,3 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert!(in_theatre(2, "1").unwrap_err().contains("not known"), "a theatre filter the recording cannot answer refuses the view, naming why");
     assert_eq!(statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap().rows.len(), 2, "with no theatre chosen every region is drawn");
 }
-

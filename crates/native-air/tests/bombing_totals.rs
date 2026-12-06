@@ -237,4 +237,3 @@ fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_hand
     let pop6 = dataset::rows::population(h6);
     assert!(project(&opts, h6, &pop6, &Beside::NONE, 6).unwrap_err().contains("Bombing totals"));
 }
-

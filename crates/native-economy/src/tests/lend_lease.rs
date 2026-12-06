@@ -142,4 +142,3 @@ fn lend_lease_view_leads_with_the_giver_and_sorts_by_delivered() {
     assert_eq!(model.columns()[1].label.as_ref(), "Giver");
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("delivered").unwrap()).unwrap(), Direction::Descending)));
 }
-

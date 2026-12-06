@@ -335,4 +335,3 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
     assert!(matches!(line_value(&model, "part3", 8), Value::NotRecorded(_)), "a net not recorded stays missing");
     assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("resource-balance", "time", "Resource Balance", "Over Time"));
 }
-

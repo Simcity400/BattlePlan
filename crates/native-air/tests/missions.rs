@@ -208,4 +208,3 @@ fn missions_view_requires_country_shows_only_flown_missions_and_sorts_by_wings()
     let wings_idx = model.column("wings").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(wings_idx).unwrap(), widget_core::Direction::Descending)));
 }
-

@@ -364,4 +364,3 @@ fn line_breakdown_dataset_scales_all_fourteen_factors_and_keeps_witnessed_fallba
     let absent_line = line_breakdown::read_line_breakdown_inputs(&by_hour[&BASE_HOUR], "KQA#0/99999", BASE_HOUR).unwrap_err();
     assert!(absent_line.contains("does not exist"));
 }
-

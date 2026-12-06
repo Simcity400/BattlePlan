@@ -794,4 +794,3 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
     let theatre = superiority_sides_timeline::project(&theatre_opts, &played.slice(68), &theatre_beside, 68).unwrap();
     assert_eq!(theatre.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8"], "only regions of the chosen air theatres");
 }
-

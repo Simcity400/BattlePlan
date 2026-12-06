@@ -295,4 +295,3 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     let bare = State::new(Table::new(vec![Column::new("name", "name")]));
     assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().contains("exile readings"));
 }
-

@@ -1675,4 +1675,3 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         assert!(named(empty.as_deref()), "and so does the table ranked by {by} under {raw:?}: {empty:?}");
     }
 }
-

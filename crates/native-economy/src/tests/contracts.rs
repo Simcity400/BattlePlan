@@ -118,4 +118,3 @@ fn market_contracts_view_leads_with_the_seller_and_sorts_by_payment_collected() 
         assert_eq!((&*detail.detail, &*detail.subject), (crate::market::DETAIL, format!("{}{}", crate::market::CONTRACT_SUBJECT, model.rows().key(row).as_str()).as_str()));
     }
 }
-
