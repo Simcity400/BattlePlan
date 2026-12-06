@@ -672,12 +672,13 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                 };
                 let rows = paged.entry(instance.to_string()).or_default();
                 let formed = matches!(back::route(registration), Route::Form(_));
+                let counted = recorder_forms::decl::written_of(registration.name()).is_some_and(|decl| decl.shape == recorder_forms::decl::Shape::Counts);
                 let mut filters: Vec<dataset::log::Filter> = Vec::new();
                 for (at, &(run, first, last)) in old.stretches.iter().enumerate() {
                     let earlier = if whole_line { &old.stretches[..=at] } else { &old.stretches[at..=at] };
                     let from = earlier[0].1;
                     let Hours::Log(states, _) = dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
-                    if at == 0 && formed {
+                    if at == 0 && (formed || counted) {
                         filters = states.last().map(|(_, _, state)| filters_of(state)).unwrap_or_default();
                     }
                     for (hour, (_, _, state)) in (from..=last).zip(&states).filter(|(hour, _)| *hour >= first) {
