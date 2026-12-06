@@ -1,4 +1,4 @@
-use game_base::calendar::{month_abbreviation, month_index, month_last_hour, month_name, month_year, year_in_century};
+use game_base::calendar::{MONTHS_PER_QUARTER, month_abbreviation, month_index, month_last_hour, month_name, month_year, year_in_century, year_months};
 use scene_marks::{Color, Rect, ShapedText, Stamp};
 use widget_core::model::RowKey;
 use widget_core::{Ctx, Fixed};
@@ -225,7 +225,7 @@ pub fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
 pub fn shown_for(columns: Columns, (a, z): (i32, i32)) -> (i32, i32) {
     match columns {
         Columns::Year(year) => {
-            let (jan, dec) = (year * 12, year * 12 + 11);
+            let (jan, dec) = year_months(year);
             (a.max(jan).min(z), z.min(dec).max(a))
         }
         Columns::Months | Columns::Years => (a, z),
@@ -258,7 +258,7 @@ pub fn columns(model: &TimeChartModel, (a, z): (i32, i32), colours: &[(Color, f3
 fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head: i32) -> MonthCol {
     let (first, last) = (&months[0], &months[months.len() - 1]);
     let year = first.year();
-    let open = head < month_last_hour(year * 12 + 11);
+    let open = head < month_last_hour(year_months(year).1);
     let dark = months.iter().find_map(|c| c.dark.clone());
     let mut parts = Vec::new();
     let mut missing = Vec::new();
@@ -377,14 +377,14 @@ pub struct Before {
     pub so_far: Option<SoFar>,
 }
 
-pub fn rows(columns: Columns) -> u8 {
-    if columns == Columns::Months { 2 } else { 1 }
+pub fn rows(columns: Columns, cx: &Ctx<'_>) -> u8 {
+    if columns == Columns::Months { u8::try_from(cx.styles.time_chart.month_axis_row_count).unwrap_or(u8::MAX).max(1) } else { 1 }
 }
 
 pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, months: Option<Vec<MonthCol>>, colours: Vec<(Color, f32)>, room: &Room, before: Option<Before>, cx: &Ctx<'_>) -> MonthsPlace {
     let st = &cx.styles.time_chart;
     let fold = model.spec().months.is_some_and(|m| m.fold);
-    let at_least = if columns == Columns::Years { 2 } else { st.month_fold_count.max(1) as usize };
+    let at_least = (if columns == Columns::Years { st.month_year_fold_count } else { st.month_fold_count }).max(1) as usize;
     let groups = groups(&cols, fold, at_least);
     let folds = groups.iter().filter(|g| g.1 > g.0).count();
     let singles = groups.len() - folds;
@@ -397,8 +397,8 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
         None
     } else if slot_w >= st.month_so_far_min {
         Some(1)
-    } else if slot_w * 3.0 >= st.month_so_far_min {
-        Some(3)
+    } else if slot_w * f32::from(MONTHS_PER_QUARTER) >= st.month_so_far_min {
+        Some(MONTHS_PER_QUARTER)
     } else {
         None
     };
@@ -409,7 +409,8 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
     let before_said: Vec<Vec<(String, f32, u8)>> = before_slots.iter().map(said).collect();
     let mut slots = Vec::with_capacity(groups.len());
     let mut x = room.plot.x0;
-    let mut right_edge = [f32::NEG_INFINITY; 2];
+    let rows = rows(columns, cx);
+    let mut right_edge = vec![f32::NEG_INFINITY; usize::from(rows)];
     for &g in &groups {
         let w = if g.1 > g.0 { fold_w } else { slot_w };
         let bar_w = (w * st.month_bar_ratio).clamp(st.month_bar_min, bar_max);
@@ -422,7 +423,7 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
         let mut labels = Vec::new();
         for (text, major, row) in wanted(&cols, g, columns, room.narrow, every) {
             let half = f32::midpoint(cx.text.width(&text, &font), 0.0);
-            let slot = usize::from(row.min(1));
+            let slot = usize::from(row.min(rows - 1));
             let centre = if row == 1 && every.is_none() { (x + f32::midpoint(w, 0.0)).max(room.plot.x0 + half) } else { centre };
             if centre - half < right_edge[slot] + st.month_label_gap {
                 continue;
@@ -443,5 +444,5 @@ pub fn place(model: &TimeChartModel, columns: Columns, cols: Vec<MonthCol>, mont
     });
     let now_said: Vec<Vec<(String, f32, u8)>> = slots.iter().map(said).collect();
     let labels = if before_said == now_said { before_labels } else { Stamp::fresh() };
-    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, rows: rows(columns) }
+    MonthsPlace { columns, cols, months, slots, colours, labels, so_far, rows }
 }

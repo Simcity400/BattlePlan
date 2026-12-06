@@ -539,6 +539,8 @@
   "monthSoFarFont": "type-micro",
   "monthSoFarInk": "text-tertiary",
   "monthLegendNarrowCount": 2,
+  "monthYearFoldCount": 2,
+  "monthAxisRowCount": 2,
   "darkLiftRatio": 0.28,
   "unitHeight": 24,
   "unitFont": "type-label",

@@ -557,6 +557,8 @@
    "monthSoFarFont",
    "monthSoFarInk",
    "monthLegendNarrowCount",
+   "monthYearFoldCount",
+   "monthAxisRowCount",
    "darkLiftRatio",
    "unitHeight",
    "unitFont",

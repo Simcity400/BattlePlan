@@ -655,7 +655,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let marker_gap_spans = model.marker_gap_spans();
     let lane_h = if marker_gap_spans.is_empty() && (markers_all.is_empty() || spec.ruled) { 0.0 } else if small { st.marker_lane_small } else { st.marker_lane };
     let columns = months::Columns::of(model, state.drill);
-    let axis_rows = spec.months.map_or(1, |_| months::rows(columns));
+    let axis_rows = spec.months.map_or(1, |_| months::rows(columns, cx));
     let axis_top = body.y1 - st.x_axis_height * f32::from(axis_rows);
     let bottom = axis_top - lane_h;
 
