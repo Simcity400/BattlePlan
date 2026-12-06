@@ -924,7 +924,7 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
 }
 
 #[test]
-fn ranked_rows_all_glide_to_their_places_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
+fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
     use crate::out::Ranked;
     use crate::pose::{cue_opacity, jumped, seconds};
     use scene_marks::{Color, Key, RectStyle};
@@ -942,8 +942,8 @@ fn ranked_rows_all_glide_to_their_places_enter_and_leave_just_below_the_list_and
         let slide = below.then(|| places.len() as f32 * 20.0);
         for &(name, place) in places {
             let key = row(name);
-            let (up, down) = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down") });
-            for slot in [up, down] {
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
+            for slot in slots {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
             }
@@ -978,13 +978,17 @@ fn ranked_rows_all_glide_to_their_places_enter_and_leave_just_below_the_list_and
     let early = names.map(|name| y(&scene, name));
     assert!(early.iter().zip([0.0, 20.0, 40.0, 60.0]).all(|(now, from)| (now - from).abs() > 0.0), "all four rows set off together, none waits for another: {early:?}");
     let mut piled = 0;
+    let mut lifted = 0;
     for _ in 0..120 {
         pose.apply(&reversed, &tick, &k.tokens, &mut scene);
         let at = names.map(|name| y(&scene, name));
         for (i, (name, place)) in order.into_iter().enumerate() {
-            assert_eq!(opacity(&scene, row(name)), 1.0, "{name} is drawn in full the whole way: no row hides behind another");
+            assert_eq!(opacity(&scene, row(name)), 1.0, "{name} itself is never faded");
             let (from, to) = (i as f32 * 20.0, place as f32 * 20.0);
             assert!(at[i] >= from.min(to) - 0.5 && at[i] <= from.max(to) + 0.5, "{name} moves only between where it was and its place: {}", at[i]);
+            let in_front = order.iter().enumerate().any(|(j, &(_, other))| j != i && (at[i] - at[j]).abs() < 19.5 && place < other);
+            assert_eq!(opacity(&scene, row(name).child("plate")), if in_front { 1.0 } else { 0.0 }, "{name} lifts on its plate exactly while it crosses a row bound for a worse place");
+            lifted += usize::from(in_front);
         }
         let mut sorted = at;
         sorted.sort_by(f32::total_cmp);
@@ -992,6 +996,7 @@ fn ranked_rows_all_glide_to_their_places_enter_and_leave_just_below_the_list_and
     }
     assert_eq!(piled, 0, "every row moves at once toward its own place: two rows crossing pass each other, but rows never collapse onto one place");
     assert!(order.iter().all(|&(name, place)| (y(&scene, name) - place as f32 * 20.0).abs() < 1.0), "and all land on their places");
+    assert!(lifted > 0 && names.iter().all(|&name| opacity(&scene, row(name).child("plate")) == 0.0), "crossing rows lifted, and every plate is down once they land");
     assert!(opacity(&scene, row("b").child("up")) > 0.0 && opacity(&scene, row("b").child("down")) == 0.0, "b shows only its up cue");
     let mut held = 0.0;
     while held < show + fade + tick.dt {
@@ -1045,7 +1050,7 @@ fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
         out.clock(10);
         for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
             let key = row(name);
-            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down") });
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
             out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
             out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         }
@@ -1384,7 +1389,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
         ("ranked", |out| {
-            out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down") });
+            out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, plate: Key::of("plate"), up: Key::of("up"), down: Key::of("down") });
         }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("ticks", |out| {
