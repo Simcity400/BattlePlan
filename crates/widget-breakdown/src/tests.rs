@@ -427,3 +427,25 @@ fn an_export_keeps_the_foots_path_and_total_only_when_asked() {
     assert_eq!(said(&[widget_core::frame::FOOT_PATH]), (true, false), "an export leaves the path out by default");
     assert_eq!(said(&[widget_core::frame::FOOT_PATH, widget_core::frame::FOOT_TOTAL]), (false, false));
 }
+
+#[test]
+fn each_earlier_crumb_in_the_foot_steps_back_to_its_level() {
+    let kit = Kit::new();
+    let mut p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    click(&mut p, &kit, &row("land"));
+    click(&mut p, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
+    let crumbs: Vec<Piece> = p.layout().unwrap().picture.iter().filter_map(|m| match m { crate::Mark::Area { piece: piece @ Piece::Crumb(_), .. } => Some(piece.clone()), _ => None }).collect();
+    assert_eq!(crumbs, [Piece::Crumb(0), Piece::Crumb(1)], "the widget title and Land are crumbs; the level shown is not");
+    let at = |p: &Panel<Breakdown>, piece: &Piece| p.layout().unwrap().picture.iter().find_map(|m| match m { crate::Mark::Area { piece: q, rect } if q == piece => Some(rect.centre()), _ => None }).unwrap();
+    let cx = kit.cx();
+    let land = at(&p, &Piece::Crumb(1));
+    let _ = p.press(&cx, land, widget_core::Button::Primary);
+    let _ = p.release(&cx, land, widget_core::Button::Primary);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().path, [Step::Row(RowKey::from("land"))], "Land steps back to Land's level");
+    let top = at(&p, &Piece::Crumb(0));
+    let _ = p.press(&cx, top, widget_core::Button::Primary);
+    let _ = p.release(&cx, top, widget_core::Button::Primary);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(p.state().path.is_empty(), "the widget title steps back to the top");
+}

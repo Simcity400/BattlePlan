@@ -414,8 +414,16 @@ impl<F: Family> Panel<F> {
         let fl = self.frame_layout.as_ref().expect("frame layout");
         let (hover, lit, reduced) = (self.hover, self.lit(), self.reduced);
         self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(&presented, fl, hover, lit, reduced, cx, out));
+        let mut body = fl.body;
+        let crumbs = presented.back.clone().filter(|_| !F::OWN_CRUMBS && shows && presented.exported.is_none_or(|_| cx.offers(frame::FOOT_PATH)));
+        if let Some(drill) = &crumbs {
+            let h = cx.styles.frame.crumb_height.min(body.height());
+            let rect = Rect::new(body.x0, body.y1 - h, body.x1, body.y1);
+            body = Rect::new(body.x0, body.y0, body.x1, rect.y0);
+            let title = presented.title.clone();
+            self.out.group(Key::of("crumbs"), Stamp::fresh(), |out| frame::crumbs(out, drill, &title, rect, hover, cx));
+        }
         drop(presented);
-        let body = fl.body;
         self.out.begin_body(states::opacity(state_body, held, &body_cx));
         match (&self.model, shows) {
             (Some(model), true) => {
@@ -647,6 +655,14 @@ impl<F: Family> Panel<F> {
         intents
     }
 
+    fn back_to(&mut self, depth: usize) -> Vec<Intent> {
+        let steps = self.drill().map_or(0, |d| d.path.len().saturating_sub(depth));
+        for _ in 0..steps {
+            let _ = self.went_back();
+        }
+        Vec::new()
+    }
+
     fn went_back(&mut self) -> Vec<Intent> {
         let state = F::leave(&self.state);
         if state != self.state {
@@ -714,6 +730,7 @@ impl<F: Family> Panel<F> {
                 hour: None,
             }],
             Some(Target::Frame(FrameControl::Back)) if primary && pressed == Some(Target::Frame(FrameControl::Back)) => self.went_back(),
+            Some(Target::Frame(FrameControl::Crumb(n))) if primary && pressed == Some(Target::Frame(FrameControl::Crumb(*n))) => self.back_to(usize::from(*n)),
             Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![Intent::Control(*c)],
             Some(Target::Action(a)) if primary && pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
             Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
@@ -745,6 +762,7 @@ impl<F: Family> Panel<F> {
         if let Some(target) = self.out.picture().target(key) {
             return match target {
                 Target::Frame(FrameControl::Back) => self.went_back(),
+                Target::Frame(FrameControl::Crumb(n)) => self.back_to(usize::from(n)),
                 Target::Frame(other) => vec![Intent::Control(other)],
                 Target::Action(action) => vec![Intent::State(action)],
                 Target::Body(_) => {

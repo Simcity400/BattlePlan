@@ -688,8 +688,9 @@ fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(
 fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
     let measured = crate::catalogue::measure_label(&placement.view, &placement.options).is_some() || crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None).is_some();
     let switched = own_views(&placement.view.kind).len() > 1;
+    let timed = crate::catalogue::find(&placement.view).is_some_and(|view| crate::catalogue::time_kinds(view).len() > 1);
     let header_drawn = spot.controls.menu.is_some();
-    [(measured && spot.controls.measure.is_none(), Popover::Measure), (switched && spot.controls.view_menu.is_none(), Popover::View)]
+    [(measured && spot.controls.measure.is_none(), Popover::Measure), (switched && spot.controls.view_menu.is_none(), Popover::View), (timed && spot.controls.time.is_none(), Popover::Time)]
         .into_iter()
         .filter_map(|(folded, popover)| (header_drawn && folded).then_some(popover))
         .collect()
@@ -700,7 +701,8 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, folded: &[Popover], acts
         let (current, icon) = match popover {
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None)), Icon::Sliders),
             Popover::View => own_views(&placement.view.kind).into_iter().find(|(view, ..)| *view == placement.view).map_or((None, Icon::Layers), |(_, label, icon)| (Some(label), icon)),
-            Popover::Settings | Popover::Countries | Popover::Time => continue,
+            Popover::Time => (None, Icon::Clock),
+            Popover::Settings | Popover::Countries => continue,
         };
         let item = MenuItem::new(popover_name(popover)).icon(icon);
         let item = match current.as_deref() {

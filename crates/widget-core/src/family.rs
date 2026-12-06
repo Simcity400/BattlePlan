@@ -19,6 +19,8 @@ pub trait Family {
 
     const FADES_IN_PLAY: bool = true;
 
+    const OWN_CRUMBS: bool = false;
+
     fn played(state: &mut Self::State, hour: Option<i32>) -> bool {
         let _ = (state, hour);
         false

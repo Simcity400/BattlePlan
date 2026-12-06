@@ -31,6 +31,7 @@ pub enum Piece {
     Unaccounted(Option<RowKey>),
     Whole,
     Foot,
+    Crumb(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -589,13 +590,17 @@ pub fn merge(old: &[(RowKey, u8)], new: &[(RowKey, u8)]) -> Vec<(RowKey, u8)> {
 }
 
 pub fn path_names(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Option<usize>)> {
+    crumbs(m, tree, path).into_iter().map(|(name, row, _)| (name, row)).collect()
+}
+
+pub fn crumbs(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Option<usize>, usize)> {
     let t = &m.rows;
     let mut out = Vec::new();
     let mut parent = None;
-    for step in path {
+    for (depth, step) in path.iter().enumerate() {
         let (here, skipped) = skip(m, tree, parent);
         for s in skipped {
-            out.push((plain_name(t, s), Some(s)));
+            out.push((plain_name(t, s), Some(s), depth));
         }
         match step {
             Step::Row(k) => {
@@ -603,11 +608,11 @@ pub fn path_names(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String
                 if !tree.under(here).contains(&i) {
                     break;
                 }
-                out.push((plain_name(t, i), Some(i)));
+                out.push((plain_name(t, i), Some(i), depth + 1));
                 parent = Some(i);
             }
             Step::Other { .. } => {
-                out.push((OTHER.to_owned(), None));
+                out.push((OTHER.to_owned(), None, depth + 1));
                 break;
             }
         }

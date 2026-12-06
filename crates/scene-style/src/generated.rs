@@ -957,6 +957,8 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "frame.gripHoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.timeMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChip, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::HeaderChipHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.backMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "frame.crumbInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "frame.crumbQuietInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "legend.ink", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "legend.missingSwatchMark", ink: Ink::Role(ColourRole::Missing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.wordsInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
@@ -2212,6 +2214,11 @@ pub struct FrameStyle {
     pub back_mark: ColourRole,
     pub drilled_measure_width: f32,
     pub drilled_flag_width: f32,
+    pub fold_time_width: f32,
+    pub crumb_height: f32,
+    pub crumb_font: TypeRole,
+    pub crumb_ink: ColourRole,
+    pub crumb_quiet_ink: ColourRole,
 }
 
 impl FrameStyle {
@@ -2345,6 +2352,11 @@ impl FrameStyle {
             back_mark: ColourRole::TextSecondary,
             drilled_measure_width: scale.px(44.0),
             drilled_flag_width: scale.px(680.0),
+            fold_time_width: scale.px(230.0),
+            crumb_height: scale.px(20.0),
+            crumb_font: TypeRole::Label,
+            crumb_ink: ColourRole::TextSecondary,
+            crumb_quiet_ink: ColourRole::TextTertiary,
         }
     }
 }

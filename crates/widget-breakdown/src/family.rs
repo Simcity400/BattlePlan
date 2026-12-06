@@ -45,7 +45,7 @@ pub fn drill_to(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownSt
             }
             path.push(Step::Other { parent: parent.clone(), from: *from });
         }
-        Piece::Unaccounted(_) | Piece::Whole | Piece::Foot => return None,
+        Piece::Unaccounted(_) | Piece::Whole | Piece::Foot | Piece::Crumb(_) => return None,
     }
     Some(path)
 }
@@ -66,6 +66,8 @@ impl Family for Breakdown {
     type Layout = BreakdownLayout;
     type Target = Piece;
     type Hover = Option<Piece>;
+
+    const OWN_CRUMBS: bool = true;
 
     fn retime(_: &BreakdownModel, _: &BreakdownLayout, hour: i32) -> Option<BreakdownDelta> {
         Some(BreakdownDelta { hour: Some(hour), ..BreakdownDelta::default() })
@@ -95,6 +97,10 @@ impl Family for Breakdown {
         let mut intents = Vec::new();
         for e in events {
             match e {
+                ListEvent::Activate(Piece::Crumb(depth)) => {
+                    next.path.truncate(usize::from(depth));
+                    next.list = widget_core::ListState::default();
+                }
                 ListEvent::Activate(piece) => {
                     if let Some(path) = drill_to(model, layout, state, &piece) {
                         next.path = path;
@@ -128,7 +134,7 @@ impl Family for Breakdown {
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
-        let held = |t: &Option<Piece>| t.clone().filter(|t| layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot));
+        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Crumb(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot)));
         held(&state.list.pinned).or_else(|| held(&state.list.hover)).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
     }
 
@@ -153,7 +159,7 @@ impl Family for Breakdown {
         if let Some(h) = s.list.hover.clone()
             && !layout.index.contains_key(&h)
             && !layout.anchors.contains_key(&h)
-            && !matches!(h, Piece::Whole | Piece::Foot)
+            && !matches!(h, Piece::Whole | Piece::Foot | Piece::Crumb(_))
         {
             s.list.hover = None;
         }
@@ -253,6 +259,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             Some(Tooltip::new(facts::TOTAL, hour, rows, anchor))
         }
+        Piece::Crumb(_) => None,
         Piece::Foot => {
             let plan_left = layout.level.skipped.first().map(|&i| (level::plain_name(&model.rows, i), level::text_of(&model.rows, i, col::NOTE).map(str::to_owned)));
             let (title, why) = match plan_left {

@@ -21,6 +21,7 @@ pub enum FrameControl {
     Time,
     Back,
     Menu,
+    Crumb(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +45,37 @@ impl Drill {
 
     pub fn path(&self, frame: &str) -> String {
         std::iter::once(frame).chain(self.path.iter().map(String::as_str)).collect::<Vec<_>>().join(" \u{203a} ")
+    }
+}
+
+pub fn crumbs<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title: &str, rect: Rect, hover: Option<FrameControl>, cx: &Ctx<'_>) {
+    let f = &cx.styles.frame;
+    let font = f.crumb_font;
+    let sep = " \u{203a} ";
+    let sep_w = cx.text.width(sep, &cx.ty(font));
+    let names: Vec<&str> = std::iter::once(frame_title).chain(drill.path.iter().map(String::as_str)).collect();
+    let last = names.len().saturating_sub(1);
+    let mut x = rect.x0;
+    for (n, name) in names.iter().enumerate() {
+        if n > 0 {
+            let s = cx.shape(sep, font, None);
+            out.b.text(Key::of(("frame", "crumb sep", n)), Point::new(x.round(), baseline(rect.y0, rect.height(), &s)), &s, cx.ink(f.crumb_quiet_ink));
+            x += sep_w;
+        }
+        let t = cx.shape(name, font, Some((rect.x1 - x).max(0.0)));
+        let w = t.width;
+        let control = FrameControl::Crumb(u8::try_from(n).unwrap_or(u8::MAX));
+        let ink = if n == last { f.crumb_quiet_ink } else if hover == Some(control) { f.title_ink } else { f.crumb_ink };
+        out.b.text(Key::of(("frame", "crumb", n)), Point::new(x.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(ink));
+        if n < last {
+            let r = Rect::new(x, rect.y0, x + w, rect.y1);
+            out.hit_frame(control, r);
+            out.node(Node::new(Key::of(("hit", crate::out::Target::<T>::Frame(control))), Role::Button, r).name(format!("{} {name}", BACK_TO)));
+        }
+        x += w;
+        if x >= rect.x1 {
+            break;
+        }
     }
 }
 
@@ -411,6 +443,19 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     if let Some(shown) = content.exported {
         return exported_layout(content, shown, width, height, cx);
     }
+    if width < cx.styles.frame.fold_time_width && content.time.is_some() {
+        let folded = FrameContent { time: None, icon: None, ..content.clone() };
+        let mut l = laid(&folded, width, height, show_summary, cx);
+        l.folded.push(FrameControl::Time);
+        l.stage = TIME_FOLDED;
+        return l;
+    }
+    laid(content, width, height, show_summary, cx)
+}
+
+pub const TIME_FOLDED: u8 = DropStage::ViewFolded as u8 + 1;
+
+fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
     let f = &cx.styles.frame;
     let m = Measure { cx };
     let header = Rect::new(0.0, 0.0, width, f.header_height);
@@ -661,7 +706,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
-        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
+        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
     }
 }
 
