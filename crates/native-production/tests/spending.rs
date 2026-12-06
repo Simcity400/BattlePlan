@@ -385,6 +385,28 @@ fn spending_and_construction_carry_their_totals_across_a_load() {
     assert!(matches!(&whole, Value::Partial { value, bound: Bound::AtLeast, .. } if *value == Fixed::from_i64(540_000, 5).unwrap()) && says(&whole, spending::MISSED_AT_LOAD), "hours missed at the load make the carried total a lower bound: {whole:?}");
     let built = value(&states(&missed, &construction::DATASET, &[])[&9], "KRR#0").clone();
     assert!(matches!(&built, Value::Partial { bound: Bound::AtLeast, .. }) && says(&built, spending::MISSED_AT_LOAD), "{built:?}");
+
+    for (dataset, params) in [(&spending::DATASET, &[("scope", "military")][..]), (&construction::DATASET, &[][..])] {
+        let unkeyed = unkeyed_after_take(&carried, dataset, params);
+        assert!(unkeyed.is_empty(), "{}: the recorder writes each part row with the name key the reader names it by, from the hour the row is born: {unkeyed:?}", dataset.descriptor.name);
+    }
+}
+
+fn unkeyed_after_take(campaign: &Campaign, dataset: &'static dataset::Dataset, params: &[(&str, &str)]) -> Vec<(i32, String)> {
+    let descriptor = dataset.descriptor;
+    let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
+    let mut out = Vec::new();
+    for &(run, first, last) in &campaign.stretches {
+        let mut fold = (dataset.open)(&instance, &campaign.facts);
+        let mut cursor = campaign.recording.cursor(run, dataset.inputs);
+        for hour in first..=last {
+            fold.hour(&cursor.at(hour, hour == first));
+            fold.take(&mut Vec::new());
+            let keyed = fold.keys().expect("the fold keeps its rows' name keys");
+            out.extend(fold.shown().table.rows().iter().filter(|row| row.key.as_str().contains('/') && keyed.get(&row.key).is_none()).map(|row| (hour, row.key.as_str().to_owned())));
+        }
+    }
+    out
 }
 
 fn options(view: &'static View, pairs: &[(&str, OptionValue)]) -> views::Options {
