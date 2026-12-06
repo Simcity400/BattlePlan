@@ -935,6 +935,44 @@ fn ranked_rows_all_glide_to_their_places_enter_and_leave_just_below_the_list_and
 }
 
 #[test]
+fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
+    use crate::out::Ranked;
+    use scene_marks::Key;
+    let k = kit();
+    let row = |name: &'static str| Key::of(("row", name));
+    let rows = |a_first: bool| {
+        let mut out: Out<()> = Out::new();
+        out.clock(10);
+        for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
+            let key = row(name);
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down") });
+            out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = rows(true);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    let y = |scene: &Scene, name: &'static str| scene.transform(row(name)).unwrap().translate.y;
+    let (mut run, mut longest, mut apart) = (0, 0, 0);
+    for frame in 0..240 {
+        let (b, p) = rows(frame % 2 == 1);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        let gap = (y(&scene, "a") - y(&scene, "b")).abs();
+        run = if gap < 10.0 { run + 1 } else { 0 };
+        longest = longest.max(run);
+        apart += usize::from(gap >= 15.0);
+    }
+    assert!(longest <= 20, "rows whose order flips every frame pass each other quickly, never sitting on top of each other: {longest} frames together");
+    assert!(apart >= 100, "between passes they sit near their own places: {apart} of 240 frames apart");
+}
+
+#[test]
 fn a_bar_eases_its_drawn_length_while_its_reading_and_axis_hold_the_recorded_value() {
     use crate::pose::seconds;
     let k = kit();
