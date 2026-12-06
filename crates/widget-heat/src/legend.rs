@@ -5,7 +5,7 @@ use scene_marks::{Color, Corners, GradientStyle, Hatch, Key, Point, Rect, RectSt
 use scene_style::{RampKind, StrokeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
-use widget_core::missing::{DATA_MISSING, RECORDING_GAP};
+use widget_core::missing::{NOT_RECORDED, RECORDING_GAP};
 use widget_core::paint::{hatch, swatch};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
@@ -69,7 +69,7 @@ pub fn ramp_key(span: &Span, format: &Format) -> RampKey {
 pub fn states(seen: &Seen) -> Vec<Entry> {
     let mut entries = Vec::new();
     if seen.missing {
-        entries.push(Entry { label: DATA_MISSING.into(), look: Sample::Missing });
+        entries.push(Entry { label: NOT_RECORDED.into(), look: Sample::Missing });
     }
     if seen.unaccounted {
         entries.push(Entry { label: NOT_ACCOUNTED.into(), look: Sample::Unaccounted });

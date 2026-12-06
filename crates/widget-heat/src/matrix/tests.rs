@@ -53,7 +53,7 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     assert_eq!(labels, ["Allies", "Axis"], "column groups are labelled over their span");
     let nodes = d.scene.semantics();
     let cell = nodes.iter().find(|n| n.role == Role::Cell && n.name == "German Reich → France").expect("the cell is a node");
-    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Data missing"));
+    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Not recorded"));
 }
 
 #[test]

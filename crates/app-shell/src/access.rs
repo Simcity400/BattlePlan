@@ -639,8 +639,8 @@ mod tests {
         assert_eq!(nodes[3..].iter().map(|node| node.role).collect::<Vec<_>>(), [Role::Row, Role::GridCell, Role::GridCell]);
 
         let (mut nodes, marks) = tree(Mark::List, Role::List, "", &[(Mark::ListItem, Role::ListItem, Some(2))]);
-        let spoken = shaped(&mut nodes, &marks, Body::Lanes, "Weather by Region");
-        assert_eq!((nodes[2].role, nodes[2].name.as_str(), nodes[3].role), (Role::Table, "Weather by Region", Role::Row), "lanes read as the old app's table of lanes");
+        let spoken = shaped(&mut nodes, &marks, Body::Lanes, "Weather By Region");
+        assert_eq!((nodes[2].role, nodes[2].name.as_str(), nodes[3].role), (Role::Table, "Weather By Region", Role::Row), "lanes read as the old app's table of lanes");
         assert_eq!(spoken[3].position, None);
     }
 }

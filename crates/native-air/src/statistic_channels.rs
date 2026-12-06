@@ -41,7 +41,7 @@ fn fighters_lost(_: &str, _: &State) -> Result<Followed<String>, String> {
     Ok(Followed::Row(DEFAULT_CHANNEL.to_owned()))
 }
 
-pub static CHANNEL_CHOICES: Choices = Choices { dataset: &CHANNELS, key: "", label: "name", art: None, group: None, choose: "Choose a statistic", find: "Find a statistic", every: None, unset: Unset::Follow(fighters_lost) };
+pub static CHANNEL_CHOICES: Choices = Choices { dataset: &CHANNELS, key: "", label: "name", art: None, group: None, choose: "Choose a statistic", find: "Find A Statistic", every: None, unset: Unset::Follow(fighters_lost) };
 
 pub const CHANNEL: OptionSpec = OptionSpec { name: "channel", label: "Statistic", kind: OptionKind::Row(&CHANNEL_CHOICES) };
 

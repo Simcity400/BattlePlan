@@ -17,13 +17,18 @@ The sites read, in every crates/**/*.rs outside test code (tests/ and benches/ f
 - the `label` and `title` of a struct literal whose struct the same file declares, as a table
   of column definitions does;
 - the `label` and `title` argument of each call to a `const fn` the same file declares, as a
-  helper that builds a column or an option does.
+  helper that builds a column or an option does;
+- the `find` field of a `Choices` literal and every `commit_label` field;
+- in the crates that build what the user sees (`native-*`, `views`, `app-shell`), the label
+  argument of the calls in CALLS (table columns, card sections and figures, butterfly sides,
+  buttons, picker entries, a table's counted end note) and of every `.unit(...)`.
 
 A label written as a string is read; one written as a constant is read when the same file defines
-that constant as a string or a list of pairs. A word is the text between spaces or slashes, read
-from its first letter. It passes when that letter is uppercase, when it is a small word (SMALL)
-between the first and the last word, or when it is a known unit (UNITS). Exits 1 naming the file,
-line and label of each refusal.
+that constant as a string or a list of pairs, or when exactly one checked file defines a string
+constant of that name. A word is the text between spaces or slashes, read from its first letter.
+It passes when that letter is uppercase or when it is a known unit (UNITS): every word is
+capitalised, small words too ("Find A Country", "Number Of Ships"). Exits 1 naming the file, line
+and label of each refusal.
 
 PENDING names files another change is rebuilding, with the reason; they are not read until it
 lands. A listed file with nothing to refuse fails until it is removed from the list.
@@ -34,16 +39,30 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SMALL = frozenset("a an and as at by for in of on or per the to vs".split())
 UNITS = frozenset("eapm pp".split())
 FIELDS = {
     "OptionSpec": ("label",),
     "View": ("title", "label"),
     "StaticPreset": ("title",),
+    "Choices": ("find",),
+}
+ANY_FIELDS = frozenset(("commit_label",))
+# (owner, call): the argument positions that are labels; owner "." is a method call only and
+# None is any receiver or path.
+CALLS = {
+    ("Column", "new"): (1,),
+    ("Named", "button"): (0,),
+    (None, "unset_entry"): (0,),
+    (None, "butterfly"): (1, 2),
+    (None, "section"): (1,),
+    (None, "figure"): (1,),
+    (None, "stock"): (1,),
+    (None, "unit"): (0,),
+    (".", "counted"): (1, 2),
 }
 PENDING = {}
 NAMED = frozenset(("label", "title"))
-SITE = re.compile(r"\b(?:OptionSpec|View|StaticPreset)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b")
+SITE = re.compile(r"\b(?:OptionSpec|View|StaticPreset|Choices)\s*\{|::\s*Choice\s*\{|\bbetween\s*\(|\bColumnSpec\s*::\s*new\b|\bstruct\s+\w+\s*\{|\bconst\s+fn\b|\bcommit_label\b|\bColumn\s*::\s*new\b|\bNamed\s*::\s*button\b|\b(?:unset_entry|butterfly|section|figure|stock|unit|counted)\s*\(")
 CHOICE_OWNERS = ("OptionKind", "Plain")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 WORD = re.compile(r"[^\s/]+")
@@ -190,13 +209,33 @@ def constants(tokens):
     return out
 
 
+SHARED = {}
+
+
+def shared_constants(texts):
+    """The string constants defined by name in exactly one of the texts."""
+    found = {}
+    for text in texts:
+        tokens = lex(text)
+        for name, (a, b) in constants(tokens).items():
+            if b - a == 1 and tokens[a][0] == "string":
+                found.setdefault(name, []).append(tokens[a][1])
+    return {name: values[0] for name, values in found.items() if len(values) == 1}
+
+
 def strings(tokens, span, consts, seen=()):
-    """The string a value is: a literal, or a constant this file defines as one."""
+    """The string a value is: a literal, a constant this file defines as one, or a constant (by
+    name or path) that exactly one checked file defines as one."""
     a, b = span
     if b - a == 1 and tokens[a][0] == "string":
         return [tokens[a]]
-    if b - a == 1 and tokens[a][0] == "ident" and tokens[a][1] in consts and tokens[a][1] not in seen:
-        return strings(tokens, consts[tokens[a][1]], consts, (*seen, tokens[a][1]))
+    path = tokens[a:b]
+    if path and len(path) % 2 == 1 and all(t[0] == "ident" if k % 2 == 0 else t[1] == "::" for k, t in enumerate(path)):
+        name = path[-1][1]
+        if len(path) == 1 and name in consts and name not in seen:
+            return strings(tokens, consts[name], consts, (*seen, name))
+        if name in SHARED and (len(path) > 1 or name not in consts):
+            return [("string", SHARED[name], path[-1][2])]
     return []
 
 
@@ -247,7 +286,7 @@ def labelled(tokens):
     return structs, makers
 
 
-def sites(tokens):
+def sites(tokens, calls=True):
     """(token, site) for each label string in a Title Case site."""
     consts = constants(tokens)
     structs, makers = labelled(tokens)
@@ -257,6 +296,25 @@ def sites(tokens):
             continue
         before = tokens[i - 1][1] if i else ""
         after = tokens[i + 1][1]
+        if value in ANY_FIELDS and after == ":" and before in ("{", ","):
+            end = i + 2
+            depth = 0
+            while end < len(tokens) and not (depth == 0 and tokens[end][1] in (",", "}")):
+                if tokens[end][1] in OPEN:
+                    depth += 1
+                elif tokens[end][1] in CLOSE:
+                    depth -= 1
+                end += 1
+            out += [(t, value) for t in strings(tokens, (i + 2, end), consts)]
+            continue
+        if calls and after == "(" and before != "fn":
+            owner = tokens[i - 2][1] if before == "::" and i >= 2 else "." if before == "." else None
+            at = CALLS.get((owner, value)) or CALLS.get((None, value))
+            if at:
+                args = items(tokens, i + 2, closing(tokens, i + 1))
+                for index in at:
+                    if index < len(args):
+                        out += [(t, f"{value} label") for t in strings(tokens, args[index], consts)]
         if after == "{" and before not in ("struct", "enum", "impl", "for", "union", "trait"):
             if value in FIELDS or value in structs:
                 for name, span in fields(tokens, i + 1).items():
@@ -287,13 +345,11 @@ def sites(tokens):
 
 def lowercase_word(label):
     """The first word of a label that breaks Title Case, or None."""
-    words = WORD.findall(label)
-    for index, word in enumerate(words):
+    for word in WORD.findall(label):
         letters = word.lstrip("(\"'“‘[«")
         if not letters or not letters[0].isalpha() or letters[0].isupper():
             continue
-        bare = letters.rstrip(".,:;)\"'”’]»?!…").lower()
-        if (0 < index < len(words) - 1 and bare in SMALL) or bare in UNITS:
+        if letters.rstrip(".,:;)\"'”’]»?!…").lower() in UNITS:
             continue
         return word
     return None
@@ -308,11 +364,19 @@ def checked(relative):
     return not (relative.name == "tests.rs" or relative.name.endswith("_tests.rs") or relative.name.endswith("_test.rs"))
 
 
-def refusals(text):
-    """(line, site, label, word) for each label that breaks Title Case, outside test items."""
+def product(relative):
+    """Whether a checked file builds what the user sees, where the CALLS sites are labels: the
+    native views, their shared parts and the desktop app. Elsewhere those calls take keys."""
+    crate = relative.parts[1]
+    return crate.startswith("native-") or crate in ("views", "app-shell")
+
+
+def refusals(text, calls=True):
+    """(line, site, label, word) for each label that breaks Title Case, outside test items; the
+    CALLS sites are read only when calls is set."""
     skip = test_spans(text)
     out, done = [], set()
-    for (_, label, offset), site in sites(lex(text)):
+    for (_, label, offset), site in sites(lex(text), calls):
         if offset in done or any(a <= offset < b for a, b in skip):
             continue
         done.add(offset)
@@ -324,20 +388,23 @@ def refusals(text):
 
 def scan(root):
     lines = []
+    paths = [path for path in sorted((root / "crates").glob("**/*.rs")) if checked(path.relative_to(root))]
+    SHARED.clear()
+    SHARED.update(shared_constants(path.read_text(encoding="utf-8") for path in paths))
     for name in sorted(PENDING):
         path = root / name
         if not path.is_file():
             lines.append(f"{name}: listed in PENDING but missing; remove it from the list")
         elif not refusals(path.read_text(encoding="utf-8")):
             lines.append(f"{name}: listed in PENDING but every label is in Title Case; remove it from the list")
-    for path in sorted((root / "crates").glob("**/*.rs")):
+    for path in paths:
         relative = path.relative_to(root)
-        if not checked(relative) or relative.as_posix() in PENDING:
+        if relative.as_posix() in PENDING:
             continue
         text = path.read_text(encoding="utf-8")
         if not SITE.search(text):
             continue
-        for line, site, label, word in refusals(text):
+        for line, site, label, word in refusals(text, product(relative)):
             lines.append(f"{relative.as_posix()}:{line}: {site} {label!r}: {word!r} starts in lowercase; write it in Title Case")
     return lines
 

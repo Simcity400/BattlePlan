@@ -268,7 +268,7 @@ fn a_lane_name_that_is_not_recorded_is_drawn_and_said_as_missing() {
     assert_eq!(shown_as(&d.layout, "x", "name"), Some(Shown::Missing));
     assert_eq!(shown_as(&d.layout, "y", "name"), Some(Shown::Exact));
     let x = d.layout.placed(&RowKey::from("x")).unwrap();
-    assert!(x.spoken.2.contains(widget_core::missing::DATA_MISSING) && !x.spoken.2.contains("not read"), "{}", x.spoken.2);
+    assert!(x.spoken.2.contains(widget_core::missing::NOT_RECORDED) && !x.spoken.2.contains("not read"), "{}", x.spoken.2);
     assert!(!x.head.iter().any(|mk| matches!(mk, Mark::Hatch { .. })), "a missing name draws a dash, not a hatch");
 }
 

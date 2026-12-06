@@ -15,7 +15,7 @@ use game_model::naval_losses::{CONVOYS, SHIPS};
 pub const KIND: OptionSpec = OptionSpec {
     name: "kind",
     label: "Count",
-    kind: OptionKind::Choice { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships and Convoys")], default: "both" },
+    kind: OptionKind::Choice { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships And Convoys")], default: "both" },
 };
 
 pub const ATTRIBUTION: OptionSpec = OptionSpec {
@@ -34,7 +34,7 @@ pub const NOTE: &str = "Counted when the game lists a sinking; a country is name
 
 pub const SPLIT: OptionSpec = OptionSpec {
     name: "split",
-    label: "Split Bars by Kind",
+    label: "Split Bars By Kind",
     kind: OptionKind::Toggle { default: false }.shown_when(When::equal(KIND.name, "both")),
 };
 
@@ -62,7 +62,7 @@ fn unit_of(kind: u8) -> &'static str {
     match kind {
         SHIPS => "Ships",
         CONVOYS => "Convoys",
-        _ => "Ships and Convoys",
+        _ => "Ships And Convoys",
     }
 }
 

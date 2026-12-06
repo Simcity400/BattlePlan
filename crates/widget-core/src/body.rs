@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::date::{format_date_time, format_hour_span};
-use crate::missing::{DATA_MISSING, RECORDING_GAP};
+use crate::missing::{NOT_RECORDED, RECORDING_GAP};
 
 pub const WAITING_BADGE_DELAY_MS: u64 = 400;
 pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
@@ -704,7 +704,7 @@ fn data_missing(subject: &Subject, reason: Option<&str>, cause: Option<&Cause>) 
         crate::missing::met_as(&subject.subject, reason, cause, None);
     }
     StateText {
-        title: Some(DATA_MISSING.to_owned()),
+        title: Some(NOT_RECORDED.to_owned()),
         actions: time_actions(subject),
         ..StateText::default()
     }

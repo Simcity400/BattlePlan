@@ -91,7 +91,7 @@ pub static NAVAL_MANAGEMENT: Descriptor = Descriptor {
         ColumnSpec::new(LIMIT, CellKind::Value, "Country: the most dockyards allowed to repair").label("Repair Dockyard Limit"),
         ColumnSpec::new(FACTORIES, CellKind::Value, "Country: the building repair factory limit").label("Building Repair Factory Limit"),
         ColumnSpec::new(SHIPS, CellKind::Value, "Task force: the ships whose recorded task force it is; composition entry: its amount").label("Ships"),
-        ColumnSpec::new(SPLIT, CellKind::Value, "Task force: 1 split for repair, 0 not").label("Split for Repair"),
+        ColumnSpec::new(SPLIT, CellKind::Value, "Task force: 1 split for repair, 0 not").label("Split For Repair"),
         ColumnSpec::new(REINFORCE, CellKind::Value, "Task force: 1 automatic reinforcement, 0 not").label("Automatic Reinforcement"),
         ColumnSpec::new(AUTOMATIC, CellKind::Value, "Fleet: 1 automatic home base, 0 not").label("Automatic Home Base"),
         ColumnSpec::new(ROLE, CellKind::Value, "Composition entry: its role preference as recorded").label("Role Preference"),

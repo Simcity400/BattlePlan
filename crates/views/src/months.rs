@@ -21,7 +21,6 @@ pub const AMOUNT: &str = "amount";
 const NO_HOLDERS: &str = "world.holders is not read beside this chart, so the chosen country's slot is not known.";
 const NOT_SERIES: &str = "This chart reads a series window, and its source answered another kind";
 const OTHER_KEY: &str = "other";
-const MISSING: &str = "Data missing";
 pub const PARTS_SHOWN: usize = 8;
 
 pub struct MonthTable<'a> {
@@ -176,7 +175,7 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
     };
     let (parts, months, unread) = parts_of(spec, state, slot, month_index(hour));
     let months: Vec<i32> = months.into_iter().filter(|&m| month_last_hour(m) >= first).collect();
-    b.empty(if parts.is_empty() && unread { MISSING } else { spec.nothing });
+    b.empty(if parts.is_empty() && unread { widget_core::missing::NOT_RECORDED } else { spec.nothing });
     if months.is_empty() {
         return b.build().map_err(|e| e.to_string());
     }

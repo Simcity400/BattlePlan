@@ -42,7 +42,7 @@ pub const RANK_BY: OptionSpec = OptionSpec {
             (PLANES.key, "Aircraft"),
             (SHIPS.key, "Ships"),
             (FACTORIES_BUILT, "Factories Built"),
-            (FACTORIES_TOPBAR, "Factories in Top Bar"),
+            (FACTORIES_TOPBAR, "Factories In Top Bar"),
             (PRODUCED.key, "Equipment Produced"),
             (POLITICAL_POWER.key, "Political Power"),
             (COMMAND_POWER.key, "Command Power"),
@@ -62,7 +62,7 @@ const SHOW_TAKEN: OptionSpec = OptionSpec { name: "showTaken", label: "Casualtie
 const SHOW_PLANES: OptionSpec = OptionSpec { name: "showPlanes", label: "Aircraft", kind: OptionKind::Toggle { default: true } };
 const SHOW_SHIPS: OptionSpec = OptionSpec { name: "showShips", label: "Ships", kind: OptionKind::Toggle { default: true } };
 const SHOW_FACTORIES_BUILT: OptionSpec = OptionSpec { name: "showFactoriesBuilt", label: "Factories Built", kind: OptionKind::Toggle { default: false } };
-const SHOW_FACTORIES_TOPBAR: OptionSpec = OptionSpec { name: "showFactoriesTopbar", label: "Factories in Top Bar", kind: OptionKind::Toggle { default: false } };
+const SHOW_FACTORIES_TOPBAR: OptionSpec = OptionSpec { name: "showFactoriesTopbar", label: "Factories In Top Bar", kind: OptionKind::Toggle { default: false } };
 const SHOW_PRODUCED: OptionSpec = OptionSpec { name: "showEquipmentProduced", label: "Equipment Produced", kind: OptionKind::Toggle { default: false } };
 const SHOW_POLITICAL_POWER: OptionSpec = OptionSpec { name: "showPoliticalPower", label: "Political Power", kind: OptionKind::Toggle { default: false } };
 const SHOW_COMMAND_POWER: OptionSpec = OptionSpec { name: "showCommandPower", label: "Command Power", kind: OptionKind::Toggle { default: false } };
@@ -234,8 +234,8 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
     let measures = own(&mut MEASURES.iter().map(|c| c.key))?;
     let mut columns: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
     columns.push(Column::new(FACTORIES, "Factories").format(Format::Integer));
-    columns.push(Column::new(FACTORIES_BUILT, "Factories built").format(Format::Integer));
-    columns.push(Column::new(FACTORIES_TOPBAR, "Factories in top bar").format(Format::Integer));
+    columns.push(Column::new(FACTORIES_BUILT, "Factories Built").format(Format::Integer));
+    columns.push(Column::new(FACTORIES_TOPBAR, "Factories In Top Bar").format(Format::Integer));
     columns.extend(MEASURES.iter().map(|c| Column::new(c.key, c.label).format(scoreboard::format(c))));
     columns.extend([casualty_totals::DEALT, casualty_totals::TAKEN].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     let mut out = Table::new(columns);

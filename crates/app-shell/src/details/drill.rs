@@ -65,7 +65,7 @@ pub const MEASURE_LABELS: [&str; 2] = ["Stability", "War Support"];
 pub fn title(endpoint: &str) -> Option<&'static str> {
     match endpoint {
         FUEL => Some("Fuel"),
-        BRANCH => Some("Fuel by Branch"),
+        BRANCH => Some("Fuel By Branch"),
         STABILITY => Some(STABILITY_TITLE),
         NAVY => Some(super::navy::TITLE),
         _ => None,
@@ -490,7 +490,7 @@ mod tests {
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.endpoint);
             assert_eq!(handle.counts().batches, 2, "{} {}: the hour before and the hour, a batch each, for the first picture", job.endpoint, job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{} {}: the window reads its country: {:?}", job.endpoint, job.subject, values(&facts));
+            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{} {}: the window reads its country: {:?}", job.endpoint, job.subject, values(&facts));
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }
@@ -572,7 +572,7 @@ mod tests {
             assert_eq!(value_of(&branch, KNOWN_LABEL), units(native_army, g), "known demand sums the units whose rate is recorded");
             assert_eq!(value_of(&branch, POSITIVE_LABEL), units(positive_army, g), "positive demand leaves out units that give fuel back");
             assert_eq!(branch.rows.iter().filter(|row| row.indent).map(|row| row.label.as_str()).collect::<Vec<_>>(), ["First Army", "zz_raw_army"]);
-            assert_eq!(value_of(&read(&window, BRANCH, "7/3", hour).unwrap_or_else(|why| crate::details::reader::missing("", hour, &why)), crate::missing::DATA_MISSING), dash, "a branch the recording does not hold is Data missing once");
+            assert_eq!(value_of(&read(&window, BRANCH, "7/3", hour).unwrap_or_else(|why| crate::details::reader::missing("", hour, &why)), crate::missing::NOT_RECORDED), dash, "a branch the recording does not hold is not recorded once");
         }
         let seen: Vec<(i32, Option<i64>, Option<i64>, String)> = [0, 17, 23, 40, 41, 47, 65, 71]
             .into_iter()
@@ -621,7 +621,7 @@ mod tests {
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
             assert_eq!(handle.counts().batches, 2, "{}: the hour before and the hour, a batch each, for the first picture", job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{}: the window reads its country: {:?}", job.subject, values(&facts));
+            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{}: the window reads its country: {:?}", job.subject, values(&facts));
             if job.subject == CHOOSER {
                 let chosen = pick(STABILITY, &facts, 2).expect("a chooser row opens its country's drill");
                 assert_eq!((chosen.endpoint.0.as_ref(), chosen.subject.0.as_ref(), chosen.hour), (STABILITY, "ZZB", Some(12)), "the second drawn country, at the mark's hour");

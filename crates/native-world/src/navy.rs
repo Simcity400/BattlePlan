@@ -35,13 +35,13 @@ pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("ships", "Number of Ships"), ("strength", "Current Hull Strength (HP)")], default: "ships" },
+    kind: OptionKind::Choice { choices: &[("ships", "Number Of Ships"), ("strength", "Current Hull Strength (HP)")], default: "ships" },
 };
 
 pub const OWNERSHIP: OptionSpec = OptionSpec {
     name: "ownership",
     label: "Count Fleets For",
-    kind: OptionKind::Choice { choices: &[("roster", "Country Holding the Fleet"), ("logical", "Assigned Country")], default: "roster" },
+    kind: OptionKind::Choice { choices: &[("roster", "Country Holding The Fleet"), ("logical", "Assigned Country")], default: "roster" },
 };
 
 pub static NAVY: Descriptor = Descriptor {
@@ -93,7 +93,7 @@ pub struct Measured {
 pub fn measured(options: &Options) -> Measured {
     match options.choice(MEASURE.name) {
         "strength" => Measured { label: "Current Hull Strength (HP)", unit: "HP" },
-        _ => Measured { label: "Number of Ships", unit: "Ships" },
+        _ => Measured { label: "Number Of Ships", unit: "Ships" },
     }
 }
 

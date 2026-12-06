@@ -690,7 +690,7 @@ impl Held {
             Link::Refused(why) => return Some(why.clone()),
             Link::Ready(selection) => selection,
         };
-        let Some(clock) = &self.clock else { return Some(crate::missing::DATA_MISSING.into()) };
+        let Some(clock) = &self.clock else { return Some(crate::missing::NOT_RECORDED.into()) };
         if self.reached {
             let ending = self.ending.as_ref()?;
             return Some(ending.detail.as_ref().map_or_else(|| ending.headline.clone(), |detail| format!("{} {detail}", ending.headline)));
@@ -701,7 +701,7 @@ impl Held {
         };
         match selection.battle_tab_refusal(hour) {
             Some(_) if selection.selection_at(hour).is_err() => Some(crate::missing::HOUR_MISSING.to_owned()),
-            Some(_) => Some(crate::missing::DATA_MISSING.to_owned()),
+            Some(_) => Some(crate::missing::NOT_RECORDED.to_owned()),
             None => self.note.clone(),
         }
     }

@@ -553,7 +553,7 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
             let spoken = said.span.map_or_else(|| spoken.clone(), |(a, z)| format!("{spoken}, {}", widget_core::date::format_date_range(a, z)));
             Spoken { name, printed, spoken, hour: Some(said.at), shown: Some(said.shown()) }
         }
-        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::DATA_MISSING.into(), hour: None, shown: None },
+        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::NOT_RECORDED.into(), hour: None, shown: None },
     }
 }
 
@@ -1040,7 +1040,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let unread = none_read.then(|| {
         widget_core::missing::met(crate::facts::UNREAD, None, Some(model.hour()));
-        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::DATA_MISSING, TypeRole::Micro, None))
+        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::NOT_RECORDED, TypeRole::Micro, None))
     });
     let log_refused = (log_asked && scale == Scale::Linear && data.is_some() && unread.is_none()).then(|| prior.as_ref().and_then(|p| p.layout.log_refused.clone()).unwrap_or_else(|| cx.shape(LOG_REFUSED, TypeRole::Micro, None)));
 
@@ -1057,7 +1057,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let z = z.max(a + min_w);
             let known = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.marker_gaps.iter().find(|x| x.key == g.key && x.reason == g.reason)).map(|x| x.words.clone());
             widget_core::missing::met(&g.reason, None, Some(g.first));
-            let words = known.unwrap_or_else(|| cx.shape(widget_core::missing::DATA_MISSING, TypeRole::Micro, None));
+            let words = known.unwrap_or_else(|| cx.shape(widget_core::missing::NOT_RECORDED, TypeRole::Micro, None));
             Some(GapPlace { key: g.key, x0: a, x1: z, reason: g.reason, label: None, words })
         })
         .collect();

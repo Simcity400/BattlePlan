@@ -2,7 +2,7 @@ use widget_core::tooltip::TipValue;
 
 pub const DASH: &str = widget_core::format::NOT_APPLICABLE_LABEL;
 pub const BUSY: &str = viewer::battle::BUSY;
-pub const DATA_MISSING: &str = "Data missing";
+pub const NOT_RECORDED: &str = widget_core::missing::NOT_RECORDED;
 pub const RECORDING_GAP: &str = "Recording Gap";
 pub const HOUR_MISSING: &str = viewer::battle::HOUR_MISSING;
 pub const RESULT_UNKNOWN: &str = "Result unknown";

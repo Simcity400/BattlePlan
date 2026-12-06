@@ -50,7 +50,7 @@ pub struct VolunteerFlowParams {
 }
 
 fn parts() -> Vec<FlowPart> {
-    [("volunteers", "Volunteers"), ("expeditionaries", "Expeditionary forces")]
+    [("volunteers", "Volunteers"), ("expeditionaries", "Expeditionary Forces")]
         .into_iter()
         .enumerate()
         .map(|(at, (key, name))| FlowPart { key: key.to_owned(), name: Some(name.to_owned()), name_missing: None, ordinal: at as u32, icon: None })

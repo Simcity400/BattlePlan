@@ -16,7 +16,7 @@ use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE
 const READS: &[Read] = &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS];
 
 pub const RANK: OptionSpec = OptionSpec { name: "rank", label: "Rank Both Measures By", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance")], default: "resistance" } };
-pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals in Chart Labels", kind: OptionKind::Count { min: 0, max: 5, default: Some(2) } };
+pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals In Chart Labels", kind: OptionKind::Count { min: 0, max: 5, default: Some(2) } };
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS];
 const OTHER: &str = "other";
 const HELD_STATES: &str = "held";

@@ -8,7 +8,7 @@ use crate::options::{OptionKind, OptionSpec, OptionValue, Options, When};
 
 pub const GROW: &str = "Grow to now";
 pub const RECENT: &str = "Recent window";
-const MODES: &[(&str, &str)] = &[(GROW, "Grow to Now"), (RECENT, "Recent Window")];
+const MODES: &[(&str, &str)] = &[(GROW, "Grow To Now"), (RECENT, "Recent Window")];
 const BOUND: i64 = 1_000_000_000;
 
 pub const fn follow(recent: bool) -> OptionSpec {
@@ -16,7 +16,7 @@ pub const fn follow(recent: bool) -> OptionSpec {
 }
 
 pub const fn days(default: u32) -> OptionSpec {
-    OptionSpec { name: "days", label: "Window Length in Days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(default) } }
+    OptionSpec { name: "days", label: "Window Length In Days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(default) } }
 }
 
 pub const END_LABELS: OptionSpec = OptionSpec { name: "endLabels", label: "End Labels", kind: OptionKind::Toggle { default: true } };

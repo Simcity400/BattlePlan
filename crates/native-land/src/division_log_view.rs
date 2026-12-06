@@ -20,7 +20,7 @@ const MISSING_CELL: &str = "The division log holds no reading here";
 pub const EVENTS: OptionSpec = OptionSpec {
     name: "events",
     label: "Divisions",
-    kind: OptionKind::Choice { choices: &[("both", "Created and Lost"), ("created", "Created"), ("lost", "Lost and Transferred")], default: "both" },
+    kind: OptionKind::Choice { choices: &[("both", "Created And Lost"), ("created", "Created"), ("lost", "Lost And Transferred")], default: "both" },
 };
 
 pub const OBSERVED: &str = "Observed";
@@ -136,8 +136,7 @@ pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, 
             .flags(killer, killer_flags)
             .tips(tips(cells, o.born));
     }
-    let shown = format!("{} division events", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Division Event", "Division Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
