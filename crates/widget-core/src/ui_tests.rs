@@ -852,6 +852,39 @@ fn pose_glides_rows_settles_on_seek_and_never_lets_the_axis_clip() {
 }
 
 #[test]
+fn glided_stack_labels_never_overlap_while_they_trade_places() {
+    use crate::project::{Domain, Stack, StackItem};
+    use scene_marks::Key;
+    let k = kit();
+    let axis = AxisKey(Key::of("y"));
+    let (a, b) = (Key::of("a"), Key::of("b"));
+    let build = |at_a: f32, at_b: f32| {
+        let mut out: Out<()> = Out::new();
+        out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
+        let item = |key, at| StackItem { key, x: 5.0, anchor: Tween::from(at), height: 10.0, leader: None };
+        out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item(a, at_a), item(b, at_b)] });
+        out.b.rect(Key::of("bar"), Rect::new(0.0, 0.0, 50.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let at = |scene: &Scene, key| scene.transform(key).unwrap().translate.y;
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (marks, picture) = build(20.0, 30.0);
+    scene.reconcile(marks, Fades::NONE);
+    pose.apply(&picture, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!((at(&scene, a), at(&scene, b)), (20.0, 32.0), "a still frame moves the colliding labels apart");
+    let (marks, picture) = build(80.0, 30.0);
+    scene.reconcile(marks, Fades::NONE);
+    let clock = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    for frame in 0..180 {
+        pose.apply(&picture, &clock, &k.tokens, &mut scene);
+        let (y_a, y_b) = (at(&scene, a), at(&scene, b));
+        assert!((y_a - y_b).abs() >= 12.0 - 1e-3, "frame {frame}: the labels overlap as they trade places, at {y_a} and {y_b}");
+    }
+    assert!((at(&scene, a) - 80.0).abs() < 1.0 && (at(&scene, b) - 30.0).abs() < 1.0, "each label settles at its own line");
+}
+
+#[test]
 fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_without_a_cue() {
     use crate::out::Ranked;
     use crate::pose::{Lift, Travel, cue_opacity, jumped, seconds};
@@ -1803,6 +1836,68 @@ impl Family for Stacked {
     fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
         one_reading("stacked")
     }
+}
+
+struct Gliding;
+
+impl Family for Gliding {
+    type Model = ();
+    type State = ();
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), _: &Rect, _: &(), _: &Ctx<'_>, out: &mut Out<u8>) {
+        use crate::project::{Domain, Stack, StackItem};
+        let axis = AxisKey(scene_marks::Key::of("y"));
+        out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
+        let item = StackItem { key: scene_marks::Key::of("label"), x: 0.0, anchor: Tween::new(20.0, 80.0), height: 10.0, leader: None };
+        out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item] });
+    }
+
+    fn reduce(_: &(), _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+        None
+    }
+
+    fn hover(_: &()) {}
+
+    fn hovered(_: &(), _: ()) {}
+
+    fn rest(_: &(), _: &Rect, _: &(), _: &Rest<u8>) {}
+
+    fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        one_reading("gliding")
+    }
+}
+
+#[test]
+fn a_pose_that_takes_no_time_never_rests_the_panel_so_the_next_frame_still_glides() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Gliding> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let label = |p: &Panel<Gliding>| p.scene().transform(scene_marks::Key::of("label")).unwrap().translate.y;
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!(label(&p), 20.0);
+    let frame = |dt: f32| Clock { dt, fraction: 1.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    p.pose(&cx, &frame(0.0));
+    assert_eq!(label(&p), 20.0, "a pose that takes no time moves nothing");
+    p.pose(&cx, &frame(1.0 / 30.0));
+    assert!(label(&p) > 20.0, "the frame's own time still glides the label toward its line: {}", label(&p));
 }
 
 #[test]

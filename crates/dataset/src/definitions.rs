@@ -579,9 +579,12 @@ enum Backing {
     Unavailable(Arc<str>),
 }
 
+pub type ChoosePicture = dyn Fn(&VariantIconQuery) -> Result<Option<Picture>, String> + Send + Sync;
+
 #[derive(Clone)]
 pub struct Definitions {
     backing: Backing,
+    pictures: Option<Arc<ChoosePicture>>,
 }
 
 pub const NOT_OPENED: &str = "The recording's content definitions were not opened for this bake";
@@ -603,11 +606,15 @@ impl fmt::Debug for Definitions {
 
 impl Definitions {
     pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
-        Self { backing: Backing::Unavailable(reason.into()) }
+        Self { backing: Backing::Unavailable(reason.into()), pictures: None }
     }
 
     pub fn with_source(source: Arc<dyn DefinitionSource>) -> Self {
-        Self { backing: Backing::Source(source) }
+        Self { backing: Backing::Source(source), pictures: None }
+    }
+
+    pub fn choosing_pictures(&self, pictures: Arc<ChoosePicture>) -> Self {
+        Self { backing: self.backing.clone(), pictures: Some(pictures) }
     }
 
     fn source(&self) -> Result<&dyn DefinitionSource, String> {
@@ -726,7 +733,11 @@ impl Definitions {
     }
 
     pub fn variant_icon(&self, query: &VariantIconQuery) -> Result<Option<Picture>, String> {
-        self.source()?.variant_icon(query)
+        let source = self.source()?;
+        match &self.pictures {
+            Some(choose) => choose(query),
+            None => source.variant_icon(query),
+        }
     }
 
     pub fn gui_button_tooltip(&self, window: &str, button: &str) -> Result<Option<String>, String> {
@@ -888,6 +899,9 @@ impl Definitions {
                 hash.update(&[1]);
                 source.digest(hash);
             }
+        }
+        if self.pictures.is_some() {
+            hash.update(b"pictures chosen beside the source");
         }
     }
 }
