@@ -306,81 +306,110 @@ fn summary(division: u64, available: u8, amount: i32) -> Arc<replay_data::rows::
 }
 
 fn decorated_campaign(hours: u32) -> Campaign {
+    let recording = recording(hours.div_ceil(720), |synthetic, h| write_divisions(synthetic, h, 1_234_567));
+    let last = i32::try_from(hours).unwrap() - 1;
+    Campaign { facts: decorated_facts(), recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn write_divisions(synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, killed_raw: i64) {
     use replay_data::rows::{
         DivisionHistoryRow, DivisionKillsRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow, DivisionTemplateRow, LexicalTokenRow,
         NameOperands, Recorded,
     };
-    let recording = recording(hours.div_ceil(720), |synthetic, h| {
-        let holders: Vec<_> = (0..4).map(|slot| holder(&tag(slot), slot, slot, COUNTRY + slot)).collect();
-        snapshot(synthetic, TableId::TagHolders, &holders);
-        let names: Vec<TagNameRow> = (0..4).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
-        snapshot(synthetic, TableId::TagNames, &names);
-        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 77, literal: b"zz_star".to_vec() }]);
-        let division = |id: u64, owner: u32, template: u64| DivisionRow { id, roster_owner: owner, template, ..Default::default() };
-        let divisions = [
-            division(1, COUNTRY, 500),
-            DivisionRow { expeditionary_owner: COUNTRY + 2, ..division(2, COUNTRY + 1, 501) },
-            division(3, COUNTRY + 1, 500),
-            DivisionRow { reveal_skip: 1, ..division(4, COUNTRY, 500) },
-            division(5, COUNTRY + 3, 500),
-            division(6, 9999, 500),
-        ];
-        snapshot(synthetic, TableId::Divisions, &divisions);
-        let award = |ordinal: u32| {
-            Arc::new(DivisionHistoryRow {
-                division: 1,
-                list: DivisionHistoryRow::AWARDS,
-                ordinal,
-                available: 1,
-                medal_token: Some(77),
-                medal_definition: Some(1),
-                medal_enabled: 1,
-                ..Default::default()
-            })
-        };
-        let history = [
-            summary(1, 1, if h >= 40 { 3 } else { 1 }),
-            award(0),
-            award(1),
-            summary(2, 1, 2),
-            summary(3, 1, i32::from(h >= 60)),
-            summary(4, 1, 5),
-            summary(5, 0, 0),
-            summary(6, 1, 1),
-        ];
-        snapshot(synthetic, TableId::DivisionHistory, &history);
-        let status = [
-            DivisionStatusRow {
-                division: 1,
-                career_counter: Recorded::Value(Some(120 + i32::try_from(h).unwrap())),
-                name: Recorded::NotRecorded,
-                naming: Recorded::Value(Some(NameOperands { kind: 0, group: b"ZZ_INF_GROUP".to_vec(), order: 1, ordered: 1, ..Default::default() })),
-                experience: Recorded::Value(Some(40_000_000)),
-                ..Default::default()
-            },
-            DivisionStatusRow { division: 2, ..Default::default() },
-        ];
-        snapshot(synthetic, TableId::DivisionStatus, &status);
-        snapshot(
-            synthetic,
-            TableId::DivisionLandInputs,
-            &[DivisionLandInputsRow { division: 1, manpower: vec![DivisionManpowerContributor { country: COUNTRY, amount: 1_000 }], ..Default::default() }],
-        );
-        let kills = [DivisionKillsRow { division: 1, killed_raw: 1_234_567, incomplete_from: None }, DivisionKillsRow { division: 2, killed_raw: 10, incomplete_from: Some(5) }];
-        snapshot(synthetic, TableId::DivisionKills, &kills);
-        let templates = [DivisionTemplateRow { template: 500, name: b"Zed Rifles".to_vec(), ..Default::default() }, DivisionTemplateRow { template: 501, name_key: Recorded::Value(b"ZZ_TEMPLATE_KEY".to_vec()), ..Default::default() }];
-        snapshot(synthetic, TableId::DivisionTemplates, &templates);
-        let icon = |template: u64, custom_icon: i32| DivisionTemplateIconRow { template, priority_unit: 3, priority_unit_name: b"zinfantry".to_vec(), custom_icon, ..Default::default() };
-        snapshot(synthetic, TableId::DivisionTemplateIcons, &[icon(500, -1), icon(501, 4)]);
-    });
-    let last = i32::try_from(hours).unwrap() - 1;
+    let holders: Vec<_> = (0..4).map(|slot| holder(&tag(slot), slot, slot, COUNTRY + slot)).collect();
+    snapshot(synthetic, TableId::TagHolders, &holders);
+    let names: Vec<TagNameRow> = (0..4).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
+    snapshot(synthetic, TableId::TagNames, &names);
+    snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 77, literal: b"zz_star".to_vec() }]);
+    let division = |id: u64, owner: u32, template: u64| DivisionRow { id, roster_owner: owner, template, ..Default::default() };
+    let divisions = [
+        division(1, COUNTRY, 500),
+        DivisionRow { expeditionary_owner: COUNTRY + 2, ..division(2, COUNTRY + 1, 501) },
+        division(3, COUNTRY + 1, 500),
+        DivisionRow { reveal_skip: 1, ..division(4, COUNTRY, 500) },
+        division(5, COUNTRY + 3, 500),
+        division(6, 9999, 500),
+    ];
+    snapshot(synthetic, TableId::Divisions, &divisions);
+    let award = |ordinal: u32| {
+        Arc::new(DivisionHistoryRow {
+            division: 1,
+            list: DivisionHistoryRow::AWARDS,
+            ordinal,
+            available: 1,
+            medal_token: Some(77),
+            medal_definition: Some(1),
+            medal_enabled: 1,
+            ..Default::default()
+        })
+    };
+    let history = [
+        summary(1, 1, if h >= 40 { 3 } else { 1 }),
+        award(0),
+        award(1),
+        summary(2, 1, 2),
+        summary(3, 1, i32::from(h >= 60)),
+        summary(4, 1, 5),
+        summary(5, 0, 0),
+        summary(6, 1, 1),
+    ];
+    snapshot(synthetic, TableId::DivisionHistory, &history);
+    let status = [
+        DivisionStatusRow {
+            division: 1,
+            career_counter: Recorded::Value(Some(120 + i32::try_from(h).unwrap())),
+            name: Recorded::NotRecorded,
+            naming: Recorded::Value(Some(NameOperands { kind: 0, group: b"ZZ_INF_GROUP".to_vec(), order: 1, ordered: 1, ..Default::default() })),
+            experience: Recorded::Value(Some(40_000_000)),
+            ..Default::default()
+        },
+        DivisionStatusRow { division: 2, ..Default::default() },
+    ];
+    snapshot(synthetic, TableId::DivisionStatus, &status);
+    snapshot(
+        synthetic,
+        TableId::DivisionLandInputs,
+        &[DivisionLandInputsRow { division: 1, manpower: vec![DivisionManpowerContributor { country: COUNTRY, amount: 1_000 }], ..Default::default() }],
+    );
+    let kills = [DivisionKillsRow { division: 1, killed_raw, incomplete_from: None }, DivisionKillsRow { division: 2, killed_raw: 10, incomplete_from: Some(5) }];
+    snapshot(synthetic, TableId::DivisionKills, &kills);
+    let templates = [DivisionTemplateRow { template: 500, name: b"Zed Rifles".to_vec(), ..Default::default() }, DivisionTemplateRow { template: 501, name_key: Recorded::Value(b"ZZ_TEMPLATE_KEY".to_vec()), ..Default::default() }];
+    snapshot(synthetic, TableId::DivisionTemplates, &templates);
+    let icon = |template: u64, custom_icon: i32| DivisionTemplateIconRow { template, priority_unit: 3, priority_unit_name: b"zinfantry".to_vec(), custom_icon, ..Default::default() };
+    snapshot(synthetic, TableId::DivisionTemplateIcons, &[icon(500, -1), icon(501, 4)]);
+}
+
+fn decorated_facts() -> Facts {
     let mut names = Names::default();
     names.insert("ZZ_TEMPLATE_KEY", "Quell Guard");
     names.insert("K02_ZZ_TEMPLATE_KEY", "Quell Vanguard");
     names.insert("zz_star", "Zorr Star");
     names.insert("UNIT_LEVEL_2", "Regular");
-    let facts = Facts { names: Arc::new(names), definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(DecoratedDefs))), ..Facts::default() };
-    Campaign { facts, recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+    Facts { names: Arc::new(names), definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(DecoratedDefs))), ..Facts::default() }
+}
+
+fn loaded_divisions(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 10), (10, 10)], |synthetic, _, ordinal| write_divisions(synthetic, 30 + ordinal, i64::from(ordinal + 1) * 100_000));
+    let first_run_last = if missed { 8 } else { 9 };
+    Campaign { facts: decorated_facts(), recording, stretches: vec![(0, 0, first_run_last), (1, 10, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn enemy_killed_carries_across_a_load() {
+    let choices_instance = crate::division_choices::DIVISION_CHOICES_DESC.instance(crate::division_choices::DIVISION_CHOICES_DESC.defaults());
+    let choices = dataset_fixtures::states(&loaded_divisions(false), Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
+    assert_eq!([9, 19].map(|hour| number(cell(&choices[&hour], "1", "enemy-killed"))), [whole(10), whole(20)], "the recorder counts kills again from zero after a load, and the branch's kills so far are carried on");
+    assert_eq!(missing(cell(&choices[&19], "2", "enemy-killed")).as_deref(), Some(game_model::division_career::KILLS_UNKNOWN), "kills not known in a run stay not known");
+    let decorated = dataset_fixtures::states(&loaded_divisions(false), Registration::Chain(&crate::decorated::DATASET), &decorated_defaults());
+    let view = &crate::decorated_view::TABLE;
+    let sides = [views::Side::Read(Arc::new(decorated[&19].clone())), views::Side::Read(Arc::new(choices[&19].clone()))];
+    let model = program(view)(&view.options(Vec::new()).unwrap(), &decorated[&19], &decorated[&19].population, &views::Beside::new(view.reads, &sides), 19).unwrap();
+    let first = model.rows().position(&RowKey::from("1")).unwrap();
+    assert!(matches!(model.rows().cell(first, model.column("enemy-killed").unwrap()), TableCell::Figure(f) if f.value.measured() == whole(20)), "the decorated table shows the carried kills");
+
+    let missed = dataset_fixtures::states(&loaded_divisions(true), Registration::Chain(&crate::division_choices::DATASET), &choices_instance);
+    let killed = cell(&missed[&19], "1", "enemy-killed").value().cloned().unwrap();
+    assert!(matches!(&killed, Value::Partial { value, bound: widget_core::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::division_choices::MISSED_AT_LOAD), "hours missed at the load make the carried kills a lower bound: {killed:?}");
 }
 
 fn decorated_defaults() -> Instance {
@@ -410,8 +439,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     assert_eq!(known(cell(at, "1/m/1", "name")).as_deref(), Some("Zorr Star"));
     assert_eq!(number(cell(at, "1/m/1", "medals")), whole(2), "duplicate awards of the same medal are counted together");
     assert!(matches!(cell(at, "1/m/1", "counter"), Cell::Art(art) if art.handle.contains("GFX_zz_star")));
-    assert_eq!(number(cell(at, "1", "enemy-killed")), whole(12), "enemy killed in whole men, rounded");
-    assert_eq!(missing(cell(at, "2", "enemy-killed")).as_deref(), Some(crate::decorated::KILLS_UNKNOWN), "kills after an unrecorded battle exit are not known, never a lower number");
+    assert!(at.table.column("enemy-killed").is_none(), "kills run across loads, so the division's service summary carries them, not this hour's table");
     assert_eq!(number(cell(at, "1", "casualties")), whole(150));
     assert!(missing(cell(at, "2", "casualties")).is_some(), "casualties not recorded are missing, never zero");
     for absent in ["3", "4", "5", "6"] {
@@ -422,9 +450,20 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     assert!(states[&47].missing.is_some(), "an hour without a session is refused");
     assert!(row(&states[&65], "3").is_some(), "a division's first medal brings it into the table");
     let view = &crate::decorated_view::TABLE;
-    let model = program(view)(&view.options(Vec::new()).unwrap(), at, &at.population, &views::Beside::NONE, 30).unwrap();
+    let choices = dataset_fixtures::states(&decorated_campaign(120), Registration::Chain(&crate::division_choices::DATASET), &crate::division_choices::DIVISION_CHOICES_DESC.instance(crate::division_choices::DIVISION_CHOICES_DESC.defaults()));
+    let sides = [views::Side::Read(Arc::new(at.clone())), views::Side::Read(Arc::new(choices[&30].clone()))];
+    let beside = views::Beside::new(view.reads, &sides);
+    let model = program(view)(&view.options(Vec::new()).unwrap(), at, &at.population, &beside, 30).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["division", "country", "medals", "awards", "experience", "enemy-killed", "casualties"]);
+    let killed = |key: &str| match model.rows().cell(model.rows().position(&RowKey::from(key)).unwrap(), model.column("enemy-killed").unwrap()) {
+        TableCell::Figure(f) => f.value.clone(),
+        other => panic!("enemy killed is a figure: {other:?}"),
+    };
+    assert_eq!(killed("1").measured(), whole(12), "enemy killed in whole men, rounded, from the division's service summary");
+    assert!(matches!(killed("2"), Value::NotRecorded(why) if why.as_str() == game_model::division_career::KILLS_UNKNOWN), "kills after an unrecorded battle exit are not known, never a lower number");
+    let unread = program(view)(&view.options(Vec::new()).unwrap(), at, &at.population, &views::Beside::NONE, 30).unwrap();
+    assert!(matches!(unread.rows().cell(unread.rows().position(&RowKey::from("1")).unwrap(), unread.column("enemy-killed").unwrap()), TableCell::Figure(f) if matches!(&f.value, Value::NotRecorded(_))), "without the service summaries the kills are not recorded, never zero");
     let medals = model.column("medals").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(medals).unwrap(), widget_core::Direction::Descending)), "most decorated first");
     let one = model.rows().position(&RowKey::from("1")).unwrap();
@@ -444,19 +483,15 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     assert!(rundown[0].0 == "Zorr Star" && rundown[0].1.contains("\u{d7}2"), "each award by name with how many times it was given: {rundown:?}");
     assert!(model.spec().warnings.iter().any(|w| w.contains("2 divisions")), "the table says how many divisions are not ranked: {:?}", model.spec().warnings);
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K02")]))]).unwrap();
-    let model = program(view)(&only, at, &at.population, &views::Beside::NONE, 30).unwrap();
+    let model = program(view)(&only, at, &at.population, &beside, 30).unwrap();
     assert_eq!((model.len(), model.rows().key(0).as_str()), (1, "2"), "chosen countries keep only their divisions");
 }
 
 #[test]
 fn enemy_killed_rounds_to_whole_men_and_a_counter_needs_a_priority_unit() {
-    use crate::decorated::killed;
     use crate::template::counter;
-    assert_eq!(killed(None).measured(), whole(0), "a division without a kill row has killed no one in the battles recorded");
-    assert_eq!(killed(Some((Some(149_999), None))).measured(), whole(1));
-    assert_eq!(killed(Some((Some(49_999), None))).measured(), whole(0));
-    assert_eq!(killed(Some((Some(150_000), None))).measured(), whole(2), "half a man rounds up, as the game shows it");
-    assert!(matches!(killed(Some((Some(500_000), Some(3)))), Value::NotRecorded(_)));
+    use game_model::division_career::enemy_killed_men;
+    assert_eq!([149_999, 49_999, 150_000].map(enemy_killed_men), [1, 0, 2], "half a man rounds up, as the game shows it");
     assert!(counter(0, b"zinfantry", -1).is_none(), "a template without a priority unit has no counter");
     assert!(counter(3, b"", -1).is_none(), "nor one whose unit is unnamed");
     assert_eq!(counter(3, b"zinfantry", 121), Some(dataset::art::template(121, Some("zinfantry"), "zinfantry")), "a custom icon keeps the priority unit the game draws when no such picture is declared");

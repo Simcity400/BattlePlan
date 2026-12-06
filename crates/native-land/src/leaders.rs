@@ -96,24 +96,7 @@ fn battles_of(battles: &In<'_>, columns: [usize; 3], slot: u32) -> [i64; 3] {
 }
 
 pub(crate) fn hold_battles(bank: &mut BattleBank, battles: &In<'_>, columns: [usize; 3]) {
-    if !battles.complete() {
-        bank.stale();
-        return;
-    }
-    bank.fresh();
-    if battles.whole {
-        bank.retain_held(|_, _| false);
-        for (slot, key) in battles.rows() {
-            bank.hold(key as u64, battles_of(battles, columns, slot));
-        }
-        return;
-    }
-    for &(_, key) in battles.deleted() {
-        bank.release(&(key as u64));
-    }
-    for (slot, key) in battles.touched() {
-        bank.hold(key as u64, battles_of(battles, columns, slot));
-    }
+    bank.read(battles, |key| key as u64, |slot| battles_of(battles, columns, slot));
 }
 
 pub(crate) fn battle_counts(bank: &BattleBank, battles: &In<'_>, columns: [usize; 3], handle: u64) -> [Value; 3] {

@@ -3,6 +3,7 @@ use std::fmt::Debug;
 use widget_core::model::{CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, Reason, Value};
 
+use crate::fold::In;
 use crate::handover::{Kept, StateKey};
 
 const MISSED: u8 = 0;
@@ -43,8 +44,25 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         self.held.remove(key);
     }
 
-    pub fn retain_held(&mut self, keep: impl FnMut(&K, &[i64; N]) -> bool) {
-        self.held.retain(keep);
+    pub fn read(&mut self, table: &In<'_>, key: impl Fn(u128) -> K, counts: impl Fn(u32) -> [i64; N]) {
+        if !table.complete() {
+            self.stale();
+            return;
+        }
+        self.fresh();
+        if table.whole {
+            self.held.clear();
+            for (slot, at) in table.rows() {
+                self.held.insert(key(at), counts(slot));
+            }
+            return;
+        }
+        for &(_, at) in table.deleted() {
+            self.held.remove(&key(at));
+        }
+        for (slot, at) in table.touched() {
+            self.held.insert(key(at), counts(slot));
+        }
     }
 
     pub fn stale(&mut self) {
