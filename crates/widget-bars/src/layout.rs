@@ -414,6 +414,7 @@ pub struct HeadPlace {
     pub ink: Color,
     pub rect: Rect,
     pub name: String,
+    pub whole: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1070,6 +1071,17 @@ fn ordered(model: &BarsModel, cols: &Cols, shown: usize, sort: Option<(Head, Dir
     order
 }
 
+fn apart(a: &str, b: &str) -> (String, String) {
+    let (wa, wb): (Vec<&str>, Vec<&str>) = (a.split_whitespace().collect(), b.split_whitespace().collect());
+    let lead = wa.iter().zip(&wb).take_while(|(x, y)| x == y).count();
+    let trail = wa.iter().rev().zip(wb.iter().rev()).take_while(|(x, y)| x == y).count();
+    let keep = |w: &[&str]| w.get(lead..w.len().saturating_sub(trail)).map_or_else(String::new, |w| w.join(" "));
+    match (keep(&wa), keep(&wb)) {
+        (x, y) if x.is_empty() || y.is_empty() => (a.to_owned(), b.to_owned()),
+        pair => pair,
+    }
+}
+
 pub const SWATCH_LEFT: Paint = Paint::Series(1);
 pub const SWATCH_RIGHT: Paint = Paint::Series(0);
 
@@ -1093,6 +1105,14 @@ impl HeadRow<'_, '_> {
     fn swatch(&self, short: bool) -> f32 {
         let st = &self.cx.styles.bars;
         if short { st.swatch_short } else { st.swatch }.min(self.rect.height())
+    }
+
+    fn fitting<'l>(&self, head: Option<Head>, labels: [&'l str; 2], span: (f32, f32), short: bool) -> Option<&'l str> {
+        let (cx, st) = (self.cx, &self.cx.styles.bars);
+        let fixed = self.arrow(head).map_or(0.0, |_| cx.styles.table.sort_arrow_width) + self.swatch(short) + st.swatch_gap;
+        let room = (span.1 - span.0 - fixed).max(0.0);
+        let style = cx.ty(st.head_font);
+        labels.into_iter().find(|label| !label.is_empty() && cx.text.width(label, &style) <= room)
     }
 
     #[expect(clippy::too_many_arguments, reason = "one head places its label, swatch and sort arrow inside its own span")]
@@ -1125,7 +1145,7 @@ impl HeadRow<'_, '_> {
             swatch_rect = Some(swatch_at(x + st.swatch_gap, s));
         }
         let ink = self.ink(head);
-        self.out.push(HeadPlace { head, text, x: text_x, swatch: swatch_rect, arrow: arrow_x, ink, rect: Rect::new(span.0, self.rect.y0, span.1, self.rect.y1), name: name.to_owned() });
+        self.out.push(HeadPlace { head, text, x: text_x, swatch: swatch_rect, arrow: arrow_x, ink, rect: Rect::new(span.0, self.rect.y0, span.1, self.rect.y1), name: name.to_owned(), whole: label == Some(name) });
     }
 }
 
@@ -1140,9 +1160,13 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
             row.place(Some(Head::Name), (!g.short && !name.is_empty()).then_some(name), name, (g.name_x, g.name_x + g.name_w), false, None, false);
             let left = spec.left_header.as_deref().unwrap_or_default();
             let right = spec.right_header.as_deref().unwrap_or_default();
+            let (left_word, right_word) = apart(left, right);
             let lv = g.plot_left - g.gap - g.gutter_left;
-            row.place(Some(Head::Left), (!g.short).then_some(left), left, (lv, g.centre - g.gap), true, Some((SWATCH_LEFT, g.short)), true);
-            row.place(Some(Head::Right), (!g.short).then_some(right), right, (g.centre + g.gap, g.pair_x + g.gutter_right), false, Some((SWATCH_RIGHT, g.short)), false);
+            let (left_span, right_span) = ((lv, g.centre - g.gap), (g.centre + g.gap, g.pair_x + g.gutter_right));
+            let left_said = row.fitting(Some(Head::Left), [left, &left_word], left_span, g.short);
+            let right_said = row.fitting(Some(Head::Right), [right, &right_word], right_span, g.short);
+            row.place(Some(Head::Left), left_said, left, left_span, true, Some((SWATCH_LEFT, g.short)), true);
+            row.place(Some(Head::Right), right_said, right, right_span, false, Some((SWATCH_RIGHT, g.short)), false);
             if g.show_readout {
                 row.place(Some(Head::Ratio), Some(crate::ratio::RATIO), crate::ratio::RATIO, (g.readout_x, g.readout_x + g.readout_w), true, None, false);
             }
@@ -1154,7 +1178,7 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
                 let said = if g.short { short } else { full };
                 let shaped = cx.shape(said, cx.styles.bars.head_font, Some((g.plot_right - g.plot_left).max(0.0)));
                 let x = (f32::midpoint(g.plot_left, g.plot_right) - f32::midpoint(shaped.width, 0.0)).round();
-                row.out.push(HeadPlace { head: None, text: Some(shaped), x, swatch: None, arrow: None, ink: row.ink(None), rect: Rect::new(g.plot_left, rect.y0, g.plot_right, rect.y1), name: full.to_string() });
+                row.out.push(HeadPlace { head: None, text: Some(shaped), x, swatch: None, arrow: None, ink: row.ink(None), rect: Rect::new(g.plot_left, rect.y0, g.plot_right, rect.y1), name: full.to_string(), whole: said == full });
             }
             if let Some(net) = label(cols.value) {
                 row.place(None, Some(&net), &net, (g.readout_x, g.readout_x + g.readout_w), true, None, false);
