@@ -10,7 +10,7 @@ use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Show
 use engine_reference_values::modifier_keys;
 use replay_data::rows::{RegionCombatWeather, TableId};
 use views::lanes::{self, LanesLook, Tiles};
-use views::{Beside, Choices, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, Unset, View};
+use views::{Beside, Choices, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, Unset, View};
 use widget_core::model::{Cell, Column, RowKey, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 use widget_heat::{LanesModel, Scale};
@@ -416,6 +416,6 @@ pub static MODIFIERS_VIEW: View = View {
     family: Family::HeatLanes,
     reads: READS,
     options: OPTIONS,
-    choose: None,
+    choose: Some(Choose { option: MODIFIER_OPTION.name, prompt: MODIFIER_CHOICES.choose }),
     program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };

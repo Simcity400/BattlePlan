@@ -244,7 +244,9 @@ fn hourly_states(old: &Campaign, registration: Registration, instance: &Instance
     let mut prior: Option<dataset_fixtures::shapes::Rows> = None;
     for (at, &(_, first, last)) in old.stretches.iter().enumerate() {
         let (from, earlier) = if seeded { (old.stretches[0].1, &old.stretches[..=at]) } else { (first, &old.stretches[at..=at]) };
-        let Hours::Chain(states) = dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
+        let joins: Vec<i32> = earlier.iter().skip(1).map(|&(_, first, _)| first).collect();
+        let folded = if seeded { dataset_fixtures::shapes::fold_joined(old, registration, instance, earlier, from..=last, &joins) } else { dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) };
+        let Hours::Chain(states) = folded else { continue };
         let own = &states[usize::try_from(first - from).expect("a stretch starts at or after the line")..];
         match prior.as_ref().filter(|_| unites) {
             Some(earlier_rows) => out.extend((first..=last).zip(own).map(|(hour, state)| (hour, dataset_fixtures::shapes::state_of(&union(earlier_rows, &dataset_fixtures::shapes::table_of(state)))))),
@@ -672,12 +674,13 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                 };
                 let rows = paged.entry(instance.to_string()).or_default();
                 let formed = matches!(back::route(registration), Route::Form(_));
+                let counted = recorder_forms::decl::written_of(registration.name()).is_some_and(|decl| decl.shape == recorder_forms::decl::Shape::Counts);
                 let mut filters: Vec<dataset::log::Filter> = Vec::new();
                 for (at, &(run, first, last)) in old.stretches.iter().enumerate() {
                     let earlier = if whole_line { &old.stretches[..=at] } else { &old.stretches[at..=at] };
                     let from = earlier[0].1;
                     let Hours::Log(states, _) = dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
-                    if at == 0 && formed {
+                    if at == 0 && (formed || counted) {
                         filters = states.last().map(|(_, _, state)| filters_of(state)).unwrap_or_default();
                     }
                     for (hour, (_, _, state)) in (from..=last).zip(&states).filter(|(hour, _)| *hour >= first) {
@@ -1493,7 +1496,13 @@ fn a_dataset_this_recording_cannot_give_is_refused_plainly_never_as_a_failure_to
     for name in ["intelligence.decryption", "air.bombing"] {
         let registration = catalogue::dataset(name).unwrap_or_else(|| panic!("{name} is catalogued"));
         let instance = registration.descriptor().instance(registration.descriptor().defaults());
-        let refusal = live.answer(&[Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0).err().unwrap_or_else(|| panic!("{instance} is not given by this format"));
+        let answer = live.answer(&[Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0);
+        assert!(answer.is_ok(), "{instance} is written by the recorder and read with its names resolved: {:?}", answer.err());
+    }
+    for name in ["intelligence.decryption", "air.bombing"] {
+        let registration = catalogue::dataset(name).unwrap_or_else(|| panic!("{name} is catalogued"));
+        let instance = registration.descriptor().instance(registration.descriptor().defaults());
+        let refusal = crate::on_reader::refusal(back::unwritten(registration, "an older recorder wrote no form for this dataset"));
         let Some(Found::NotShown(kept)) = crate::live::refusal_found(refusal.clone()) else { panic!("{instance} reaches the widget as what the recording cannot show, not a failure: {refusal:?}") };
         let mut engine = crate::core::Engine::new();
         let source = engine.source(instance.clone(), None);
@@ -1502,3 +1511,4 @@ fn a_dataset_this_recording_cannot_give_is_refused_plainly_never_as_a_failure_to
         assert_eq!(engine.decide(source, false).body, widget_core::Body::NotShown { detail: kept }, "{instance} says plainly what the recording cannot show");
     }
 }
+

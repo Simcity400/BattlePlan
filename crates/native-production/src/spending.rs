@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{EquipmentDomain, OutputPurpose, ProductionCoverageRow, ProductionTotalRow, TableId};
-use widget_core::model::Paint;
+use widget_core::model::{CodecError, Paint, Reader, Writer};
 use widget_core::{Bound, Fixed, Value};
 
 use crate::tree::{self, Id, Part, Tree, Whole, ic, not_recorded};
@@ -28,7 +30,7 @@ pub const REFITS: ParamSpec = ParamSpec {
     meaning: "Whether the military factories and dockyards scopes count refits and conversions: with them, refit lines sit under their equipment type and design and the whole is all IC spent; the purpose scopes always show refits as their own purpose",
 };
 
-const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "IC spent since the recording began counting the country's production (ProductionTotals.spent), five decimals")
+const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "IC spent since the branch began, across loads: ProductionTotals.spent of this run added to what earlier runs of the branch handed over at each carried join, five decimals")
     .label("Used")
     .decimals(5)
     .unit("IC");
@@ -37,7 +39,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 4,
+    version: 5,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
@@ -45,7 +47,7 @@ pub static SPENDING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SCOPE, REFITS],
-    missing: "The hour is refused, naming the table, while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A country whose production totals are not recorded, or whose spending the recording marks unknown from an hour, is not recorded with that reason; a design whose spending is not recorded is not recorded with the recorded reason, and its parents are lower bounds. A design whose equipment type is not recorded sits under \"Type not resolved\", and then which factories spent the whole is not recorded. Names the recording cannot give are partial or not recorded with their reason",
+    missing: "The hour is refused, naming the table, while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A country whose production totals are not recorded, or whose spending the recording marks unknown from an hour, is not recorded with that reason; a design whose spending is not recorded is not recorded with the recorded reason, and its parents are lower bounds. A design whose equipment type is not recorded sits under \"Type not resolved\", and then which factories spent the whole is not recorded. Names the recording cannot give are partial or not recorded with their reason. The recorder's totals restart at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
 };
 
 const DEFINITION_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
@@ -85,7 +87,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ProductionCoverage, columns: &COVERAGE_FIELDS, keyed: true },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| {
         let scope = Scope::of(instance.params.get(SCOPE.name).unwrap_or(SCOPE.default));
@@ -100,6 +102,48 @@ const UNASSIGNED: &str = "Some designs\u{2019} equipment types are not recorded 
 pub(crate) const NOTHING: &str = "Nothing spent yet";
 const UNPLACED: &str = "Some production spending could not be placed on a country because no tag holds its country at this hour";
 const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
+pub const MISSED_AT_LOAD: &str = "Spending in hours the recording missed at a load is not counted";
+
+const HELD: u8 = handover::OWN;
+const HELD_COUNTRIES: u8 = handover::OWN + 1;
+const BANKED: u8 = handover::OWN + 2;
+const BANKED_COUNTRIES: u8 = handover::OWN + 3;
+const MISSED: u8 = handover::OWN + 4;
+const JOINED: u8 = 0;
+const STALE: u8 = 1;
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    tree::part_cells(facts, key?).map(Named::Cells)
+}
+
+pub(crate) fn put_spent(spent: &Option<i64>, w: &mut Writer) {
+    w.opt(spent, |w, spent| w.i64(*spent));
+}
+
+pub(crate) fn spent_of(r: &mut Reader<'_>) -> Result<Option<i64>, CodecError> {
+    r.opt(|r| r.i64())
+}
+
+pub(crate) fn sum_spent(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    a?.checked_add(b?)
+}
+
+fn put_line(line: &Line, w: &mut Writer) {
+    put_spent(&line.spent, w);
+    w.u8(line.code);
+    w.bool(line.unproven);
+    w.u64(u64::from(line.archetype));
+}
+
+fn line_of(r: &mut Reader<'_>) -> Result<Line, CodecError> {
+    Ok(Line { variant: 0, purpose: OutputPurpose::default(), spent: spent_of(r)?, code: r.u8()?, unproven: r.bool()?, archetype: u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)? })
+}
+
+fn put_missed(_: &(), _: &mut Writer) {}
+
+fn missed_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
+}
 
 pub(crate) fn unknown(code: u8) -> &'static str {
     match code {
@@ -227,7 +271,7 @@ impl Acc {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Line {
     variant: u64,
     purpose: OutputPurpose,
@@ -406,12 +450,19 @@ pub struct Spending {
     kinds: Kinds,
     fields: Fields,
     shown: Shown<Id>,
+    keyed: Keyed,
     lines: HashMap<u32, HashMap<(u64, u8), Line>>,
     country_spent: HashMap<u32, Option<i64>>,
+    held: Kept<(u32, u64, u8), Line>,
+    held_countries: Kept<u32, Option<i64>>,
+    banked: Kept<(u32, u64, u8), Line>,
+    banked_countries: Kept<u32, Option<i64>>,
+    missed: Kept<u8, ()>,
     emitted: HashMap<u32, Vec<Id>>,
     unplaced: BTreeSet<u32>,
     lines_unknown: Option<&'static str>,
     refused: bool,
+    reread: bool,
 }
 
 impl Spending {
@@ -424,19 +475,90 @@ impl Spending {
             kinds: Kinds::new(),
             fields: Fields::new(),
             shown: Shown::new(tree::columns(&COLUMNS)),
+            keyed: Keyed::default(),
             lines: HashMap::new(),
             country_spent: HashMap::new(),
+            held: Kept::new(),
+            held_countries: Kept::new(),
+            banked: Kept::new(),
+            banked_countries: Kept::new(),
+            missed: Kept::new(),
             emitted: HashMap::new(),
             unplaced: BTreeSet::new(),
             lines_unknown: None,
             refused: true,
+            reread: false,
         }
+    }
+
+    fn mirror(&mut self) {
+        let mut lines: BTreeMap<(u32, u64, u8), Line> = BTreeMap::new();
+        for (&id, held) in &self.lines {
+            for (&(variant, purpose), line) in held {
+                lines.insert((id, variant, purpose), Line { variant: 0, purpose: OutputPurpose::default(), ..line.clone() });
+            }
+        }
+        self.held.retain(|key, _| lines.contains_key(key));
+        for (key, line) in lines {
+            self.held.insert(key, line);
+        }
+        self.held_countries.retain(|id, _| self.country_spent.contains_key(id));
+        for (&id, &spent) in &self.country_spent {
+            self.held_countries.insert(id, spent);
+        }
+    }
+
+    fn line(&self, id: u32, variant: u64, purpose: u8) -> Option<Line> {
+        let now = self.lines.get(&id).and_then(|lines| lines.get(&(variant, purpose)));
+        match (self.banked.get(&(id, variant, purpose)), now) {
+            (None, None) => None,
+            (Some(before), None) => Some(Line { variant, purpose: OutputPurpose::from_raw(purpose).unwrap_or_default(), ..before.clone() }),
+            (None, Some(now)) => Some(now.clone()),
+            (Some(before), Some(now)) => Some(Line {
+                spent: sum_spent(before.spent, now.spent),
+                code: if now.spent.is_none() { now.code } else { before.code },
+                unproven: before.unproven || now.unproven,
+                archetype: now.archetype.max(before.archetype),
+                ..now.clone()
+            }),
+        }
+    }
+
+    fn lines_of(&self, id: u32) -> Vec<Line> {
+        let mut keys: BTreeSet<(u64, u8)> = self.lines.get(&id).map(|lines| lines.keys().copied().collect()).unwrap_or_default();
+        keys.extend(self.banked.keys().filter(|&&(held, _, _)| held == id).map(|&(_, variant, purpose)| (variant, purpose)));
+        keys.into_iter().filter_map(|(variant, purpose)| self.line(id, variant, purpose)).collect()
+    }
+
+    fn country(&self, id: u32) -> Option<Option<i64>> {
+        match (self.banked_countries.get(&id), self.country_spent.get(&id)) {
+            (None, None) => None,
+            (Some(&before), None) => Some(before),
+            (None, Some(&now)) => Some(now),
+            (Some(&before), Some(&now)) => Some(sum_spent(before, now)),
+        }
+    }
+
+    fn settle_kept(&mut self) {
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
+        self.keyed.settle();
+        self.held.settle();
+        self.held_countries.settle();
+        self.banked.settle();
+        self.banked_countries.settle();
+        self.missed.settle();
+    }
+
+    fn spends(&self, id: u32) -> bool {
+        self.lines.contains_key(&id) || self.country_spent.contains_key(&id) || self.banked_countries.contains_key(&id) || self.banked.keys().any(|&(held, _, _)| held == id)
     }
 
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
+        self.keyed.clear();
         self.lines.clear();
         self.country_spent.clear();
+        self.missed.insert(STALE, ());
         self.emitted.clear();
         self.unplaced.clear();
         self.lines_unknown = None;
@@ -477,7 +599,7 @@ impl Spending {
         let mut unproven = false;
         let mut leaves: BTreeMap<(u64, Option<OutputPurpose>), (Acc, u32)> = BTreeMap::new();
         for &id in ids {
-            let row = self.country_spent.get(&id).copied();
+            let row = self.country(id);
             let context = match (row, self.lines_unknown) {
                 (None, _) => Context::NotShown,
                 (Some(_), Some(why)) => Context::Unknown(why),
@@ -486,8 +608,8 @@ impl Spending {
             if let (Ok(()), Err(why)) = (equipment, context.amount(Some(row.flatten()), UNAVAILABLE)) {
                 equipment = Err(why);
             }
-            if let Some(lines) = self.lines.get(&id) {
-                for line in lines.values() {
+            {
+                for line in &self.lines_of(id) {
                     if !self.refits && line.purpose == OutputPurpose::Refit {
                         continue;
                     }
@@ -519,7 +641,7 @@ impl Spending {
                 for (&(variant, purpose), (acc, archetype)) in &leaves {
                     let Some(value) = acc.value() else { continue };
                     let domain = self.kinds.domain(&definitions, variant);
-                    let design = Part::designed_only(variant.saturating_add(1), format!("v{variant}"), self.designs.design(at, holders, variant));
+                    let design = design_part(&mut self.designs, at, holders, variant);
                     let kind = self.kinds.part(&self.names, &lexical, self.kinds.archetype(&definitions, *archetype, variant));
                     let path = match (domain, purpose) {
                         (None, Some(purpose)) => [unresolved(), purpose_part(scope, purpose, true), design],
@@ -537,6 +659,9 @@ impl Spending {
         if unproven {
             tree.qualify(scope.unproven());
         }
+        if self.missed.contains_key(&JOINED) {
+            tree.at_least(MISSED_AT_LOAD);
+        }
         let whole = if unassigned { Whole { value: not_recorded(UNASSIGNED), composition: None } } else { tree::whole_of(&tree, NOTHING) };
         (whole, tree)
     }
@@ -551,12 +676,7 @@ impl Spending {
             }
             return;
         };
-        let mut held: Vec<u32> = Vec::new();
-        for id in holders.holding().ids_of_slot(slot) {
-            if self.lines.contains_key(&id) || self.country_spent.contains_key(&id) {
-                held.push(id);
-            }
-        }
+        let held: Vec<u32> = holders.holding().ids_of_slot(slot).filter(|&id| self.spends(id)).collect();
         if held.is_empty() {
             if let Some(old) = old {
                 for id in old {
@@ -567,7 +687,7 @@ impl Spending {
         }
         let (whole, tree) = self.build(at, holders, &held);
         let mut ids = Vec::new();
-        tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, None);
+        tree::emit(&mut self.shown, slot, country, whole, &tree, &mut ids, Some(&mut self.keyed));
         if let Some(old) = old {
             let keep: HashSet<Id> = ids.iter().copied().collect();
             for id in old {
@@ -580,7 +700,7 @@ impl Spending {
     }
 
     fn update_unplaced(&mut self, holders: &Holders, id: u32) {
-        let has_lines = self.lines.get(&id).is_some_and(|m| !m.is_empty());
+        let has_lines = !self.lines_of(id).is_empty();
         let placed = has_lines && holders.holding().slots_of_id(id).any(|slot| holders.country(slot).is_some());
         if has_lines && !placed {
             self.unplaced.insert(id);
@@ -596,7 +716,7 @@ impl Spending {
         self.country_spent.clear();
         self.emitted.clear();
         self.unplaced.clear();
-        self.shown.clear();
+        let before: Vec<Id> = self.shown.ids().collect();
         self.lines_unknown = self.read_lines_unknown(at);
         for (slot, key) in totals.rows() {
             let id = (key >> 72) as u32;
@@ -607,8 +727,11 @@ impl Spending {
         for (slot, key) in countries.rows() {
             self.country_spent.insert(key as u32, countries.number(spent_col, slot));
         }
+        self.mirror();
         let mut slots: BTreeSet<u32> = BTreeSet::new();
-        let all_ids: BTreeSet<u32> = self.lines.keys().chain(self.country_spent.keys()).copied().collect();
+        let mut all_ids: BTreeSet<u32> = self.lines.keys().chain(self.country_spent.keys()).copied().collect();
+        self.missed.remove(&STALE);
+        all_ids.extend(self.banked.keys().map(|&(id, _, _)| id).chain(self.banked_countries.keys().copied()));
         for id in all_ids {
             let mut placed = false;
             for slot in holders.holding().slots_of_id(id) {
@@ -617,12 +740,16 @@ impl Spending {
                     placed = true;
                 }
             }
-            if !placed && self.lines.get(&id).is_some_and(|m| !m.is_empty()) {
+            if !placed && !self.lines_of(id).is_empty() {
                 self.unplaced.insert(id);
             }
         }
         for slot in slots {
             self.emit_slot(at, holders, slot);
+        }
+        let shown: HashSet<Id> = self.emitted.values().flatten().copied().collect();
+        for id in before.into_iter().filter(|id| !shown.contains(id)) {
+            self.shown.remove(id);
         }
         let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
@@ -651,6 +778,7 @@ impl Fold for Spending {
         let next_unknown = self.read_lines_unknown(at);
         let unknown_changed = next_unknown != self.lines_unknown;
         let rebuild_all = self.refused
+            || std::mem::take(&mut self.reread)
             || at.fresh
             || holders.whole()
             || holders.renamed()
@@ -735,6 +863,8 @@ impl Fold for Spending {
         if dirty_ids.is_empty() && dirty_slots.is_empty() {
             return;
         }
+        self.mirror();
+        self.missed.remove(&STALE);
         for id in dirty_ids {
             self.update_unplaced(holders, id);
             for slot in holders.holding().slots_of_id(id) {
@@ -754,14 +884,82 @@ impl Fold for Spending {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.settle_kept();
         self.shown.settle()
+    }
 
+    fn joined(&mut self, missed: bool) {
+        for (key, line) in self.held.iter().map(|(key, line)| (*key, line.clone())).collect::<Vec<_>>() {
+            let banked = match self.banked.get(&key) {
+                Some(before) => Line { spent: sum_spent(before.spent, line.spent), code: if line.spent.is_none() { line.code } else { before.code }, unproven: before.unproven || line.unproven, archetype: line.archetype.max(before.archetype), ..line },
+                None => line,
+            };
+            self.banked.insert(key, banked);
+        }
+        for (id, spent) in self.held_countries.iter().map(|(id, spent)| (*id, *spent)).collect::<Vec<_>>() {
+            let banked = self.banked_countries.get(&id).map_or(spent, |&before| sum_spent(before, spent));
+            self.banked_countries.insert(id, banked);
+        }
+        if missed || self.missed.remove(&STALE).is_some() {
+            self.missed.insert(JOINED, ());
+        }
+        self.lines.clear();
+        self.country_spent.clear();
+        self.mirror();
+        self.reread = true;
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.shown.export(handover::SHOWN, out)
+            && self.held.export(HELD, out, put_line)
+            && self.held_countries.export(HELD_COUNTRIES, out, put_spent)
+            && self.banked.export(BANKED, out, put_line)
+            && self.banked_countries.export(BANKED_COUNTRIES, out, put_spent)
+            && self.missed.export(MISSED, out, put_missed)
+            && self.keyed.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, HELD, HELD_COUNTRIES, BANKED, BANKED_COUNTRIES, MISSED, handover::KEYS])?;
+        self.shown.import(handover::SHOWN, records)?;
+        self.held.import(HELD, records, line_of)?;
+        self.held_countries.import(HELD_COUNTRIES, records, spent_of)?;
+        self.banked.import(BANKED, records, line_of)?;
+        self.banked_countries.import(BANKED_COUNTRIES, records, spent_of)?;
+        self.missed.import(MISSED, records, missed_of)?;
+        self.keyed.import(records)?;
+        self.lines.clear();
+        for (&(id, variant, purpose), line) in self.held.iter() {
+            self.lines.entry(id).or_default().insert((variant, purpose), Line { variant, purpose: OutputPurpose::from_raw(purpose).unwrap_or_default(), ..line.clone() });
+        }
+        self.country_spent = self.held_countries.iter().map(|(&id, &spent)| (id, spent)).collect();
+        self.refused = self.shown.shown().missing.is_some();
+        self.reread = true;
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let held = self.held.changed(HELD, out, put_line);
+        let countries = self.held_countries.changed(HELD_COUNTRIES, out, put_spent);
+        let banked = self.banked.changed(BANKED, out, put_line);
+        let banked_countries = self.banked_countries.changed(BANKED_COUNTRIES, out, put_spent);
+        let missed = self.missed.changed(MISSED, out, put_missed);
+        let keyed = self.keyed.changed(out);
+        shown && held && countries && banked && banked_countries && missed && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
