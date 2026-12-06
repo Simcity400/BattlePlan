@@ -78,6 +78,7 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-winapi-util = { workspace = true }
@@ -109,6 +110,7 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-windows-link = { workspace = true }

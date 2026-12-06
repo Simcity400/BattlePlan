@@ -42,8 +42,8 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-naval-battles = { workspace = true, features = ["export-types"] }
+dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-land = { workspace = true, features = ["export-types"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
@@ -52,11 +52,11 @@ recorder-derive = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
-replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -71,8 +71,8 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-naval-battles = { workspace = true, features = ["export-types"] }
+dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-land = { workspace = true, features = ["export-types"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
@@ -81,11 +81,11 @@ recorder-derive = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
-replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }

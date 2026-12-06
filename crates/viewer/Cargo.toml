@@ -169,8 +169,8 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-land = { workspace = true, features = ["export-types"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
@@ -199,8 +199,8 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-land = { workspace = true, features = ["export-types"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
