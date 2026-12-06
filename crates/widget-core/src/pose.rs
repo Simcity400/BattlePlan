@@ -245,8 +245,12 @@ impl Pose {
                     *y = f.position;
                 }
                 s.kept_apart(&mut at, &placed);
+                let rested = at.iter().zip(&placed).all(|(y, rest)| (y - rest).abs().round() == 0.0);
+                if rested {
+                    at.clone_from(&placed);
+                }
                 for ((item, &y), (before, f)) in s.items.iter().zip(&at).zip(sprung) {
-                    let f = Follower { position: y, ..f };
+                    let f = Follower { position: y, velocity: if rested { 0.0 } else { f.velocity } };
                     moved |= before != f;
                     self.labels.insert(item.key, f);
                     glided.insert(item.key);

@@ -176,7 +176,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &FACTORIES,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryFactories, columns: &FIELDS, keyed: false }],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: true,
     open: |_, facts| fold::lent(Factories::new(labelled(&facts.names, &facts.definitions)), facts, DATASET.inputs),
 };

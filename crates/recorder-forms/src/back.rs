@@ -42,7 +42,7 @@ pub fn route(registration: Registration) -> Route {
             Some(why) => Route::Unwritten(why),
             None => Route::Form(decl),
         },
-        None if registration.seed() == Seed::HourBefore => Route::Rows,
+        None if matches!(registration.seed(), Seed::Hour | Seed::HourBefore) => Route::Rows,
         None => Route::Unwritten("the recorder writes no form for this dataset"),
     }
 }
