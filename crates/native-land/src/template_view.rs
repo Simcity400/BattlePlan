@@ -32,7 +32,7 @@ const DETAILS: [(&str, &str); 8] = [
     ("line", "Line Battalions"),
     ("support", "Support Companies"),
     ("locked", "Locked"),
-    ("recruits", "Recruits Regardless of Manpower"),
+    ("recruits", "Recruits Regardless Of Manpower"),
     ("new-equipment", "Accepts New Equipment"),
     ("foreign-equipment", "Accepts Foreign Equipment"),
     ("manpower", "Manpower"),

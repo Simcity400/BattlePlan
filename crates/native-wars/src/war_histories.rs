@@ -317,6 +317,14 @@ fn chosen_keys(options: &Options, countries: &Labels) -> Vec<String> {
     }
 }
 
+/// Which wars open at first, by whether each is ongoing: every war still being fought, or, when
+/// none is, every war, so the timeline opens on sides in their colours rather than on closed
+/// summary rows.
+pub(crate) fn opened(ongoing: &[bool]) -> Vec<bool> {
+    let fighting = ongoing.contains(&true);
+    ongoing.iter().map(|&on| on || !fighting).collect()
+}
+
 fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
     let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour)?;
     let countries = Labels::of(beside);
@@ -338,7 +346,8 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
-    for (ordinal, war) in wars.into_iter().enumerate() {
+    let open = opened(&wars.iter().map(|war| war.ongoing).collect::<Vec<_>>());
+    for ((ordinal, war), open) in wars.into_iter().enumerate().zip(open) {
         let war_paint = Paint::Series(u8::try_from(ordinal % 20).unwrap_or(0));
         let entry = book.wars.get(&war.id);
         let label = book.label(&war.id);
@@ -359,7 +368,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
             Ending::Capitulated { .. } | Ending::Ended => format_day(war.last.saturating_add(1)),
         };
         let war_key = format!("war:{}", war.id);
-        b.group(&war_key, label.clone()).sub(sentence(format!("{} \u{2013} {ended}", format_day(war.first)))).opens(war.ongoing);
+        b.group(&war_key, label.clone()).sub(sentence(format!("{} \u{2013} {ended}", format_day(war.first)))).opens(open);
         let war_end = (!war.ongoing).then_some(war.last.max(war.first));
         let run = if war_end == Some(war.first) { b.event(&war_key, "war", war.first) } else { b.run(&war_key, "war", war.first, war_end) };
         run.label(label).since(since(war.held_before)).until(until(war.unseen));

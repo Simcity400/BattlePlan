@@ -34,7 +34,7 @@ pub const DEALT: ColumnSpec = ColumnSpec::new(
 
 pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Personnel casualties the country took with no recorded attacker").label("Casualties From Unknown Attackers").unit("Casualties");
 
-pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "Casualties dealt and taken together").label("Casualties Dealt and Taken").unit("Casualties");
+pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "Casualties dealt and taken together").label("Casualties Dealt And Taken").unit("Casualties");
 
 pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
     "last-hour",

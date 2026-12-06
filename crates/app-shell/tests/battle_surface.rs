@@ -127,7 +127,7 @@ fn a_battle_whose_attacker_country_is_not_recorded_says_data_missing_and_asks_fo
     let id = bench.open(None);
     let held = bench.battles.get(id).unwrap();
     assert!(!held.wants_view());
-    assert_eq!(held.battle_note().as_deref(), Some(app_shell::missing::DATA_MISSING));
+    assert_eq!(held.battle_note().as_deref(), Some(app_shell::missing::NOT_RECORDED));
     bench.sync();
     let faults = bench.battles.faults(id).expect("the window is held");
     assert!(faults.is_empty(), "the window draws its note beside its body, and neither mark is dropped: {faults}");

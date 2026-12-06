@@ -340,7 +340,7 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     assert!(raj.marks.iter().any(|m| matches!(m, Mark::Band { ink, .. } if *ink == grey())), "the missing edge is a neutral band from end to end");
     let at = inside(raj)[0];
     assert_eq!(d.scene.hit(Point::new(at.x, at.y + d.layout.offset())).and_then(|k| d.picture.target(k)), Some(Target::Body(ribbon("RAJ", "USA"))), "the missing edge stays a target where it is hatched");
-    assert!(raj.sem.spoken.contains("Data missing") && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
+    assert!(raj.sem.spoken.contains("Not recorded") && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA"), None).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::NotRecorded(UNREAD.into()));
     let none = centred(known(26), Value::Zero, known(74));

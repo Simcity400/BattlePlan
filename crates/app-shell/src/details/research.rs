@@ -15,7 +15,7 @@ use widget_core::ArtAtlas;
 use super::Spec;
 use super::reading::{Handle, Missing};
 use crate::headless::draw::PixelClip;
-use crate::missing::{BUSY, DASH, DATA_MISSING, RECORDING_GAP};
+use crate::missing::{BUSY, DASH, NOT_RECORDED, RECORDING_GAP};
 
 pub const SLOT: &str = native_research::detail::slot::DETAIL;
 pub const DOCTRINE: &str = native_research::detail::doctrine::DETAIL;
@@ -606,7 +606,7 @@ impl<'a> Composer<'a> {
     }
 
     fn missing(&mut self) {
-        self.boxed(DATA_MISSING);
+        self.boxed(NOT_RECORDED);
     }
 
     fn boxed(&mut self, why: &str) {

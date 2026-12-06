@@ -346,7 +346,7 @@ pub fn lay_details(
         }
         CourseState::Missing(why) | CourseState::Failed(why) => {
             let retryable = matches!(course, CourseState::Failed(_));
-            let msg = if retryable { format!("{COURSE_UNREAD} {why}") } else { crate::missing::DATA_MISSING.to_owned() };
+            let msg = if retryable { format!("{COURSE_UNREAD} {why}") } else { crate::missing::NOT_RECORDED.to_owned() };
             let shaped = text.shape(&msg, &body_style, Some(inner_w));
             let msg_y = body.y0 + pad + pad;
             b.text(
@@ -392,7 +392,7 @@ pub fn lay_details(
                 parent: None,
                 role: egui::accesskit::Role::Status,
                 actionable: false,
-                name: if retryable { COURSE_UNREAD } else { crate::missing::DATA_MISSING }.to_owned(),
+                name: if retryable { COURSE_UNREAD } else { crate::missing::NOT_RECORDED }.to_owned(),
                 value: retryable.then(|| why.clone()),
                 bounds: body,
             });

@@ -84,7 +84,7 @@ static DEFS: [Def; 16] = {
         def(Planes, "Aircraft", "planes", ("air-force-totals", "rosterPlanes")),
         def(Ships, "Ships", "ships", ("navy-totals", "rosterShips")),
         def(FactoriesBuilt, "Factories Built", "factories", ("country-factories", "built7")),
-        def(FactoriesTopbar, "Factories in Top Bar", "factories", ("country-factories", "topBar7")),
+        def(FactoriesTopbar, "Factories In Top Bar", "factories", ("country-factories", "topBar7")),
         def(EquipmentProduced, "Equipment Produced", "units", ("production-country-totals", "unitsWithoutRefits")),
         Def { localised: Some("POLITICAL_POWER"), ..def(PoliticalPower, "Political Power", "points", ("country-measure", "politicalPower")) },
         Def { localised: Some("COMMAND_POWER"), ..def(CommandPower, "Command Power", "points", ("country-measure", "commandPower")) },

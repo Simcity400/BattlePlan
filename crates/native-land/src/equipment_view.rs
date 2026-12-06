@@ -118,7 +118,7 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
     let mut b = TableBuilder::new(hour);
     let who = b.who("template", "Template").pinned().id();
     let divisions = b.figure("divisions", "Divisions", Format::Integer).absent(chosen::absent()).id();
-    let shares = [("manpower", "Manpower"), ("strength", "Strength"), ("fill", "Equipment fill")].map(|(key, label)| b.figure(key, label, Format::Progress).absent(chosen::absent()).bars().id());
+    let shares = [("manpower", "Manpower"), ("strength", "Strength"), ("fill", "Equipment Fill")].map(|(key, label)| b.figure(key, label, Format::Progress).absent(chosen::absent()).bars().id());
     let short = b.figure("short", "Types Short", Format::Integer).absent(chosen::absent()).id();
     b.sort(shares[2], Direction::Ascending);
     if let Some(why) = chosen::withheld(population, "template") {

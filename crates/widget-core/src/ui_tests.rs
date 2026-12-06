@@ -217,7 +217,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     ];
     for body in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec!["Data missing".to_owned(), "Change time".to_owned()], "{body:?}");
+        assert_eq!(spoken, vec!["Not recorded".to_owned(), "Change time".to_owned()], "{body:?}");
         assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }

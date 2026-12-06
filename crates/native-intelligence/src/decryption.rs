@@ -131,7 +131,7 @@ pub fn table_columns() -> Vec<Column> {
         Column::new(COL_STATUS, "Status"),
         Column::new(COL_AMOUNT, "Amount").format(Format::Number(NumberFormat::new(FIXED5_SCALE))),
         Column::new(COL_THRESHOLD, "Threshold").format(Format::Number(NumberFormat::new(FIXED5_SCALE))),
-        Column::new(COL_BONUS_DAYS, "Bonus days").format(Format::Integer),
+        Column::new(COL_BONUS_DAYS, "Bonus Days").format(Format::Integer),
         Column::new(COL_STARTED, "Started").format(Format::Integer),
         Column::new(COL_BROKEN_AT, "Broken").format(Format::Integer),
     ]

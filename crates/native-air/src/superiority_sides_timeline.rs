@@ -447,7 +447,7 @@ pub static SIDES_TIMELINE: View = View {
     view: "timeline-sides",
     title: "Air Superiority",
     group: "Air",
-    label: "Timeline by Side",
+    label: "Timeline By Side",
     family: Family::HeatLanes,
     reads: READS,
     options: OPTIONS,

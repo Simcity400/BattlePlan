@@ -518,7 +518,7 @@ fn naval_losses_race_and_lines_wire_period_kind_attribution_and_split() {
     let split_model = project_population(&bind_fn(&month_opts), &by_hour[&(FEB + 1)].table, &bar_pop(&by_hour[&(FEB + 1)]), FEB + 1).unwrap();
     let value_col = split_model.rows.column(widget_bars::col::VALUE).unwrap();
     assert_eq!(split_model.rows.columns()[value_col].label.as_ref(), "Ships and Convoys Lost");
-    assert_eq!(split_model.spec.0.unit.as_deref(), Some("Ships and Convoys"));
+    assert_eq!(split_model.spec.0.unit.as_deref(), Some("Ships And Convoys"));
     assert_eq!(split_model.spec.0.info.as_deref(), Some(losses_view::NOTE), "the race carries the old sinking note as its information line");
     let split_labels: Vec<&str> = split_model
         .rows

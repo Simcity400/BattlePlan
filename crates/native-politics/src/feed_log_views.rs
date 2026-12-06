@@ -271,10 +271,6 @@ fn decision_tips(o: &dataset::log::Occurrence, hour: i32) -> Vec<TipLine> {
     tips
 }
 
-fn end_note(page: &Page, noun: &str) -> String {
-    format!("{} {noun}", page.total)
-}
-
 pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
@@ -338,7 +334,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
                 .text(spent, cost(&child.cells[decision::PP_COST], &child.cells[decision::CP_COST]));
         }
     }
-    t.end_note(&end_note(page, "decisions"));
+    t.counted(page.total, "Decision", "Decisions");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(NO_DECISIONS, None);
@@ -417,7 +413,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 .text(description, text(&child.cells[choice::DESCRIPTION]));
         }
     }
-    t.end_note(&end_note(page, "events"));
+    t.counted(page.total, "Event", "Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(NO_CHOICES, None);

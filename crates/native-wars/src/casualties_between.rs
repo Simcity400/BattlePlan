@@ -22,8 +22,8 @@ pub const NONE_YET: &str = "No casualties between these countries yet.";
 pub const OUTSIDE_SELECTION: &str = "Outside selected group";
 pub const NO_COUNTRY: &str = "Choose a country to see its casualties with each opponent";
 pub const NO_OPPONENT: &str = "No casualties with any opponent yet.";
-pub const TAKEN_SIDE: &str = "Taken from them";
-pub const DEALT_SIDE: &str = "Dealt to them";
+pub const TAKEN_SIDE: &str = "Taken From Them";
+pub const DEALT_SIDE: &str = "Dealt To Them";
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const BETWEEN: OptionSpec = OptionSpec {

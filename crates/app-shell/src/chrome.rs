@@ -23,8 +23,9 @@ pub const OPENING_DETAIL: &str = "The map appears here as soon as it’s ready."
 pub const TRY_AGAIN: &str = "Try Again";
 pub const DISMISS: &str = "Dismiss";
 pub const NOTICES_MORE: &str = "more notices";
-pub const NO_LIBRARY: &str = "No recordings folder is chosen. Choose the folder your recordings are saved in.";
+pub const NO_LIBRARY: &str = "No recordings folder yet.";
 pub const CHOOSE_LIBRARY: &str = "Choose Recordings Folder";
+pub const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PREPARING: &str = "Preparing this campaign’s data in the background";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
@@ -63,7 +64,7 @@ pub const OPEN_FOLDER_SETTINGS: &str = "Open Folder Settings";
 pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
 pub const CLEAR_SEARCH: &str = "Clear Search";
 pub const SHOW_MORE: &str = "Show More";
-pub const OPEN_RECORDING: &str = "Open a Recording…";
+pub const OPEN_RECORDING: &str = "Open A Recording…";
 
 pub fn no_match(query: &str) -> String {
     format!("No recordings match “{query}”.")
@@ -837,7 +838,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
     let gone_notes: Vec<String> = if header.gone { header.chosen.as_ref().map(|chosen| app_state::country::gone(&chosen.tag)).into_iter().collect() } else { Vec::new() };
     let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger), "Choose Country")
         .align(kit_ui::PopoverAlign::Start)
-        .width(kit.c.header_picker_width)
+        .min_width(kit.c.header_picker_width)
         .padding(egui::Vec2::splat(kit.c.picker_pad))
         .opener(kit_ui::popover_opener(ctx, pop_id));
     let out = crate::menu::popover(ctx, kit, config, |m| {
@@ -1242,7 +1243,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     }
     let library = app.library();
     let (entries, problem, folder) = match library.state() {
-        Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_LIBRARY, Enter::PickFolder)))), None),
+        Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_FOLDER, Enter::PickFolder)))), None),
         Listing::Reading { entries, folder, .. } if entries.is_empty() => (&[][..], Some((SCANNING.to_owned(), None)), Some(folder)),
         Listing::Reading { entries, folder, .. } | Listing::Listed { entries, folder } => (entries.as_slice(), None, Some(folder)),
         Listing::Failed { entries, why, folder } => (entries.as_slice(), Some((why.clone(), Some((TRY_AGAIN, Enter::Retry)))), Some(folder)),
@@ -1679,7 +1680,7 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, notices: &[N
         }
         let unheld = reader.map(|reader| reader.unheld.groups()).unwrap_or_default();
         if !unheld.is_empty() {
-            m.wrapped(&format!("{} · {}", crate::missing::DATA_MISSING, unheld.len()), TypeRole::BodyStrong, c.row_ink);
+            m.wrapped(&format!("{} · {}", crate::missing::NOT_RECORDED, unheld.len()), TypeRole::BodyStrong, c.row_ink);
             for group in &unheld {
                 m.wrapped(&unheld_title(group), TypeRole::Body, c.quiet_ink);
                 let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
