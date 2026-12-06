@@ -392,6 +392,28 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     let repaired = states(&missed, &repairs::DATASET, &[]);
     assert!(matches!(value(&repaired[&9], "KRR#0/~unattributed"), Value::Partial { value, .. } if *value == Fixed::from_i64(90_000, 5).unwrap()), "the hours missed at the load are not counted, and the rest of the branch is");
     assert!(value(&repaired[&9], "KRR#0/~unrecorded").reason().is_some(), "and the missed hours are named as a part");
+
+    for (dataset, params) in [(&spending::DATASET, &[("scope", "military")][..]), (&construction::DATASET, &[][..])] {
+        let unkeyed = unkeyed_after_take(&carried, dataset, params);
+        assert!(unkeyed.is_empty(), "{}: the recorder writes each part row with the name key the reader names it by, from the hour the row is born: {unkeyed:?}", dataset.descriptor.name);
+    }
+}
+
+fn unkeyed_after_take(campaign: &Campaign, dataset: &'static dataset::Dataset, params: &[(&str, &str)]) -> Vec<(i32, String)> {
+    let descriptor = dataset.descriptor;
+    let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
+    let mut out = Vec::new();
+    for &(run, first, last) in &campaign.stretches {
+        let mut fold = (dataset.open)(&instance, &campaign.facts);
+        let mut cursor = campaign.recording.cursor(run, dataset.inputs);
+        for hour in first..=last {
+            fold.hour(&cursor.at(hour, hour == first));
+            fold.take(&mut Vec::new());
+            let keyed = fold.keys().expect("the fold keeps its rows' name keys");
+            out.extend(fold.shown().table.rows().iter().filter(|row| row.key.as_str().contains('/') && keyed.get(&row.key).is_none()).map(|row| (hour, row.key.as_str().to_owned())));
+        }
+    }
+    out
 }
 
 fn options(view: &'static View, pairs: &[(&str, OptionValue)]) -> views::Options {

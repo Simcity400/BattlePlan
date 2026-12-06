@@ -884,13 +884,15 @@ impl Fold for Spending {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        let taken = self.shown.take(out);
         self.settle_kept();
-        self.shown.take(out)
+        taken
     }
 
     fn settle(&mut self) -> bool {
+        let settled = self.shown.settle();
         self.settle_kept();
-        self.shown.settle()
+        settled
     }
 
     fn joined(&mut self, missed: bool) {
