@@ -1403,7 +1403,7 @@ mod tests {
         assert_eq!(state_name(10, None, None, &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("Zed Valley").unwrap()));
         assert!(matches!(state_name(10, Some(b"\xff"), None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not text")));
         assert_eq!(state_name(11, None, None, &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("ZZ_UNLOCALISED").unwrap()), "a state whose name key has no entry is shown by the key, as the game shows it");
-        assert!(matches!(state_name(11, None, None, &crate::Names::default(), &defs), widget_core::TextValue::Partial { text, .. } if text.as_str() == "State 11"), "with no localisation recorded the key is never shown");
+        assert_eq!(state_name(11, None, None, &crate::Names::default(), &defs), widget_core::TextValue::Known(widget_core::Text::new("ZZ_UNLOCALISED").unwrap()), "with no localisation recorded the raw key is shown, as everywhere");
         assert!(matches!(state_name(12, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 12" && reason.as_str().contains("state key refused")));
         assert!(matches!(state_name(99, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("absent")));
         assert!(matches!(state_template_name(10, &names, &Definitions::default()), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not opened")));
@@ -1472,7 +1472,7 @@ mod tests {
 
         assert_eq!(sea_zone_name(30, &names, &defs), known("Solvik Sound"));
         assert_eq!(sea_zone_name(31, &names, &defs), known("ZZ_SEA_UNLOC"), "a sea zone whose region name key has no entry is shown by the key, as the game shows it");
-        assert!(matches!(sea_zone_name(31, &crate::Names::default(), &defs), widget_core::TextValue::Partial { text, .. } if text.as_str() == "Sea zone 31"), "with no localisation recorded the key is never shown");
+        assert_eq!(sea_zone_name(31, &crate::Names::default(), &defs), known("ZZ_SEA_UNLOC"), "with no localisation recorded the raw key is shown, as everywhere");
         assert!(matches!(sea_zone_name(32, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 32" && reason.as_str().contains("multiple")));
         assert!(matches!(sea_zone_name(99, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 99" && reason.as_str().contains("absent")));
     }
