@@ -24,7 +24,6 @@ pub enum Item {
     Write { document: &'static str, state: Pending },
     File { job: &'static str, state: Pending },
     Export { failed: bool },
-    Bake,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +56,7 @@ impl Unsaved {
     }
 
     fn in_flight(&self) -> bool {
-        self.items.iter().any(|item| matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. } | Item::Bake))
+        self.items.iter().any(|item| matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. }))
     }
 
     fn within(&self, accepted: &Unsaved) -> bool {
@@ -65,7 +64,7 @@ impl Unsaved {
     }
 
     fn settled_within(&self, accepted: &Unsaved) -> bool {
-        self.items.iter().all(|item| accepted.items.contains(item) || matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. } | Item::Bake))
+        self.items.iter().all(|item| accepted.items.contains(item) || matches!(item, Item::Write { state: Pending::InFlight, .. } | Item::File { state: Pending::InFlight, .. }))
     }
 
     pub fn savable(&self) -> bool {
@@ -104,7 +103,6 @@ impl Unsaved {
                 Item::File { job, state: Pending::Failed } => format!("The {job} failed."),
                 Item::Export { failed: false } => "A video export is still running and will be cancelled if BattlePlan closes.".into(),
                 Item::Export { failed: true } => "A video export failed; its partial file and its retry are lost if BattlePlan closes.".into(),
-                Item::Bake => "A background bake is still running; BattlePlan stops it before closing.".into(),
             });
         }
         sentences.join(" ")
@@ -128,7 +126,6 @@ impl Unsaved {
             .filter_map(|item| match item {
                 Item::Write { document, state: Pending::InFlight } => Some(format!("the save of the {document}")),
                 Item::File { job, state: Pending::InFlight } => Some(format!("the {job}")),
-                Item::Bake => Some("the background bake".to_owned()),
                 _ => None,
             })
             .collect();

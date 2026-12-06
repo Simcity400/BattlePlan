@@ -38,7 +38,6 @@ pub const CANCELLED: &str = "The export was cancelled";
 pub const STUCK: &str = "The export page kept waiting with nothing left to ask";
 pub const NO_PAGE: &str = "The page to export is not among the pages";
 pub const NO_PLACEMENT: &str = "The widget to export is not on its page";
-pub const NOT_NATIVE: &str = "Export reads only recordings of the current format";
 pub const EMPTY: &str = "The export holds no frame";
 pub const OTHER_FRAME: &str = "The readback belongs to another frame";
 pub const UNSETTLED: &str = "The frame was drawn before it was ready";
@@ -255,7 +254,7 @@ fn placed(rect: app_state::layout::Rect, scale: f32, left: f32) -> Rect {
 }
 
 pub fn freeze(inputs: Inputs, reader: &crate::io::Reader) -> Result<Recipe, String> {
-    let native = reader.native().ok_or(NOT_NATIVE)?;
+    let native = reader.native();
     let config = inputs.job.config;
     let size = [config.width, config.height];
     if let Some(why) = app_state::export::size_refusal(size[0], size[1]) {
@@ -351,7 +350,7 @@ fn time(mode: TimeMode) -> ParticipantTime {
 }
 
 pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, String> {
-    let native = reader.native().ok_or(NOT_NATIVE)?;
+    let native = reader.native();
     let branch = recipe.inputs.job.branch;
     let line = native.reader().line(branch, native.choices()).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
     let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: recipe.inputs.job.recording.0.clone(), offset: 0 }];
@@ -377,7 +376,7 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
 }
 
 pub fn summary(job: &Job, reader: &crate::io::Reader) -> Result<video_export::schedule::ScheduleSummary, String> {
-    let native = reader.native().ok_or(NOT_NATIVE)?;
+    let native = reader.native();
     let line = native.reader().line(job.branch, native.choices()).map_err(|refused| format!("Couldn’t read the recording’s history {}: {refused}", job.branch))?;
     let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: job.recording.0.clone(), offset: 0 }];
     let participants = vec![ParticipantBinding { placement: MAP, label: String::new(), tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time: ParticipantTime::Follow }];
@@ -580,7 +579,7 @@ struct Page {
 
 impl Page {
     fn new(run: &Run<'_>, content: &Content, rects: &BTreeMap<PlacementId, Rect>, scale: f32) -> Result<Self, String> {
-        let native = run.reader.native().ok_or(NOT_NATIVE)?;
+        let native = run.reader.native();
         let live = native.live(run.recipe.inputs.job.branch)?;
         let scale = Scale::new(scale).map_err(|_| "The export's scale is not usable")?;
         let tokens = Tokens::resolve(&run.recipe.inputs.theme, scale);
@@ -899,7 +898,7 @@ impl Setup for Machine {
     }
 
     fn art(&mut self, reader: &crate::io::Reader, settings: &Settings, cache: &Path) -> Option<Arc<dyn Loader>> {
-        let native = reader.native()?;
+        let native = reader.native();
         let (game, user) = (settings.folders.game.as_deref()?, settings.folders.user.as_deref()?);
         Some(crate::art::read_native(native.recorded(), game, user, cache))
     }
@@ -957,7 +956,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     let documents = crate::io::Documents::under(&config);
     let settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
     let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
-    let (recording, reader) = crate::io::admit(&args.recording, &cache, &args.joins)?;
+    let (recording, reader) = crate::io::open(&args.recording, &args.joins)?;
     let job = job_of(args, &recording)?;
     let pages = app_state::pages::Pages::new(crate::catalogue::build(), saved);
     let notes = crate::io::read::<app_state::session::CampaignNotes>(&documents.notes)?.unwrap_or_default();

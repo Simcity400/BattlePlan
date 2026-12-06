@@ -375,7 +375,6 @@ pub struct Inputs {
     header: Option<Header>,
     pointer: Option<Pos2>,
     announcement: Option<String>,
-    prepared: Option<f32>,
     recording: Option<usize>,
     export: (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>, Option<String>),
 }
@@ -407,7 +406,6 @@ impl Inputs {
             map_access,
             details,
             aircraft: _,
-            prepared: _,
             recording: _,
             export: _,
             map_inputs: _,
@@ -435,7 +433,6 @@ impl Inputs {
             header: shown.header.map(Header::of),
             pointer: shown.pointer,
             announcement: shown.announcement.map(str::to_owned),
-            prepared: shown.prepared,
             recording: shown.recording.map(|reader| std::ptr::from_ref(reader) as usize),
             export: (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned)),
         }
@@ -460,7 +457,6 @@ impl Inputs {
             }
             && self.pointer == shown.pointer
             && self.announcement.as_deref() == shown.announcement
-            && self.prepared == shown.prepared
             && self.recording == shown.recording.map(|reader| std::ptr::from_ref(reader) as usize)
             && self.export == (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned))
     }

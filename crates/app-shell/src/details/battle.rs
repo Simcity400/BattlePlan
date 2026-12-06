@@ -43,7 +43,6 @@ pub const BATTLE_TAB: &str = "Battle";
 pub const MAP_TAB: &str = "Map";
 pub const DETAILS_TAB: &str = land_battle::DETAILS_TAB;
 pub const BATTLE_WINDOW: &str = "Battle Window";
-pub const NOT_BAKED: &str = "The battle can't be found until this campaign's tables are built.";
 pub const NOT_A_LOG: &str = "The battle links were not read as a log";
 pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
 pub const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
@@ -218,33 +217,24 @@ pub fn resolve_sinking(
     Ok(SinkingResolution { summary: Some(summary), linked, retryable: false })
 }
 
-pub enum Logs {
-    Store(std::sync::Arc<std::sync::Mutex<dashboard_engine::store::Store>>),
-    Live(std::sync::Arc<dashboard_engine::Live>),
-}
+pub type Logs = std::sync::Arc<dashboard_engine::Live>;
 
 pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log";
 
 pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
-    use dashboard_engine::store::Read as _;
     let instance = descriptor.instance(descriptor.defaults());
     let limit = ask.limit;
     let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter };
     let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: Some(views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) }) };
-    let delivery = match logs {
-        Logs::Store(store) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read(&instance, &request),
-        Logs::Live(live) => {
-            let wanted = dashboard_engine::Wanted::of([request.serial]);
-            live.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?
-        }
-    };
+    let wanted = dashboard_engine::Wanted::of([request.serial]);
+    let delivery = logs.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?;
     match delivery.found {
         dashboard_engine::Found::Reading { content: dashboard_engine::Content::Window(slice), .. } => match &slice.window.base {
             views::window::Base::Log(page) => Ok((**page).clone()),
             _ => Err(NOT_A_LOG.to_owned()),
         },
         dashboard_engine::Found::Reading { .. } => Err(NOT_A_LOG.to_owned()),
-        dashboard_engine::Found::Nothing | dashboard_engine::Found::Outside => Err(NOT_BAKED.to_owned()),
+        dashboard_engine::Found::Nothing | dashboard_engine::Found::Outside => Err(game_model::battle_link::BATTLE_NOT_RECORDED_AT_HOUR.to_owned()),
         dashboard_engine::Found::Gap(gap) => Err(gap.reason.to_string()),
         dashboard_engine::Found::Failed(why) | dashboard_engine::Found::NotOverTime(why) | dashboard_engine::Found::NotShown(why) | dashboard_engine::Found::Damaged { why, .. } => Err(why),
     }
@@ -1473,7 +1463,7 @@ mod tests {
         dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let branch = opened.recording.branches[0].id;
-        let logs = Logs::Live(opened.native.live(branch).unwrap());
+        let logs = opened.native.live(branch).unwrap();
         for kind in [BattleKind::Land, BattleKind::Naval] {
             let page = read_log(&logs, links(kind), 10, Ask { offset: 0, limit: 50, filter: None }).unwrap_or_else(|why| panic!("{kind:?}: the battle log is read through the reader: {why}"));
             assert_eq!((page.hour, page.total, page.rows.len()), (10, 0, 0), "{kind:?}: the campaign records no battle");

@@ -14,7 +14,7 @@ use viewer::embed::{self, Shot};
 use widget_core::body::{Body, Span, Subject};
 
 use super::stamp::Stamp;
-use super::{Control, Device, Run, Stage, Stopped, Watch, NOT_NATIVE, OTHER_FRAME, POLL, UNSETTLED};
+use super::{Control, Device, Run, Stage, Stopped, Watch, OTHER_FRAME, POLL, UNSETTLED};
 use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
 use crate::map::{Folders, Host, MapView};
 
@@ -81,7 +81,7 @@ fn named(failed: &[video_export::readiness::Failed]) -> String {
 
 impl Map {
     pub(super) fn new(run: &Run<'_>) -> Result<Self, String> {
-        let native = run.reader.native().ok_or(NOT_NATIVE)?;
+        let native = run.reader.native();
         let inputs = &run.recipe.inputs;
         let job = &inputs.job;
         let woken = Arc::new(Woken::default());

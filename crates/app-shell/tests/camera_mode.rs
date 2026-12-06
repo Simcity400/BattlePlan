@@ -130,7 +130,6 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         pointer: None,
         details: &[],
         aircraft: None,
-        prepared: None,
         recording: None,
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },

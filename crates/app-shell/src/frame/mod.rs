@@ -202,7 +202,6 @@ pub struct Timeline {
     pub position: f64,
     pub gaps: Vec<(f64, f64)>,
     pub marks: Vec<(f64, f64, String)>,
-    pub prepared: Option<f32>,
     pub enabled: bool,
     pub playing: bool,
     pub key: u64,

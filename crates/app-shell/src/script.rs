@@ -24,7 +24,6 @@ pub enum Step {
     App(Box<AppEvent>),
     Frames { count: u32, dt: f64 },
     Settle,
-    WaitBakes,
     Shot(PathBuf),
     Snapshot(PathBuf),
     Hide,
@@ -55,8 +54,6 @@ pub enum Step {
     Resize([u32; 2]),
     Wheel { x: f32, y: f32, #[serde(default)] dx: f32, dy: f32, #[serde(default)] unit: Option<WheelUnit> },
     Until { label: String, frames: u32 },
-    Damage(PathBuf),
-    HoldWriter(PathBuf),
     Down { x: f32, y: f32, button: Option<Press> },
     Up { x: f32, y: f32, button: Option<Press> },
     Leave,
@@ -92,8 +89,6 @@ pub enum Action {
     Timeout(u32),
     FailJobs(u32),
     Scramble(u64),
-    Damage(PathBuf),
-    HoldWriter(PathBuf),
     Until { label: String, frames: u32 },
     Input(Vec<egui::Event>),
     Press(String),
@@ -101,7 +96,6 @@ pub enum Action {
     RetryWidget(usize),
     Frames { count: u32, dt: f64 },
     Settle,
-    WaitBakes,
     Visible(bool),
     DeviceLost,
     PopOutLost,
@@ -143,8 +137,6 @@ impl Action {
             Action::App(_) => Some("app"),
             Action::ReplaceOnOpen(_) => Some("replace-on-open"),
             Action::Rename(_) => Some("rename"),
-            Action::Damage(_) => Some("damage"),
-            Action::HoldWriter(_) => Some("hold-writer"),
             Action::HoldFiles(_) => Some("hold-files"),
             Action::HoldPool(_) => Some("hold-pool"),
             Action::FailWrites(_) => Some("fail-writes"),
@@ -166,7 +158,6 @@ impl Action {
             | Action::RetryWidget(_)
             | Action::Frames { .. }
             | Action::Settle
-            | Action::WaitBakes
             | Action::Visible(_)
             | Action::PopOutLost
             | Action::OsClick(_)
@@ -206,7 +197,6 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::App(event) => Action::App(event),
         Step::Frames { count, dt } => Action::Frames { count, dt },
         Step::Settle => Action::Settle,
-        Step::WaitBakes => Action::WaitBakes,
         Step::Shot(path) => Action::Shot(path),
         Step::Snapshot(path) => Action::Snapshot(path),
         Step::Hide => Action::Visible(false),
@@ -247,8 +237,6 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::ReleaseFiles => Action::HoldFiles(false),
         Step::Resize(size) => Action::Resize(size),
         Step::Until { label, frames } => Action::Until { label, frames },
-        Step::Damage(recording) => Action::Damage(recording),
-        Step::HoldWriter(recording) => Action::HoldWriter(recording),
         Step::Down { x, y, button } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: pointer_button(button), pressed: true, modifiers: egui::Modifiers::NONE }]),
         Step::Up { x, y, button } => Action::Input(vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: pointer_button(button), pressed: false, modifiers: egui::Modifiers::NONE }]),
         Step::Leave => Action::Input(vec![egui::Event::PointerGone]),
@@ -308,8 +296,6 @@ mod tests {
             Action::App(Box::new(AppEvent::Tick(0.0))),
             Action::ReplaceOnOpen(PathBuf::from("a")),
             Action::Rename([PathBuf::from("a"), PathBuf::from("b")]),
-            Action::Damage(PathBuf::from("a")),
-            Action::HoldWriter(PathBuf::from("a")),
             Action::HoldFiles(true),
             Action::HoldPool(true),
             Action::FailWrites(1),

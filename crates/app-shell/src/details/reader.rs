@@ -738,27 +738,17 @@ mod tests {
     }
 
     #[test]
-    fn the_reader_windows_show_what_their_datasets_hold_at_a_spread_of_hours_in_both_formats() {
+    fn the_reader_windows_show_missing_values_at_a_spread_of_hours() {
         use native_air::losses::LOSSES;
         use native_economy::contracts::CONTRACTS;
         use native_economy::inventory::INVENTORY;
         use native_economy::requests::REQUESTS;
         use native_wars::occupation_reserve::OCCUPATION_RESERVE;
         let folder = folder("formats");
-        let (old_path, new_path) = (folder.0.join("old.battleplan"), folder.0.join("native.battleplan"));
-        dashboard_base::test_fixtures::bakeable_recording(&old_path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        let new_path = folder.0.join("native.battleplan");
         dashboard_base::test_fixtures::bakeable_native_recording(&new_path, dashboard_core::test_fixtures::CAMPAIGN, 48);
-        let (old_recording, old_reader) = crate::io::open(&old_path, &folder.0.join("cache"), &app_state::session::Joins::new()).unwrap();
-        let old = old_reader.live(old_recording.branches[0].id, &folder.0.join("content")).unwrap();
         let opened = crate::native::Native::open(&new_path, crate::native::campaign(&new_path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
-        const LOG_PAGE: &str = "an event or decision window reads one occurrence of a log page, which this comparison of datasets at an hour does not cover";
-        const GENERATOR: &str = "the generated dual-written campaign writes no Factions or war tables yet (native/generator-rows adds them), so one format refuses at every hour the dataset the other answers empty";
-        const NOT_COMPARED: [(&str, &str); 2] = [(EVENT, LOG_PAGE), (DECISION, LOG_PAGE)];
-        const ONE_FORMAT: [(&str, &str); 2] = [("wars.faction-names", GENERATOR), ("wars.war-labels", GENERATOR)];
-        let (mut compared, mut held) = (0, 0);
-        let mut differ: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-        let mut windows: std::collections::BTreeMap<&str, usize> = SUBJECTS.iter().map(|(endpoint, _)| (*endpoint, 0)).collect();
         for hour in [0, 11, 23, 36, 47] {
             let mut subjects: Vec<(&str, String)> = SUBJECTS.iter().map(|(endpoint, subject)| (*endpoint, (*subject).to_owned())).collect();
             for (descriptor, endpoint, prefix) in [(&CONTRACTS, MARKET, "contract:"), (&REQUESTS, MARKET, "request:"), (&INVENTORY, MARKET, "inventory:"), (&LOSSES, AIR, ""), (&OCCUPATION_RESERVE, RESERVE, "")] {
@@ -778,35 +768,8 @@ mod tests {
             for (endpoint, subject) in subjects {
                 let shown = read(&window, endpoint, &subject, hour);
                 missing_shows_a_dash(&shown);
-                if NOT_COMPARED.iter().any(|(named, _)| *named == endpoint) {
-                    continue;
-                }
-                let read_by: &[&'static Descriptor] = match endpoint {
-                    war_windows::FACTION => &[&native_wars::factions::FACTION_NAMES, &native_wars::faction_goals::FACTION_GOALS, &native_wars::faction_pools::FACTION_POOLS],
-                    war_windows::CONTRIBUTOR => &[&native_wars::contributions::CONTRIBUTIONS, &native_wars::war_history::WAR_LABELS],
-                    war_windows::LOSSES => &[&native_land::losses_months::LOSSES_MONTHS, &dataset::countries::COUNTRIES],
-                    _ => &[],
-                };
-                let apart: Vec<&str> = read_by.iter().filter(|descriptor| one(&window, descriptor, hour).is_ok() != one(&*old, descriptor, hour).is_ok()).map(|descriptor| descriptor.name).collect();
-                if !apart.is_empty() {
-                    let unlisted: Vec<&&str> = apart.iter().filter(|name| !ONE_FORMAT.iter().any(|(listed, _)| listed == *name)).collect();
-                    assert!(unlisted.is_empty(), "{endpoint} {subject} at hour {hour} is not compared because {unlisted:?} answer on one format only, and no listed reason names them");
-                    for name in apart {
-                        *differ.entry(name.to_owned()).or_default() += 1;
-                    }
-                    continue;
-                }
-                let other = read(&*old, endpoint, &subject, hour);
-                assert_eq!((&shown.title, values(&shown)), (&other.title, values(&other)), "{endpoint} {subject} at hour {hour}: the window shows what its dataset holds on either format");
-                compared += 1;
-                *windows.entry(endpoint).or_default() += 1;
-                held += usize::from(shown.rows.first().is_some_and(|row| row.label != crate::missing::DATA_MISSING));
             }
         }
-        assert!(compared >= 30, "every at-hour window was compared at every hour ({compared})");
-        assert_eq!(differ.keys().map(String::as_str).collect::<Vec<&str>>(), ONE_FORMAT.map(|(name, _)| name), "each listed dataset still answers on one format only; when the campaign writes it in both, its entry leaves ONE_FORMAT and its windows are compared");
-        let across = windows.values().filter(|&&count| count > 0).count();
-        println!("READER WINDOWS COMPARED: {compared}, showing a row: {held}; windows compared across formats {across} of {}: {windows:?}; not compared by name: {NOT_COMPARED:?}; one format only by name: {differ:?} ({GENERATOR})", windows.len());
     }
 
     struct Fake {

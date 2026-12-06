@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use playback_clock::Extent;
 
 use crate::app::{App, AppEvent, Location, Section};
-use crate::bake::{BakeEvent, Chain, Exit, Order, Part, Rebaked, Wants};
 use crate::document::SaveEvent;
 use crate::export::{ExportConfig, ExportEvent, Progress, Target};
 use crate::files::{FilesEvent, ImageUse, Job};
@@ -320,22 +319,6 @@ fn every_sendable_event() -> Vec<AppEvent> {
         .map(AppEvent::Update),
     );
     events.extend([LeavingEvent::Stay, LeavingEvent::Discard, LeavingEvent::Save].map(AppEvent::Leaving));
-    let part = Part { dataset: "army".into(), params: vec![("scope".into(), "land".into())], first: 0, last: 719 };
-    events.extend(
-        [
-            BakeEvent::Started { token: Token::raw(4), pid: 4242 },
-            BakeEvent::NotStarted { token: Token::raw(4), why: "Couldn’t start the background bake: Access is denied.".into() },
-            BakeEvent::Exited { token: Token::raw(4), exit: Exit { code: Some(3) } },
-            BakeEvent::Exited { token: Token::raw(4), exit: Exit { code: None } },
-            BakeEvent::Rebaked { token: Token::raw(5), outcome: Rebaked::Done },
-            BakeEvent::Rebaked { token: Token::raw(5), outcome: Rebaked::Held("readers present".into()) },
-            BakeEvent::Rebaked { token: Token::raw(5), outcome: Rebaked::Failed("Access is denied.".into()) },
-        ]
-        .map(AppEvent::Bake),
-    );
-    events.push(AppEvent::Missing { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
-    events.push(AppEvent::RetryBake { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
-    events.push(AppEvent::Damaged { role, revision: "abc".into(), branch: 1, part });
     events.extend([ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() }, ThemeEvent::Edit(theme), ThemeEvent::Save, ThemeEvent::Cancel].map(AppEvent::Theme));
     let surfaces = [Surface::Chrome, Surface::Dashboard, Surface::Map(1), Surface::Widget(id), Surface::Text(Field::Search), Surface::Text(Field::Other(2))];
     events.extend(surfaces.map(|surface| AppEvent::Input(InputEvent::Focus(surface))));
@@ -402,17 +385,11 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Update(UpdateEvent::Install),
         AppEvent::Update(UpdateEvent::ChannelChanged),
         AppEvent::Leaving(LeavingEvent::RestartFailed),
-        AppEvent::Bake(BakeEvent::Held { held: BTreeSet::new(), leaving: true }),
-        AppEvent::Bake(BakeEvent::Missing(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None, wants: Wants::default() })),
-        AppEvent::Bake(BakeEvent::Retry(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None, wants: Wants::default() })),
-        AppEvent::Bake(BakeEvent::Damaged { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, part: Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 1 } }),
-        AppEvent::Bake(BakeEvent::Tick(1.0)),
     ]
 }
 
-const INTERNAL: [(&str, &[&str]); 20] = [
+const INTERNAL: [(&str, &[&str]); 19] = [
     ("campaign", &["choose-join", "rejoin", "superseded"]),
-    ("bake child", &["unwanted", "tick"]),
     ("header country", &["at", "reset", "choose"]),
     ("library", &["set-folder", "clear"]),
     ("library edits", &["loaded"]),
@@ -436,7 +413,6 @@ const INTERNAL: [(&str, &[&str]); 20] = [
 fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
     Some(match event {
         AppEvent::Campaign(_, event) => ("campaign", event.kind()),
-        AppEvent::Bake(event) => ("bake child", event.kind()),
         AppEvent::Header(_, event) => ("header country", event.kind()),
         AppEvent::Map(_, event) => ("map view", event.kind()),
         AppEvent::PopOut(event) => ("pop-out window", event.kind()),
@@ -456,7 +432,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
         AppEvent::Details(event) => ("detail windows", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::Assign(..) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) | AppEvent::MapHere(_) | AppEvent::Width(_) | AppEvent::Tick(_) => return None,
     })
 }
 
@@ -472,7 +448,7 @@ fn every_event_a_user_or_a_script_can_send_round_trips_as_data_and_internal_ones
         assert!(serde_json::to_string(&event).is_err(), "the internal {event:?} serialised");
     }
     let areas: BTreeSet<&str> = events.iter().map(AppEvent::area).collect();
-    let all = ["navigation", "campaign", "bake", "header country", "map", "notices", "appearance files", "library", "campaign notes", "playback", "pages", "widget", "export", "update", "leaving", "settings", "input", "visibility", "width", "tick", "details"];
+    let all = ["navigation", "campaign", "header country", "map", "notices", "appearance files", "library", "campaign notes", "playback", "pages", "widget", "export", "update", "leaving", "settings", "input", "visibility", "width", "tick", "details"];
     assert_eq!(areas, all.into_iter().collect(), "an example of every kind of app event");
     let sent: BTreeSet<(&str, &str)> = events.iter().filter_map(machine_of).collect();
     for (name, table, _) in crate::tables() {
@@ -559,7 +535,7 @@ fn the_snapshot_names_are_a_contract() {
     let value = serde_json::to_value(app.snapshot()).unwrap();
     let keys = |value: &serde_json::Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<String>>();
     let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<BTreeSet<String>>();
-    assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "bakes", "library", "playback", "header_countries", "page", "pages", "map", "popout", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
+    assert_eq!(keys(&value), names(&["location", "shown", "campaigns", "library", "playback", "header_countries", "page", "pages", "map", "popout", "notices", "settings", "unsaved", "writes", "export", "update", "leaving", "theme_editor", "files", "input", "awaiting"]));
     assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
     assert_eq!(keys(&value["settings"]), names(&["folders", "session", "appearance", "map"]));

@@ -35,6 +35,7 @@ unimplemented = "warn"
 # Begin generated declarations (tools/check-feature-unification.py --fix; do not edit).
 test-unify = { path = "crates/test-unify" }
 unify-ahash = { package = "ahash", version = "0.8.12", default-features = false, features = ["default", "getrandom", "no-rng", "runtime-rng", "std"] }
+unify-crossbeam-utils = { package = "crossbeam-utils", version = "0.8.23", default-features = false, features = ["default", "std"] }
 unify-egui-wgpu = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
 unify-egui-wgpu-linux = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "wayland", "winit", "x11"] }
 unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
@@ -86,7 +87,6 @@ views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
 bake = { path = "crates/bake" }
-bake-app = { path = "crates/bake-app" }
 native-world = { path = "crates/native-world" }
 native-diplomacy = { path = "crates/native-diplomacy" }
 native-land = { path = "crates/native-land" }

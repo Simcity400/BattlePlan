@@ -15,7 +15,7 @@ use app_state::map::{MapEffect, MapEvent, MapSurface};
 use app_state::notice::{About, Dismissal, NoticeEvent, Restored, Version};
 use app_state::session::{Campaign, CampaignEffect, CampaignEvent, Recording, RecordingId, Role};
 use app_state::{Ignored, Outcome, Token};
-use dashboard_engine::{Delivery, Progress};
+use dashboard_engine::Delivery;
 use scene_render::{Renderer, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
@@ -33,7 +33,6 @@ pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app ye
 pub const DEVICE: &str = "graphics device";
 pub const DASHBOARD: &str = "dashboard";
 pub const WATCHER: &str = "recordings folder watcher";
-pub const BAKE: &str = "background bake";
 pub const REFUSED: &str = "refused";
 pub const FRAME: &str = "frame";
 pub const DETAIL: &str = "detail window";
@@ -54,10 +53,6 @@ pub const UNCONFIRMED_BY_SCRIPT: &str = "the script withheld the confirmation";
 pub const FINISH_SECONDS: u64 = 10;
 pub type Pixels = [u32; 2];
 
-fn rebuilding(damage: &dashboard_engine::Damage) -> String {
-    format!("rebuild {} {}..{}", damage.instance, damage.chunk.first(), damage.chunk.last())
-}
-
 fn undrawn(what: &str, why: &app_capture::capture::CaptureError) -> String {
     use app_capture::capture::CaptureError;
     eprintln!("battleplan: {what} {}: {why:?}", crate::dashboard::UNDRAWN);
@@ -76,8 +71,6 @@ pub(crate) fn unstarted(error: &scene_render::OptionsError) -> String {
     format!("Drawing couldn’t be set up: {error}.")
 }
 pub const THEME: &str = "theme";
-pub const PROGRESS_FRAMES: u64 = 30;
-pub const PROGRESS_SECONDS: f64 = 1.0;
 const CHROME_ART_FRAMES: u64 = 60;
 
 struct ChromeArt {
@@ -89,7 +82,6 @@ pub struct Folders {
     pub data: PathBuf,
     pub content_cache: PathBuf,
     pub documents: Documents,
-    pub baker: crate::bake::Baker,
     pub roots: Vec<PathBuf>,
     pub explicit_data: bool,
     pub recorder_settings: PathBuf,
@@ -183,10 +175,6 @@ pub enum Done {
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
-    Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
-    Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
-    BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
-    BakeExited { token: Token, exit: app_state::bake::Exit },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
     Fonts(Option<Arc<scene_text::Catalogue>>),
@@ -337,7 +325,6 @@ struct LiveLaneState {
 struct LiveBatch {
     reader: Arc<Reader>,
     branch: u64,
-    content: PathBuf,
     page_gen: u64,
     req_gen: u64,
     hour: i32,
@@ -371,17 +358,12 @@ pub struct Shell {
     pool: Pool<Done>,
     held: Vec<Done>,
     pub(crate) readers: BTreeMap<Role, Arc<Reader>>,
-    pub(crate) children: crate::bake::Children,
     folders: Folders,
     pub(crate) counts: Counts,
     routing: Routing,
     central: egui::Rect,
     pixels_per_point: f32,
     size: [u32; 2],
-    pub(crate) progress: Option<(RecordingId, u64, Progress)>,
-    progressing: bool,
-    progressed_for: Option<u64>,
-    progress_order: crate::progress::Accepted,
     visible: bool,
     typing: Option<app_state::input::Field>,
     pub(crate) last_lost: Option<String>,
@@ -423,11 +405,7 @@ pub struct Shell {
     art_held: Option<(RecordingId, f64)>,
     unconfirmed: BTreeMap<Doc, String>,
     drawn_zoom: f32,
-    refusal_offered: Option<RecordingId>,
     timed_since: BTreeMap<app_state::layout::PlacementId, f64>,
-    baking: Option<String>,
-    pub(crate) rebakes: (u64, u64),
-    pub(crate) bakes_ended: u64,
     pub(crate) intents: Vec<String>,
     pub(crate) art: crate::art::Art,
     cache: Option<CacheMeasure>,
@@ -693,17 +671,12 @@ impl Shell {
             pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
             held: Vec::new(),
             readers: BTreeMap::new(),
-            children: crate::bake::Children::new(Arc::clone(&wake)),
             folders,
             counts: Counts::default(),
             routing: Routing::default(),
             central: egui::Rect::NOTHING,
             pixels_per_point: ppp,
             size,
-            progress: None,
-            progressing: false,
-            progressed_for: None,
-            progress_order: crate::progress::Accepted::default(),
             visible: true,
             typing: None,
             last_lost: None,
@@ -745,11 +718,7 @@ impl Shell {
             art_held: None,
             unconfirmed: BTreeMap::new(),
             drawn_zoom: 1.0,
-            refusal_offered: None,
             timed_since: BTreeMap::new(),
-            baking: None,
-            rebakes: (0, 0),
-            bakes_ended: 0,
             intents: Vec::new(),
             art: crate::art::Art::default(),
             cache: None,
@@ -882,12 +851,6 @@ impl Shell {
                 None => break,
             }
         }
-        self.held.extend(self.children.settle().into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
-    }
-
-    pub fn wait_bakes(&mut self) {
-        self.settle();
-        self.held.extend(self.children.finished().into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
     }
 
     pub fn fail_jobs(&mut self, jobs: u32) {
@@ -954,8 +917,6 @@ impl Shell {
             failures.push(format!("{NOT_SAVED}: {}", failed.join("; ")));
         }
         if budget > Duration::ZERO {
-            let exits = self.children.settle();
-            self.held.extend(exits.into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
             self.replies();
         }
         failures.extend(self.unconfirmed.iter().map(|(doc, warning)| format!("{UNCONFIRMED}: the {}: {warning}", doc.name())));
@@ -996,7 +957,6 @@ impl Shell {
     }
 
     pub fn shutdown(&mut self) {
-        self.children.close();
         self.updates.shutdown();
     }
 
@@ -1048,7 +1008,6 @@ impl Shell {
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         self.held.extend(self.pool.finished());
-        self.held.extend(self.children.exited().into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
             self.refreshes += 1;
@@ -1361,12 +1320,6 @@ impl Shell {
             }
             self.passes.end(Pass::Dashboard);
         }
-        if self.app.bakes().running() {
-            self.due_for("bake running", PROGRESS_SECONDS);
-        }
-        if let Some(after) = self.app.bakes().wake() {
-            self.due_for("bake", after);
-        }
         if let Some(after) = self.app.leaving().due() {
             self.due_for("closing deadline", after);
         }
@@ -1484,11 +1437,6 @@ impl Shell {
             recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| &**reader),
             map_inputs: crate::map_gear::Inputs { game: &self.game_settings, countries: header.as_ref().map_or(&[][..], |header| &header.list[..]), mods: &self.visual_mods },
             aircraft: Some(aircraft_view),
-            prepared: self.progress.as_ref().and_then(|(rec, branch, progress)| {
-                let (shown_rec, shown_branch) = self.app.campaigns().shown()?;
-                (*rec == shown_rec.id && *branch == shown_branch.id && progress.hours > 0 && progress.hours_baked < progress.hours)
-                    .then(|| progress.hourly().clamp(0.0, 1.0) as f32)
-            }),
             text: &*self.text,
             brand: self.brand_art,
             maximised: self.maximised,
@@ -1519,7 +1467,6 @@ impl Shell {
             match act {
                 Act::App(event) => self.act(*event),
                 Act::RetryMap => self.act(AppEvent::Map(self.app.map_place().unwrap_or(MapSurface::Page), MapEvent::Retry)),
-                Act::RetryBake => self.retry_bake(),
                 Act::RetryCountries => {
                     if let Some(role) = self.app.campaigns().shown_role() {
                         self.countries_failed.remove(&role);
@@ -1668,16 +1615,12 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.art.show(Some(set)) {
-            let (token, choices, cache, guard, revision, source, held) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source(), Arc::clone(reader));
+            let (token, cache, guard, revision, held) = (self.art.token(), self.folders.content_cache.clone(), self.guard(), reader.revision(), Arc::clone(reader));
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
-                    (Some(game), Some(user), None) => match (held.native(), source) {
-                        (Some(native), _) => Ok(native.scoped(|| crate::art::read_native(native.recorded(), game, user, &cache))),
-                        (None, Some(source)) => crate::art::read_from(source, game, user, &cache),
-                        (None, None) => crate::art::read(&set.recording, &choices, game, user, &cache),
-                    },
+                    (Some(game), Some(user), None) => Ok(held.native().scoped(|| crate::art::read_native(held.native().recorded(), game, user, &cache))),
                     (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
                 };
                 Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
@@ -1719,12 +1662,11 @@ impl Shell {
         }
         let settings = self.app.settings().value();
         let recordings: Vec<serde_json::Value> = self.readers.iter().map(|(role, reader)| {
-            let bake = self.bake_of(*role).map(|launch| format!("branch {}: {:?}", launch.order.chain.branch, launch.child));
             let branch = self.app.campaigns().slot(*role).and_then(|slot| match slot.state() {
                 Campaign::Open { branch, .. } => Some(*branch),
                 _ => None,
             });
-            serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch, "bake": bake, "contentShown": branch.and_then(|branch| reader.variant(branch)) })
+            serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch })
         }).collect();
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
         let census = self.detail_census();
@@ -1732,7 +1674,6 @@ impl Shell {
             "versions": { "battleplan": env!("CARGO_PKG_VERSION"), "timelineFormat": timeline::FORMAT_VERSION },
             "folders": { "saved": settings.folders, "session": self.app.session() },
             "recordings": recordings,
-            "progress": self.progress.as_ref().map(|(recording, branch, progress)| serde_json::json!({ "recording": recording.0, "branch": branch, "hoursBaked": progress.hours_baked, "hours": progress.hours })),
             "cache": match &self.cache {
                 Some(CacheMeasure::Measured { bytes, unreadable }) => serde_json::json!({ "bytes": bytes, "complete": unreadable.is_empty(), "unreadable": unreadable, "visit": self.diagnostics_visit, "when": "measured on entering this page" }),
                 Some(CacheMeasure::Failed(why)) => serde_json::json!({ "failed": why, "visit": self.diagnostics_visit }),
@@ -1792,11 +1733,10 @@ impl Shell {
         if !fresh && self.countries_asked.is_none() {
             self.countries_asked = Some(scope.clone());
             self.countries_requests += 1;
-            let cache = self.folders.content_cache.clone();
             let failed = scope.clone();
             let asked = scope;
             self.pool.run(
-                move || Done::Countries { result: reader.countries(branch, &cache).map(|countries| countries.at(hour).into()), scope: asked },
+                move || Done::Countries { result: reader.countries(branch).map(|countries| countries.at(hour).into()), scope: asked },
                 move |why| Done::Countries { scope: failed, result: Err(why) },
             );
         }
@@ -2057,10 +1997,8 @@ impl Shell {
 
     fn follow_resources(&mut self) {
         self.follow_library();
-        self.bake_fact();
         if self.app.campaigns().shown().is_none() {
             self.dashboard.clear(&mut self.renderer);
-            self.progress = None;
         }
     }
 
@@ -2088,9 +2026,6 @@ impl Shell {
         if let Some(job) = self.aircraft.next_job() {
             match (self.readers.get(&job.scope.role).map(Arc::clone), job.scope.game.clone(), job.scope.user.clone()) {
                 (Some(reader), Some(game), Some(user)) => {
-                    let path = reader.path();
-                    let choices = reader.choices.clone();
-                    let replay = reader.replay().map(|(replay, _)| replay);
                     let held = Arc::clone(&reader);
                     let cache_dir = self.folders.content_cache.clone();
                     let guard = self.guard();
@@ -2101,10 +2036,7 @@ impl Shell {
                     let cached_recording = job.cached_recording;
                     self.pool.run(
                         move || {
-                            let outcome = guard.check(&cache_dir).and_then(|()| match held.native() {
-                                Some(native) => crate::details::aircraft::load_reader_catalogue(native.recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, &cancel),
-                                None => crate::details::aircraft::load_catalogue(&path, &scope.revision, &choices, replay, &game, &user, &cache_dir, cached_recording, &cancel),
-                            });
+                            let outcome = guard.check(&cache_dir).and_then(|()| crate::details::aircraft::load_reader_catalogue(held.native().recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, &cancel));
                             Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope, outcome })
                         },
                         move |why| Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope: failed_scope, outcome: Err(why) }),
@@ -2264,7 +2196,7 @@ impl Shell {
         let Some(compare) = self.app.compare() else { return Vec::new() };
         compare
             .roles()
-            .filter(|role| *role != shown && self.readers.get(role).is_some_and(|reader| reader.native().is_some()))
+            .filter(|role| *role != shown && self.readers.contains_key(role))
             .filter_map(|role| {
                 let (recording, branch) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown)?;
                 Some(crate::dashboard::Track { role, recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id, extent: branch.extent, offset: compare.offset(role) })
@@ -2282,7 +2214,6 @@ impl Shell {
     }
 
     fn ask_live(&mut self, reader: &Arc<Reader>, branch: u64, generation: u64, wanted: &dashboard_engine::Wanted, live: Vec<(Instance, dashboard_engine::Request)>, clock_hour: i32) -> Vec<u64> {
-        let content = self.folders.content_cache.clone();
         let mut waits = Vec::new();
         let (live_win, live_tbl): (Vec<_>, Vec<_>) = live.into_iter().partition(|(_, request)| request.window.is_some());
         for (lane_name, lane, items) in [("live tables", Arc::clone(&self.live_tables), live_tbl), ("live windows", Arc::clone(&self.live_windows), live_win)] {
@@ -2326,7 +2257,6 @@ impl Shell {
                         state.queue.push(LiveBatch {
                             reader: Arc::clone(reader),
                             branch,
-                            content: content.clone(),
                             page_gen: generation,
                             req_gen,
                             hour,
@@ -2388,7 +2318,7 @@ impl Shell {
                                 }
                             }
                         };
-                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match next.reader.live(next.branch, &next.content) {
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match next.reader.live(next.branch) {
                             Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &next.items, &next.wanted)),
                             Err(why) => next.items.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
                         }));
@@ -2408,11 +2338,11 @@ impl Shell {
     }
 
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
-        let Some((role, recording, revision, player_slot, branch)) = self
+        let Some((role, recording, player_slot, branch)) = self
             .app
             .campaigns()
             .shown_role()
-            .and_then(|role| self.app.campaigns().shown().map(|(recording, branch)| (role, recording.id.clone(), recording.revision.clone(), recording.player_slot, branch.clone())))
+            .and_then(|role| self.app.campaigns().shown().map(|(recording, branch)| (role, recording.id.clone(), recording.player_slot, branch.clone())))
         else {
             return;
         };
@@ -2512,61 +2442,17 @@ impl Shell {
             self.dashboard.remember(&shown, followed);
         }
         let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
-        let refused = match self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).map(|launch| &launch.child) {
-            Some(app_state::bake::Child::Refused { why }) => Some(why.clone()),
-            _ => None,
-        };
-        if refused.is_some() && self.refusal_offered.as_ref() != Some(&reader.id) {
-            self.refusal_offered = Some(reader.id.clone());
-            self.dashboard.ask_again();
-        } else if refused.is_none() && self.refusal_offered.as_ref() == Some(&reader.id) {
-            self.refusal_offered = None;
-        }
         let mut waits: Vec<u64> = Vec::new();
         if let Some(asks) = self.dashboard.asks(&clock) {
             dashboard_base::stamps::first("first ask sent");
             let (branch, generation, wanted) = (branch.id, asks.generation, asks.wanted);
-            let native = reader.native().is_some();
-            let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.into_iter().partition(|(instance, request)| native || dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
-            let failed = |ask: u64, asks: Vec<dashboard_engine::Request>| move |why: String| Done::Delivered { generation, ask, deliveries: asks.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
-            let unread = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
             let clock_hour = clock.position.floor() as i32;
-            waits.extend(self.ask_live(&reader, branch, generation, &wanted, live, clock_hour));
-            if !stored.is_empty() {
-                let (reader, asked) = (Arc::clone(&reader), stored.iter().map(|(_, request)| request.clone()).collect());
-                self.pool.run(move || {
-                    let deliveries = match reader.store(branch) {
-                        Ok(Some(store)) => dashboard_base::stamps::first_span("first prepared answer", || io::deliver(&store, &stored, &wanted)),
-                        Ok(None) => stored.iter().map(|(_, request)| Delivery { request: request.clone(), found: refused.clone().map_or(dashboard_engine::Found::Nothing, dashboard_engine::Found::Failed) }).collect(),
-                        Err(why) => unread(&stored, &why.to_string()),
-                    };
-                    Done::Delivered { generation, ask: 0, deliveries }
-                }, failed(0, asked));
-            }
+            waits.extend(self.ask_live(&reader, branch, generation, &wanted, asks.asks, clock_hour));
         }
         waits.extend(self.compared_asks(&clock));
         if !waits.is_empty() {
             let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate)));
             self.answered_in_frame(&waits, budget);
-        }
-        let damaged: VecDeque<AppEvent> = self.dashboard.take_damaged().iter().map(|damage| AppEvent::Damaged { role, revision: revision.clone(), branch: branch.id, part: crate::bake::part(damage) }).collect();
-        self.drain(damaged);
-        let fresh = self.progressed_for != Some(self.dashboard.generation());
-        if !self.progressing && (fresh || self.counts.frames % PROGRESS_FRAMES == 0) {
-            self.progressed_for = Some(self.dashboard.generation());
-            self.progressing = true;
-            let (sources, generation, branch, extent, recording) = (self.dashboard.sources(), self.dashboard.generation(), branch.id, branch.extent, recording);
-            let (failed, failed_revision) = (recording.clone(), revision.clone());
-            self.pool.run(move || {
-                let instances: Vec<Instance> = sources.iter().map(|(_, instance)| instance.clone()).collect();
-                let measured = crate::progress::measuring();
-                let (progress, baked) = match reader.store(branch) {
-                    Ok(Some(store)) => (io::progress(Some(&store), &instances, extent, reader.format()), true),
-                    _ => (io::progress(None, &instances, extent, reader.format()), false),
-                };
-                let progress = instances.into_iter().zip(progress).collect();
-                Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended: false, measured }
-            }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false, measured: 0 }));
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.look.reduced;
@@ -3319,7 +3205,7 @@ impl Shell {
             return;
         }
         let branch = self.app.campaigns().shown().map(|(_, branch)| branch.id);
-        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).and_then(|reader| reader.native());
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native());
         let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).and_then(|live| crate::details::reading::Handle::over(&live));
         let mut retired = Vec::new();
         let jobs = self.tables.follow(self.app.details(), &mut retired, &handle);
@@ -3379,7 +3265,7 @@ impl Shell {
             move || {
                 let live = match held {
                     Some(live) => Ok(live),
-                    None => reader.native().ok_or_else(|| crate::native::NOT_BAKED.to_owned()).and_then(|native| native.live(branch_id)).and_then(|live| crate::details::reading::Handle::over(&live).map(Arc::new).ok_or_else(|| crate::native::NOT_BAKED.to_owned())),
+                    None => reader.native().live(branch_id).and_then(|live| crate::details::reading::Handle::over(&live).map(Arc::new).ok_or_else(|| crate::native::NOT_BAKED.to_owned())),
                 };
                 match live {
                     Ok(live) => Done::ArmyDetail { id, ticket, result: crate::details::army::read_detail(live.live(), &kind), live: Some(live) },
@@ -3540,7 +3426,7 @@ impl Shell {
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
             self.pool.run(
                 move || {
-                    let (handle, facts, links) = crate::details::reader::run(&job, || reader.native().ok_or_else(|| crate::details::reader::NO_READER.to_owned())?.live(branch));
+                    let (handle, facts, links) = crate::details::reader::run(&job, || reader.native().live(branch));
                     Done::ReaderWindow { id, ticket, handle, facts, links }
                 },
                 move |why| Done::ReaderWindow { id, ticket, handle: None, facts: crate::details::reader::missing(title, hour, &why), links: Vec::new() },
@@ -3553,18 +3439,12 @@ impl Shell {
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let (id, ticket, subject, hour, branch_id) = (want.id, want.ticket, want.subject, want.hour, branch.id);
-        let live = reader.native().and_then(|native| self.leaders.reading(id, branch_id, || native.window_live(branch_id)));
+        let Some(live) = self.leaders.reading(id, branch_id, || reader.native().window_live(branch_id)) else { return };
         self.pool.run(
             move || {
-                use crate::details::leaders::{Source, read_dossier};
                 let result = match live {
-                    Some(Ok(live)) => read_dossier(Source::Reader(&live), &subject, hour),
-                    Some(Err(why)) => app_state::details::Read::Failed(why),
-                    None => match reader.store(branch_id) {
-                        Ok(Some(store)) => read_dossier(Source::Prepared(&store), &subject, hour),
-                        Ok(None) => app_state::details::Read::Failed(crate::details::leaders::NOT_BAKED.to_owned()),
-                        Err(why) => app_state::details::Read::Failed(why.to_string()),
-                    },
+                    Ok(live) => crate::details::leaders::read_dossier(&live, &subject, hour),
+                    Err(why) => app_state::details::Read::Failed(why),
                 };
                 Done::LeaderDossier { id, ticket, result }
             },
@@ -3739,13 +3619,13 @@ impl Shell {
     }
 
     fn withheld_details(&self) -> &'static [&'static str] {
-        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some();
         crate::details::withheld_from_rows(native)
     }
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
-        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some();
         if !native && crate::details::army::is_size_endpoint(&endpoint) {
             self.show_country(native_land::detail::army_size::tag_of_subject(&subject));
             return;
@@ -4810,81 +4690,8 @@ impl Shell {
         }
     }
 
-    fn first_instance(&self) -> Result<Instance, String> {
-        first_chain_instance(self.app.pages().placements())
-    }
-
-    pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
-        self.require_explicit_data("damage")?;
-        io::damage(&self.guard(), &self.folders.data, recording, &self.first_instance()?)
-    }
-
-    pub fn hold_writer(&self, recording: &Path) -> Result<timeline::Writer<dataset::StateCodec>, String> {
-        self.require_explicit_data("hold-writer")?;
-        io::hold_writer(&self.guard(), &self.folders.data, recording, &self.first_instance()?)
-    }
-
     pub fn retry_widget(&mut self, index: usize) -> bool {
-        if self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).is_some_and(|launch| matches!(launch.child, app_state::bake::Child::Refused { .. })) {
-            self.retry_bake();
-        }
         self.dashboard.retry(index)
-    }
-
-    fn retry_bake(&mut self) {
-        let Some(role) = self.app.campaigns().shown_role() else { return };
-        let Some(Campaign::Open { recording, branch, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) else { return };
-        let (revision, branch, from, wants) = (recording.revision.clone(), *branch, self.app.sample().map(|sample| sample.hour()), self.wants());
-        self.refusal_offered = None;
-        self.progressed_for = None;
-        self.redraw = true;
-        self.dashboard.ask_again();
-        self.act(AppEvent::RetryBake { role, revision, branch, from, wants });
-    }
-
-    fn chain_of(&self, role: Role) -> Option<app_state::bake::Chain> {
-        match self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
-            Some(Campaign::Open { recording, branch, joins, .. }) => Some(app_state::bake::Chain { revision: recording.revision.clone(), branch: *branch, joins: joins.clone() }),
-            _ => None,
-        }
-    }
-
-    fn bake_of(&self, role: Role) -> Option<&app_state::bake::Launch> {
-        self.chain_of(role).and_then(|chain| self.app.bakes().of(&chain))
-    }
-
-    fn wants(&self) -> app_state::bake::Wants {
-        let pages = self.app.pages();
-        let shown = pages.shown();
-        let elsewhere = pages.document().pages.iter().filter(|page| page.id != *shown).flat_map(|page| match pages.edit(&page.id) {
-            app_state::pages::Edit::Editing { draft, .. } => draft.as_slice(),
-            app_state::pages::Edit::Viewing => page.layout().placements.as_slice(),
-        });
-        crate::bake::wants(pages.placements(), elsewhere)
-    }
-
-    fn bake_fact(&mut self) {
-        use app_state::bake::Child;
-        let state = self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).map(|launch| launch.child.clone());
-        let progress = self.progress.as_ref().map(|(_, _, progress)| *progress);
-        let text = match (state, progress) {
-            (Some(Child::Refused { why }), _) if why == crate::native::NO_BAKE => None,
-            (Some(Child::Refused { why }), _) => Some(why),
-            (Some(Child::Running { .. } | Child::Starting { exited: None, .. }), progress) => preparing(progress),
-            (Some(Child::Ended { exit: app_state::bake::Exit { code: Some(code) }, .. }), _) if code != 0 => Some(format!("The background bake stopped with status {code}; the widgets show what was prepared.")),
-            _ => None,
-        };
-        if text == self.baking {
-            return;
-        }
-        self.baking = text.clone();
-        self.redraw = true;
-        let about = About::Fact(BAKE.into());
-        let event = match text {
-            Some(text) => NoticeEvent::Post { about, text, dismissal: Dismissal::BySender },
-            None => NoticeEvent::End(about),
-        };
-        self.drain([AppEvent::Notice(event)].into());
     }
 
     fn post(&mut self, about: About, text: String, dismissal: Dismissal) {
@@ -4962,7 +4769,6 @@ impl Shell {
     fn execute(&mut self, effect: AppEffect, queue: &mut VecDeque<AppEvent>) {
         match effect {
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
-                let cache = self.folders.data.clone();
                 let replace = match self.replace_on_open.take() {
                     Some(from) => match self.confine(&path, true) {
                         Ok(()) => Ok(Some(from)),
@@ -4971,7 +4777,7 @@ impl Shell {
                     None => Ok(None),
                 };
                 self.pool.run(move || {
-                    let result = replace.and_then(|replace| io::open_watched(&path, &cache, &joins, || match replace {
+                    let result = replace.and_then(|replace| io::open_watched(&path, &joins, || match replace {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
                     })).and_then(|opened| match revision {
@@ -4982,8 +4788,7 @@ impl Shell {
                 }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
-                let cache = self.folders.data.clone();
-                self.pool.run(move || Done::Opened { role, token, result: io::reopen(&path, &cache, &joins).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
+                self.pool.run(move || Done::Opened { role, token, result: io::reopen(&path, &joins).map(Box::new) }, move |why| Done::Opened { role, token, result: Err(why) });
             }
             AppEffect::Campaign(role, CampaignEffect::Release { recording }) => {
                 if self.readers.remove(&role).is_some() {
@@ -5007,12 +4812,10 @@ impl Shell {
                     reader.repoint(path);
                 }
             }
-            AppEffect::Bake(effect) => self.bake(effect, queue),
             AppEffect::Header(role, HeaderEffect::Resolve { token, slot, branch, hour }) => match self.readers.get(&role).map(Arc::clone) {
                 Some(reader) => {
-                    let cache = self.folders.content_cache.clone();
                     self.pool.run(
-                        move || Done::Header { role, event: app_state::country::HeaderEvent::Resolved { token, holder: reader.countries(branch, &cache).ok().and_then(|countries| countries.holder(slot, hour)) } },
+                        move || Done::Header { role, event: app_state::country::HeaderEvent::Resolved { token, holder: reader.countries(branch).ok().and_then(|countries| countries.holder(slot, hour)) } },
                         move |why| panicked("header country", why, Done::Header { role, event: app_state::country::HeaderEvent::Resolved { token, holder: None } }),
                     );
                 }
@@ -5030,7 +4833,7 @@ impl Shell {
                     Ok(source) => {
                         let settings = self.map_settings_of(surface);
                         let host = self.map_host();
-                        self.map.create((token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, (&folders, &settings, host))
+                        self.map.create((token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, (&folders, &settings, host))
                     }
                     Err(why) => Err(why),
                 };
@@ -5117,7 +4920,6 @@ impl Shell {
         }
         let mut done = std::mem::take(&mut self.held);
         done.extend(self.pool.finished());
-        done.extend(self.children.exited().into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
         for one in done {
             self.reply(one);
         }
@@ -5240,38 +5042,6 @@ impl Shell {
             Done::Delivered { generation, deliveries, .. } => {
                 dashboard_base::stamps::first("first answers applied");
                 self.dashboard.arrived(generation, deliveries);
-            }
-            Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended, measured } => {
-                if ended {
-                    self.dashboard.bake_ended(generation);
-                    self.bakes_ended += 1;
-                    self.redraw = true;
-                } else {
-                    self.progressing = false;
-                }
-                if generation == self.dashboard.generation() && self.progress_order.newer(generation, measured) {
-                    let whole = crate::dashboard::aggregate(&progress);
-                    let incomplete = !baked || whole.hours_baked < whole.hours || whole.days_baked < whole.days;
-                    let instances: Vec<Instance> = progress.iter().map(|(instance, _)| instance.clone()).collect();
-                    self.dashboard.progressed(generation, progress);
-                    self.progress = Some((recording, branch, whole));
-                    let wants = self.wants();
-                    let chain = self.chain_of(role);
-                    let covered = chain.as_ref().and_then(|chain| self.app.bakes().of(chain)).is_none_or(|launch| launch.order.wants.covers(&wants));
-                    if (incomplete || !covered) && !wants.first.is_empty() {
-                        let from = self.app.sample().map(|sample| sample.hour());
-                        self.step(AppEvent::Missing { role, revision, branch, from, wants }, &mut queue);
-                    }
-                    if let Some(chain) = chain {
-                        let bakes = self.app.bakes();
-                        let reasons = instances.into_iter().map(|instance| {
-                            let why = bakes.waits(&chain, crate::bake::planned(&instance)).map(Arc::from);
-                            (instance, why)
-                        });
-                        let reasons = reasons.collect();
-                        self.dashboard.unplanned(generation, reasons);
-                    }
-                }
             }
             Done::Picked { folder, path: Some(path) } => {
                 let next = folder.with(self.app.settings().value(), Some(path));
@@ -5482,20 +5252,6 @@ impl Shell {
                 }
                 self.redraw = true;
             }
-            Done::Rebaked { token, damage, result } => {
-                self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(rebuilding(&damage))))].into());
-                let outcome = match result {
-                    Ok(io::Rebuilt::Done) => {
-                        self.rebakes.1 += 1;
-                        self.progressed_for = None;
-                        self.redraw = true;
-                        app_state::bake::Rebaked::Done
-                    }
-                    Ok(io::Rebuilt::Held(reason)) => app_state::bake::Rebaked::Held(reason.to_string()),
-                    Err(why) => app_state::bake::Rebaked::Failed(why),
-                };
-                self.step(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome }), &mut queue);
-            }
             Done::Watching { folder, result } => match result {
                 Ok(watcher) if self.watching.as_ref() == Some(&folder) => {
                     self.watcher = Some(watcher);
@@ -5510,98 +5266,8 @@ impl Shell {
                     self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser);
                 }
             },
-            Done::BakeStarted { token, child: Ok(tied) } => {
-                let pid = tied.pid();
-                self.children.adopt(token, tied);
-                if self.step(AppEvent::Bake(app_state::bake::BakeEvent::Started { token, pid }), &mut queue).is_some() {
-                    self.children.forget(token);
-                }
-            }
-            Done::BakeStarted { token, child: Err(why) } => {
-                self.step(AppEvent::Bake(app_state::bake::BakeEvent::NotStarted { token, why }), &mut queue);
-            }
-            Done::BakeExited { token, exit } => {
-                let chain = self.app.bakes().launches().find(|(held, _)| *held == token).map(|(_, launch)| launch.order.chain.clone());
-                self.step(AppEvent::Bake(app_state::bake::BakeEvent::Exited { token, exit }), &mut queue);
-                if let Some(chain) = chain {
-                    self.bake_ended(&chain);
-                }
-            }
         }
         self.drain(queue);
-    }
-
-    fn bake_ended(&mut self, chain: &app_state::bake::Chain) {
-        let shown = self.app.campaigns().shown_role();
-        let held: Vec<(Role, RecordingId, Arc<Reader>, playback_clock::Extent)> = self
-            .readers
-            .iter()
-            .filter_map(|(role, reader)| match self.app.campaigns().slot(*role).map(app_state::session::Slot::state) {
-                Some(Campaign::Open { recording, .. }) if recording.revision == chain.revision => {
-                    let extent = recording.branches.iter().find(|branch| branch.id == chain.branch).map_or(playback_clock::Extent { first: 0, last: 0 }, |branch| branch.extent);
-                    Some((*role, recording.id.clone(), Arc::clone(reader), extent))
-                }
-                _ => None,
-            })
-            .collect();
-        for (role, recording, reader, extent) in held {
-            let (branch, revision) = (chain.branch, chain.revision.clone());
-            let (generation, instances): (u64, Vec<Instance>) = match shown == Some(role) && self.dashboard.shown().is_some_and(|content| content.role == role && content.branch == branch) {
-                true => (self.dashboard.generation(), self.dashboard.sources().into_iter().map(|(_, instance)| instance).collect()),
-                false => (u64::MAX, Vec::new()),
-            };
-            let (failed, failed_revision) = (recording.clone(), revision.clone());
-            self.pool.run(move || {
-                let (progress, baked, measured) = match reader.store(branch) {
-                    Ok(Some(store)) => {
-                        store.lock().unwrap_or_else(PoisonError::into_inner).bake_ended();
-                        let measured = crate::progress::measuring();
-                        (io::progress(Some(&store), &instances, extent, reader.format()), true, measured)
-                    }
-                    _ => (io::progress(None, &instances, extent, reader.format()), false, crate::progress::measuring()),
-                };
-                Done::Progressed { generation, role, revision, recording, branch, progress: instances.into_iter().zip(progress).collect(), baked, ended: true, measured }
-            }, move |why| panicked("bake ended", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: true, measured: 0 }));
-        }
-    }
-
-    fn bake(&mut self, effect: app_state::bake::BakeEffect, queue: &mut VecDeque<AppEvent>) {
-        use app_state::bake::BakeEffect;
-        match effect {
-            BakeEffect::Spawn { token, order } => {
-                let (guard, exits) = (self.guard(), self.children.exits());
-                let (baker, data, content) = (self.folders.baker.clone(), self.folders.data.clone(), self.folders.content_cache.clone());
-                let start = move || {
-                    guard.check(&data)?;
-                    guard.check(&content)?;
-                    crate::revision::follow(&order.path, &order.chain.revision)?;
-                    if crate::native::is_native(&order.path) {
-                        return Err(crate::native::NO_BAKE.to_owned());
-                    }
-                    let joins = crate::bake::joins(&order.chain.joins)?;
-                    crate::bake::start(token, &crate::bake::order(&baker, &order.path, order.chain.branch, order.from, &data, &content, &joins, &order.wants), exits)
-                };
-                self.pool.run(move || Done::BakeStarted { token, child: start() }, move |why| Done::BakeStarted { token, child: Err(why) });
-            }
-            BakeEffect::Stop { token } => self.children.stop(token),
-            BakeEffect::Rebake { token, chain, part } => {
-                let branch = chain.branch;
-                let holder = self.app.holders(&chain).find_map(|role| self.readers.get(&role).map(Arc::clone));
-                let (reader, damage) = match (holder, crate::bake::damage(&part)) {
-                    (Some(reader), Ok(damage)) => (reader, damage),
-                    (None, _) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(app_state::session::NO_CAMPAIGN.into()) })),
-                    (_, Err(why)) => return queue.push_back(AppEvent::Bake(app_state::bake::BakeEvent::Rebaked { token, outcome: app_state::bake::Rebaked::Failed(why) })),
-                };
-                self.rebakes.0 += 1;
-                self.post(About::Fact(rebuilding(&damage)), format!("Discarding a damaged part of {} (hours {} to {}) so the background bake writes it again.", damage.instance, damage.chunk.first(), damage.chunk.last()), Dismissal::BySender);
-                let failed = damage.clone();
-                self.pool.run(move || {
-                    let result = reader.discard(branch, &damage.instance, damage.chunk);
-                    Done::Rebaked { token, damage, result }
-                }, move |why| Done::Rebaked { token, damage: failed, result: Err(why) });
-            }
-            BakeEffect::Tell { .. } => {}
-        }
     }
 
     pub fn routed_hover(&self) -> Option<Surface> {
@@ -5831,22 +5497,6 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
     })
 }
 
-fn first_chain_instance(placements: &[app_state::layout::Placement]) -> Result<Instance, String> {
-    for placement in placements {
-        let Some(view) = crate::catalogue::find(&placement.view) else { continue };
-        let options = crate::catalogue::options(view, &placement.options)?;
-        if let Some(instance) = view
-            .sources(&options)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .find(|instance| matches!(::catalogue::dataset(instance.name()), Some(dataset::Registration::Chain(_))))
-        {
-            return Ok(instance);
-        }
-    }
-    Err("The shown page has no placed view that reads a chain dataset.".to_owned())
-}
-
 impl Shell {
     fn games_pass(&mut self) {
         use crate::details::game::Step;
@@ -5857,7 +5507,7 @@ impl Shell {
         let service = self.games.bind(&device, &queue, format);
         let campaign = self.app.sample().map(|sample| sample.hour());
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
-        let reading = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).and_then(|reader| reader.native()).and_then(|native| native.on_reader().ok());
+        let reading = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native()).and_then(|native| native.on_reader().ok());
         let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
         let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
@@ -5895,16 +5545,10 @@ impl Shell {
         self.pool.run(
             move || {
                 let result = guard.check(&cache).map_err(GameWindowError::refused).and_then(|()| {
-                    let reading = reader.native().map(crate::native::Native::on_reader).transpose().map_err(GameWindowError::refused)?;
-                    let store = match reading {
-                        Some(_) => None,
-                        None => reader.store(job.asked.branch).map_err(|why| GameWindowError::failed(why.to_string()))?,
-                    };
-                    let inputs = Inputs { path: reader.path(), replay: reader.replay().map(|(replay, _)| replay), reading, store, game: game_dir, user: user_dir, cache, service, art };
-                    match reader.native() {
-                        Some(native) => native.scoped(|| game::run(&job, &inputs, kind)),
-                        None => game::run(&job, &inputs, kind),
-                    }
+                    let native = reader.native();
+                    let reading = native.on_reader().map_err(GameWindowError::refused)?;
+                    let inputs = Inputs { reading, game: game_dir, user: user_dir, cache, service, art };
+                    native.scoped(|| game::run(&job, &inputs, kind))
                 });
                 Done::GameComposed(Reply { id, epoch, hour, scale, result })
             },
@@ -6047,14 +5691,6 @@ impl Shell {
     }
 }
 
-fn preparing(progress: Option<Progress>) -> Option<String> {
-    match progress {
-        Some(progress) if progress.complete() => None,
-        Some(progress) => Some(format!("{}: {}", crate::chrome::PREPARING, progress.percents())),
-        None => Some(crate::chrome::PREPARING.to_owned()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -6074,16 +5710,6 @@ mod tests {
         for (rate, hz) in [(FrameRate::Thirty, 30.0), (FrameRate::Sixty, 60.0), (FrameRate::HundredTwenty, 120.0)] {
             assert_eq!(super::frame_rate(&at(rate), Some(144.0)), hz, "{rate:?} holds whatever the display");
         }
-    }
-
-    #[test]
-    fn the_preparing_notice_reports_unfinished_work_and_goes_when_it_is_done() {
-        let at = |hours_baked, days_baked| dashboard_engine::Progress { hours_baked, hours: 1_000, days_baked, days: 40, revision: 1 };
-        let preparing = crate::chrome::PREPARING;
-        assert_eq!(super::preparing(None).as_deref(), Some(preparing), "before any progress is measured the notice names the work alone");
-        assert_eq!(super::preparing(Some(at(250, 40))), Some(format!("{preparing}: 25% hourly, 100% daily")));
-        assert_eq!(super::preparing(Some(at(999, 40))), Some(format!("{preparing}: 99% hourly, 100% daily")), "unfinished work never reads as 100%");
-        assert_eq!(super::preparing(Some(at(1_000, 40))), None, "finished work has nothing left to report, though the child has not exited yet");
     }
 
     fn scope(hour: i32, branch: u64) -> super::CountryScope {
@@ -6177,18 +5803,4 @@ mod tests {
         assert_eq!(super::nav(egui::Key::Num7), Some(widget_core::Nav::Char('7')));
     }
 
-    #[test]
-    fn first_chain_instance_skips_series_datasets_and_names_their_absence() {
-        let catalogue = crate::catalogue::build();
-        let placed = |kind: &str, view: &str, id: u32| {
-            let view = app_state::layout::ViewRef { kind: kind.into(), view: view.into() };
-            catalogue.placement(&view, app_state::layout::PlacementId(id), None).expect("view is in the catalogue")
-        };
-        let series_first = super::first_chain_instance(&[placed("game-score", "lines", 1)]).expect("skips the stream dataset to pick its chain label source");
-        assert!(matches!(::catalogue::dataset(series_first.name()), Some(dataset::Registration::Chain(_))), "picked a chain dataset: {series_first}");
-        let chain_first = super::first_chain_instance(&[placed("army-size", "lines", 2)]).expect("picks the first placed chain dataset");
-        assert_eq!(chain_first.name(), "land.army");
-        let missing = super::first_chain_instance(&[]).expect_err("an empty page names that no placed view reads a chain dataset");
-        assert!(missing.contains("chain dataset"), "{missing}");
-    }
 }

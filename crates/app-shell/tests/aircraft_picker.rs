@@ -137,7 +137,6 @@ fn run_chrome(
         fonts: None,
         pointer: None,
         details: &[],
-        prepared: None,
         recording: None,
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },

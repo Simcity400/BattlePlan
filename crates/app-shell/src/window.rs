@@ -36,7 +36,6 @@ struct Driver {
     pointer: egui::Pos2,
     until: Option<(u32, u64, u64)>,
     window: Option<Arc<Winit>>,
-    writers: Vec<timeline::Writer<dataset::StateCodec>>,
 }
 
 impl Driver {
@@ -157,8 +156,6 @@ impl Driver {
                 Action::Timeout(_) => {}
                 Action::Draw(_) => return Err(DRAWS_ALWAYS.into()),
                 Action::Measure(_) => return Err(MEASURES_HEADLESS.into()),
-                Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
-                Action::HoldWriter(recording) => self.writers.push(shell.hold_writer(&recording)?),
                 Action::Until { label, frames } => {
                     if shell.find(&label).is_none() {
                         let drawn = shell.frames_drawn();
@@ -185,7 +182,7 @@ impl Driver {
                     shell.retry_widget(index);
                 }
                 Action::Frames { count, dt } => self.wait = f64::from(count) * dt,
-                Action::Settle | Action::WaitBakes | Action::Visible(_) => {}
+                Action::Settle | Action::Visible(_) => {}
                 Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
                 Action::PopOutLost => return Err(POPOUT_HEADLESS.into()),
                 Action::Shot(path) => {

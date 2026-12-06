@@ -45,10 +45,6 @@ fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state
     let data = entered.cache().map_err(|error| error.to_string())?;
     let config = entered.config().map_err(|error| error.to_string())?;
     let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
-    let baker = match &args.baker {
-        Some(program) => app_shell::bake::Baker::program(program.clone()),
-        None => app_shell::bake::Baker::worker(std::env::current_exe().map_err(|error| error.to_string())?),
-    };
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
     #[cfg(target_os = "linux")]
     if explicit_data {
@@ -60,7 +56,7 @@ fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state
         }
     }
     let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(entered).map_err(|error| error.to_string())?;
-    Ok((Folders { data, content_cache, documents: app_shell::io::Documents::under(&config), baker, roots, explicit_data, recorder_settings }, set_aside))
+    Ok((Folders { data, content_cache, documents: app_shell::io::Documents::under(&config), roots, explicit_data, recorder_settings }, set_aside))
 }
 
 fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides {
@@ -141,15 +137,11 @@ fn run(args: Args) -> Result<(), String> {
 
 type Command = fn(Vec<OsString>) -> u8;
 
-fn worker(args: Vec<OsString>) -> u8 {
-    u8::try_from(bake_app::cli::run(args)).unwrap_or(1)
-}
-
 fn data(args: Vec<OsString>) -> u8 {
     match args.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, OsString>>() {
-        Ok(args) => u8::try_from(bake_app::data::run(args)).unwrap_or(1),
+        Ok(args) => u8::try_from(app_shell::data::run(args)).unwrap_or(1),
         Err(unread) => {
-            eprintln!("battleplan {}: every argument must be Unicode text, and {} is not", bake_app::data::COMMAND, unread.to_string_lossy());
+            eprintln!("battleplan {}: every argument must be Unicode text, and {} is not", app_shell::data::COMMAND, unread.to_string_lossy());
             2
         }
     }
@@ -192,10 +184,9 @@ fn encoder_worker(_: Vec<OsString>) -> u8 {
     u8::try_from(video_export::mf_worker::run_worker()).unwrap_or(1)
 }
 
-const COMMANDS: [(&str, bool, Command); 5] = [
-    (app_shell::bake::WORKER, false, worker),
+const COMMANDS: [(&str, bool, Command); 4] = [
     (video_export::mf_worker::WORKER_ARG, false, encoder_worker),
-    (bake_app::data::COMMAND, true, data),
+    (app_shell::data::COMMAND, true, data),
     (args::RENDER, true, render),
     (args::EXPORT_VIDEO, true, export_video),
 ];

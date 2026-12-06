@@ -267,18 +267,9 @@ fn checks(effects: &[AppEffect]) -> Vec<(Role, Token, Vec<PathBuf>)> {
         .collect()
 }
 
-fn bake_paths(effects: &[AppEffect]) -> Vec<(String, PathBuf)> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            AppEffect::Bake(crate::bake::BakeEffect::Spawn { order, .. }) => Some((order.chain.revision.clone(), order.path.clone())),
-            _ => None,
-        })
-        .collect()
-}
 
 #[test]
-fn refreshing_two_revisions_keeps_each_reader_and_bake_on_its_own_file() {
+fn refreshing_two_revisions_keeps_each_reader_on_its_own_file() {
     let mut app = start();
     let older = revision_at(&mut app, "/recordings/backup/one.battleplan", "old", 50);
     let newer = revision_at(&mut app, "/recordings/one.battleplan", "new", 150);
@@ -293,9 +284,6 @@ fn refreshing_two_revisions_keeps_each_reader_and_bake_on_its_own_file() {
     }
     assert_eq!(app.campaigns().slot(older).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/backup/one.battleplan")));
     assert_eq!(app.campaigns().slot(newer).and_then(|slot| slot.path()), Some(&PathBuf::from("/recordings/one.battleplan")));
-    let baked = [(older, "old"), (newer, "new")].map(|(role, revision)| bake_paths(&app.step(AppEvent::Missing { role, revision: revision.into(), branch: 1, from: None, wants: crate::bake::Wants::default() }).effects()));
-    assert_eq!(baked[0], vec![("old".to_owned(), PathBuf::from("/recordings/backup/one.battleplan"))]);
-    assert_eq!(baked[1], vec![("new".to_owned(), PathBuf::from("/recordings/one.battleplan"))], "each bake order names its own revision's file");
     let effects = listed(&mut app, &["/recordings/one.battleplan"]);
     assert!(checks(&effects).iter().all(|(role, _, paths)| *role != older || *paths == [PathBuf::from("/recordings/backup/one.battleplan")]), "the backup is gone and the only listed file is held by the other revision's reader, so it is not offered: {effects:?}");
 }
@@ -761,7 +749,11 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
-    super::bake::place_saved(&mut app, &leave);
+    for effect in leave {
+        if let AppEffect::Notes(SaveEffect::Write { token, .. }) = effect {
+            app.step(AppEvent::NotesWrite(SaveEvent::Written(token)));
+        }
+    }
     assert_eq!(app.prompt().unwrap().title, "Cancel video export and close?");
     assert_eq!(app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects(), [AppEffect::Export(ExportEffect::Cancel { token }), AppEffect::Exit]);
     assert!(matches!(app.export().state(), Exporting::Cancelled { .. }));
@@ -1584,7 +1576,6 @@ fn restoring_a_backup_at_the_old_path_cannot_feed_the_open_revision() {
     assert_eq!((*r, paths), (role, &vec![one.clone(), archived.clone()]), "the slot's own path first, then every other file of the campaign");
     let effects = app.step(AppEvent::Campaign(role, CampaignEvent::Repointed { token: *token, to: archived.clone() })).effects();
     assert!(matches!(&effects[..], [AppEffect::Campaign(_, CampaignEffect::Repoint { path, .. })] if *path == archived), "the restored file at the old path is another revision, so the reader follows the archived one: {effects:?}");
-    assert_eq!(bake_paths(&app.step(AppEvent::Missing { role, revision: "archived".into(), branch: 1, from: None, wants: crate::bake::Wants::default() }).effects()), vec![("archived".to_owned(), archived.clone())], "the bake is given the file that holds its revision");
 
     let mut app = start();
     let role = revision_at(&mut app, "/recordings/one.battleplan", "archived", 150);
@@ -1592,7 +1583,6 @@ fn restoring_a_backup_at_the_old_path_cannot_feed_the_open_revision() {
     let [(_, token, _)] = checks(&effects)[..] else { panic!("{effects:?}") };
     assert!(app.step(AppEvent::Campaign(role, CampaignEvent::NotRepointed { token, why: "No file holds this revision.".into() })).applied());
     assert_eq!(app.notices().about(&crate::notice::About::Fact(format!("moved {}", role.0))).map(|notice| notice.text.as_str()), Some("No file holds this revision."), "the user is told by name");
-    assert_eq!(bake_paths(&app.step(AppEvent::Missing { role, revision: "archived".into(), branch: 1, from: None, wants: crate::bake::Wants::default() }).effects()), Vec::new(), "no bake is given a file that holds another revision");
     assert_eq!(app.campaigns().holding(&one), None, "the restored file is a different recording");
     let (opened, _) = opening(&app.step(AppEvent::Load(one)).effects());
     assert_ne!(opened, role, "and opens as one, beside the reader that keeps what it read");
