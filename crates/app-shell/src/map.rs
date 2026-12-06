@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use app_state::Token;
@@ -71,12 +71,13 @@ pub struct Frame {
 
 pub struct Given {
     pub showing: app_state::map::Showing,
-    source: Arc<embed::on_reader::OnReader>,
+    source: Weak<embed::on_reader::OnReader>,
 }
 
 impl Given {
     pub fn pieces(&self, branch: u64) -> Vec<(u64, i32, i32)> {
-        self.source.line(branch).into_iter().flat_map(|line| line.stretches.iter())
+        let Some(source) = self.source.upgrade() else { return Vec::new() };
+        source.line(branch).into_iter().flat_map(|line| line.stretches.iter())
             .map(|stretch| (u64::from(stretch.run.0), stretch.first, stretch.last)).collect()
     }
 }
@@ -130,7 +131,7 @@ impl MapView {
         self.drop_held();
         self.given = None;
         let (held, revision) = source.ok_or(NO_SELECTION)?;
-        self.given = Some(Given { showing: showing.clone(), source: Arc::clone(&held) });
+        self.given = Some(Given { showing: showing.clone(), source: Arc::downgrade(&held) });
         let recording = &showing.recording;
         let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, settings, &self.wake)?;
         map.muted(host.muted);
@@ -417,7 +418,7 @@ mod tests {
         let runs: Vec<u64> = on.reader().branches().runs.iter().map(|run| u64::from(run.id.0)).collect();
         assert_eq!(runs.iter().copied().filter(|&id| on.holds(id)).collect::<std::collections::BTreeSet<_>>(), offered, "the map holds exactly the app's histories");
         let showing = app_state::map::Showing { recording: campaign, path, branch: opened.recording.branches[0].id, revision: opened.recording.revision.clone(), joins };
-        let given = Given { showing, source: Arc::clone(&on) };
+        let given = Given { showing, source: Arc::downgrade(&on) };
         for branch in &opened.recording.branches {
             assert_eq!(on.range(branch.id), Some((branch.extent.first, branch.extent.last)), "history {}: the map covers the hours the app lists", branch.id);
             let pieces = given.pieces(branch.id);
