@@ -142,7 +142,7 @@ fn a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_rev
     std::fs::create_dir_all(&folder.0).unwrap();
     let (path, copy) = (folder.0.join("campaign.battleplan"), folder.0.join("revision.battleplan"));
     let mut opened: Option<Watching> = None;
-    let compactions = dashboard_base::test_fixtures::bakeable_native_recording_compacted_while_open(&path, dashboard_core::test_fixtures::CAMPAIGN, HOURS, OPENED_AFTER, &mut || {
+    let compactions = dashboard_base::test_fixtures::fixture_recording_compacted_while_open(&path, dashboard_core::test_fixtures::CAMPAIGN, HOURS, OPENED_AFTER, &mut || {
         opened = Some(Watching::open(&path));
         std::fs::copy(&path, &copy).unwrap();
     });

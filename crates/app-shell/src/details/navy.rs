@@ -202,7 +202,7 @@ mod tests {
     use crate::details::reading::Handle;
     use app_state::Machine;
     use app_state::details::{Area, Details, DetailsEvent, Fit, Opening, Origin, Shown};
-    use dashboard_base::test_fixtures::{NAVY_HOURS, NAVY_SHIPS, NAVY_TASK_FORCES, bakeable_navy_recording, navy_inputs, navy_read_at};
+    use dashboard_base::test_fixtures::{NAVY_HOURS, NAVY_SHIPS, NAVY_TASK_FORCES, fixture_navy_recording, navy_inputs, navy_read_at};
     use replay_data::rows::TableId;
     use std::sync::Arc;
     use widget_core::Fixed;
@@ -219,7 +219,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder.0);
         std::fs::create_dir_all(&folder.0).unwrap();
         let path = folder.0.join("native.battleplan");
-        bakeable_navy_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
+        fixture_navy_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         (folder, opened)
     }

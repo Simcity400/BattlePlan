@@ -31,7 +31,7 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     let folder = Folder(std::env::temp_dir().join(format!("bp-army-size-window-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("native.battleplan");
-    dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
     let opened = app_shell::native::Native::open(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
     let branch = opened.recording.branches[0].id;
     let shared = opened.native.live(branch).unwrap();

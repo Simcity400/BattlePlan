@@ -65,7 +65,7 @@ impl Scratch {
 
     fn recording(&self) -> PathBuf {
         let path = self.0.join("campaign.battleplan");
-        dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         path
     }
 

@@ -420,7 +420,7 @@ mod tests {
     use crate::details::reading::Handle;
     use app_state::Machine;
     use app_state::details::{Area, Details, DetailsEvent, Opening, Origin, Shown};
-    use dashboard_base::test_fixtures::{FUEL_DIVISION_RATES, FUEL_HOURS, FUEL_TASK_FORCE_RATE, bakeable_fuel_recording, fuel_read_at};
+    use dashboard_base::test_fixtures::{FUEL_DIVISION_RATES, FUEL_HOURS, FUEL_TASK_FORCE_RATE, fixture_fuel_recording, fuel_read_at};
 
     struct Folder(std::path::PathBuf);
     impl Drop for Folder {
@@ -468,7 +468,7 @@ mod tests {
     fn each_fuel_window_asks_its_own_reader_once_for_its_hour_and_leaves_no_interest_when_closed() {
         let folder = folder("asks");
         let path = folder.0.join("native.battleplan");
-        bakeable_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
+        fixture_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let branch = opened.recording.branches[0].id;
         let dashboard = opened.native.live(branch).unwrap();
@@ -510,7 +510,7 @@ mod tests {
     fn the_fuel_windows_show_the_recorded_day_by_the_old_windows_rules_at_every_hour() {
         let folder = folder("figures");
         let path = folder.0.join("native.battleplan");
-        bakeable_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
+        fixture_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
         let (q, g) = (day::QUANTITY, day::GAIN);
@@ -590,7 +590,7 @@ mod tests {
     fn stability_window(name: &str) -> (Folder, crate::native::Opened) {
         let folder = folder(name);
         let path = folder.0.join("native.battleplan");
-        dashboard_base::test_fixtures::bakeable_stability_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
+        dashboard_base::test_fixtures::fixture_stability_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         (folder, opened)
     }

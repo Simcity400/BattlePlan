@@ -292,7 +292,6 @@ blake3 = "1"
 bytemuck = "1"
 dashboard-core = { path = "crates/dashboard-core" }
 dashboard-declare = { path = "crates/dashboard-declare" }
-dashboard-query = { path = "crates/dashboard-query" }
 dashboard-effects = { path = "crates/dashboard-effects" }
 dashboard-text = { path = "crates/dashboard-text" }
 engine-mutations = { path = "crates/engine-mutations" }

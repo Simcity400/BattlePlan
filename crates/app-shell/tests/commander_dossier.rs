@@ -371,7 +371,7 @@ fn recorded_fixture(name: &str, sessions: &[(std::ops::Range<i32>, i64)]) -> (Fo
     let _ = std::fs::remove_dir_all(&folder.0);
     std::fs::create_dir_all(&folder.0).unwrap();
     let new = folder.0.join("campaign.battleplan");
-    dashboard_base::test_fixtures::bakeable_leaders_recording(&new, b"campaign-leaders", true, sessions);
+    dashboard_base::test_fixtures::fixture_leaders_recording(&new, b"campaign-leaders", sessions);
     (folder, new)
 }
 

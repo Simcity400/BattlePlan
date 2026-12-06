@@ -90,7 +90,7 @@ fn synthetic_hours(path: &Path, campaign: &[u8], hours: i32) {
     match bytes {
         Some(bytes) => std::fs::write(path, bytes).unwrap(),
         None => {
-            dashboard_base::test_fixtures::bakeable_native_recording(path, campaign, hours);
+            dashboard_base::test_fixtures::fixture_recording(path, campaign, hours);
             let bytes = std::fs::read(path).unwrap();
             cache.lock().unwrap().insert(key, bytes);
         }
@@ -226,7 +226,7 @@ fn closing_a_recording_releases_its_reader() {
 
 fn native_recording(run: &Run, name: &str) -> String {
     let path = run.dir.join(format!("{name}.battleplan"));
-    dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
     path.to_string_lossy().into_owned()
 }
 
@@ -1367,7 +1367,7 @@ fn assigned_widget_reads_its_own_campaign() {
 
 fn native_sessions(run: &Run, name: &str, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) -> String {
     let path = run.dir.join(format!("{name}.battleplan"));
-    dashboard_base::test_fixtures::bakeable_native_loads(&path, campaign, sessions);
+    dashboard_base::test_fixtures::fixture_loads(&path, campaign, sessions);
     path.to_string_lossy().into_owned()
 }
 
@@ -1510,8 +1510,8 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
     let first = folder.join("first.battleplan");
-    dashboard_base::test_fixtures::bakeable_native_recording(&first, dashboard_core::test_fixtures::CAMPAIGN, 48);
-    dashboard_base::test_fixtures::bakeable_native_loads(&folder.join("second.battleplan"), SECOND, &[(0..96, 0)]);
+    dashboard_base::test_fixtures::fixture_recording(&first, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    dashboard_base::test_fixtures::fixture_loads(&folder.join("second.battleplan"), SECOND, &[(0..96, 0)]);
     fixture::install(&run);
     let lib = folder.to_string_lossy().into_owned();
     let open = app(json!({ "Frames": { "Open": [COMPARED, "Settings"] } }));
@@ -3766,7 +3766,7 @@ fn twenty_armies(run: &Run) -> String {
     const TAGS: [&str; 20] = ["Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15", "Q16", "Q17", "Q18", "Q19", "Q20"];
     let armies: Vec<Army> = NAMES.iter().zip(TAGS).zip((1..=20u32).rev()).map(|((name, tag), divisions)| Army { tag, name, divisions }).collect();
     let path = run.dir.join("twenty-armies.battleplan");
-    dashboard_base::test_fixtures::bakeable_army_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48, &armies);
+    dashboard_base::test_fixtures::fixture_army_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48, &armies);
     path.to_string_lossy().into_owned()
 }
 fn custom_page(placements: Vec<app_state::layout::Placement>) -> app_state::layout::PagesDocument {
@@ -4104,7 +4104,7 @@ fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples(
 }
 
 fn forked(path: &Path) {
-    dashboard_base::test_fixtures::bakeable_forked_recording(path, b"campaign-forked", 48, 24, 10);
+    dashboard_base::test_fixtures::fixture_forked_recording(path, b"campaign-forked", 48, 24, 10);
 }
 
 fn shown_branch(snapshot: &Value) -> Option<u64> {
@@ -4253,7 +4253,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     use app_state::layout::Cell;
     let run = Run::new("faction-choice");
     let recording = run.dir.join("factions.battleplan");
-    dashboard_base::test_fixtures::bakeable_faction_recording(&recording, b"campaign-factions", 48, 30);
+    dashboard_base::test_fixtures::fixture_faction_recording(&recording, b"campaign-factions", 48, 30);
     let recording = recording.to_string_lossy().into_owned();
     pages_file(&run, &custom_page(vec![place_view("faction-goals", "default", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
     let at = |hour: i32| vec![app(json!({ "Playback": { "Seek": hour } })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];

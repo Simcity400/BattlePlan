@@ -404,7 +404,7 @@ mod tests {
         let folder = Folder(std::env::temp_dir().join(format!("bp-map-chosen-{}", std::process::id())));
         std::fs::create_dir_all(&folder.0).unwrap();
         let path = folder.0.join("chosen.battleplan");
-        dashboard_base::test_fixtures::bakeable_native_sessions(&path, dashboard_core::test_fixtures::CAMPAIGN, &[(0..21, 0), (5..16, 1), (40..51, 2)]);
+        dashboard_base::test_fixtures::fixture_loads(&path, dashboard_core::test_fixtures::CAMPAIGN, &[(0..21, 0), (5..16, 1), (40..51, 2)]);
         let campaign = crate::native::campaign(&path).unwrap();
         let as_recorded = crate::native::Native::open(&path, campaign.clone(), &app_state::session::Joins::new()).unwrap();
         let joins = app_state::session::Joins::from([("2".to_owned(), "0".to_owned())]);

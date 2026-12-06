@@ -342,7 +342,7 @@ mod scan_tests {
     }
 
     fn healthy(path: &Path, campaign: &[u8]) {
-        dashboard_base::test_fixtures::bakeable_native_recording(path, campaign, 2);
+        dashboard_base::test_fixtures::fixture_recording(path, campaign, 2);
     }
 
     #[test]

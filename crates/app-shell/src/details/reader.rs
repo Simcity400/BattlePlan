@@ -691,7 +691,7 @@ mod tests {
     fn each_reader_window_asks_its_own_reader_once_for_its_hour_and_leaves_no_interest_when_closed() {
         let folder = folder("asks");
         let path = folder.0.join("native.battleplan");
-        dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let branch = opened.recording.branches[0].id;
         let dashboard = opened.native.live(branch).unwrap();
@@ -746,7 +746,7 @@ mod tests {
         use native_wars::occupation_reserve::OCCUPATION_RESERVE;
         let folder = folder("formats");
         let new_path = folder.0.join("native.battleplan");
-        dashboard_base::test_fixtures::bakeable_native_recording(&new_path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        dashboard_base::test_fixtures::fixture_recording(&new_path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         let opened = crate::native::Native::open(&new_path, crate::native::campaign(&new_path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
         for hour in [0, 11, 23, 36, 47] {

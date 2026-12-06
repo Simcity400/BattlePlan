@@ -40,3 +40,5 @@ pub(crate) use dashboard_core::test_fixtures;
 pub(crate) use dashboard_core::{dto::*, map_settings, transport};
 
 pub mod stability;
+
+mod surrender;

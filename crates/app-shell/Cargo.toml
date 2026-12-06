@@ -32,7 +32,6 @@ dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-effects.workspace = true
 dashboard-engine.workspace = true
-dashboard-query.workspace = true
 dashboard-text.workspace = true
 dataset.workspace = true
 egui.workspace = true

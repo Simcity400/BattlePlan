@@ -119,8 +119,6 @@
     "dashboard-core": {"build": 9.6, "test": 22.3},
     "dashboard-declare": {"build": 1.4, "test": 4.4},
     "dashboard-effects": {"build": 16.0, "test": 45.1},
-    "dashboard-follow": {"build": 6.5, "test": 52.0},
-    "dashboard-query": {"build": 12.6, "test": 330.4},
     "dashboard-text": {"build": 33.1, "test": 231.6},
     "engine-air-history": {"build": 1.2, "test": 8.0},
     "engine-allocation": {"build": 0.5, "test": 1.3},
