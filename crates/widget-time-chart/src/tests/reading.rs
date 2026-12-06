@@ -31,9 +31,13 @@ fn the_reading_says_what_each_line_point_column_gap_and_end_label_shows() {
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 20), ..ChartState::default() }, 700.0, 300.0);
     let r = read(&m, &d.layout);
     let gap = m.gap_spans()[0].key.as_str().to_owned();
-    for (s, f, x) in [("A", "history", Shown::Exact), ("A", "point", Shown::Exact), ("A", "end label", Shown::Exact), ("A", "head", Shown::Exact), (gap.as_str(), "gap", Shown::Missing)] {
+    for (s, f, x) in [("A", "history", Shown::Exact), ("A", "end label", Shown::Exact), ("A", "head", Shown::Exact), (gap.as_str(), "gap", Shown::Missing)] {
         assert!(has(&r, s, f, x), "{s} {f} {x:?} in {r:?}");
     }
+    assert!(!r.iter().any(|(_, f, _)| f == "point"), "a line without parts draws no point at the hover, so the reading says none: {r:?}");
+    let m = parted(false);
+    let r = read(&m, &draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 10 * 24), line: Some(RowKey::from("ITA")), ..ChartState::default() }, 800.0, 320.0).layout);
+    assert!(has(&r, "ITA", "point", Shown::Exact), "the point drawn on the nearest parted line is in the reading: {r:?}");
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, at_least(12))]);
