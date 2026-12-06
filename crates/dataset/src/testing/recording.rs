@@ -27,15 +27,21 @@ impl Recording {
     }
 
     pub fn cursor(&self, run: u32, inputs: &[Input]) -> Cursor<'_> {
+        Cursor(self.cursors(run, &[inputs]))
+    }
+
+    pub fn cursors(&self, run: u32, readers: &[&[Input]]) -> Cursors<'_> {
         let run = &self.0[run as usize];
         let mut journal = JournalStore::empty();
         journal.begin(run.first);
-        let tables: Vec<_> = inputs.iter().map(|i| (i.table, i.columns.iter().map(|c| column(i.table, c)).collect(), i.keyed)).collect();
-        let inputs = StoreInputs::new(journal.store(), &tables);
-        Cursor {
-            run, next: 0, journal, inputs,
-            map: (0..tables.len()).collect(), before: vec![None; tables.len()],
-        }
+        let readers = readers
+            .iter()
+            .map(|inputs| {
+                let tables: Vec<_> = inputs.iter().map(|i| (i.table, i.columns.iter().map(|c| column(i.table, c)).collect(), i.keyed)).collect();
+                Reader { inputs: StoreInputs::new(journal.store(), &tables), map: (0..tables.len()).collect(), before: vec![None; tables.len()] }
+            })
+            .collect();
+        Cursors { run, next: 0, journal, readers }
     }
 
     pub fn hours(&self, run: u32) -> usize {
@@ -43,36 +49,60 @@ impl Recording {
     }
 }
 
-pub struct Cursor<'a> {
-    run: &'a Run,
-    next: usize,
-    journal: JournalStore,
+struct Reader {
     inputs: StoreInputs,
     map: Vec<usize>,
     before: Vec<Option<Status>>,
 }
 
-impl Cursor<'_> {
-    pub fn at(&mut self, hour: i32, fresh: bool) -> Hour<'_> {
+pub struct Cursors<'a> {
+    run: &'a Run,
+    next: usize,
+    journal: JournalStore,
+    readers: Vec<Reader>,
+}
+
+impl Cursors<'_> {
+    pub fn advance(&mut self, hour: i32) {
         let ordinal = usize::try_from(i64::from(hour) - i64::from(self.run.first)).unwrap();
         assert!(ordinal >= self.next);
         while self.next <= ordinal {
-            self.inputs.statuses(self.journal.store(), &mut self.before);
+            for reader in &mut self.readers {
+                reader.inputs.statuses(self.journal.store(), &mut reader.before);
+            }
             let (header, sections) = &self.run.hours[self.next];
             let store = self.journal.apply(header, sections);
-            self.inputs.hour(store, self.next == 0).unwrap();
+            for reader in &mut self.readers {
+                reader.inputs.hour(store, self.next == 0).unwrap();
+            }
             self.next += 1;
         }
-        if fresh { self.before.fill(None); }
-        Hour::stored(hour, fresh, self.inputs.inputs(), self.journal.store(), &self.map, &self.before)
+    }
+
+    pub fn at(&mut self, reader: usize, hour: i32, fresh: bool) -> Hour<'_> {
+        let ordinal = usize::try_from(i64::from(hour) - i64::from(self.run.first)).unwrap();
+        assert_eq!(ordinal + 1, self.next, "an hour is read after the cursor reaches it");
+        let reader = &mut self.readers[reader];
+        if fresh { reader.before.fill(None); }
+        Hour::stored(hour, fresh, reader.inputs.inputs(), self.journal.store(), &reader.map, &reader.before)
+    }
+}
+
+pub struct Cursor<'a>(Cursors<'a>);
+
+impl Cursor<'_> {
+    pub fn at(&mut self, hour: i32, fresh: bool) -> Hour<'_> {
+        self.0.advance(hour);
+        self.0.at(0, hour, fresh)
     }
 
     pub fn standing(&self) -> Standing {
-        self.inputs.inputs().iter().map(|input| of(input.table(), crate::source::Source { input, store: self.journal.store() })).max_by_key(rank).unwrap_or(Standing::Complete)
+        let store = self.0.journal.store();
+        self.0.readers[0].inputs.inputs().iter().map(|input| of(input.table(), crate::source::Source { input, store })).max_by_key(rank).unwrap_or(Standing::Complete)
     }
 
     pub(super) fn store(&self) -> &Store {
-        self.journal.store()
+        self.0.journal.store()
     }
 }
 
