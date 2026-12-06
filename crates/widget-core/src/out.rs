@@ -54,6 +54,8 @@ pub struct Ranked {
     pub place: u32,
     pub enter: Option<f32>,
     pub leave: Option<f32>,
+    pub reach: f32,
+    pub plate: Key,
     pub up: Key,
     pub down: Key,
 }
@@ -193,6 +195,7 @@ pub struct Picture<T> {
     pub domains: Vec<Domain>,
     pub projections: Vec<Projection>,
     pub stacks: Vec<Stack>,
+    pub layers: HashMap<Key, f32>,
     pub wants: Wants,
     pub hour: Option<i32>,
 }
@@ -211,6 +214,7 @@ impl<T> Default for Picture<T> {
             domains: Vec::new(),
             projections: Vec::new(),
             stacks: Vec::new(),
+            layers: HashMap::new(),
             wants: Wants::default(),
             hour: None,
         }
@@ -391,6 +395,24 @@ impl<T: Hash + Clone> Out<T> {
         }
     }
 
+    pub(crate) fn hold(&mut self, held: impl Iterator<Item = (Key, f32)>) {
+        self.picture.layers.clear();
+        self.picture.layers.extend(held);
+    }
+
+    pub fn layered(&self, rows: impl IntoIterator<Item = (Key, f32)>) -> Vec<usize> {
+        let mut order: Vec<(bool, f32, usize)> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, (key, top))| match self.picture.layers.get(&key) {
+                Some(&y) => (true, y, i),
+                None => (self.picture.layers.is_empty(), top, i),
+            })
+            .collect();
+        order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
+        order.into_iter().map(|(.., i)| i).collect()
+    }
+
     pub fn begin(&mut self) {
         self.b.clear();
         let p = &mut self.picture;
@@ -405,6 +427,7 @@ impl<T: Hash + Clone> Out<T> {
         p.domains.clear();
         p.projections.clear();
         p.stacks.clear();
+        p.layers.clear();
         p.wants.art.clear();
         p.wants.wake_ms = None;
         self.body = None;
@@ -572,10 +595,10 @@ impl<T: Hash + Clone> Out<T> {
         slot
     }
 
-    pub fn ranked(&mut self, ranked: Ranked) -> (SlotId, SlotId) {
+    pub fn ranked(&mut self, ranked: Ranked) -> [SlotId; 3] {
         self.record(Declaration::Ranked(ranked));
         let hidden = Transform::IDENTITY.with_opacity(0.0);
-        (self.b.slot(ranked.up, hidden), self.b.slot(ranked.down, hidden))
+        [ranked.plate, ranked.up, ranked.down].map(|key| self.b.slot(key, hidden))
     }
 
     pub fn length(&mut self, key: Key, length: Tween<f32>) {

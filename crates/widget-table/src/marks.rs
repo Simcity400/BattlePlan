@@ -4,7 +4,7 @@ use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Eased, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, hatch, triangle};
+use widget_core::paint::{band, focus_ring, hatch, shadow, triangle};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
@@ -137,12 +137,23 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
     let below = (l.extent <= l.viewport).then_some(l.extent);
     let bars = &cx.styles.bars;
+    if l.fit.rank_w > 0.0 {
+        let layered = out.layered(paint.iter().map(|&i| (Key::of(("table", "line", &l.placed[i].id)), l.placed[i].top)));
+        paint = layered.into_iter().map(|k| paint[k]).collect();
+    }
     for i in paint {
         let p = &l.placed[i];
         let base = Key::of(("table", "line", &p.id));
         let cue = ranked(p).then(|| {
-            let (up, down) = (base.child("up"), base.child("down"));
-            (up, down, out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down }))
+            let (lift, up, down) = (base.child("lift"), base.child("up"), base.child("down"));
+            let [plate, up_slot, down_slot] = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down });
+            out.b.set_slot(plate);
+            let pane = &l.panes[p.pane];
+            let rect = Rect::new(pane.x, 0.0, pane.x + pane.width, p.height);
+            let radius = cx.radius(bars.lift_radius);
+            shadow(out, lift.child("shadow"), rect, radius, &cx.tokens.elevation.get(bars.lift_shadow));
+            out.b.rect(lift.child("plate"), rect, &RectStyle::fill(cx.tokens.colour(bars.lift_plate).with_alpha(1.0).into()).radius(radius));
+            (up, down, (up_slot, down_slot))
         });
         out.b.set_slot(slots[i]);
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));

@@ -233,7 +233,7 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     bare.facts.names = Arc::new(Names::default());
     let bare_states = capture(&bare);
     let bare_h0 = &bare_states[&0];
-    assert_eq!(&*bare_h0.table.columns()[bare_h0.table.column("defense").unwrap()].label, "Counter-intelligence");
+    assert_eq!(&*bare_h0.table.columns()[bare_h0.table.column("defense").unwrap()].label, "Counter-Intelligence");
     assert!(matches!(cell(bare_h0, "KRR#0", "defense"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("AGENCY_DEFENSE_LEVEL")));
     assert_eq!(cell(bare_h0, "KRR#0", "defense-level"), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())), "the recorded level stays when its text cannot be formatted");
 }
@@ -254,7 +254,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
         Column::new("defense", "Spy Shield"),
         Column::new("active", "Active Operatives").format(Format::Integer),
         Column::new("maximum", "Maximum Operatives").format(Format::Integer),
-        Column::new("defense-level", "Counter-intelligence Level").format(Format::Amount),
+        Column::new("defense-level", "Counter-Intelligence Level").format(Format::Amount),
         Column::new("status", "Agency"),
     ]);
     table

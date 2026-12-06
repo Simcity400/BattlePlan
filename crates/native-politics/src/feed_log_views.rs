@@ -275,9 +275,9 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
+    let date = t.date("date", "Date").keep().id();
     let kind = t.icons("kind", "Kind").unsortable().id();
-    let name = t.who("decision", "Decision").id();
+    let name = t.who("decision", "Decision").keep().id();
     let category = t.text("category", "Category").id();
     let countries = t.flags("countries", "Countries").id();
     let place = t.text("place", "Place").id();
@@ -346,8 +346,8 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let artwork = options.toggle(ARTWORK.name);
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let name = t.who("event", "Event").id();
+    let date = t.date("date", "Date").keep().id();
+    let name = t.who("event", "Event").keep().id();
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();

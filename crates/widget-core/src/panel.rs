@@ -443,6 +443,7 @@ impl<F: Family> Panel<F> {
                     let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
                     F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
                 };
+                self.out.hold(self.pose.held());
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
@@ -506,6 +507,7 @@ impl<F: Family> Panel<F> {
         }
         self.scene.advance(clock.dt);
         let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
+        self.dirty |= self.pose.take_reordered();
         self.rested = (clock.dt > 0.0 && !moved && self.scene.is_settled()).then_some(rest);
         let epoch = self.scene.pick_epoch();
         if epoch == self.picked {
