@@ -417,7 +417,8 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let excluded: Vec<&Cell> = (0..side_hours[&0].table.len()).map(|row| side_hours[&0].table.cell(row, excluded_col)).collect();
     assert!(excluded.windows(2).all(|pair| pair[0] == pair[1]), "the excluded count is one figure for the hour");
     let excluded_n = excluded[0].value().and_then(Value::measured).map(|n| n.trunc()).unwrap();
-    assert_eq!(per_side.spec.0.caption_right.as_deref().map(str::to_owned), (excluded_n > 0).then(|| format!("Excluded sides: {excluded_n}")));
+    assert_eq!(per_side.spec.0.caption, (excluded_n > 0).then(|| TextValue::Known(Text::new(format!("Excluded sides: {excluded_n}")).unwrap())), "the only caption is the count of sides left out, never a sentence repeating the title");
+    assert_eq!(per_side.spec.0.caption_right, None);
 
     let theatre_regions = |missing: Option<&str>| {
         let mut table = Table::new(vec![Column::new("theatre", "Air Theatre")]);
