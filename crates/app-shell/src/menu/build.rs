@@ -565,7 +565,7 @@ impl<'u> Menu<'u> {
         let slot = id.with("slot");
         let rect = self.shown_rect(slot);
         let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0)).interactive(self.quiet == 0);
-        let response = self.surface().put(rect, edit);
+        let response = kit_ui::put_uncovered(self.surface(), rect, edit);
         response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
         self.reveal(&response);
         if let Kind::Hit { live, .. } = &mut self.nodes[at].kind {
@@ -592,7 +592,7 @@ impl<'u> Menu<'u> {
         let slot = id.with("slot");
         let rect = self.shown_rect(slot);
         let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(self.kit.font(c.field_font)).text_color(self.kit.ink(c.overlay_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0));
-        let field = self.surface().put(rect, edit);
+        let field = kit_ui::put_uncovered(self.surface(), rect, edit);
         field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
         if band.clicked() {
             field.request_focus();

@@ -561,7 +561,7 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
     }
     let radius = kit.radius(scene_style::RadiusRole::Panel);
     let rects: Vec<(PlacementId, egui::Rect)> = draft.iter().map(|placement| (placement.id, drawn.iter().find(|(id, _)| *id == placement.id).map_or_else(|| grid.rect(placement.cell), |(_, state)| state.rect))).collect();
-    let revealed = revealing(ui, kit, &rects);
+    let revealed = revealing(ui, kit, grid, &rects);
     let mut under = Vec::new();
     for (id, state) in &drawn {
         let raised = lift.is_some_and(|lift| lift.placement == *id);
@@ -610,7 +610,7 @@ pub fn reveal(ctx: &egui::Context, placement: PlacementId) {
     ctx.request_repaint();
 }
 
-fn revealing(ui: &Ui, kit: &Kit, drawn: &[(PlacementId, egui::Rect)]) -> Option<PlacementId> {
+fn revealing(ui: &Ui, kit: &Kit, grid: &Grid, drawn: &[(PlacementId, egui::Rect)]) -> Option<PlacementId> {
     let c = &kit.c;
     let mut held = ui.data(|data| data.get_temp::<Reveal>(Id::new(REVEAL)))?;
     let Some((_, rect)) = drawn.iter().find(|(id, _)| *id == held.placement) else {
@@ -619,18 +619,8 @@ fn revealing(ui: &Ui, kit: &Kit, drawn: &[(PlacementId, egui::Rect)]) -> Option<
     };
     let now = ui.input(|input| input.time);
     if held.since.is_none() {
-        let view = ui.clip_rect();
-        let margin = c.catalogue_inset;
-        let by = if rect.bottom() > view.bottom() {
-            (rect.bottom() - view.bottom() + margin).min(rect.top() - view.top() - margin)
-        } else if rect.top() < view.top() {
-            rect.top() - view.top() - margin
-        } else {
-            0.0
-        };
-        if by != 0.0 {
-            ui.data_mut(|data| data.insert_temp(Id::new(GRID_REVEAL), by));
-        }
+        let within = rect.translate(-grid.origin.to_vec2()).expand2(Vec2::new(0.0, c.catalogue_inset));
+        ui.data_mut(|data| data.insert_temp(Id::new(GRID_REVEAL), within));
         held.since = Some(now);
     }
     if held.since.is_some_and(|since| now - since >= std::time::Duration::from_millis(u64::from(c.catalogue_reveal_ms)).as_secs_f64()) {
