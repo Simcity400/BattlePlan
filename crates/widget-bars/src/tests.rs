@@ -1095,6 +1095,8 @@ fn kept_rows_match_a_full_rebuild_where_the_property_found_a_difference() {
     assert_eq!(kept_case(zeros(1, false), &[(Change::Form(3), vec![])], false, (200.0, 90.0), 0), Ok(()), "a hovered butterfly head stays hovered when the panel settles");
     let removed = [(Change::Edit(Edit::Value(1_089_063_933_760, Value::Zero)), vec![]), (Change::Form(2), vec![]), (Change::Edit(Edit::Remove(6_906_024_391_249_665_271)), vec![])];
     assert_eq!(kept_case(zeros(4, false), &removed, true, (591.613_95, 532.261_7), 14_614_843_102_905_541_179), Ok(()), "the net baseline ends at the last row when a row leaves");
+    let partial = Value::partial(Fixed::integer(41), reason("2 days unread"), Bound::AtLeast);
+    assert_eq!(kept_case(zeros(1, false), &[(Change::Edit(Edit::Nothing), vec![]), (Change::Edit(Edit::Value(0, partial)), vec![])], true, (670.338_9, 327.046_7), 8_518_433_597_713_212_111), Ok(()), "axis labels are spaced for the scale they are drawn at");
 }
 
 proptest! {
