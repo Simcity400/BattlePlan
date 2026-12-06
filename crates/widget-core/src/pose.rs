@@ -156,7 +156,7 @@ impl Pose {
             shrink_delay: if quick { 0.0 } else { seconds(axis_tokens.shrink_delay_ms) },
         };
 
-        let (lengths, reached, length_moved) = self.ease_lengths(picture, clock, tokens, snap || quick);
+        let (lengths, (reached, aimed), length_moved) = self.ease_lengths(picture, clock, tokens, snap || quick);
         moved |= length_moved;
 
         let mut shown = std::mem::take(&mut self.shown);
@@ -166,10 +166,13 @@ impl Pose {
             let floor = reached.get(&axis.key).copied().unwrap_or(data);
             let target = axis.target.max(data);
             let rest = AxisFollower::at(target.max(floor));
+            let fitted = axis.target <= data && aimed.get(&axis.key).is_some_and(|&a| a > 0.0 && (a - data).abs() <= data * 1e-4);
             let before = self.axes.get(&axis.key).copied().unwrap_or(rest);
             let follower = self.axes.entry(axis.key).or_insert(rest);
             if snap {
                 *follower = rest;
+            } else if fitted {
+                *follower = AxisFollower::at(floor);
             } else {
                 follower.step(target, floor, &rules, clock.dt);
             }
@@ -321,11 +324,12 @@ impl Pose {
         }
     }
 
-    fn ease_lengths<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, snap: bool) -> (HashMap<Key, f32>, HashMap<AxisKey, f32>, bool) {
+    fn ease_lengths<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, snap: bool) -> (HashMap<Key, f32>, (HashMap<AxisKey, f32>, HashMap<AxisKey, f32>), bool) {
         let spring = Spring::settling_in(seconds(tokens.followers.bar_follower.settle_ms));
         let axis_of: HashMap<Key, AxisKey> = picture.moving.iter().filter_map(|m| m.axis.map(|(axis, _)| (m.key, axis))).collect();
         let mut ratios = HashMap::with_capacity(picture.lengths.len());
         let mut reached: HashMap<AxisKey, f32> = HashMap::new();
+        let mut aimed: HashMap<AxisKey, f32> = HashMap::new();
         let mut kept = HashMap::with_capacity(picture.lengths.len());
         let mut moved = false;
         for l in &picture.lengths {
@@ -346,10 +350,12 @@ impl Pose {
             if let Some(&axis) = axis_of.get(&l.key) {
                 let at = reached.entry(axis).or_insert(0.0);
                 *at = at.max(f.position);
+                let aim = aimed.entry(axis).or_insert(0.0);
+                *aim = aim.max(target);
             }
         }
         self.lengths = kept;
-        (ratios, reached, moved)
+        (ratios, (reached, aimed), moved)
     }
 
     fn ease_marks<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene, snap: bool) -> bool {
