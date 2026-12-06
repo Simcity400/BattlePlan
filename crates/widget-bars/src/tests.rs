@@ -459,6 +459,24 @@ fn net_bars_show_the_in_out_pair_when_wide() {
 }
 
 #[test]
+fn paired_bars_too_narrow_for_both_figure_columns_move_the_figures_to_the_tooltip() {
+    let kit = Kit::new();
+    let spec = ModelSpec { form: 3, rows: vec![(0, known(10), known(1_010_000), String::new())], ranked: true, sorted: false, parts: vec!["a", "b"], mirrored: false };
+    let m = model_of(&spec);
+    let d = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, 130.91628, 60.0));
+    assert!(!d.layout.geo.show_pair);
+    let labels: Vec<Rect> = d.layout.visible.iter().flat_map(|p| p.labels.iter().map(|r| r.translate(0.0, p.top))).collect();
+    for (i, a) in labels.iter().enumerate() {
+        assert!(labels[i + 1..].iter().all(|b| !a.intersects(b)), "{a:?} overlaps another label in {labels:?}");
+    }
+    assert_eq!((shown_as(&m, &d.layout, "R0", "left"), shown_as(&m, &d.layout, "R0", "right")), (None, None));
+    let tip = crate::tooltip(&m, &d.layout, &BarTarget::Side(RowKey::from("R0"), Side::Right)).unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure("1,010,000".into())), "{:?}", tip.rows);
+    let wide = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, 300.0, 60.0));
+    assert_eq!(shown_as(&m, &wide.layout, "R0", "right"), Some(Shown::Exact), "with room the figures sit beside the bars");
+}
+
+#[test]
 fn stacked_parts_carry_inline_labels() {
     let kit = Kit::new();
     let parts = [PartSpec::new("full", "Supplied", Paint::Series(1)), PartSpec::new("low", "Low", Paint::Series(9))];
