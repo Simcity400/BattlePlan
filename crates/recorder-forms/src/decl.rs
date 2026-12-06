@@ -59,7 +59,7 @@ pub const DECLS: &[Decl] = &[
     decl("politics.idea-names", Shape::Log, Carry::Union, &["category", "slot", "description"]),
     decl("politics.active-ideas", Shape::Spans, Carry::Local, &["category", "slot", "description"]),
     decl("politics.power-spending", Shape::Total, Carry::Local, &[]),
-    decl("production.losses", Shape::Total, Carry::Local, &[]),
+    decl("production.losses", Shape::Total, Carry::None, &[]),
     decl("production.repairs", Shape::Total, Carry::None, &[]),
     decl("research.technologies", Shape::Log, Carry::Local, &["folder-name"]),
     decl("research.projects", Shape::Points, Carry::Local, &["scientist", "specialization"]),
@@ -136,6 +136,7 @@ pub const CARRIED_FROM: &[(&str, u32)] = &[
     ("naval.losses", 2),
     ("naval.sunk-classes", 2),
     ("production.repairs", 2),
+    ("production.losses", 2),
 ];
 
 pub const VERSION: &str = "#v";

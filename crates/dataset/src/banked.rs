@@ -44,6 +44,10 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         self.held.remove(key);
     }
 
+    pub fn clear_held(&mut self) {
+        self.held.clear();
+    }
+
     pub fn hold_all(&mut self, held: impl IntoIterator<Item = (K, [i64; N])>) {
         let held: std::collections::BTreeMap<K, [i64; N]> = held.into_iter().collect();
         self.held.retain(|key, _| held.contains_key(key));
