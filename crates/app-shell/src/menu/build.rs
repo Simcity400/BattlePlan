@@ -661,7 +661,7 @@ impl<'u> Menu<'u> {
                 let open = !held.contains(&index);
                 let base = centred(Style { size: Size { width: auto(), height: length(c.tab_height) }, padding: pad(c.tab_pad_x, 0.0), ..row(0.0) });
                 let style = if full { grow(base) } else { base };
-                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on }, if open { Sense::click() } else { Sense::hover() }, style, |m, _| {
+                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
                     let ink = if on { c.tab_selected_ink } else { c.tab_ink };
                     m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: (*label).to_owned(), role: c.tab_font, ink, lines: Lines::One, dim: !open });
                 });

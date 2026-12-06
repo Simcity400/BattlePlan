@@ -554,7 +554,11 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     ctx.data_mut(|data| data.insert_temp(previews_id(), Shown { previews: live, pass }));
     if let (Some(MapStill::Shown { texture, size, .. }), Some(layer)) = (offer.map, layer) {
         let painter = ctx.layer_painter(layer);
-        let paint = |rect: egui::Rect, clip: egui::Rect| painter.with_clip_rect(clip).image(*texture, rect, cover_uv(*size, rect.size()), egui::Color32::WHITE);
+        let inset = kit.c.control_stroke;
+        let paint = |rect: egui::Rect, clip: egui::Rect| {
+            let rect = rect.shrink(inset);
+            painter.with_clip_rect(clip).image(*texture, rect, cover_uv(*size, rect.size()), egui::Color32::WHITE);
+        };
         if gallery {
             if let Some(view) = out.rect_of(body_key) {
                 for card in shown.iter().filter(|card| card.available(unavailable) && card.views[0].map) {
@@ -616,8 +620,7 @@ fn switch(m: &mut Menu<'_>, id: Id, faces: &[Face<'_>], selected: usize) -> Opti
         for (at, face) in faces.iter().enumerate() {
             let on = at == selected;
             let style = Style { size: Size { width: length(c.catalogue_switch_width), height: length(c.catalogue_switch_height) }, ..centred(row(0.0)) };
-            let sense = if face.fits { Sense::click() } else { Sense::hover() };
-            let (response, ()) = m.hit(id.with(at), Look::Segment { selected: on }, sense, style, |m, _| {
+            let (response, ()) = m.hit(id.with(at), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
                 let ink = if on { c.tab_selected_ink } else { c.tab_ink };
                 match face.icon {
                     Some(icon) => m.icon(icon, c.catalogue_switch_glyph_size, ink, !face.fits),
