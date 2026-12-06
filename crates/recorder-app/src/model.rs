@@ -376,10 +376,6 @@ impl Model {
         self.update_ask.as_ref().is_some_and(|ask| ask.from == self.view && Some(&ask.version) == self.update.as_ref().and_then(|state| state.downloaded_version.as_ref()))
     }
 
-    pub fn shown_prompt(&self) -> Option<u64> {
-        self.shown_prompt
-    }
-
     fn settled(&self) -> bool {
         !self.prompting() && !self.prompt_busy && self.failure.is_none() && self.prompt_failure.is_none()
     }
@@ -861,7 +857,7 @@ mod tests {
         model.status(Snapshot { prompt: Some(asked), revision: 3, ..live(2) });
         assert_eq!(model.view, View::Main);
         assert!(!model.closes_itself(), "a prompt still asked keeps the panel open");
-        assert_eq!(model.shown_prompt(), Some(9));
+        assert_eq!(model.shown_prompt, Some(9));
         assert!(matches!(model.act(Act::PromptSeen, 3).as_slice(), [Effect::PromptSeen(9)]));
         assert_eq!(work(&model.act(Act::Escape, 3)), [Work::Cancel { prompt: 9 }], "Escape cancels the recorder’s own question");
         model.reply(Reply::Prompt { result: Ok(()), sentence: "Couldn’t keep recording.", retry: Retry::Cancel { prompt: 9 } });
