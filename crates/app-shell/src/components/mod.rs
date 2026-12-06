@@ -1151,10 +1151,8 @@ fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anc
     let frame_nr = ctx.cumulative_frame_nr();
     let fade_key = id.with("tip fade");
     let previous = ctx.data(|data| data.get_temp::<(f64, u64)>(fade_key));
-    let started_at = match previous {
-        Some((started, last)) if last.saturating_add(1) >= frame_nr => started,
-        _ => now,
-    };
+    let held = previous.filter(|(_, last)| last.saturating_add(1) >= frame_nr);
+    let started_at = held.map_or(now, |(started, _)| started);
     ctx.data_mut(|data| data.insert_temp(fade_key, (started_at, frame_nr)));
     let fade = scene_style::Motion { duration_ms: c.text_tooltip_fade_ms, easing: kit.tokens.motion.overlay_in.easing };
     let fade_seconds = fade.seconds();
@@ -1172,27 +1170,14 @@ fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anc
     let viewport = ctx.content_rect();
     let max_width = c.text_tooltip_max_width.min((viewport.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.text_tooltip_min_width));
     let pad_y = if compact { c.text_tooltip_compact_pad_y } else { c.text_tooltip_pad_y };
-    let plate = overlay_plate(kit, SurfaceLevel::Tooltip).inner_margin(Kit::margin(c.text_tooltip_pad_x, pad_y));
-    let size_key = id.with("tip size");
-    let estimated = ctx.data(|data| data.get_temp::<Vec2>(size_key)).unwrap_or(Vec2::new(c.popover_initial_extent, c.button_small_height));
-    let origin = tooltip_origin(c, anchor, surface, estimated, viewport);
-    let area = egui::Area::new(id)
-        .order(egui::Order::Tooltip)
-        .fixed_pos(origin)
-        .constrain(false)
-        .interactable(false)
-        .show(ctx, |ui| {
-            ui.multiply_opacity(opacity);
-            floating(ui, kit, plate, |ui, kit| {
-                ui.set_max_width(max_width - c.text_tooltip_pad_x - c.text_tooltip_pad_x);
-                ui.add(egui::Label::new(kit.text(text, TypeRole::Label, c.overlay_ink)).wrap());
-            });
-        });
-    let measured = area.response.rect.size();
-    if (measured.x - estimated.x).abs() > 1.0 || (measured.y - estimated.y).abs() > 1.0 {
-        ctx.data_mut(|data| data.insert_temp(size_key, measured));
-        ctx.request_repaint();
-    }
+    let on = kit.floating();
+    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: c.overlay_radius };
+    let scope = PopoverScope::opened(held.is_none(), false);
+    let place = |size: Vec2| tooltip_origin(c, anchor, surface, size, viewport);
+    let _ = crate::menu::surface(ctx, &on, &shape, scope, opacity, place, |m| {
+        let inner = (max_width - c.text_tooltip_pad_x - c.text_tooltip_pad_x).max(0.0);
+        m.boxed(taffy::Style { max_size: taffy::Size { width: taffy::prelude::length(inner), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| m.wrapped(text, TypeRole::Label, on.c.overlay_ink));
+    });
 }
 
 pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
