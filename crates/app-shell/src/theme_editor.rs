@@ -162,7 +162,7 @@ fn ink_of(colour: scene_style::Colour) -> scene_marks::Color {
 }
 
 fn same(a: scene_marks::Color, b: scene_marks::Color) -> bool {
-    a.0 & 0x00ff_ffff == b.0 & 0x00ff_ffff
+    (a.r(), a.g(), a.b()) == (b.r(), b.g(), b.b())
 }
 
 fn shape_colours(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {

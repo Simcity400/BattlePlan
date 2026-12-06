@@ -270,9 +270,9 @@ impl Sheeted<'_> {
                 b.gradient(key.child("black"), rect, &gradient(colour(0.0, 0.0, 0.0, 0.0), colour(0.0, 0.0, 0.0, 1.0), false));
             }
             None => {
-                let stops = 6;
+                let stops = scene_style::Hsv::SECTORS;
                 for at in 0..stops {
-                    let (from, to) = (at as f32 / stops as f32, (at + 1) as f32 / stops as f32);
+                    let (from, to) = (f32::from(at) / f32::from(stops), f32::from(at + 1) / f32::from(stops));
                     let piece = Rect::new(rect.x0 + rect.width() * from, rect.y0, rect.x0 + rect.width() * to, rect.y1);
                     let corners = match at {
                         0 => scene_marks::Corners::ROUND_LEFT,
