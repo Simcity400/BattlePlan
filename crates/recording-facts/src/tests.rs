@@ -248,3 +248,25 @@ fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_
     assert_eq!((scripted.term.as_deref(), scripted.term_name.as_deref()), (Some("medium_term"), None), "a term the localisation does not name is kept unnamed");
     assert_eq!(absent, Ok(None), "a goal the content does not define is absent, not refused");
 }
+
+#[test]
+fn an_equipment_type_s_production_category_falls_back_to_its_archetype_as_the_game_does() {
+    let root = std::env::temp_dir().join(format!("recording-facts-categories-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let path = root.join("common/units/equipment/zz.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "equipments = { zz_chassis = { is_archetype = yes interface_category = interface_category_armor } zz_chassis_1 = { archetype = zz_chassis } zz_chassis_own = { archetype = zz_chassis interface_category = interface_category_land } zz_bare = { is_archetype = yes } }",
+    )
+    .unwrap();
+    let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let decoded = crate::definitions::Decoded::default();
+    let category = |token: &str| decoded.equipment_category(&held, token);
+    let read = [category("zz_chassis"), category("zz_chassis_1"), category("zz_chassis_own"), category("zz_bare")];
+    let absent = category("zz_absent");
+    std::fs::remove_dir_all(&root).unwrap();
+    let armor = Ok(Some("interface_category_armor".to_owned()));
+    assert_eq!(read, [armor.clone(), armor, Ok(Some("interface_category_land".to_owned())), Ok(None)]);
+    assert!(absent.is_err_and(|why| why.contains("zz_absent")), "a type the content lacks is refused by name");
+}

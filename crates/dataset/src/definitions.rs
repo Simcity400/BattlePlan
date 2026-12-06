@@ -415,6 +415,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn equipment_category(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn equipment_type_icon(&self, _archetype: &str, _tag: Option<&str>) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -727,6 +731,10 @@ impl Definitions {
 
     pub fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
         self.source()?.air_archetype_order(archetype)
+    }
+
+    pub fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.equipment_category(token)
     }
 
     pub fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {

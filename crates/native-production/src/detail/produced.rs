@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::banked::Banked;
+use dataset::categories;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs, design_of_key};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
@@ -28,7 +29,10 @@ pub const FLAGS: ColumnSpec = ColumnSpec::new(
 .label("Flags");
 pub const PAYLOAD: ColumnSpec = ColumnSpec::new("payload", CellKind::Text, "Encoded production totals or coverage payload for this country or model; a model's totals run from the branch's start, across loads").label("Payload");
 
-const COLUMNS: [ColumnSpec; 4] = [NAME, TYPE_NAME, FLAGS, PAYLOAD];
+const COLUMNS: [ColumnSpec; 8] = [NAME, TYPE_NAME, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, FLAGS, PAYLOAD];
+
+const NAMED: usize = 6;
+const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
@@ -164,11 +168,12 @@ fn type_look(names: &Names, definitions: &Definitions, key: &NameKey) -> (TextVa
     }
 }
 
-fn model_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<[Cell; 2]> {
+fn model_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<[Cell; NAMED]> {
     match key.list() {
         [design, kind] => {
             let design = design_of_key(names, definitions, design)?;
-            Some([design.name_cell(), Cell::Text(type_look(names, definitions, kind).0)])
+            let [factory, category, art, token] = design.category_cells(names);
+            Some([design.name_cell(), Cell::Text(type_look(names, definitions, kind).0), factory, category, art, token])
         }
         _ => None,
     }
@@ -176,7 +181,7 @@ fn model_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Optio
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     match key? {
-        NameKey::Code(COUNTRY_ROW) => Some(Named::Cells(vec![Cell::Empty, Cell::Empty])),
+        NameKey::Code(COUNTRY_ROW) => Some(Named::Cells(UNNAMED.to_vec())),
         key => model_cells(&facts.names, &facts.definitions, key).map(|cells| Named::Cells(cells.into())),
     }
 }
@@ -339,7 +344,7 @@ impl ProducedModels {
         definitions.find(u128::from(variant)).and_then(|slot| definitions.number(self.fields.def_archetype, slot)).and_then(|v| u32::try_from(v).ok()).unwrap_or(0)
     }
 
-    fn look(&mut self, at: &Hour<'_>, (id, kind, variant): LookKey, fresh: Option<u32>) -> (NameKey, [Cell; 2], bool) {
+    fn look(&mut self, at: &Hour<'_>, (id, kind, variant): LookKey, fresh: Option<u32>) -> (NameKey, [Cell; NAMED], bool) {
         let key = match (fresh, self.looks.get(&(id, kind, variant))) {
             (None, Some(held)) => held.clone(),
             (token, _) => {
@@ -353,7 +358,7 @@ impl ProducedModels {
                 key
             }
         };
-        let cells = model_cells(&self.names, &self.definitions, &key).unwrap_or_else(|| [Cell::Empty, Cell::Empty]);
+        let cells = model_cells(&self.names, &self.definitions, &key).unwrap_or(UNNAMED);
         let recorded = matches!(key.list().get(1).and_then(NameKey::spelled), Some(Spelled::Spelling(_)));
         (key, cells, recorded)
     }
@@ -507,7 +512,10 @@ impl ProducedModels {
             let cov_payload = encode_coverages(lines_cov, bucket.rocket_own, rocket_run_cov);
             let cov_cell = Text::new(cov_payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
             let c_key = RowKey::new(format!("C/{}", country.key.as_str()));
-            emitted.push(((0, *slot, 0, 0), c_key, NameKey::Code(COUNTRY_ROW), vec![country.cells[0].clone(), Cell::Empty, Cell::Value(Value::known(Fixed::from(c_flags))), cov_cell]));
+            let mut cells = vec![country.cells[0].clone()];
+            cells.extend(UNNAMED.into_iter().skip(1));
+            cells.extend([Cell::Value(Value::known(Fixed::from(c_flags))), cov_cell]);
+            emitted.push(((0, *slot, 0, 0), c_key, NameKey::Code(COUNTRY_ROW), cells));
         }
         let held_slots = |id: u32| -> Vec<u32> { holders.holding().slots_of_id(id).filter(|slot| by_slot.contains_key(slot)).collect() };
         let mut models: Vec<(u32, u8, u64, u32, String, i64)> = Vec::new();
@@ -527,11 +535,13 @@ impl ProducedModels {
                 DESIGN => archetypes.get(&(id, variant)).map(|&arch| self.archetype_of(&definitions, arch, variant)),
                 _ => now_rockets.contains_key(&(id, variant)).then(|| self.archetype_of(&definitions, 0, variant)),
             };
-            let (name_key, [name, type_text], recorded) = self.look(at, (id, kind, variant), fresh);
+            let (name_key, named, recorded) = self.look(at, (id, kind, variant), fresh);
             let payload = Text::new(payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
             let letter = if kind == DESIGN { 'd' } else { 'r' };
             let m_key = RowKey::new(format!("M/{}/{letter}:{variant}", country.key.as_str()));
-            emitted.push(((1, slot, kind, variant), m_key, name_key, vec![name, type_text, Cell::Value(Value::known(Fixed::from(i64::from(recorded) | flag))), payload]));
+            let mut cells = named.to_vec();
+            cells.extend([Cell::Value(Value::known(Fixed::from(i64::from(recorded) | flag))), payload]);
+            emitted.push(((1, slot, kind, variant), m_key, name_key, cells));
         }
         for (id, key, name_key, cells) in emitted {
             rows.insert(key.as_str().to_owned());

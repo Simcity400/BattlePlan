@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
+use dataset::categories;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -24,7 +25,7 @@ pub const SPENT: ColumnSpec = ColumnSpec::new("ic", CellKind::Value, "IC the lin
 pub const UNITS: ColumnSpec = ColumnSpec::new("units", CellKind::Value, "Units the line delivered converting from this design, ProductionLineOutput.units of the same rows").label("Converted");
 pub const FACTORIES: ColumnSpec = ColumnSpec::new("factories", CellKind::Value, "On the line's current source, the military factories working the line now (ProductionLines.active_factories); not applicable on an earlier source or an ended line").label("Factories").unit("Factories");
 
-pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, TYPE, FROM, FROM_ART, TO, TO_ART, SPENT, UNITS, FACTORIES];
+pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, TYPE, FROM, FROM_ART, TO, TO_ART, SPENT, UNITS, FACTORIES];
 
 pub static CONVERSIONS: Descriptor = Descriptor {
     name: "production.conversions",
@@ -289,8 +290,9 @@ impl Conversions {
                 }
             };
             let key = format!("{}/t{archetype}/v{target}/l{line}/{}", country.key.as_str(), source.key());
-            let cells = vec![
-                country.cells[3].clone(),
+            let mut cells = vec![country.cells[3].clone()];
+            cells.extend(to.category_cells(&self.names));
+            cells.extend([
                 Cell::Text(equipment_type(&self.names, &lexical, self.cols.literal, archetype)),
                 from,
                 from_art,
@@ -299,7 +301,7 @@ impl Conversions {
                 Cell::Value(spent),
                 Cell::Value(units),
                 Cell::Value(factories),
-            ];
+            ]);
             self.shown.set((slot, target, line, source), RowKey::new(key), cells);
         }
         let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
