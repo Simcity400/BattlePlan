@@ -59,7 +59,12 @@ pub const fn area_counts(default: &'static str) -> [OptionSpec; 6] {
 }
 pub const RATIO: OptionSpec = OptionSpec { name: "ratio", label: "Ratio", kind: OptionKind::Toggle { default: true } };
 pub const RATIO_DECIMALS: u8 = 2;
-pub const CHART: &[&str] = &[SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name];
+pub const ORDER: &str = "order";
+pub const MEMBERS: &str = "members";
+pub const COLOUR: &str = "colour";
+pub const ICONS_ON_BARS: &str = "iconsOnBars";
+pub const BY_CATEGORY: &str = "byCategory";
+pub const CHART: &[&str] = &[SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name, ORDER, MEMBERS, COLOUR, ICONS_ON_BARS, BY_CATEGORY];
 
 pub const fn split(label: &'static str) -> OptionSpec {
     OptionSpec { name: "split", label, kind: OptionKind::Toggle { default: false } }

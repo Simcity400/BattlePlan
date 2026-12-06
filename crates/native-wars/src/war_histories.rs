@@ -16,7 +16,17 @@ use widget_timeline::{Gap, Since, TimelineBuilder, TimelineModel, Until};
 use crate::contributions::WAR;
 use crate::war_history::{self, CAPITULATION_ROW, DEFENDER, HOUR, INSTIGATOR, KIND, LABEL, PARTICIPANTS, SLOT, VIEWPOINT, VIEWPOINT_ATTACKS, WAR_LABELS, WAR_ROW};
 
-pub const COLOUR: OptionSpec = OptionSpec { name: "colour", label: "Colour", kind: OptionKind::Choice { choices: &[("war", "By War"), ("side", "By Side")], default: "war" } };
+pub const BY_SIDE: &str = "side";
+pub const COLOUR: OptionSpec = OptionSpec { name: views::chart::COLOUR, label: "Colour", kind: OptionKind::Choice { choices: &[("war", "By War"), (BY_SIDE, "By Side")], default: BY_SIDE } };
+pub const ATTACKER_PAINT: Paint = Paint::Series(1);
+pub const DEFENDER_PAINT: Paint = Paint::Series(0);
+pub const SIDE: &str = "Side";
+const WAR_OPTIONS: &[OptionSpec] = &[views::common::COUNTRY, COLOUR, views::chart::WINDOW];
+const COUNTRY_OPTIONS: &[OptionSpec] = &[COLOUR, views::chart::WINDOW];
+
+fn side_paint(position: usize) -> Paint {
+    if position == 0 { ATTACKER_PAINT } else { DEFENDER_PAINT }
+}
 
 const READS: &[Read] = &[Read { dataset: &PARTICIPANTS, params: &[] }, HOLDERS, Read { dataset: &WAR_LABELS, params: &[] }];
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
@@ -313,17 +323,25 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
     let book = Book::of(beside);
     let wars = entries(&runs, &countries, hour);
     let chosen = chosen_keys(options, &countries);
+    let by_side = options.choice(COLOUR.name) == BY_SIDE;
     let mut b = TimelineBuilder::new(hour, first);
+    if let Some(hours) = views::chart::trailing(options) {
+        b.trailing(hours);
+    }
     if wars.is_empty() {
         empty(&mut b, dark);
+    }
+    if by_side && !wars.is_empty() {
+        b.legend(sentence("Attacker".to_owned()), Some(ATTACKER_PAINT));
+        b.legend(sentence("Defender".to_owned()), Some(DEFENDER_PAINT));
     }
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
-    for war in wars {
+    for (ordinal, war) in wars.into_iter().enumerate() {
+        let war_paint = Paint::Series(u8::try_from(ordinal % 20).unwrap_or(0));
         let entry = book.wars.get(&war.id);
         let label = book.label(&war.id);
-        let at = if war.ongoing { hour } else { war.last };
         let Oriented { order, titles } = oriented(entry.and_then(|entry| entry.attacks));
         let ends = entry.map_or(&[][..], |entry| entry.ends.as_slice());
         let picked = war.sides.iter().flatten().find(|member| chosen.contains(&member.key)).map(|member| member.slot);
@@ -335,39 +353,24 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
         let falls = book.falls.get(&war.id).map_or(&[][..], Vec::as_slice);
         let fallen: Vec<(u32, i32)> = falls.iter().map(|fall| (fall.slot, fall.hour)).collect();
         let ending = war_overview::ending(war.ongoing, war.unseen, [(leads[0], !war.sides[order[0]].is_empty()), (leads[1], !war.sides[order[1]].is_empty())], &fallen);
-        let who = |slot: Option<u32>| slot.map_or_else(|| (TextValue::NotRecorded(reason(crate::contributions::NO_ORIENTATION)), None, None), |slot| countries.who_at(u64::from(slot), at));
-        let (_, lead_paint, lead_art) = who(leads[0]);
-        let (other_name, _, other_art) = who(leads[1]);
-        let outcome = match ending {
-            Ending::Ongoing => sentence("Ongoing".to_owned()),
-            Ending::LastRecorded => sentence(format!("Last recorded {}", format_day(war.last))),
-            Ending::Capitulated { lead, hour, .. } => phrase(&who(Some(lead)).0, |name| format!("{name} capitulated {}", format_day(hour))),
-            Ending::Ended => sentence(format!("Ended {}", format_day(war.last.saturating_add(1)))),
+        let ended = match ending {
+            Ending::Ongoing => "Ongoing".to_owned(),
+            Ending::LastRecorded => format!("Last Recorded {}", format_day(war.last)),
+            Ending::Capitulated { .. } | Ending::Ended => format_day(war.last.saturating_add(1)),
         };
-        let dates = if war.ongoing { format!("{} – ongoing", format_day(war.first)) } else { format!("{} – {}", format_day(war.first), format_day(war.last)) };
         let war_key = format!("war:{}", war.id);
-        let lead_paint = data_paint(lead_paint);
-        let mut group = b.group(&war_key, label.clone()).sub(sentence(dates)).outcome(outcome).opens(war.ongoing);
-        if let Some(paint) = lead_paint {
-            group = group.swatch(paint);
-        }
-        if let Some(art) = lead_art {
-            group = group.flag(art);
-        }
-        group.pair(other_name, other_art);
+        b.group(&war_key, label.clone()).sub(sentence(format!("{} \u{2013} {ended}", format_day(war.first)))).opens(war.ongoing);
         let war_end = (!war.ongoing).then_some(war.last.max(war.first));
-        let mut run = if war_end == Some(war.first) { b.event(&war_key, "war", war.first) } else { b.run(&war_key, "war", war.first, war_end) };
-        run = run.label(label).since(since(war.held_before)).until(until(war.unseen));
-        if let Some(paint) = lead_paint {
-            run.paint(paint);
-        }
+        let run = if war_end == Some(war.first) { b.event(&war_key, "war", war.first) } else { b.run(&war_key, "war", war.first, war_end) };
+        run.label(label).since(since(war.held_before)).until(until(war.unseen));
         for fall in falls.iter().filter(|fall| fall.hour >= first && fall.hour <= hour) {
             b.event(&war_key, &format!("cap:{}@{}", fall.slot, fall.hour), fall.hour).label(phrase(&fall.name, |name| format!("{name} capitulated")));
         }
         for (position, &side) in order.iter().enumerate() {
-            if position == 1 && !war.sides[side].is_empty() {
+            if !by_side && position == 1 && !war.sides[side].is_empty() {
                 b.heading(&format!("{war_key}:against"), sentence("Against".to_owned())).within(&war_key);
             }
+            let paint = if by_side { side_paint(position) } else { war_paint };
             let mut members: Vec<&Member> = war.sides[side].iter().collect();
             members.sort_by_key(|member| (Some(member.slot) != leads[position], member.first));
             for member in members {
@@ -385,15 +388,8 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
                 for piece in &member.runs {
                     let piece_end = piece.end.map(|end| end.max(piece.start));
                     let id = format!("{}@{}", piece.start, piece.id);
-                    let mut run = if piece_end == Some(piece.start) { b.event(&lane_key, &id, piece.start) } else { b.run(&lane_key, &id, piece.start, piece_end) };
-                    run = run.label(sentence(titles[position].to_owned())).since(since(piece.held_before)).until(until(piece.unseen));
-                    if let Some(paint) = member.paint {
-                        run.paint(paint);
-                    }
-                }
-                let reach = member.runs.iter().map(|run| (run.start, run.end.unwrap_or(hour))).collect::<Vec<_>>();
-                for fall in falls.iter().filter(|fall| fall.slot == member.slot && fall.hour >= first && reach.iter().any(|&(from, to)| war_overview::capitulated_during(from, to, fall.hour))) {
-                    b.event(&lane_key, &format!("cap@{}", fall.hour), fall.hour).label(phrase(&fall.name, |name| format!("{name} capitulated")));
+                    let run = if piece_end == Some(piece.start) { b.event(&lane_key, &id, piece.start) } else { b.run(&lane_key, &id, piece.start, piece_end) };
+                    run.fact(SIDE, sentence(titles[position].to_owned())).paint(paint).since(since(piece.held_before)).until(until(piece.unseen));
                 }
             }
         }
@@ -415,7 +411,7 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
     let countries = Labels::of(beside);
     let book = Book::of(beside);
     let wars = entries(&runs, &countries, hour);
-    let by_side = options.choice(COLOUR.name) == "side";
+    let by_side = options.choice(COLOUR.name) == BY_SIDE;
     let mut lanes: BTreeMap<String, CountryLane> = BTreeMap::new();
     for (ordinal, war) in wars.iter().enumerate() {
         let attacks = book.wars.get(&war.id).and_then(|entry| entry.attacks);
@@ -440,21 +436,24 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
     let mut lanes: Vec<CountryLane> = lanes.into_values().collect();
     lanes.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.key.cmp(&b.key)));
     let mut b = TimelineBuilder::new(hour, first);
+    if let Some(hours) = views::chart::trailing(options) {
+        b.trailing(hours);
+    }
     if lanes.is_empty() {
         empty(&mut b, dark);
     }
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
-    if by_side {
-        b.legend(sentence("Attacker".to_owned()), Some(Paint::Series(0)));
-        b.legend(sentence("Defender".to_owned()), Some(Paint::Series(1)));
+    if by_side && !lanes.is_empty() {
+        b.legend(sentence("Attacker".to_owned()), Some(ATTACKER_PAINT));
+        b.legend(sentence("Defender".to_owned()), Some(DEFENDER_PAINT));
     }
     for lane in lanes {
         let ongoing = lane.wars.iter().filter(|(_, _, open, _)| *open).map(|(war, ..)| war).collect::<std::collections::BTreeSet<_>>().len();
         let fought = lane.wars.iter().map(|(war, ..)| war).collect::<std::collections::BTreeSet<_>>().len();
-        let plural = |n: usize| if n == 1 { "war" } else { "wars" };
-        let sub = if ongoing > 0 { format!("{ongoing} {} ongoing", plural(ongoing)) } else { format!("{fought} {}", plural(fought)) };
+        let plural = |n: usize| if n == 1 { "War" } else { "Wars" };
+        let sub = if ongoing > 0 { format!("{ongoing} {} Ongoing", plural(ongoing)) } else { format!("{fought} {}", plural(fought)) };
         let lane_key = format!("country:{}", lane.key);
         let mut row = b.lane(&lane_key, lane.name.clone()).sub(sentence(sub));
         if let Some(paint) = lane.paint {
@@ -466,7 +465,7 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
         for (war, colour, _, run) in &lane.wars {
             let end = run.end.map(|end| end.max(run.start));
             let id = format!("{war}:{}", run.start);
-            let paint = Paint::Series(u8::try_from(colour % 20).unwrap_or(0));
+            let paint = if by_side { side_paint(*colour) } else { Paint::Series(u8::try_from(colour % 20).unwrap_or(0)) };
             let made = if end == Some(run.start) { b.event(&lane_key, &id, run.start) } else { b.run(&lane_key, &id, run.start, end) };
             made.label(book.label(war)).paint(paint).since(since(run.held_before)).until(until(run.unseen));
         }
@@ -492,9 +491,9 @@ pub static GANTT: View = View {
     label: "Wars",
     family: Family::Timeline,
     reads: READS,
-    options: &[views::common::COUNTRY],
+    options: WAR_OPTIONS,
     choose: None,
-    program: Program::Timeline(Stepping { project: project_wars, step: step_wars, trailing: |_| None }),
+    program: Program::Timeline(Stepping { project: project_wars, step: step_wars, trailing: views::chart::trailing }),
 };
 
 pub static COUNTRIES: View = View {
@@ -505,7 +504,7 @@ pub static COUNTRIES: View = View {
     label: "Countries",
     family: Family::Timeline,
     reads: READS,
-    options: &[COLOUR],
+    options: COUNTRY_OPTIONS,
     choose: None,
-    program: Program::Timeline(Stepping { project: project_countries, step: step_countries, trailing: |_| None }),
+    program: Program::Timeline(Stepping { project: project_countries, step: step_countries, trailing: views::chart::trailing }),
 };
