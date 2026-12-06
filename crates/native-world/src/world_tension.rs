@@ -858,15 +858,15 @@ mod tests {
         let win_sides = [views::WindowSide::Read(Slice { window: threat_win, through: 9 })];
         let marked_beside = Beside::with_windows(&table_reads, &sides, &win_reads, &win_sides);
         let marked_stack = stack_project(&stack_options, &slice, &marked_beside, 9).unwrap();
-        assert_eq!(marked_stack.markers.len(), 1);
-        assert_eq!(marked_stack.marker_gap_spans().len(), 1);
+        assert!(marked_stack.markers.is_empty() && marked_stack.marker_gap_spans().is_empty(), "the stack draws no threat markers even where threats are recorded");
         let marked_lines = lines_project(&LINES.options([]).unwrap(), &slice, &marked_beside, 9).unwrap();
         assert_eq!(marked_lines.markers.len(), 1);
+        assert_eq!(marked_lines.marker_gap_spans().len(), 1);
 
-        let no_markers = TENSION_STACK.options([("markers".to_owned(), OptionValue::Toggle(false))]).unwrap();
-        let plain_stack = stack_project(&no_markers, &slice, &marked_beside, 9).unwrap();
-        assert_eq!(plain_stack.markers.len(), 0);
-        assert_eq!(plain_stack.marker_gap_spans().len(), 0);
+        let no_markers = LINES.options([("markers".to_owned(), OptionValue::Toggle(false))]).unwrap();
+        let plain_lines = lines_project(&no_markers, &slice, &marked_beside, 9).unwrap();
+        assert_eq!(plain_lines.markers.len(), 0);
+        assert_eq!(plain_lines.marker_gap_spans().len(), 0);
     }
 
     #[test]
