@@ -1250,12 +1250,12 @@ fn sample_value_width(t: &Table, col: Option<usize>, shown: usize, sample: usize
     widest
 }
 
-fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, cx: &Ctx<'_>) -> f32 {
+fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, short: bool, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
     let style = cx.ty(cx.styles.bars.share_total_font);
     let format = &t.columns()[c].format;
-    let mut lengths: Vec<(usize, usize)> = (0..shown).filter_map(|i| t.cell(i, c).value().map(|v| (i, formatted(v, format).drawn.chars().count()))).collect();
-    longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| t.cell(i, c).value()).map(|v| cx.text.width(&formatted(v, format).drawn, &style)).fold(0.0, f32::max)
+    let mut lengths: Vec<(usize, usize)> = (0..shown).filter_map(|i| t.cell(i, c).value().map(|v| (i, shown_value(v, format, short).drawn.chars().count()))).collect();
+    longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, format, short).drawn, &style)).fold(0.0, f32::max)
 }
 
 fn fit_name_plot(avail: f32, name_min: f32, name_desired: f32, name_max: f32, min_plot: f32) -> f32 {
@@ -1320,11 +1320,12 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
         }
         Form::Shares => {
             let narrow = w < st.share_narrow_below;
-            g.show_readout = !narrow;
+            g.short = narrow;
+            g.show_readout = !(narrow && any_readout);
             g.readout_w = match (g.show_readout, any_readout) {
                 (false, _) => 0.0,
                 (true, true) => st.share_readout,
-                (true, false) => sample_total_width(t, cols.whole, shown, sample, cx).ceil().clamp(st.share_total_min, st.share_readout),
+                (true, false) => sample_total_width(t, cols.whole, shown, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout),
             };
             g.readout_x = right - g.readout_w;
             let plot_end = g.readout_x - if g.show_readout { st.name_gap } else { 0.0 };
@@ -1858,7 +1859,8 @@ fn place(
             match (g.show_readout, facts.readout.primary.is_some()) {
                 (true, true) => r.side_readout(&facts.readout, g, TypeRole::Data, muted),
                 (true, false) => {
-                    let shaped = cx.shape(&wf.drawn, st.share_total_font, Some(g.readout_w.max(0.0)));
+                    let drawn = if g.short { shown_value(whole.value(), whole.format(), true).drawn } else { wf.drawn.clone() };
+                    let shaped = cx.shape(&drawn, st.share_total_font, Some(g.readout_w.max(0.0)));
                     let (w, x1) = (shaped.width, g.readout_x + g.readout_w);
                     r.text(None, Tween::from((x1 - w).round()), shaped, if wf.look.is_missing() { cx.ink(st.missing_ink) } else { ink }, (x1 - w, x1));
                 }
