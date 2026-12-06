@@ -605,6 +605,7 @@ impl Fold for Doctrine {
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
+            self.shown.populate(Population::default());
             self.shown.refuse(Some(Arc::from(why)));
             self.refused = true;
             return;
@@ -1055,5 +1056,6 @@ pub(crate) mod tests {
 
         assert!(s0.table.position(&RowKey::from("KQA#0/f/1")).is_some(), "folder with no tracks gets a folder-only row");
         assert!(states[&35].missing.as_deref().is_some_and(|m| m.contains("Doctrine folders")));
+        assert_eq!(states[&35].population, dataset::rows::Population::default(), "a refused hour keeps no unplaced count from the hour before it, so it reads the same however it was reached");
     }
 }
