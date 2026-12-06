@@ -200,7 +200,10 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
 
 #[test]
 fn a_butterfly_ratio_divides_right_by_left_and_is_toned_only_where_higher_is_better() {
-    assert_eq!(Ratio::of(&known(7), &known(2)).text(2), "0.28", "cut, never rounded up, as every shortened figure is");
+    assert_eq!(Ratio::of(&known(7), &known(2)).text(2), "0.29", "a ratio shows its nearest value");
+    assert_eq!(Ratio::of(&known(2_569), &known(4_721)).text(2), "1.84", "1.8377 rounds to 1.84, not cut to 1.83");
+    assert_eq!(Ratio::of(&known(200), &known(199)).text(2), "1.00", "0.995 rounds half up");
+    assert_eq!(Ratio::of(&known(1_000), &known(1)).text(2), "<0.01", "a ratio nearer zero than the last place stays above zero");
     assert_eq!(Ratio::of(&known(4), &known(10)).text(2), "2.50");
     assert_eq!(Ratio::of(&Value::Zero, &known(3)), Ratio::Undivided, "nothing on the left to divide by");
     assert_eq!(Ratio::of(&Value::Zero, &known(3)).text(2), widget_core::missing::DASH);

@@ -79,11 +79,7 @@ fn partial(text: &str, why: &str) -> TextValue {
 }
 
 pub fn localised(names: &Names, key: &str) -> TextValue {
-    match names.format(key, &[]) {
-        Ok(Some(text)) => known(&text),
-        Ok(None) => known(key),
-        Err(why) => TextValue::NotRecorded(reason(&why)),
-    }
+    names.text(key)
 }
 
 fn spelled(bytes: Option<&[u8]>) -> Result<Option<&str>, &'static str> {

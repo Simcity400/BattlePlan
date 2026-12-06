@@ -34,6 +34,7 @@ pub struct ViewSwitch {
     pub label: String,
     pub choices: Vec<String>,
     pub current: u16,
+    pub icon: Icon,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -142,6 +143,13 @@ impl TimeChip {
         if busy { Mark::Spinner } else { self.mark() }
     }
 
+    fn mark_in(&self, busy: bool, form: Form) -> Mark {
+        match self.shown_mark(busy) {
+            Mark::None if form == Form::Icon => Mark::Clock,
+            mark => mark,
+        }
+    }
+
     fn mark(&self) -> Mark {
         match self.unwrapped() {
             TimeChip::Live { .. } => Mark::Dot,
@@ -177,17 +185,18 @@ pub struct FrameContent {
     pub window: Option<String>,
 }
 
-fn time_text(t: &TimeChip, window: Option<&str>, compact: bool) -> String {
-    match (compact, t.unwrapped(), window) {
-        (true, ..) => t.compact_label(),
-        (false, TimeChip::Live { .. }, Some(window)) => format!("{LIVE} \u{b7} {window}"),
-        (false, ..) => t.label(),
+fn time_text(t: &TimeChip, window: Option<&str>, form: Form) -> String {
+    match (form, t.unwrapped(), window) {
+        (Form::Icon, ..) => String::new(),
+        (Form::Compact, ..) => t.compact_label(),
+        (Form::Full, TimeChip::Live { .. }, Some(window)) => format!("{LIVE} \u{b7} {window}"),
+        (Form::Full, ..) => t.label(),
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
-    Chip { text: Option<ShapedText>, flag: Option<Rect>, chevron: bool, mark: Option<Rect> },
+    Chip { text: Option<ShapedText>, flag: Option<Rect>, chevron: bool, mark: Option<Rect>, glyph: Option<(Rect, Icon)> },
     Menu,
 }
 
@@ -246,10 +255,10 @@ impl Measure<'_, '_> {
         self.cx.text.width(text, &self.cx.ty(role))
     }
 
-    fn country(&self, c: &CountryChip, compact: bool) -> f32 {
+    fn country(&self, c: &CountryChip, form: Form) -> f32 {
         let f = &self.cx.styles.frame;
-        let art = country_art_size(c, f);
-        if compact && let Some((aw, _)) = art {
+        let art = country_art_size(c, f).or_else(|| (form == Form::Icon).then_some((f.chip_icon_size, f.chip_icon_size)));
+        if form != Form::Full && let Some((aw, _)) = art {
             let counted = c.count.map_or(f.country_compact_gap, |n| f.country_gap + self.w(&n.to_string(), TypeRole::Ui) + f.country_chevron_gap);
             return (f.country_pad_left + aw + counted + f.chevron_size + f.country_compact_pad_right).ceil();
         }
@@ -258,9 +267,10 @@ impl Measure<'_, '_> {
         (pad_l + art_w + self.w(&c.label, TypeRole::Ui) + f.country_chevron_gap + f.chevron_size + f.country_pad_right).ceil()
     }
 
-    fn view_menu(&self, label: &str) -> f32 {
+    fn view_menu(&self, label: &str, form: Form) -> f32 {
         let f = &self.cx.styles.frame;
-        (f.view_menu_pad_left + self.w(label, TypeRole::Ui) + f.view_menu_gap + f.chevron_size + f.view_menu_pad_right).ceil()
+        let shown = if form == Form::Icon { f.chip_icon_size } else { self.w(label, TypeRole::Ui) };
+        (f.view_menu_pad_left + shown + f.view_menu_gap + f.chevron_size + f.view_menu_pad_right).ceil()
     }
 
     fn measure_chrome(&self) -> f32 {
@@ -272,15 +282,15 @@ impl Measure<'_, '_> {
         (self.measure_chrome() + self.w(label, TypeRole::Ui)).ceil()
     }
 
-    fn time(&self, t: &TimeChip, window: Option<&str>, compact: bool, busy: bool) -> f32 {
+    fn time(&self, t: &TimeChip, window: Option<&str>, form: Form, busy: bool) -> f32 {
         let f = &self.cx.styles.frame;
-        let label = time_text(t, window, compact);
+        let label = time_text(t, window, form);
         if t.is_static() {
-            if compact && label.is_empty() {
+            if form != Form::Full && label.is_empty() {
                 return f.control_height;
             }
             let mut parts: Vec<f32> = Vec::new();
-            let ms = mark_size(t.shown_mark(busy), f);
+            let ms = mark_size(t.mark_in(busy, form), f);
             if ms > 0.0 {
                 parts.push(ms);
             }
@@ -291,7 +301,7 @@ impl Measure<'_, '_> {
             return (f.time_gap + parts.iter().sum::<f32>() + gaps + f.time_gap).ceil();
         }
         let mut parts: Vec<f32> = Vec::new();
-        let ms = mark_size(t.shown_mark(busy), f);
+        let ms = mark_size(t.mark_in(busy, form), f);
         if ms > 0.0 {
             parts.push(ms);
         }
@@ -308,10 +318,11 @@ impl Measure<'_, '_> {
 enum Form {
     Full,
     Compact,
+    Icon,
 }
 
 #[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum DropStage {
     Full = 0,
     NoSummary,
@@ -324,6 +335,7 @@ struct Stage {
     summary: bool,
     country: Form,
     time: Form,
+    view: Form,
 }
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
@@ -343,11 +355,11 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     let title_full = title_w + measure_w;
     let summary_w = content.summary.as_deref().filter(|_| has_summary).map_or(0.0, |s| m.w(s, f.summary_font));
 
-    let country_full = content.country.as_ref().map_or(0.0, |c| m.country(c, false));
-    let country_compact = content.country.as_ref().map_or(0.0, |c| m.country(c, true));
-    let view_w = content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str)));
-    let time_full = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), false, content.busy));
-    let time_compact = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), true, content.busy));
+    let country_full = content.country.as_ref().map_or(0.0, |c| m.country(c, Form::Full));
+    let country_compact = content.country.as_ref().map_or(0.0, |c| m.country(c, Form::Compact));
+    let view_w = |form: Form| content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), form));
+    let time_full = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), Form::Full, content.busy));
+    let time_compact = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), Form::Compact, content.busy));
 
     let right_count = usize::from(content.country.is_some()) + usize::from(has_views) + usize::from(content.time.is_some()) + 1;
     let leading_gaps = (usize::from(content.editing) + usize::from(content.icon.is_some())) as f32 * f.title_gap;
@@ -356,19 +368,20 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
 
     let live_time = if live_compact { Form::Compact } else { Form::Full };
 
-    let stage0 = base + if has_summary { f.title_gap + summary_w } else { 0.0 } + title_full + view_w + country_full + time_full;
-    let stage1 = base + title_full + view_w + country_full + time_full;
-    let stage2 = base + title_full + view_w + country_compact + if live_compact { time_compact } else { time_full };
+    let stage0 = base + if has_summary { f.title_gap + summary_w } else { 0.0 } + title_full + view_w(Form::Full) + country_full + time_full;
+    let stage1 = base + title_full + view_w(Form::Full) + country_full + time_full;
+    let stage2 = base + title_full + view_w(Form::Full) + country_compact + if live_compact { time_compact } else { time_full };
 
     let st = if stage0 <= available {
-        Stage { kind: DropStage::Full, summary: true, country: Form::Full, time: Form::Full }
+        Stage { kind: DropStage::Full, summary: true, country: Form::Full, time: Form::Full, view: Form::Full }
     } else if has_summary && stage1 <= available {
-        Stage { kind: DropStage::NoSummary, summary: false, country: Form::Full, time: live_time }
+        Stage { kind: DropStage::NoSummary, summary: false, country: Form::Full, time: live_time, view: Form::Full }
     } else if stage2 <= available {
-        Stage { kind: DropStage::Compact, summary: false, country: Form::Compact, time: live_time }
+        Stage { kind: DropStage::Compact, summary: false, country: Form::Compact, time: live_time, view: Form::Full }
     } else {
-        Stage { kind: DropStage::Tight, summary: false, country: Form::Compact, time: Form::Compact }
+        Stage { kind: DropStage::Tight, summary: false, country: Form::Compact, time: Form::Compact, view: Form::Full }
     };
+    let st = if width < f.compact_width { Stage { kind: st.kind.max(DropStage::Compact), summary: false, country: Form::Icon, time: Form::Icon, view: Form::Icon } } else { st };
 
     let tight = st.kind == DropStage::Tight;
     let pad_left = if tight { f.tight_pad_left } else { f.header_pad_left };
@@ -390,13 +403,13 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
 
     let mut placed_widths = Vec::new();
     if let Some(c) = &content.country {
-        placed_widths.push((FrameControl::Country, m.country(c, st.country == Form::Compact)));
+        placed_widths.push((FrameControl::Country, m.country(c, st.country)));
     }
     if has_views {
-        placed_widths.push((FrameControl::ViewMenu, view_w));
+        placed_widths.push((FrameControl::ViewMenu, view_w(st.view)));
     }
     if let Some(t) = &content.time {
-        placed_widths.push((FrameControl::Time, m.time(t, content.window.as_deref(), st.time == Form::Compact, content.busy)));
+        placed_widths.push((FrameControl::Time, m.time(t, content.window.as_deref(), st.time, content.busy)));
     }
     placed_widths.push((FrameControl::Menu, f.menu_width));
 
@@ -429,7 +442,7 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
             control: FrameControl::Measure,
             rect,
             hit: hit_of(rect, f.hit_target, f.header_height),
-            look: Look::Chip { text: Some(text), flag: None, chevron: true, mark: None },
+            look: Look::Chip { text: Some(text), flag: None, chevron: true, mark: None, glyph: None },
             name: format!("{}: measure, {label}", content.title),
         }
     });
@@ -471,24 +484,29 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
         FrameControl::ViewMenu => {
             let v = content.views.as_ref().expect("view switch");
             let current = v.choices.get(usize::from(v.current)).cloned().unwrap_or_default();
-            let text = cx.shape(&current, TypeRole::Ui, None);
-            Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text: Some(text), flag: None, chevron: true, mark: None } }
+            let (text, glyph) = if st.view == Form::Icon {
+                (None, Some((centred_box(rect.x0 + f.view_menu_pad_left, f.chip_icon_size, f.chip_icon_size), v.icon)))
+            } else {
+                (Some(cx.shape(&current, TypeRole::Ui, None)), None)
+            };
+            Placed { control, rect, hit, name: format!("{}: {current}", v.label), look: Look::Chip { text, flag: None, chevron: true, mark: None, glyph } }
         }
         FrameControl::Country => {
             let c = content.country.as_ref().expect("country chip");
-            let compact = st.country == Form::Compact;
+            let compact = st.country != Form::Full;
             let flag = country_art_size(c, f).map(|(w, h)| centred_box(rect.x0 + f.country_pad_left, w, h));
-            let text = match (compact && flag.is_some(), c.count) {
+            let glyph = (st.country == Form::Icon && flag.is_none()).then(|| (centred_box(rect.x0 + f.country_pad_left, f.chip_icon_size, f.chip_icon_size), Icon::Flag));
+            let text = match (compact && (flag.is_some() || glyph.is_some()), c.count) {
                 (false, _) => Some(cx.shape(&c.label, TypeRole::Ui, None)),
                 (true, Some(n)) => Some(cx.shape(&n.to_string(), TypeRole::Ui, None)),
                 (true, None) => None,
             };
-            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None } }
+            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None, glyph } }
         }
         FrameControl::Time => {
             let t = content.time.expect("time chip");
-            let label = time_text(&t, content.window.as_deref(), st.time == Form::Compact);
-            let size = mark_size(t.shown_mark(content.busy), f);
+            let label = time_text(&t, content.window.as_deref(), st.time);
+            let size = mark_size(t.mark_in(content.busy, st.time), f);
             let is_static = t.is_static();
             let mark = (size > 0.0).then(|| {
                 let x = if is_static && label.is_empty() {
@@ -502,7 +520,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             });
             let text = (!label.is_empty()).then(|| cx.shape(&label, f.time_font, None));
             let name = if content.busy { format!("{title}: time, {}, {}", t.label(), READING.to_lowercase()) } else { format!("{title}: time, {}", t.label()) };
-            Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark } }
+            Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
         FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
@@ -637,7 +655,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         let key = Key::of(("frame", p.control));
         let hovered = hover == Some(p.control);
         match &p.look {
-            Look::Chip { text, flag, chevron, mark } => {
+            Look::Chip { text, flag, chevron, mark, glyph } => {
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
                 let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));
                 if !is_static_time {
@@ -646,7 +664,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 }
                 let (pad_left, part_gap, chevron_gap) = match p.control {
                     FrameControl::Country => (
-                        if flag.is_some() { f.country_pad_left } else { f.view_menu_pad_left },
+                        if flag.is_some() || glyph.is_some() { f.country_pad_left } else { f.view_menu_pad_left },
                         f.country_gap,
                         if text.is_some() { f.country_chevron_gap } else { f.country_compact_gap },
                     ),
@@ -666,8 +684,14 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     }
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
+                if let Some((r, icon)) = glyph {
+                    let ink = if p.control == FrameControl::ViewMenu { f.view_menu_ink } else { f.time_mark };
+                    icons::draw(out, key.child("glyph"), *r, *icon, cx.ink(ink));
+                    x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
+                }
                 if let Some(r) = mark {
-                    match content.time.map(|t| t.shown_mark(content.busy)) {
+                    let form = if l.width < f.compact_width { Form::Icon } else { Form::Full };
+                    match content.time.map(|t| t.mark_in(content.busy, form)) {
                         Some(Mark::Dot) => {
                             let dot_ink = cx.ink(if hovered && !is_static_time { f.live_hover_mark } else { f.live_mark });
                             if content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Live { playing: true })) {

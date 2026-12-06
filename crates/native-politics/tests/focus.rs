@@ -197,12 +197,13 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     assert_eq!(number(cell(at4, "KRR#0/current", focus::PROGRESS_AT)), Some(2), "days of progress as recorded");
     assert_eq!(number(cell(at4, "KRR#0/current", focus::DURATION_AT)), Some(10), "duration from focus cost and defines");
     assert_eq!(number(cell(at4, "KRR#0/current", focus::GAIN_AT)), Some(1), "daily gain observed from contiguous progress step");
-    assert_eq!(cell(at4, "KRR#0/current", focus::ART_AT), &Cell::Art(dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan")));
+    assert_eq!(cell(at4, "KRR#0/current", focus::ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan"))));
     assert_eq!(number(cell(at4, "KRR#0/current", focus::LISTED_AT)), Some(2));
     assert_eq!(number(cell(at4, "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a focus first listed after a list read the hour before was completed by that hour");
-    assert_eq!(cell(at4, "KRR#0/done/1", focus::ART_AT), &Cell::Art(dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter")));
+    assert_eq!(cell(at4, "KRR#0/done/1", focus::ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter"))));
     assert_eq!(why(cell(at4, "KRR#0/done/0", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a focus complete when the list was first read has no date");
-    assert_eq!(words(cell(at4, "KRR#0/done/0", focus::NAME_AT)), None, "a focus not in the definitions is not recorded, never shown by its key");
+    assert_eq!(words(cell(at4, "KRR#0/done/0", focus::NAME_AT)).as_deref(), Some("synth_focus_start"), "a focus not in the definitions shows its key");
+    assert_eq!(cell(at4, "KRR#0/done/0", focus::ART_AT), &Cell::Art(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, "synth_focus_start")), "and draws the game's focus placeholder");
     assert!(states[&5].missing.as_deref().is_some_and(|why| why.starts_with("National focuses are not known at this hour")), "an unread hour is refused, naming why");
     let at6 = &states[&6];
     assert_eq!(why(cell(at6, "KRR#0/done/2", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a focus completed while the list was not read has no date");
@@ -210,7 +211,7 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     assert_eq!(why(cell(at6, "KRR#0/current", focus::NAME_AT)).as_deref(), Some(focus::NONE_IN_PROGRESS));
     assert_eq!(number(cell(at4, "MNN#1/current", focus::ROLE_AT)), Some(focus::CONTINUOUS));
     assert_eq!(words(cell(at4, "MNN#1/current", focus::NAME_AT)).as_deref(), Some("Continuous Industry"));
-    assert_eq!(cell(at4, "MNN#1/current", focus::ART_AT), &Cell::Art(dataset::art::sprite("GFX_goal_synth_cont", "Continuous Industry")));
+    assert_eq!(cell(at4, "MNN#1/current", focus::ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_goal_synth_cont", "Continuous Industry"))));
     assert_eq!(why(cell(at4, "MNN#1/current", focus::LISTED_AT)).as_deref(), Some(focus::INCOMPLETE), "a list shorter than its count is not given");
     assert!(at4.table.position(&RowKey::from("MNN#1/done/0")).is_none());
     assert_eq!(states[&10].missing, None, "the first recorded hour after a session gap is not refused");
@@ -245,8 +246,8 @@ fn national_focus_card_shows_the_focus_in_progress_then_completed_focuses_newest
     assert_eq!(words(&at("KRR#0/current", col::SUB)).as_deref(), Some(&format!("Day 3 of 10 · due {}", widget_core::date::format_day(4 + 8 * 24))[..]));
     assert_eq!(words(&at("KRR#0/current", col::FIGURE_LABEL)).as_deref(), Some("Days Left"));
     assert_eq!(words(&at("KRR#0/current", col::FIGURE)).as_deref(), Some("8"));
-    assert_eq!(at("KRR#0/current", col::ART), Cell::Art(dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan")));
-    assert_eq!(at("KRR#0/done/1", col::ART), Cell::Art(dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter")));
+    assert_eq!(at("KRR#0/current", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan"))));
+    assert_eq!(at("KRR#0/done/1", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter"))));
     let meter = model.meters.rows.position(&RowKey::from("KRR#0/current")).expect("meter row");
     assert_eq!(
         model.meters.rows.cell(meter, model.meters.rows.column(widget_meter::col::VALUE).unwrap()),
@@ -261,7 +262,7 @@ fn national_focus_card_shows_the_focus_in_progress_then_completed_focuses_newest
     let continuous = card(&campaign, Some("MNN"), 4).unwrap();
     let at = |key: &str, column: &str| continuous.rows.cell(continuous.rows.position(&RowKey::from(key)).unwrap(), continuous.rows.column(column).unwrap()).clone();
     assert_eq!(words(&at("MNN#1/current", col::TITLE)).as_deref(), Some("Continuous Industry"));
-    assert_eq!(at("MNN#1/current", col::ART), Cell::Art(dataset::art::sprite("GFX_goal_synth_cont", "Continuous Industry")));
+    assert_eq!(at("MNN#1/current", col::ART), Cell::Art(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite("GFX_goal_synth_cont", "Continuous Industry"))));
     assert_eq!(words(&at("MNN#1/current", col::STATE)).as_deref(), Some("Continuous focus"));
     assert_eq!(why(&at("completed", col::NONE)).as_deref(), Some(focus::INCOMPLETE), "a list not recorded whole is said, not shown empty");
     assert!(card(&campaign, Some("KRR"), 5).err().is_some_and(|why| why.starts_with("National focuses are not known")));

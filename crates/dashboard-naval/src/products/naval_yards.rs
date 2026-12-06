@@ -238,13 +238,9 @@ impl<'f> Yard<'f> {
         Self { frame, cat, tags, notes: Refusals::default(), live, units: None, groups: None }
     }
 
-    fn policy(&mut self, port: bool, value: i32) -> Option<String> {
+    fn policy(&self, port: bool, value: i32) -> String {
         let key = policy_key(port, value);
-        let name = self.cat.localised(&key, View::Plain).filter(|_| self.cat.has_presentation_key(&key)).and_then(|text| catalogue::plain_text(&text).ok());
-        if name.is_none() {
-            self.notes.note("Repair policy name is not localised", key);
-        }
-        name
+        self.cat.localised(&key, View::Plain).filter(|_| self.cat.has_presentation_key(&key)).and_then(|text| catalogue::plain_text(&text).ok()).unwrap_or(key)
     }
 
     fn class(&mut self, ship: &ShipRow, model: Option<&ShipModelRow>) -> (Option<String>, Result<SpriteFrame, String>) {
@@ -276,10 +272,7 @@ impl<'f> Yard<'f> {
             Ok(units.name(index).ok_or("Ship class definition is absent from the recorded content")??.to_owned())
         })();
         let named = registered.clone().and_then(|registered| {
-            cat.localised(&registered, View::Plain)
-                .filter(|_| cat.has_presentation_key(&registered))
-                .ok_or_else(|| format!("Ship class {registered} is not localised"))
-                .and_then(|text| catalogue::plain_text(&text))
+            cat.localised(&registered, View::Plain).filter(|_| cat.has_presentation_key(&registered)).map_or_else(|| Ok(registered.clone()), |text| catalogue::plain_text(&text))
         });
         let icon = registered.and_then(|registered| unit_icon(cat, &registered));
         (named.map_err(|reason| self.notes.note(reason, ship.id.to_string())).ok(), icon)
@@ -367,7 +360,7 @@ impl<'f> Yard<'f> {
             None => (None, Err("Queued ship is not recorded".to_owned())),
         };
         let order = row.and_then(|row| frame.complete::<tables::NavalRepairTaskForces>().ok()?.iter().find(|order| order.task_force == row.task_force).cloned());
-        let policy = order.and_then(|order| self.policy(false, order.repair_mode));
+        let policy = order.map(|order| self.policy(false, order.repair_mode));
         if let Ok(column) = dashboard_declare::field(TableId::Ships, "strength") {
             self.live.value(&handle.to_string(), "hull", Cell { table: TableId::Ships, column, key: u128::from(handle) }, 1.0);
         }
@@ -552,7 +545,7 @@ impl AtHour for NavalRepairs {
                 province,
                 name: name.name,
                 priority: repair.map(|row| row.priority),
-                policy: repair.and_then(|row| yard.policy(true, row.priority)),
+                policy: repair.map(|row| yard.policy(true, row.priority)),
                 dockyards: repair.map(|row| row.allocated_dockyards),
                 queue: queue.into_iter().flatten().map(|&(_, ship)| yard.ship(ship)).collect(),
                 queue_missing: queue_missing.clone(),

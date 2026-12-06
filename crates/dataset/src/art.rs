@@ -12,6 +12,15 @@ pub const PORTRAIT_PREFIX: &str = "portrait/1/";
 pub const RESOURCE_PREFIX: &str = "resource/1/";
 pub const TEXT_ICON_PREFIX: &str = "text-icon/1/";
 pub const TEMPLATE_PREFIX: &str = "template/1/";
+pub const STAND_IN_PREFIX: &str = "stand-in/1/";
+
+pub const FALLBACK: &str = "GFX_default_fallback_texture";
+pub const IDEA_UNKNOWN: &str = "GFX_idea_unknown";
+pub const GOAL_UNKNOWN: &str = "GFX_goal_unknown";
+pub const DECISION_UNKNOWN: &str = "GFX_decision_unknown";
+pub const TRAIT_UNKNOWN: &str = "GFX_trait_unknown";
+pub const PORTRAIT_UNKNOWN: &str = "GFX_portrait_unknown";
+pub const UNIT_UNKNOWN: &str = "GFX_unit_category_unknown";
 
 pub const EQUIPMENT_TYPE_ABSENT_REASON: &str = "No equipment type icon sprite is defined in the recording's content";
 
@@ -87,6 +96,10 @@ pub fn unit(unit: &str, short: impl Into<Arc<str>>) -> Art {
     Art::new(format!("{UNIT_PREFIX}{unit}"), short)
 }
 
+pub fn leader_trait(token: &str) -> Art {
+    standing_in(TRAIT_UNKNOWN, sprite(&format!("GFX_trait_{token}"), token))
+}
+
 pub fn sprite(name: &str, short: impl Into<Arc<str>>) -> Art {
     sprite_frame(name, 0, short)
 }
@@ -107,6 +120,26 @@ pub fn text_icon(name: &str, short: impl Into<Arc<str>>) -> Art {
     Art::new(format!("{TEXT_ICON_PREFIX}{name}"), short)
 }
 
+pub fn standing_in(stand_in: &str, art: Art) -> Art {
+    Art { handle: format!("{STAND_IN_PREFIX}{stand_in}/{}", art.handle).into(), short: art.short }
+}
+
+pub fn stand_in(handle: &str) -> (Option<&str>, &str) {
+    handle.strip_prefix(STAND_IN_PREFIX).and_then(|rest| rest.split_once('/')).map_or((None, handle), |(stand_in, inner)| (Some(stand_in), inner))
+}
+
+pub fn placeholders(handle: &str) -> Vec<&str> {
+    let (stand_in, inner) = stand_in(handle);
+    let (kind, drawn) = match parse(inner) {
+        Ok(Handle::Flag(_)) | Err(_) => return Vec::new(),
+        Ok(Handle::Portrait { .. }) => (Some(PORTRAIT_UNKNOWN), None),
+        Ok(Handle::Unit(_) | Handle::Template { .. }) => (Some(UNIT_UNKNOWN), None),
+        Ok(Handle::Sprite { name, .. }) => (None, Some(name)),
+        Ok(Handle::Equipment(_) | Handle::Resource { .. } | Handle::TextIcon(_)) => (None, None),
+    };
+    stand_in.or(kind).into_iter().chain([FALLBACK]).filter(|sprite| Some(*sprite) != drawn).collect()
+}
+
 fn non_empty<'a>(handle: &str, kind: &str, text: &'a str) -> Result<&'a str, String> {
     if text.is_empty() || text.contains('\0') {
         return Err(format!("{handle:?} names no valid {kind} art handle"));
@@ -115,6 +148,7 @@ fn non_empty<'a>(handle: &str, kind: &str, text: &'a str) -> Result<&'a str, Str
 }
 
 pub fn parse(handle: &str) -> Result<Handle<'_>, String> {
+    let (_, handle) = stand_in(handle);
     if let Some(rest) = handle.strip_prefix(FLAG_PREFIX) {
         let candidates: Vec<&str> = rest.split(';').collect();
         if candidates.iter().all(|key| !key.is_empty() && !key.contains('\0')) {
@@ -297,5 +331,24 @@ mod tests {
         assert_eq!(parse(&err.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved("sprite catalogue refused"))));
         let unopened = equipment_type(&Definitions::default(), "zq_rifle_kit", None, "Rifle kit");
         assert!(matches!(parse(&unopened.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(why))) if why.contains("not opened")));
+    }
+
+    #[test]
+    fn a_missing_picture_stands_in_with_the_games_own_placeholder_for_its_kind_then_the_generic_one() {
+        let idea = standing_in(IDEA_UNKNOWN, sprite("GFX_idea_zz_rain", "Rain"));
+        assert_eq!(&*idea.short, "Rain");
+        assert_eq!(stand_in(&idea.handle), (Some(IDEA_UNKNOWN), "sprite/1/0/GFX_idea_zz_rain"));
+        assert_eq!(parse(&idea.handle), Ok(Handle::Sprite { name: "GFX_idea_zz_rain", frame: 0 }), "a stand-in leaves the picture it stands in for");
+        assert_eq!(placeholders(&idea.handle), [IDEA_UNKNOWN, FALLBACK]);
+        assert_eq!(placeholders(&sprite(GOAL_UNKNOWN, "Focus").handle), [FALLBACK], "a picture that is the placeholder already falls to the generic one");
+        assert_eq!(placeholders(&portrait(1, "gfx/leaders/zz_leader.dds", "LD").handle), [PORTRAIT_UNKNOWN, FALLBACK], "a portrait stands in with the unknown portrait");
+        assert_eq!(placeholders(&unit("zz_troopers", "TR").handle), [UNIT_UNKNOWN, FALLBACK]);
+        assert_eq!(placeholders(&template(121, None, "custom").handle), [UNIT_UNKNOWN, FALLBACK]);
+        assert_eq!(placeholders(&equipment(EquipmentIcon::Sprite("GFX_zz_carbine"), "eq").handle), [FALLBACK]);
+        assert_eq!(placeholders(&resource("zz_ore", 1, "ore").handle), [FALLBACK]);
+        assert!(placeholders(&flag(["ZZA"], "ZZA").handle).is_empty(), "the game draws no placeholder for a flag");
+        assert!(placeholders(&standing_in(TRAIT_UNKNOWN, flag(["ZZA"], "ZZA")).handle).is_empty());
+        assert_eq!(stand_in("sprite/1/0/GFX_zz"), (None, "sprite/1/0/GFX_zz"));
+        assert!(parse("stand-in/1/GFX_idea_unknown").is_err(), "a stand-in alone names no picture");
     }
 }

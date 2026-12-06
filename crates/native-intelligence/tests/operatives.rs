@@ -364,7 +364,7 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(h0, "MNN#1/4", "mission"), &known("Lying Low"));
     assert!(says(cell(h0, "MNN#1/4", "target"), "No slot holds"));
     assert_eq!(cell(h0, "MNN#1/4", "state"), &known("Cooling down"));
-    assert!(matches!(cell(h0, "MNN#1/9", "mission"), Cell::Text(TextValue::NotRecorded(_))), "a mission the recording does not name is not recorded, never shown by its key");
+    assert!(matches!(cell(h0, "MNN#1/9", "mission"), Cell::Text(TextValue::Known(t)) if t.as_str().ends_with("_TITLE")), "a mission the recording does not name shows its localisation key: {:?}", cell(h0, "MNN#1/9", "mission"));
 
     let h5 = &states[&5];
     assert_eq!(h5.missing, None, "characters not recorded do not refuse the hour");
