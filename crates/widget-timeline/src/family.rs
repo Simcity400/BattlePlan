@@ -242,10 +242,10 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
         TimelineTarget::Run(_, run) => {
             let row = model.runs.row(run)?;
             let f = facts::run(model, row)?;
-            let title = f.label_said().map_or_else(|| lane.title(), |s| s.drawn);
+            let (title, named) = f.titled(&lane);
             let end = f.end.map_or(model.hour.saturating_add(1), |e| e.saturating_add(1));
             let anchor = Rect::new(l.x(f.start).max(l.geo.plot.0), band.y0, l.x(end).min(l.geo.plot.1).max(l.x(f.start)), band.y1);
-            Some(Tooltip::new(title, Some(model.hour), f.tip_rows(&lane), anchor))
+            Some(Tooltip::new(title, Some(model.hour), f.tip_rows(&lane, named, model.hour), anchor).art(f.icon.cloned()))
         }
         TimelineTarget::Lane(key) => {
             let mut rows = lane.tip_rows();

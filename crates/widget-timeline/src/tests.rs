@@ -863,8 +863,10 @@ fn a_runs_facts_follow_its_dates_in_the_hover_and_the_speech_with_one_column_per
     let tip = |id: &str| crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("side"), run_key("side", id))).unwrap();
     let a = tip("a");
     let labels: Vec<&str> = a.rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, [crate::facts::LANE, crate::facts::STARTED, crate::facts::ENDED, "Tag", "Annexed by", widget_core::missing::RECORDING_GAP], "the facts follow the dates and come before the gap: {:?}", a.rows);
-    assert_eq!(a.rows[3].value, TipValue::Text("ARV".to_owned()));
+    let range = format!("{} \u{2013} {}", widget_core::date::format_day(FIRST + 100 * DAY), widget_core::date::format_day(FIRST + 200 * DAY));
+    assert_eq!(labels, [crate::facts::LANE, range.as_str(), "Tag", "Annexed by", widget_core::missing::RECORDING_GAP], "one row gives the dates it ran with how long, and the facts follow before the gap: {:?}", a.rows);
+    assert_eq!(a.rows[1].value, TipValue::Text("3 Months".to_owned()), "a hundred days and one hour read as months");
+    assert_eq!(a.rows[2].value, TipValue::Text("ARV".to_owned()));
     let b_tip = tip("b");
     assert!(b_tip.rows.iter().any(|r| r.label == "Annexed by" && matches!(r.value, TipValue::NotRecorded(_))), "a fact the recording does not hold is shown as missing, never guessed: {:?}", b_tip.rows);
     assert!(!b_tip.rows.iter().any(|r| r.label == "Tag"), "a run without the fact shows no row for it: {:?}", b_tip.rows);
@@ -1729,7 +1731,7 @@ fn a_label_is_drawn_only_where_no_other_run_or_label_lies() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 200.0);
     let labels = |lane: &str| reading(&d.layout, lane).into_iter().filter(|(f, _)| f.starts_with("label ")).map(|(f, _)| f).collect::<Vec<_>>();
-    assert_eq!(labels("s"), vec!["label bond".to_owned(), "label released".to_owned()], "the run's name sits inside it, clear of the event at its end, and the event's after the event");
+    assert_eq!(labels("s"), vec!["label bond".to_owned()], "the run's name sits inside it, clear of the event at its end; an event is a mark whose name is in its hover");
     assert!(labels("t").is_empty(), "a name inside the long run would lie over the inner run, and the inner run's after it would lie on the long run: {:?}", labels("t"));
     for p in &d.layout.placed {
         let marks: Vec<&Mark> = p.runs.iter().chain(&p.live).collect();
@@ -1878,4 +1880,36 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
     assert_eq!(node.name, very_long);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("long"))).unwrap();
     assert_eq!(tip.title, very_long);
+}
+
+#[test]
+fn an_event_is_a_diamond_the_axis_starts_at_the_quarter_of_the_first_bar_and_a_tone_lightens_an_open_run() {
+    let kit = Kit::new();
+    let start = FIRST + 2 * YEAR + 40 * DAY;
+    let mut b = TimelineBuilder::new(FIRST + 3 * YEAR, FIRST);
+    b.group("war", text("Winter War")).opens(true).sub(text("Arvenia")).sub_icon(Art::new("idea:0", "GFX_arvenia"));
+    b.lane("member", text("Belmont")).within("war");
+    b.run("war", "war", start, None).label(text("Winter War")).paint(Paint::Series(0));
+    b.event("war", "fall", start + 100 * DAY).label(text("Belmont capitulated"));
+    b.run("member", "lead", start, None).label(text("Leader")).paint(Paint::Series(0)).tone(crate::Tone::Light);
+    let m = b.build().unwrap().into_model();
+    let window = crate::window::full(&m);
+    let quarter = game_base::calendar::first_hour_of_month(game_base::calendar::game_date(start).unwrap().year, 1).unwrap();
+    assert_eq!(window.start, quarter, "the axis starts at the quarter holding the first bar, not at the recording's first hour");
+    let d = draw(&kit, &m, 640.0, 200.0);
+    let war = d.layout.placed(&RowKey::from("war")).unwrap();
+    assert_eq!(war.points.len(), 1, "the capitulation is one diamond on the war's row");
+    assert!(matches!(war.points[0].marks.as_slice(), [Mark::Diamond { .. }]));
+    let rule = war.live.iter().find_map(|mk| if let Mark::Rect { ink, rect, .. } = mk { Some((*ink, rect.from.height())) } else { None }).unwrap();
+    assert_ne!(rule.0, Paint::Series(0).resolve(&kit.tokens), "a group's bar is a neutral rule, never its lead's colour");
+    assert!(rule.1 < kit.styles.timeline.bar_height);
+    let member = d.layout.placed(&RowKey::from("member")).unwrap();
+    let ink = member.live.iter().find_map(|mk| if let Mark::Rect { ink, .. } = mk { Some(*ink) } else { None }).unwrap();
+    assert!(ink.a() < Paint::Series(0).resolve(&kit.tokens).a(), "a light tone draws an open run lighter");
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("war"), run_key("war", "fall"))).unwrap();
+    assert_eq!(tip.title, "Belmont capitulated");
+    assert!(war.head.iter().any(|mk| matches!(mk, Mark::Art { art, .. } if &*art.handle == "idea:0")), "the second line leads with its icon");
+    let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
+    let ticks: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, false, &kit.cx()).into_iter().map(|t| t.text).collect();
+    assert!(ticks.iter().any(|t| t == "Apr" || t == "Jul" || t == "Oct"), "under three years the axis marks quarters: {ticks:?}");
 }

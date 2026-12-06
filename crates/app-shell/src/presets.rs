@@ -160,7 +160,7 @@ pub fn idea_category_presets(definitions: &dataset::definitions::Definitions, na
             view: ViewRef { kind: "idea-timeline".to_owned(), view: "default".to_owned() },
             title,
             category: "Politics".to_owned(),
-            options: BTreeMap::from([("category".to_owned(), OptionValue::Row(Some(token.to_owned())))]),
+            options: BTreeMap::from([("categories".to_owned(), OptionValue::Rows(vec![token.to_owned()]))]),
         });
     }
     presets
@@ -277,7 +277,7 @@ mod tests {
         for preset in &presets {
             let placement = built.place_preset(preset, PlacementId(1), None).expect("dynamic idea preset validates");
             let token = preset.id.0.strip_prefix("idea-timeline:").unwrap();
-            assert_eq!(placement.options.get("category"), Some(&OptionValue::Row(Some(token.to_owned()))));
+            assert_eq!(placement.options.get("categories"), Some(&OptionValue::Rows(vec![token.to_owned()])));
             let resolved = crate::catalogue::options(view, &placement.options).expect("dynamic idea preset options parse");
             assert!(view.sources(&resolved).is_ok());
         }

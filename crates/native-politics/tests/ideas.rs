@@ -544,7 +544,7 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert_eq!(rain_runs[0].cells[R::Since.at()], Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &Since::HeldBefore)));
     assert_eq!(rain_runs[0].cells[R::Icon.at()], Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")), "the spirit's icon is drawn on its bar by default");
     let (bare, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [("iconsOnBars".to_owned(), OptionValue::Toggle(false))], 13);
-    assert!(bare.runs.rows().all(|row| row.cells[R::Icon.at()] == Cell::Empty), "Icons on bars switched off leaves the bars plain");
+    assert!(bare.runs.rows().all(|row| row.cells[R::Icon.at()] == Cell::Empty), "Icons On Bars switched off leaves the bars plain");
     assert_eq!(lane_cell(&bare, &rain, L::Icon), lane_cell(&model, &rain, L::Icon), "and keeps the lane's icon");
     assert_eq!(words(lane_cell(&model, &rain, L::Blank)).as_deref(), Some(native_politics::idea_timelines::NOT_HELD), "an hour with no holding of the spirit answers Not held; an unrecorded one is a recording gap");
     let (resumed, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [], 11);
@@ -567,27 +567,33 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
 }
 
 #[test]
-fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_category_and_slot() {
+fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_any_chosen_categories_and_slot() {
     assert_eq!(IDEA_TIMELINE.hosted(), Ok(()));
     let campaign = campaign();
     let (default_cat, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [], 7);
-    assert_eq!(lane_name(&default_cat, "category:synth_cat_laws").as_deref(), Some("Ledger Laws"), "first political-screen category is chosen by default");
+    let groups = |model: &widget_timeline::TimelineModel| model.lanes.rows().iter().filter(|row| kind_of(row) == Some(widget_timeline::Kind::Group)).map(|row| row.key.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(groups(&default_cat), ["category:synth_cat_laws", "category:synth_cat_design", "category:synth_cat_council"], "with no choice every category of the recording's own is drawn, each its own group in the recording's order");
+    assert_eq!(lane_name(&default_cat, "category:synth_cat_laws").as_deref(), Some("Ledger Laws"));
     assert_eq!(kind_of(&default_cat.lanes.rows()[default_cat.lanes.position(&RowKey::from("category:synth_cat_laws")).unwrap()]), Some(widget_timeline::Kind::Group));
     assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0").as_deref(), Some("Ledger"));
     assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Sub)).as_deref(), Some("Open Ledger"));
-    assert_eq!(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Icon), &Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")));
+    assert_eq!(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::SubIcon), &Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")), "the slot's current idea leads its second line with the game's icon");
+    assert_eq!(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Icon), &Cell::Empty);
     assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_trade#0").as_deref(), Some("Trade"), "an unheld slot still has its empty seat lane");
     assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_trade#0", L::Sub)).as_deref(), Some("Empty"));
     assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Blank)).as_deref(), Some(native_politics::idea_timelines::EMPTY), "a seat's hour with no holder answers Empty");
     let law = default_cat.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:synth_cat_laws/synth_slot_ledger#0"))).expect("the law's run");
     assert_eq!(words(&law.cells[R::Label.at()]).as_deref(), Some("Open Ledger"));
 
-    let (council, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [("category".to_owned(), OptionValue::Row(Some(Arc::from("synth_cat_council"))))], 7);
+    let (council, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [("categories".to_owned(), OptionValue::Rows(vec![Arc::from("synth_cat_council")]))], 7);
+    assert_eq!(groups(&council), ["category:synth_cat_council"], "one chosen category draws only its own slots");
+    let (both, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [("categories".to_owned(), OptionValue::Rows(vec![Arc::from("synth_cat_laws"), Arc::from("synth_cat_council")]))], 7);
+    assert_eq!(groups(&both), ["category:synth_cat_laws", "category:synth_cat_council"], "any combination draws each chosen category as a collapsible group, in the recording's order");
     assert_eq!(lane_name(&council, "category:synth_cat_council").as_deref(), Some("Council"));
     assert_eq!(lane_name(&council, "slot:synth_cat_council/synth_seat_civic#0").as_deref(), Some("Civic Seat"), "first seat holds the advisor");
     assert_eq!(words(lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#0", L::Sub)).as_deref(), Some("Kestrel Vance"));
     assert_eq!(
-        lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#0", L::Icon),
+        lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#0", L::SubIcon),
         &Cell::Art(dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance"))
     );
     assert_eq!(lane_name(&council, "slot:synth_cat_council/synth_seat_civic#1").as_deref(), Some("Civic Seat"), "second seat is shown even while empty");

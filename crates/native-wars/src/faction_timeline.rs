@@ -10,23 +10,23 @@ use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program
 use widget_core::model::{Column, Darkness, Paint, Table, Valid};
 use widget_core::value::{Direction, Reason};
 use widget_core::{Text, TextValue};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
 
 use crate::faction_history::FACTION_HISTORY;
 use crate::factions::{FACTION_NAMES, name_runs};
 
 pub const DETAIL: &str = "wars:faction";
 
-pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Dissolved Factions and Former Members", kind: OptionKind::Toggle { default: true } };
+pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Dissolved Factions And Former Members", kind: OptionKind::Toggle { default: true } };
 pub const ORDER: OptionSpec = OptionSpec {
-    name: "order",
-    label: "Factions",
+    name: views::chart::ORDER,
+    label: "Sort Factions",
     kind: OptionKind::Choice { choices: &[("founded", "Date Founded"), ("members", "Most Members"), ("name", "Name")], default: "founded" },
 };
 pub const MEMBERS: OptionSpec =
-    OptionSpec { name: "members", label: "Members", kind: OptionKind::Choice { choices: &[("joined", "Date Joined"), ("name", "Name")], default: "joined" } };
+    OptionSpec { name: views::chart::MEMBERS, label: "Sort Members", kind: OptionKind::Choice { choices: &[("joined", "Date Joined"), ("name", "Name")], default: "joined" } };
 
-const OPTIONS: &[OptionSpec] = &[COUNTRIES, ORDER, MEMBERS, ENDED];
+const OPTIONS: &[OptionSpec] = &[COUNTRIES, ORDER, MEMBERS, ENDED, views::chart::WINDOW];
 const READS: &[Read] = &[Read { dataset: &FACTION_HISTORY, params: &[] }, HOLDERS, Read { dataset: &FACTION_NAMES, params: &[] }];
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
@@ -325,6 +325,9 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         _ => factions.sort_by_key(|f| (f.first, f.id)),
     }
     let mut b = TimelineBuilder::new(hour, first);
+    if let Some(hours) = views::chart::trailing(options) {
+        b.trailing(hours);
+    }
     if factions.is_empty() {
         let empty = if filter_countries.is_some() && matched_total == 0 {
             "None of the chosen countries has been in a faction yet."
@@ -346,11 +349,11 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let fac_name = entry.name;
         let active_count = entry.active;
         let sub = if entry.ongoing {
-            TextValue::Known(Text::new(format!("{active_count} {}", if active_count == 1 { "member" } else { "members" })).expect("a fixed count"))
+            TextValue::Known(Text::new(format!("{active_count} {}", if active_count == 1 { "Member" } else { "Members" })).expect("a fixed count"))
         } else {
             TextValue::Known(Text::new("Dissolved").expect("a fixed status"))
         };
-        b.group(&fac_key, fac_name.clone()).sub(sub).swatch(fac_paint).opens(entry.ongoing).detail(DETAIL, &fac_subject);
+        b.group(&fac_key, fac_name.clone()).sub(sub).opens(entry.ongoing).detail(DETAIL, &fac_subject);
 
         let span_last = if entry.ongoing { hour.max(entry.first) } else { entry.last.max(entry.first) };
         let history = fac_runs
@@ -398,9 +401,10 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
                 } else {
                     b.run(&lane_key, &rid, run.start, run_end)
                 };
-                let role_label = if run.id == 1 { "Leader" } else { "Member" };
+                let (role_label, tone) = if run.id == 1 { ("Leader", Tone::Full) } else { ("Member", Tone::Light) };
                 r = r
                     .label(TextValue::Known(Text::new(role_label).expect("fixed role")))
+                    .tone(tone)
                     .paint(fac_paint)
                     .since(if run.held_before { Since::HeldBefore } else { Since::Seen })
                     .until(if run.unseen { Until::Unseen } else { Until::Seen });
@@ -445,7 +449,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Timeline(Stepping { project, step, trailing: |_| None }),
+    program: Program::Timeline(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 #[cfg(test)]
@@ -642,6 +646,10 @@ mod tests {
         assert!(model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V05").as_str())).is_some(), "slot 1 after hour 55 belongs to V05, not merged into V01");
         let leader_run = model.runs.row(&run_key(&format!("{cobalt_key}:c:V00"), "0@1")).unwrap();
         assert_eq!(leader_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Leader"));
+        let tone = |lane: &str, id: &str| model.runs.row(&run_key(&format!("{cobalt_key}:{lane}"), id)).and_then(|r| widget_timeline::pick(widget_timeline::TONES, &r.cells[R::Tone.at()]));
+        assert_eq!((tone("c:V00", "0@1"), tone("c:V05", "55@0")), (Some(Tone::Full), Some(Tone::Light)), "the leader is drawn solid and a member lighter, even while both hold");
+        assert_eq!(model.lanes.cell(cobalt_pos, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Members"), "a faction's second line counts its members");
+        assert!(model.lanes.cell(cobalt_pos, L::Swatch.at()).paint().is_none(), "a faction's row is its name, with no swatch");
         let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
         assert_eq!(model.lanes.cell(member, L::Blank.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some(NOT_MEMBER), "a member lane's hours outside its membership answer Not a member");
 

@@ -169,6 +169,7 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source),
         Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart> { stepping: program, zoom: chart_zoom, hover: |model, state| state.wanted(model), exact: |state, hour, read| Some(state.read(hour, read)) }, placement, source),
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
+        Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
         Program::Log(program) => Widget::boxed(crate::hosted::Logs::new(program), placement, source),
         Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
