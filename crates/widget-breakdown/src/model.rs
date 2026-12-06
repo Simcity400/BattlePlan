@@ -78,7 +78,6 @@ pub struct BreakdownSpec {
     pub whole: Value,
     pub format: Format,
     pub unit: Option<Arc<str>>,
-    pub noun: Option<Arc<str>>,
     pub labels: bool,
     pub hierarchy: Arc<str>,
     pub basis: Arc<str>,
@@ -406,7 +405,6 @@ impl BreakdownBuilder {
                 whole: Value::NotRecorded(Reason::new("The whole was not given.").expect("a fixed reason")),
                 format,
                 unit: None,
-                noun: None,
                 labels: true,
                 hierarchy: Arc::from(""),
                 basis: Arc::from(""),
@@ -438,11 +436,6 @@ impl BreakdownBuilder {
 
     pub fn unit(&mut self, unit: &str) -> &mut Self {
         self.spec.unit = Some(unit.into());
-        self
-    }
-
-    pub fn noun(&mut self, noun: &str) -> &mut Self {
-        self.spec.noun = Some(noun.into());
         self
     }
 
@@ -613,7 +606,6 @@ impl Codec for BreakdownSpec {
         self.whole.encode(w);
         self.format.encode(w);
         w.opt(&self.unit, |w, s| w.str(s));
-        w.opt(&self.noun, |w, s| w.str(s));
         w.bool(self.labels);
         w.str(&self.hierarchy);
         w.str(&self.basis);
@@ -645,7 +637,6 @@ impl Codec for BreakdownSpec {
             whole: Value::decode(r)?,
             format: Format::decode(r)?,
             unit: r.opt(Reader::str)?,
-            noun: r.opt(Reader::str)?,
             labels: r.bool()?,
             hierarchy: r.str()?,
             basis: r.str()?,
