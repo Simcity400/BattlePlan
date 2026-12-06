@@ -210,7 +210,7 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
         Column::new("manpower-cap", "Manpower Cap").format(Format::Integer),
         Column::new("air-crews", "Air Crews").format(Format::Integer),
         Column::new("leaders", "Army Leaders").format(Format::Integer),
-        Column::new("read-hour", "Resources Last Read").format(Format::Integer),
+        Column::new("read-hour", "Resources last read").format(Format::Integer),
     ]);
     table
         .push(
@@ -278,7 +278,7 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     };
     assert_eq!(
         tips(row_k),
-        [("Resources Last Read".to_owned(), widget_table::TipFigure::Text(TextValue::Known(Text::new(widget_core::date::format_day(4)).unwrap())))],
+        [("Resources last read".to_owned(), widget_table::TipFigure::Text(TextValue::Known(Text::new(widget_core::date::format_day(4)).unwrap())))],
         "figures read before the shown hour say when"
     );
     assert!(tips(row_p).is_empty(), "figures read at the shown hour say nothing more");

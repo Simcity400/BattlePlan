@@ -286,7 +286,7 @@ mod tests {
         let keys: Vec<&str> = owner.rows.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["KQA#0/goal/1", "KQA#0/goal/0"], "a goal at war comes before a ready one");
         assert_eq!(mark(&owner, "KQA#0/goal/1"), Some(StateMark::Running));
-        assert_eq!(words(&owner, "KQA#0/goal/1", col::STATE).as_deref(), Some("At War"));
+        assert_eq!(words(&owner, "KQA#0/goal/1", col::STATE).as_deref(), Some("At war"));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::TITLE).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");
         assert_eq!(mark(&owner, "KQA#0/goal/0"), Some(StateMark::Waiting));
         assert_eq!(words(&owner, "KQA#0/goal/0", col::STATE).as_deref(), Some("Ready"));
