@@ -1514,7 +1514,7 @@ fn playhead_x(c: &Context<'_, '_>) -> f32 {
     x_of(c.window, c.geo.plot, c.model.hour.saturating_add(1))
 }
 
-fn date_chip(c: &Context<'_, '_>) -> Option<(ShapedText, Rect)> {
+fn date_chip(c: &Context<'_, '_>) -> Option<(widget_core::states::SlottedDate, Rect)> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     let geo = c.geo;
@@ -1522,15 +1522,14 @@ fn date_chip(c: &Context<'_, '_>) -> Option<(ShapedText, Rect)> {
     if c.scale.is_none() || x < geo.plot.0 || x > geo.plot.1 {
         return None;
     }
-    let day = game_base::calendar::game_date(c.model.hour).map_or_else(|| widget_core::date::format_day(c.model.hour), |d| widget_core::date::day_tick(d, !geo.compact));
-    let text = cx.shape(&day, st.date_chip_font, None);
-    let w = (text.width + st.date_chip_pad + st.date_chip_pad).ceil();
+    let date = widget_core::states::slotted_date(c.model.hour, !geo.compact, st.date_chip_font, cx);
+    let w = (date.width + st.date_chip_pad + st.date_chip_pad).ceil();
     let x0 = (x - f32::midpoint(w, 0.0)).round().min(geo.plot.1 - w).max(geo.plot.0);
     let y0 = (geo.axis.centre().y - f32::midpoint(st.date_chip_height, 0.0)).round();
-    Some((text, Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height)))
+    Some((date, Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height)))
 }
 
-fn playhead_marks(c: &Context<'_, '_>, chip: Option<(ShapedText, Rect)>) -> Vec<Mark> {
+fn playhead_marks(c: &Context<'_, '_>, chip: Option<(widget_core::states::SlottedDate, Rect)>) -> Vec<Mark> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     let geo = c.geo;
@@ -1538,13 +1537,14 @@ fn playhead_marks(c: &Context<'_, '_>, chip: Option<(ShapedText, Rect)>) -> Vec<
     let bottom = chip.as_ref().map_or(geo.axis.y0, |(_, r)| r.y0);
     let half = f32::midpoint(0.0, st.playhead_width);
     let mut out = vec![Mark::Rect { rect: Tween::from(Rect::new(-half, geo.top, half, bottom.max(geo.top))), radius: 0.0, ink }];
-    if let Some((text, r)) = chip {
+    if let Some((date, r)) = chip {
         let px = playhead_x(c);
         let plate = r.translate(-px, 0.0);
-        let y = baseline(plate.y0, plate.height(), &text);
-        let x = (f32::midpoint(plate.x0, plate.x1) - f32::midpoint(text.width, 0.0)).round();
         out.push(Mark::Plate { rect: plate, radius: st.date_chip_radius, ink: cx.ink(st.date_chip_plate), edge: cx.ink(st.tick_grid) });
-        out.push(Mark::Text { origin: Tween::from(Point::new(x, y)), text, ink: cx.ink(st.date_chip_ink) });
+        for (text, at) in date.parts {
+            let y = baseline(plate.y0, plate.height(), &text);
+            out.push(Mark::Text { origin: Tween::from(Point::new((plate.x0 + st.date_chip_pad + at).round(), y)), text, ink: cx.ink(st.date_chip_ink) });
+        }
     }
     out
 }

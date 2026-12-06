@@ -761,8 +761,10 @@ fn date_chip(key: Key, chip: &crate::layout::DateChip, plate: Color, ink: Color,
     }
     out.b.rect(key.child("plate"), chip.rect, &style);
     let r = chip.rect;
-    let x = f32::midpoint(r.x0, r.x1) - f32::midpoint(chip.text.width, 0.0);
-    out.b.text(key.child("text"), Point::new(x.round(), baseline(r.y0, r.height(), &chip.text)), &chip.text, ink);
+    let x = r.x0 + cx.styles.time_chart.date_chip_pad;
+    for (i, (text, at)) in chip.date.parts.iter().enumerate() {
+        out.b.text(key.child(("text", i)), Point::new((x + at).round(), baseline(r.y0, r.height(), text)), text, ink);
+    }
 }
 
 fn heads(l: &ChartLayout, slots: &Slots, out: &mut Out<ChartTarget>) {

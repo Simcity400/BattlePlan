@@ -1212,7 +1212,7 @@ fn the_date_stamp_slot_keeps_one_width_and_its_parts_hold_still_as_the_date_chan
         day.x + cx.shape(&day.text, crate::states::STAMP_ROLE, None).width
     };
     assert!(slots.iter().all(|s| (day_end(s) - day_end(&slots[0])).abs() < 0.01), "the day is right-aligned in its slot");
-    let wide = crate::date::date_slots(first, true, 4.0, |_, t| t.chars().count() as f32 * 8.0).unwrap();
+    let wide = crate::date::date_slots(first, true, true, 4.0, |_, t| t.chars().count() as f32 * 8.0).unwrap();
     assert_eq!(wide.width, 2.0 * 8.0 + 4.0 + 3.0 * 8.0 + 4.0 + 4.0 * 8.0 + 4.0 + 7.0 * 8.0, "day, month, year and '· 23:00' slots, each a gap apart");
 }
 
