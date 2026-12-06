@@ -771,9 +771,9 @@ fn a_name_inside_a_span_takes_the_ink_that_reads_on_its_fill_in_both_themes() {
                         Mark::Text { ink, .. } => {
                             let f = fill.expect("a name inside a span follows the span");
                             let ground = widget_core::ctx::mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(f.r(), f.g(), f.b(), u8::MAX), f32::from(f.a()) / f32::from(u8::MAX));
-                            let other = if *ink == light { dark } else { light };
-                            assert!(*ink == light || *ink == dark, "{mode:?}: a name inside a span is drawn in a fill ink");
-                            assert!(scene_style::contrast_ratio(srgb(*ink), srgb(ground)) >= scene_style::contrast_ratio(srgb(other), srgb(ground)), "{mode:?}: lane {} picks the ink that reads less on {ground:?}", p.key.as_str());
+                            let reads = |c: Color| scene_style::contrast_ratio(srgb(c), srgb(ground));
+                            let wanted = if reads(light) >= scene_style::mark_floor() || reads(light) >= reads(dark) { light } else { dark };
+                            assert_eq!(*ink, wanted, "{mode:?}: lane {} takes light ink where it clears the mark floor on {ground:?}, else the ink that reads more", p.key.as_str());
                             checked += 1;
                         }
                         _ => {}
