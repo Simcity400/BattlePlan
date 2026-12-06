@@ -75,10 +75,13 @@ pub(crate) fn feed_joined(campaign: &Campaign, registration: Registration, insta
         if let Some(&(run, _, _)) = stretches.get(index).filter(|&&(_, a, _)| a <= hour) {
             let fresh = stretch != Some(index);
             if fresh { cursor = Some(campaign.recording.cursor(run, inputs)); }
-            if let (Some((held, last)), Folding::Chain(fold)) = (ran, &mut fold)
+            if let Some((held, last)) = ran
                 && joins.map_or(held != run, |joins| fresh && joins.contains(&hour))
             {
-                fold.joined(last + 1 < hour);
+                match &mut fold {
+                    Folding::Chain(fold) => fold.joined(last + 1 < hour),
+                    Folding::Stream(stream) => stream.joined(last + 1 < hour),
+                }
             }
             ran = Some((run, hour));
             stretch = Some(index);

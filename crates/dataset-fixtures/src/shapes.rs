@@ -57,17 +57,22 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("intelligence.raids", Shape::Total, Carry::None),
     ("intelligence.decryption", Shape::Points, Carry::Local),
     ("air.aces", Shape::Points, Carry::Local),
-    ("air.bombing", Shape::Total, Carry::Local),
-    ("naval.losses", Shape::Points, Carry::Local),
-    ("naval.sunk-classes", Shape::Total, Carry::Local),
+    ("air.bombing", Shape::Total, Carry::None),
+    ("naval.losses", Shape::Points, Carry::None),
+    ("air.losses", Shape::Points, Carry::None),
+    ("air.bombing-totals", Shape::Points, Carry::None),
+    ("wars.scoreboard", Shape::Points, Carry::None),
+    ("production.produced-types", Shape::Points, Carry::None),
+    ("production.produced-models", Shape::Points, Carry::None),
+    ("naval.sunk-classes", Shape::Total, Carry::None),
     ("players.apm", Shape::Total, Carry::Local),
     ("players.clock", Shape::Total, Carry::Local),
     ("politics.focus", Shape::Points, Carry::Local),
     ("politics.idea-names", Shape::Log, Carry::Union),
     ("politics.active-ideas", Shape::Spans, Carry::Local),
     ("politics.power-spending", Shape::Total, Carry::Local),
-    ("production.losses", Shape::Total, Carry::Local),
-    ("production.repairs", Shape::Total, Carry::Local),
+    ("production.losses", Shape::Total, Carry::None),
+    ("production.repairs", Shape::Total, Carry::None),
     ("research.technologies", Shape::Log, Carry::Local),
     ("research.projects", Shape::Points, Carry::Local),
     ("research.project-names", Shape::Log, Carry::Local),
@@ -91,7 +96,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("production.construction", Shape::Points, Carry::None),
     ("production.spending-months", Shape::Total, Carry::None),
     ("production.spending-month-totals", Shape::Points, Carry::None),
-    ("production.produced", Shape::Total, Carry::Local),
+    ("production.produced", Shape::Total, Carry::None),
     ("world.threat-events", Shape::Log, Carry::Concatenate),
 ];
 
@@ -342,13 +347,13 @@ pub fn fold(campaign: &Campaign, registration: Registration, instance: &Instance
             });
             Hours::Chain(states)
         }
-        Some(kind) => streamed(campaign, registration, instance, stretches, hours, kind),
+        Some(kind) => streamed(campaign, registration, instance, stretches, hours, None, kind),
     }
 }
 
 pub fn fold_joined(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: &[i32]) -> Hours {
-    if registration.streams().filter(|_| !registration.chain()).is_some() {
-        return fold(campaign, registration, instance, stretches, hours);
+    if let Some(kind) = registration.streams().filter(|_| !registration.chain()) {
+        return streamed(campaign, registration, instance, stretches, hours, Some(joins), kind);
     }
     let mut states = Vec::new();
     feed_joined(campaign, registration, instance, stretches, hours, Some(joins), |_, fold| {
@@ -358,14 +363,14 @@ pub fn fold_joined(campaign: &Campaign, registration: Registration, instance: &I
     Hours::Chain(states)
 }
 
-pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
-    streamed(campaign, registration, instance, stretches, hours, Kind::Series)
+pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>) -> Hours {
+    streamed(campaign, registration, instance, stretches, hours, joins, Kind::Series)
 }
 
-fn streamed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, kind: Kind) -> Hours {
+fn streamed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>, kind: Kind) -> Hours {
     let first = *hours.start();
     let mut bytes = Vec::new();
-    feed(campaign, registration, instance, stretches, hours, |hour, fold| {
+    feed_joined(campaign, registration, instance, stretches, hours, joins, |hour, fold| {
         bytes.push((hour, fold.stream_bytes(hour == first)));
     });
     replay(kind, &bytes)
