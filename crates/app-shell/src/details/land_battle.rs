@@ -6,7 +6,7 @@ use game_model::land_battle::{
     format_exact_fixed5, format_whole_fixed5, nice_ceiling,
 };
 use scene_marks::{ClipId, Color, Hatch, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
-use scene_style::{ChromeStyle, ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole, TypeStyle};
+use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole, TypeStyle};
 use crate::missing::{BUSY, DASH};
 use widget_core::{Fixed, Format};
 
@@ -141,7 +141,7 @@ pub fn lay_sides(
     text: &dyn TextMeasure,
     nodes: &mut Vec<crate::access::Node>,
 ) {
-    let styles = FamilyStyles::at(tokens.scale);
+    let styles = tokens.styles();
     let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let pad = tokens.space.get(SpaceRole::Sm);
@@ -305,7 +305,7 @@ pub fn lay_details(
     tokens: &Tokens,
     text: &dyn TextMeasure,
 ) -> DetailsLaid {
-    let styles = FamilyStyles::at(tokens.scale);
+    let styles = tokens.styles();
     let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let pad = tokens.space.get(SpaceRole::Sm);

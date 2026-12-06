@@ -94,7 +94,7 @@ pub fn toggled(chosen: &[VisualMod], row: &Row) -> Vec<VisualMod> {
     }
 }
 
-fn chosen(scoped: &Scoped) -> Vec<VisualMod> {
+pub(crate) fn chosen(scoped: &Scoped) -> Vec<VisualMod> {
     scoped.own.visual_mods.clone().unwrap_or_else(|| scoped.parent.visual_mods.as_deref().map(crate::map_settings::chosen_mods).unwrap_or_default())
 }
 
