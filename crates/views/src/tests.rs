@@ -281,6 +281,7 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     assert_eq!(keys[1..], ["country", "battalions", "part:infantry", "part:armour"]);
     let (total, armour) = (model.column("battalions").unwrap(), model.column("part:armour").unwrap());
     assert_eq!(model.spec().sort, Some((u16::try_from(total).unwrap(), widget_core::Direction::Descending)), "sorted by the total, and sortable by any column");
+    assert!(model.look(total).bars && model.look(armour).bars, "every figure column offers the thin share bar, which the table draws under the sorted column");
     let row = |tag: &str| model.rows().position(&RowKey::from(tag)).unwrap();
     assert_eq!(model.rows().cell(row("BBB"), total).value().and_then(Value::measured), Some(Fixed::integer(33)));
     assert!(model.rows().cell(row("AAA"), armour).value().is_some_and(|v| v.measured().is_none()), "a part the recording lacks is not recorded, never zero");

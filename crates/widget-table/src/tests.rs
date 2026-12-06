@@ -342,6 +342,30 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
 }
 
 #[test]
+fn a_narrow_table_sizes_figures_to_the_numbers_they_hold_before_it_hides_a_column() {
+    let kit = Kit::new();
+    let build = |value: i64| {
+        let mut t = TableBuilder::new(1);
+        let name = t.who("item", "Equipment").pinned().id();
+        let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("Column {i}"), Format::Integer).priority(i + 1).id()).collect();
+        t.sort(cols[0], Direction::Descending);
+        let mut r = t.row("A").who(name, Who::named("Light Tank"));
+        for c in &cols {
+            r = r.value(*c, known(value));
+        }
+        t.build().unwrap().into_model()
+    };
+    let (small, large) = (build(49), build(9_999_999));
+    let cx = kit.cx();
+    let at_rest: f32 = (1..large.columns().len()).map(|c| crate::fit::natural(&large, c, Some(2), &cx)).sum();
+    let room = at_rest * 0.8;
+    let crowded = draw(&kit, &large, None, &TableState::default(), body(room, 200.0));
+    assert!(!crowded.layout.fit.hidden.is_empty(), "seven-digit figures do not fit, so a column gives way");
+    let fits = draw(&kit, &small, None, &TableState::default(), body(room, 200.0));
+    assert!(fits.layout.fit.hidden.is_empty(), "two-digit figures fit at the same width, so every column stays: {:?}", fits.layout.fit.hidden);
+}
+
+#[test]
 fn column_widths_do_not_move_while_values_change() {
     let kit = Kit::new();
     let a = five();
@@ -774,6 +798,22 @@ fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
         let drawn: Vec<String> = marks_of(row, 1).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
         assert_eq!(drawn, [day], "row {key} draws its whole date beside the tree's chevron lanes");
     }
+}
+
+#[test]
+fn a_narrow_stock_sum_shortens_its_numbers_and_never_cuts_them() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("item", "Equipment").pinned().id();
+    let sum = t.stock("sum", "Produced \u{2212} Need = Balance", Format::Integer, StockForm::Sum).keep().id();
+    t.sort(name, Direction::Ascending);
+    t.row("tank").who(name, Who::named("Heavy Tank")).stock(sum, Stock { produced: known(142_000), need: known(0), balance: known(4_980_000), share: None, ai: false });
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
+    let row = d.layout.placed(&RowKey::from("tank")).unwrap();
+    let drawn: Vec<String> = marks_of(row, sum.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
+    assert!(drawn.iter().all(|text| !text.contains('\u{2026}')), "no operand is cut with an ellipsis: {drawn:?}");
+    assert!(drawn.iter().any(|text| text.ends_with('M') || text.ends_with('K')), "a balance too wide for its slot takes a shorter form: {drawn:?}");
 }
 
 #[test]

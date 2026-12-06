@@ -125,6 +125,24 @@ fn widest_drawn(model: &TableModel, column: usize, drawn: Option<&[usize]>, cx: 
     (widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
+/// The widest figure a column draws, from the few largest values it holds (and the totals they
+/// are out of). None when the column holds no measured figure.
+fn drawn_sample(model: &TableModel, column: usize) -> Option<String> {
+    const LARGEST: usize = 8;
+    let format = &model.columns()[column].format;
+    let mut values: Vec<widget_core::Fixed> = (0..model.rows.len())
+        .filter_map(|row| model.rows.cell(row, column).figure())
+        .flat_map(|f| [f.value.measured(), f.of.as_ref().and_then(widget_core::Value::measured)])
+        .flatten()
+        .collect();
+    let magnitude = |v: &widget_core::Fixed| v.approx_f64().abs();
+    if values.len() > LARGEST {
+        values.select_nth_unstable_by(LARGEST - 1, |a, b| magnitude(b).total_cmp(&magnitude(a)));
+        values.truncate(LARGEST);
+    }
+    values.iter().filter_map(|&v| widget_core::format::format_shown(v, format).ok()).max_by_key(|text| text.chars().count())
+}
+
 pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx: &Ctx<'_>) -> &'a str {
     let label = &*model.columns()[column].label;
     match model.look(column).short.as_deref() {
@@ -171,10 +189,13 @@ fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 
 #[cfg(test)]
 pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx<'_>) -> f32 {
-    natural_with(model, column, sorted, true, cx)
+    natural_with(model, column, sorted, true, false, cx)
 }
 
-fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, cx: &Ctx<'_>) -> f32 {
+/// A column's width at rest. Figures are sized for the widest number their format can show, so
+/// columns keep still while values change; `drawn` sizes them for the numbers they hold instead,
+/// which a table too narrow for its columns uses before it gives any column up.
+fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, drawn: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let look = model.look(column);
     let col = &model.columns()[column];
@@ -202,7 +223,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
         let w = hinted.max(sampled);
         (w > 0.0).then_some(w)
     };
-    let sample = widest_sample(&col.format);
+    let sample = drawn.then(|| drawn_sample(model, column)).flatten().unwrap_or_else(|| widest_sample(&col.format));
     let content = match look.kind {
         Kind::Figure => widest(&sample),
         Kind::OutOf => {
@@ -298,7 +319,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     let widths: Vec<(usize, f32)> = candidates
         .iter()
         .map(|&c| {
-            let fitted = natural_with(model, c, sorted, names(c), cx) + if Some(c) == tree { lanes } else { 0.0 };
+            let fitted = natural_with(model, c, sorted, names(c), false, cx) + if Some(c) == tree { lanes } else { 0.0 };
             let w = match set(c) {
                 Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_drawn(model, c, drawn, cx)),
                 Some(w) if model.look(c).kind.numeric() => w.max(fitted),
@@ -311,6 +332,13 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     let edges = st.row_margin_x + st.row_margin_x;
     let total = |list: &[(usize, f32)]| rank_w + edges + list.iter().map(|(_, w)| w).sum::<f32>();
     let mut shown = widths;
+    if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
+        for (c, w) in &mut shown {
+            if model.look(*c).kind.numeric() && set(*c).is_none() {
+                *w = w.min(natural_with(model, *c, sorted, names(*c), true, cx));
+            }
+        }
+    }
     let mut hidden = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {
         while total(&shown) > width {
