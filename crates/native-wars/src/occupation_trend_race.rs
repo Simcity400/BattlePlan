@@ -65,7 +65,7 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
         if part_of(at) != Some(i64::from(first)) {
             continue;
         }
-        let mut cells = row.cells.clone();
+        let mut cells = row.cells.to_vec();
         if second.is_some() {
             cells.push(others.get(base(&row.key)).map_or_else(|| Cell::Value(Value::NotRecorded(reason(ABSENT))), |&cell| cell.clone()));
         }

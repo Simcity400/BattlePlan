@@ -81,7 +81,7 @@ async function run(seed: number): Promise<{ faults: Fault[]; frames: number; ins
   for (let index = 0; index < LANES; index++) lanes.push(new Lane<Fake>({
     lane: index, lanes: LANES, views: () => fieldsView(() => undefined),
     crop: async sources => sources.map((): Fake => ({ closed: false, width: 1, close() { this.closed = true; } })),
-    present: presentation => page.offer(presentation), release: () => {}, later: () => {},
+    present: presentation => page.offer(presentation), release: () => {}, later: () => {}, clock: () => 0,
     fail: reason => { failures.set(index, reason); for (const widget of widgets) if (widget.id % LANES === index) page.name(widget.id, 'failed', reason); },
   }));
   for (const widget of widgets) {
@@ -244,7 +244,7 @@ test('differential: panels with reused live cells survive seeks, pauses, speed c
     for (let index = 0; index < LANES; index++) lanes.push(new Lane<Fake>({
       lane: index, lanes: LANES, views: () => fieldsView(() => undefined),
       crop: async sources => sources.map((): Fake => ({ closed: false, width: 1, close() { this.closed = true; } })),
-      present: presentation => page.offer(presentation), release: () => {}, later: () => {},
+      present: presentation => page.offer(presentation), release: () => {}, later: () => {}, clock: () => 0,
       fail: reason => laneFailures.push(`seed ${seed} lane ${index}: ${reason}`),
     }));
     const CELL_BASE = 0x8000_0000;
@@ -384,7 +384,7 @@ test('differential: ordering hazards (batched resets, deferred crop, speculative
         if (deferredPresentations.length || rnd(4) === 0) deferredPresentations.push(presentation);
         else page.offer(presentation);
       },
-      release: () => {}, later: () => {},
+      release: () => {}, later: () => {}, clock: () => 0,
       fail: reason => laneFailures.push(`seed ${seed}: ${reason}`),
       failSub: (sub, reason) => {
         subFailedCounts.set(sub, (subFailedCounts.get(sub) ?? 0) + 1);
@@ -486,7 +486,7 @@ test('differential: ordering hazards (batched resets, deferred crop, speculative
     } });
     const lane = new Lane<Fake>({
       lane: 0, lanes: 1, views: () => fieldsView(() => undefined),
-      crop: async () => [], present: p => page.offer(p), release: () => {}, later: () => {},
+      crop: async () => [], present: p => page.offer(p), release: () => {}, later: () => {}, clock: () => 0,
       fail: reason => laneFailures.push(`panel seed ${seed}: ${reason}`),
       failSub: (sub, reason) => page.name(sub === 3 ? 1 : 2, 'failed', reason),
       failWidget: (widget, reason) => page.name(widget, 'failed', reason),
@@ -565,7 +565,7 @@ test('differential: N3 rewinding into a carried panel while native switches and 
     } });
     const lane = new Lane<Fake>({
       lane: 0, lanes: 1, views: () => fieldsView(() => undefined),
-      crop: async () => [], present: p => page.offer(p), release: () => {}, later: () => {},
+      crop: async () => [], present: p => page.offer(p), release: () => {}, later: () => {}, clock: () => 0,
       fail: reason => laneFailures.push(`seed ${seed}: ${reason}`),
     });
     lane.follow(3, 'panel', 'demo'); lane.bindRoute(3, ROUTE, NATIVE, 0);
@@ -644,7 +644,7 @@ test('differential: M2 future-seek panel replay preserves exact panel coverage a
       } });
       const lane = new Lane<Fake>({
         lane: 0, lanes: 1, views: () => fieldsView(() => (panel => (panel.data as { shape?: string } | undefined)?.shape)),
-        crop: async () => [], present: p => page.offer(p), release: () => {}, later: () => {},
+        crop: async () => [], present: p => page.offer(p), release: () => {}, later: () => {}, clock: () => 0,
         fail: reason => { throw new Error(reason); },
       });
       lane.follow(3, 'panel', 'demo'); lane.bindRoute(3, ROUTE, NATIVE, 0);
@@ -743,6 +743,7 @@ test('differential: Round 5 ordering hazards (same-packet valid+corrupt, reused 
       present: p => page.offer(p),
       release: bytes => released.push(bytes),
       later: () => {},
+      clock: () => 0,
       earlyBuffer: 256,
       fail: reason => { throw new Error(`seed ${seed}: lane failed: ${reason}`); },
       failSub: (sub, reason) => {

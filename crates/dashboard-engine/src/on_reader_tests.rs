@@ -1023,8 +1023,8 @@ fn a_dataset_asked_at_an_hour_never_visited_reads_two_hours_a_batch_each_and_fol
     let answers = live.answer(&[Ask { instance: factories, at: live.at(last), sort: None, rows: None }], &Generation::new(1));
     assert!(answers[0].is_ok(), "the last hour of the longest stretch reads: {:?}", answers[0].as_ref().err());
     let after = on.counts();
-    assert_eq!(after.batches - before.batches, 2, "the hour before is read in one batch and the hour in a second, so each followed column holds one plane");
-    assert_eq!(after.hours_read - before.hours_read, 2, "the batches read the hour and the hour before it");
+    assert_eq!(after.batches - before.batches, 1, "one batch answers the hour");
+    assert_eq!(after.hours_read - before.hours_read, 1, "the batch reads only the asked hour");
     assert_eq!(after.hours_fed - before.hours_fed, after.hours_read - before.hours_read, "no hour is folded that the batch did not read");
     let distance = last - first;
     assert!(distance > 2, "today's fold reaches back {distance} hours to the stretch's start; through the reader it reaches back none");

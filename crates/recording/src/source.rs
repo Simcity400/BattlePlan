@@ -53,8 +53,8 @@ pub trait Source: Send + Sync {
         false
     }
 
-    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: Option<&mut Plane>, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
-        let _ = (run, column, entry, plane, reuse);
+    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool) -> io::Result<Box<dyn Cursor>> {
+        let _ = (run, column, entry, plane, reuse, skip_snapshot);
         Err(io::Error::new(io::ErrorKind::Unsupported, "this source decodes whole epochs only"))
     }
 
@@ -65,6 +65,11 @@ pub trait Source: Send + Sync {
     fn log(&self, run: RunId, table: TableId, rows: Range<u64>) -> io::Result<LogRows>;
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>>;
+
+    fn has_amendments(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<bool> {
+        let _ = (run, table, hours);
+        Ok(true)
+    }
 
     fn appended(&self, run: RunId, table: TableId, hour: Hour) -> io::Result<LogRows> {
         let rows = self.births(run, table, hour..=hour)?;
@@ -86,7 +91,7 @@ pub trait Cursor: Send {
 
     fn restart(&mut self, plane: &mut Plane) -> io::Result<()>;
 
-    fn advance(&mut self, plane: &mut Plane, hour: Hour) -> io::Result<()>;
+    fn advance(&mut self, plane: &mut Plane, undo: Option<&mut crate::plane::Undo>, hour: Hour) -> io::Result<()>;
 
     fn done(&self) -> bool;
 

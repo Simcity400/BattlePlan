@@ -113,7 +113,7 @@ fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {
     let mut merged = Table::new(columns);
     for row in table.rows() {
         let theirs = classes.table.row(&row.key);
-        let mut cells = row.cells.clone();
+        let mut cells = row.cells.to_vec();
         cells.extend(parts.iter().map(|&i| theirs.map_or(Cell::Empty, |r| r.cells[i].clone())));
         if merged.push(row.key.clone(), cells).is_err() {
             return table.clone();

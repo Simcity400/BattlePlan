@@ -184,10 +184,7 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
     assert_eq!(s0.table.cell(council_row, max_col), &Cell::Value(Value::known(Fixed::from_i64(100_000, 5).unwrap())));
     assert!(matches!(s0.table.cell(council_row, ranges_col), Cell::Text(TextValue::Known(t)) if t.as_str().contains("Crown Ascendant")));
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_bop}"))).unwrap();
-    assert!(matches!(
-        s0.table.cell(mod_row, name_col),
-        Cell::Text(TextValue::NotRecorded(_))
-    ));
+    assert_eq!(s0.table.cell(mod_row, name_col), &Cell::Text(known("vxx_mod_bop")));
     assert!(matches!(s0.table.cell(mod_row, left_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not defined")));
 
     assert!(matches!(series.at(10, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("token")));

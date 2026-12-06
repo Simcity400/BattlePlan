@@ -16,10 +16,20 @@ fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
+fn hash_text(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 #[derive(Debug)]
 pub struct Texts {
     table: u32,
-    first: HashMap<Box<[u8]>, u32>,
+    first: HashMap<u64, u32>,
+    collisions: Vec<(u64, u32)>,
     next: u32,
 }
 
@@ -30,7 +40,22 @@ impl Texts {
     }
 
     pub fn declared(table: u32) -> Texts {
-        Texts { table, first: HashMap::new(), next: 0 }
+        Texts { table, first: HashMap::new(), collisions: Vec::new(), next: 0 }
+    }
+
+    fn find(&self, store: &Store, hash: u64, text: &[u8]) -> Option<u32> {
+        let strings = store.strings();
+        if let Some(&id) = self.first.get(&hash) {
+            if strings.get(id) == Some(text) {
+                return Some(id);
+            }
+            for &(collision_hash, collision_id) in &self.collisions {
+                if collision_hash == hash && strings.get(collision_id) == Some(text) {
+                    return Some(collision_id);
+                }
+            }
+        }
+        None
     }
 
     pub fn learn(&mut self, store: &Store) -> io::Result<()> {
@@ -38,7 +63,18 @@ impl Texts {
         let next = strings.next();
         for id in self.next..next {
             let text = strings.get(id).ok_or_else(|| invalid(format!("string {id} is not held by the recorder")))?;
-            self.first.entry(text.into()).or_insert(id);
+            let hash = hash_text(text);
+            match self.first.get(&hash).copied() {
+                None => {
+                    self.first.insert(hash, id);
+                }
+                Some(existing) if strings.get(existing) == Some(text) => {}
+                Some(_) => {
+                    if !self.collisions.iter().any(|&(collision_hash, collision_id)| collision_hash == hash && strings.get(collision_id) == Some(text)) {
+                        self.collisions.push((hash, id));
+                    }
+                }
+            }
         }
         self.next = next;
         Ok(())
@@ -46,7 +82,7 @@ impl Texts {
 
     pub fn cell(&self, store: &Store, key: Key, value: Value<'_>) -> (Key, Option<u32>) {
         let Value::Text(id) = value else { return (key, None) };
-        let first = store.strings().get(id).and_then(|text| self.first.get(text)).copied();
+        let first = store.strings().get(id).and_then(|text| self.find(store, hash_text(text), text));
         (key, (first != Some(id)).then_some(id))
     }
 

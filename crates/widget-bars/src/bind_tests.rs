@@ -407,7 +407,7 @@ fn bound_bars_carry_the_datasets_fact_columns_into_each_rows_hover() {
     columns.push(Column::new("strength", "Strength"));
     let mut with = Table::new(columns);
     for (i, row) in t.rows().iter().enumerate() {
-        let mut cells = row.cells.clone();
+        let mut cells = row.cells.to_vec();
         cells.push(if i == 0 { name("Hans, Greta") } else { Cell::Empty });
         cells.push(if i == 0 { known(1500) } else { not_recorded("unread") });
         with.push(row.key.clone(), cells).unwrap();

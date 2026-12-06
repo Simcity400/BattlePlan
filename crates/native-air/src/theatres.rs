@@ -179,6 +179,10 @@ impl Fold for Theatres {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 pub struct TheatreRegions {
@@ -294,5 +298,9 @@ impl Fold for TheatreRegions {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }

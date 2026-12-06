@@ -392,7 +392,6 @@ fn predicted_names(
 }
 
 struct IdlePace {
-    idle: Option<Arc<Event>>,
     stop: Arc<AtomicBool>,
     promoted: Arc<AtomicBool>,
 }
@@ -405,24 +404,11 @@ impl replay::campaign::live::Pace for IdlePace {
     }
 
     fn wait(&self, urgent: &AtomicBool) -> bool {
-        const QUIET: Duration = Duration::from_millis(1_000);
-        const POLL: Duration = Duration::from_millis(11);
-        let Some(idle) = &self.idle else { return true };
-        let mut since: Option<std::time::Instant> = None;
-        loop {
-            if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
-                return true;
-            }
-            if idle.handle.signaled().unwrap_or(true) {
-                if since.get_or_insert_with(std::time::Instant::now).elapsed() >= QUIET {
-                    return true;
-                }
-                std::thread::sleep(POLL);
-            } else {
-                since = None;
-                let _ = idle.handle.wait(50);
-            }
+        if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
+            return true;
         }
+        std::thread::yield_now();
+        true
     }
 }
 
@@ -451,49 +437,20 @@ impl FinalizingAhead {
                 eprintln!("Continuous packing could not start; journal retained: {error}");
             })
             .ok();
-        let pace = Arc::new(IdlePace { idle: idle.clone(), stop: Arc::clone(&stop), promoted: Arc::clone(&promoted) });
-        if let (Some(packing), Some(idle)) = (&packing, idle) {
+        let _ = idle;
+        let pace = Arc::new(IdlePace { stop: Arc::clone(&stop), promoted: Arc::clone(&promoted) });
+        if let Some(packing) = &packing {
             let gate_stop = Arc::clone(&stop);
             let gate_promoted = Arc::clone(&promoted);
             let gate_asked = Arc::clone(&asked);
-            let origin = std::time::Instant::now();
-            let idle_since_ms = std::sync::atomic::AtomicU64::new(0);
             packing.set_gate(move || {
-                const IDLE_QUIET_MS: u64 = 1000;
-                const POLL_MS: u64 = 11;
-                loop {
-                    if gate_stop.load(Ordering::Acquire)
-                        || gate_promoted.load(Ordering::Acquire)
-                        || gate_asked.load(Ordering::Acquire)
-                    {
-                        return;
-                    }
-                    if idle.handle.signaled().unwrap_or(true) {
-                        let now_ms =
-                            origin.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1;
-                        let since = idle_since_ms.load(Ordering::Acquire);
-                        if since == 0 {
-                            let _ = idle_since_ms.compare_exchange(
-                                0,
-                                now_ms,
-                                Ordering::AcqRel,
-                                Ordering::Acquire,
-                            );
-                        } else if now_ms.saturating_sub(since) >= IDLE_QUIET_MS {
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(POLL_MS));
-                    } else {
-                        idle_since_ms.store(0, Ordering::Release);
-                        let _ = idle.handle.wait(50);
-                        if idle.handle.signaled().unwrap_or(false) {
-                            let now_ms =
-                                origin.elapsed().as_millis().min(u64::MAX as u128 - 1) as u64 + 1;
-                            idle_since_ms.store(now_ms, Ordering::Release);
-                            std::thread::sleep(Duration::from_millis(POLL_MS));
-                        }
-                    }
+                if gate_stop.load(Ordering::Acquire)
+                    || gate_promoted.load(Ordering::Acquire)
+                    || gate_asked.load(Ordering::Acquire)
+                {
+                    return;
                 }
+                std::thread::yield_now();
             });
         }
         let carried = replay_settings::exit::Carry::current();

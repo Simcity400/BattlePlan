@@ -101,8 +101,8 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
 
     let filter = options.choice(GOALS_FILTER.name);
     let mut faction_rows: Vec<usize> = Vec::new();
-    for (at, _) in t.rows().iter().enumerate() {
-        if matches!(t.cell(at, owner), Cell::Text(TextValue::Known(k)) if k.as_str() == faction.key) {
+    for (at, row) in t.rows().iter().enumerate() {
+        if !row.key.as_str().ends_with("/manifest") && matches!(t.cell(at, owner), Cell::Text(TextValue::Known(k)) if k.as_str() == faction.key) {
             faction_rows.push(at);
         }
     }

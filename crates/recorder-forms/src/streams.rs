@@ -223,12 +223,13 @@ pub(crate) struct HistoryWriter {
     table: u32,
     decoder: Decoder,
     declared: Declared,
+    began_last: Vec<u64>,
     carried: HashMap<u64, (i32, u64, i64, bool)>,
 }
 
 impl HistoryWriter {
     pub(crate) fn new(table: u32) -> HistoryWriter {
-        HistoryWriter { table, decoder: Decoder::default(), declared: Declared::default(), carried: HashMap::new() }
+        HistoryWriter { table, decoder: Decoder::default(), declared: Declared::default(), began_last: Vec::new(), carried: HashMap::new() }
     }
 
     pub(crate) fn carry_spans(&mut self, spans: HashMap<u64, (i32, u64, i64, bool)>) {
@@ -237,11 +238,63 @@ impl HistoryWriter {
 
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8], name: &str) -> io::Result<()> {
         let records = self.decoder.hour(hour, bytes).map_err(|why| invalid(format!("{name}: the history hour does not read: {why:?}")))?;
+        if records.is_empty() {
+            for key in self.began_last.drain(..) {
+                if let Some(presence) = self.declared.open.get_mut(&key) {
+                    presence.began = false;
+                }
+            }
+            self.carried.clear();
+            return Ok(());
+        }
         let (said, seed) = Said::of(&records);
+        let next_light = said.light.clone().unwrap_or_else(|| self.declared.light.clone());
+        let light_changed = next_light != self.declared.light;
+        let standing = light_changed.then(|| standing(tables, &next_light)).flatten();
+        if !seed && next_light == Light::Lit {
+            for key in self.began_last.drain(..) {
+                if let Some(presence) = self.declared.open.get_mut(&key) {
+                    presence.began = false;
+                }
+            }
+            let table = tables.state(self.table);
+            if let Some(standing) = standing {
+                table.standing(standing);
+            }
+            for &key in &said.absent {
+                if said.presented.contains_key(&key) {
+                    continue;
+                }
+                if self.declared.open.remove(&key).is_some()
+                    && let Some(ordinal) = table.ordinal(Key::from(key)).filter(|&ordinal| table.is_alive(ordinal))
+                {
+                    table.died(ordinal);
+                }
+            }
+            for (key, presence) in said.presented {
+                let continues = self.declared.open.get(&key).is_some_and(|before| !presence.began && presence.lane == before.lane && presence.id == before.id);
+                if !continues {
+                    let ordinal = table.born(Key::from(key));
+                    let carried = self.carried.get(&key).filter(|&&(_, lane, id, _)| !presence.began && lane == presence.lane && id == presence.id);
+                    let (from, held_before) = carried.map_or((hour, !presence.began), |&(from, _, _, held_before)| (from, held_before));
+                    table.set(ordinal, SPAN_FROM, FileCell::number(i64::from(from)));
+                    table.set(ordinal, SPAN_BEGAN, FileCell::number(i64::from(presence.began)));
+                    table.set(ordinal, LANE, FileCell::number(presence.lane as i64));
+                    table.set(ordinal, ID, FileCell::number(presence.id));
+                    table.set(ordinal, HELD_BEFORE, FileCell::number(i64::from(held_before)));
+                }
+                if presence.began {
+                    self.began_last.push(key);
+                }
+                self.declared.open.insert(key, presence);
+            }
+            self.declared.light = next_light;
+            self.carried.clear();
+            return Ok(());
+        }
         let now = if seed { said.declare(&Declared { light: self.declared.light.clone(), open: BTreeMap::new() }) } else { said.declare(&self.declared) };
         let ended: Vec<u64> = history::ends(&self.declared, &now).collect();
         let opened: Vec<(u64, history::Presence)> = history::opens(&self.declared, &now).collect();
-        let standing = (now.light != self.declared.light).then(|| standing(tables, &now.light)).flatten();
         let table = tables.state(self.table);
         if let Some(standing) = standing {
             table.standing(standing);
@@ -252,6 +305,7 @@ impl HistoryWriter {
                 table.died(ordinal);
             }
         }
+        self.began_last.clear();
         for (key, presence) in opened {
             let ordinal = table.born(Key::from(key));
             let carried = self.carried.get(&key).filter(|&&(_, lane, id, _)| !presence.began && lane == presence.lane && id == presence.id);
@@ -261,6 +315,9 @@ impl HistoryWriter {
             table.set(ordinal, LANE, FileCell::number(presence.lane as i64));
             table.set(ordinal, ID, FileCell::number(presence.id));
             table.set(ordinal, HELD_BEFORE, FileCell::number(i64::from(held_before)));
+            if presence.began {
+                self.began_last.push(key);
+            }
         }
         self.declared = now;
         self.carried.clear();
@@ -274,6 +331,7 @@ impl HistoryWriter {
 
     pub(crate) fn load(&mut self, r: &mut widget_core::model::Reader<'_>) -> Result<(), widget_core::model::CodecError> {
         self.declared = crate::save::declared_of(r)?;
+        self.began_last = self.declared.open.iter().filter(|(_, p)| p.began).map(|(&k, _)| k).collect();
         self.decoder = Decoder::take(r)?;
         Ok(())
     }

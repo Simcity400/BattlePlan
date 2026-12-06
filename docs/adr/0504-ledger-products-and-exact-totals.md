@@ -10,4 +10,4 @@ Air losses preserve cause and whether an opponent was recorded. Bombing keeps th
 
 Air superiority reads choice lists per branch independent of playback. The reached view obtains a pushed panel when following and an exact request when pinned or hovered. Pushes can update scores through live cells without rebuilding the panel's structure. Read side and viewpoint appearance at the appropriate identity hour, including the current tag of a slot-selected viewpoint.
 
-[Market types](../../ui/src/dashboard/market.ts) · [Market ledger](../../ui/src/dashboard/marketLedger.ts) · [Air window join](../../ui/src/dashboard/militaryAirJoin.ts) · [Air ledger](../../ui/src/dashboard/militaryAirLedger.ts) · [Parts races](../../ui/src/dashboard/partsRace.ts) · [Air superiority](../../ui/src/dashboard/useAirSuperiority.ts)
+[Market types](../../ui/src/dashboard/market.ts) · Market ledger · [Air window join](../../ui/src/dashboard/militaryAirJoin.ts) · [Air ledger](../../ui/src/dashboard/militaryAirLedger.ts) · Parts races · [Air superiority](../../ui/src/dashboard/useAirSuperiority.ts)

@@ -126,6 +126,8 @@ pub struct Repairs {
     used: usize,
     waiting: Vec<u64>,
     forces: Vec<u64>,
+    ship_rows: HashMap<u64, Vec<(u32, u32, u32)>>,
+    ship_cache: HashMap<u64, ships::Ship>,
     names: Arc<dataset::Names>,
     seen: u64,
     refused: bool,
@@ -174,6 +176,8 @@ impl Repairs {
             used: fold::column(TableId::NavalRepairCountries, "num_used_dockyards"),
             waiting: Vec::new(),
             forces: Vec::new(),
+            ship_rows: HashMap::new(),
+            ship_cache: HashMap::new(),
             names,
             seen: u64::MAX,
             refused: false,
@@ -184,6 +188,8 @@ impl Repairs {
         self.shown.clear();
         self.waiting.clear();
         self.forces.clear();
+        self.ship_rows.clear();
+        self.ship_cache.clear();
         self.designs.forget();
         self.places.forget();
         self.shown.populate(Population::default());
@@ -220,10 +226,20 @@ impl Repairs {
                 }
             }
         }
+        let mut active: BTreeSet<u32> = queues.keys().copied().collect();
+        if repairs.complete() {
+            for (row, key) in repairs.rows() {
+                if repairs.witnessed(row) {
+                    active.insert(key as u32);
+                }
+            }
+        }
         let mut ports: BTreeMap<u32, Port> = BTreeMap::new();
         let mut unplaced = 0_u32;
-        for (row, province) in bases.rows() {
-            let province = province as u32;
+        for province in active {
+            let Some(row) = bases.find(u128::from(province)) else {
+                continue;
+            };
             let repair = if repairs.complete() { repairs.find(u128::from(province)).filter(|&row| repairs.witnessed(row)) } else { None };
             let queued = queues.remove(&province).unwrap_or_default();
             if repair.is_none() && queued.is_empty() {
@@ -244,6 +260,7 @@ impl Repairs {
         let mut rows: BTreeMap<Id, (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut waiting: BTreeSet<u64> = BTreeSet::new();
         let mut forces: BTreeSet<u64> = BTreeSet::new();
+        let mut ship_rows: HashMap<u64, Vec<(u32, u32, u32)>> = HashMap::new();
         let mut per_slot: BTreeMap<u32, BTreeSet<u64>> = BTreeMap::new();
         for (&province, port) in &ports {
             let Some(country) = held.country(port.slot) else { continue };
@@ -271,7 +288,14 @@ impl Repairs {
             for &(ordinal, ship) in &port.queue {
                 waiting.insert(ship);
                 distinct.insert(ship);
-                let found = self.ships.ship(at, held, &mut self.designs, ship);
+                ship_rows.entry(ship).or_default().push((province, ordinal, port.slot));
+                let found = if let Some(cached) = self.ship_cache.get(&ship) {
+                    cached.clone()
+                } else {
+                    let s = self.ships.ship(at, held, &mut self.designs, ship);
+                    self.ship_cache.insert(ship, s.clone());
+                    s
+                };
                 forces.extend(found.force);
                 let mut cells = vec![tag.clone(), key_text(&key), Cell::Text(found.name.clone()), found.art.clone(), Cell::Value(found.strength.clone()), not_applicable(ON_PORT), not_applicable(ON_PORT), Cell::Empty, Cell::Empty];
                 cells.extend(found.cells());
@@ -302,6 +326,7 @@ impl Repairs {
         }
         self.waiting = waiting.into_iter().collect();
         self.forces = forces.into_iter().collect();
+        self.ship_rows = ship_rows;
         let mut why: Vec<String> = Vec::new();
         if unplaced > 0 {
             why.push(UNPLACED.to_owned());
@@ -340,17 +365,73 @@ impl Fold for Repairs {
             let input = at.input(input);
             input.whole || input.moved || !input.quiet()
         };
-        let places = self.places.changed(at);
-        let structural = self.refused || holders_changed || designs.all || places || [BASES, REPAIR_BASES, QUEUE, REPAIR_COUNTRIES].into_iter().any(moved);
-        if structural {
+        let places = if self.refused || holders_changed {
             self.places.forget();
+            true
+        } else {
+            self.places.invalidate(at)
+        };
+        let ships_in = at.input(SHIPS);
+        let models_in = at.input(SHIPS + 1);
+        let tf_in = at.input(SHIPS + 2);
+        let mode_in = at.input(SHIPS + 3);
+        let lex_in = at.input(LEXICAL);
+        let other_ship_inputs_moved = !models_in.quiet() || models_in.whole || models_in.moved || !tf_in.quiet() || tf_in.whole || tf_in.moved || !mode_in.quiet() || mode_in.whole || mode_in.moved || !lex_in.quiet() || lex_in.whole || lex_in.moved;
+        if self.refused || holders_changed || designs.all || !designs.variants.is_empty() || ships_in.whole || ships_in.moved || other_ship_inputs_moved {
+            self.ship_cache.clear();
+        } else if !ships_in.quiet() {
+            for (_, key) in ships_in.deleted().iter().copied().chain(ships_in.touched()) {
+                if let Ok(id) = u64::try_from(key) {
+                    self.ship_cache.remove(&id);
+                }
+            }
         }
-        let all = structural || !designs.variants.is_empty() || self.ships.changed(at, &self.waiting, &self.forces);
+        let structural = self.refused || holders_changed || designs.all || places || [BASES, REPAIR_BASES, QUEUE, REPAIR_COUNTRIES].into_iter().any(moved);
+        let variants_dirty = !self.waiting.is_empty() && !designs.variants.is_empty();
+        let all = structural || variants_dirty || (!self.waiting.is_empty() && self.ships.changed(at, &self.waiting, &self.forces));
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
         if all {
+            if !structural && !variants_dirty {
+                let only_ships = !ships_in.whole && !ships_in.moved && !other_ship_inputs_moved;
+                if only_ships {
+                    let mut touched_ships: Vec<u64> = ships_in
+                        .deleted()
+                        .iter()
+                        .copied()
+                        .chain(ships_in.touched())
+                        .filter_map(|(_, key)| u64::try_from(key).ok())
+                        .filter(|id| self.waiting.binary_search(id).is_ok())
+                        .collect();
+                    touched_ships.sort_unstable();
+                    touched_ships.dedup();
+                    let mut forces_changed = false;
+                    for ship in touched_ships {
+                        let found = self.ships.ship(at, held, &mut self.designs, ship);
+                        self.ship_cache.insert(ship, found.clone());
+                        if found.force.is_some_and(|f| self.forces.binary_search(&f).is_err()) {
+                            forces_changed = true;
+                        }
+                        if let Some(entries) = self.ship_rows.get(&ship) {
+                            for &(province, ordinal, slot) in entries {
+                                let Some(country) = held.country(slot) else { continue };
+                                let tag = country.cells[3].clone();
+                                let key = format!("{}/p{province}", country.key.as_str());
+                                let mut cells = vec![tag, key_text(&key), Cell::Text(found.name.clone()), found.art.clone(), Cell::Value(found.strength.clone()), not_applicable(ON_PORT), not_applicable(ON_PORT), Cell::Empty, Cell::Empty];
+                                cells.extend(found.cells());
+                                self.shown.set(Id::Ship(province, ordinal), RowKey::new(format!("{key}/q{ordinal}")), cells);
+                            }
+                        }
+                    }
+                    if forces_changed {
+                        let population = self.rebuild(at, held);
+                        self.shown.populate(population);
+                    }
+                    return;
+                }
+            }
             let population = self.rebuild(at, held);
             self.shown.populate(population);
         }
@@ -382,5 +463,9 @@ impl Fold for Repairs {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }

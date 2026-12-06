@@ -409,7 +409,7 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
             }
             if let Some(tile) = now {
                 open.insert(lane.clone(), Open::Added(runs.appended.len()));
-                runs.appended.push(Row { key: Run::key(&lane, *at), cells: vec![Run { lane, start: *at, end: None, tile }] });
+                runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile }]));
             }
         }
     }

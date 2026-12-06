@@ -8,4 +8,4 @@ The live chart uses pushed head cells with tiled history. Ordinary views render 
 
 Event markers use the recorded creation hour. A marker uses each event's latest reading witnessed by its creation hour. An event first read later has no recorded amount at the marker. Distinct events with equal creation hour, first read and cause keep service order so their identities remain stable across replies. Unknown display modes fall back to the stacked view.
 
-[Tension data](../../ui/src/widgets/world-tension/tensionData.ts) · [Chart](../../ui/src/widgets/world-tension/TensionChart.tsx) · [Widget](../../ui/src/widgets/world-tension/WorldTensionWidget.tsx)
+Tension data · Chart · Widget

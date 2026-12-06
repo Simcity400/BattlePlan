@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -181,9 +182,20 @@ struct ModRow {
     auxiliary: i64,
     count: u32,
     source_id: u32,
+    name_valid: bool,
     name: Vec<u8>,
 }
 
+#[derive(Clone)]
+struct SharedSummary {
+    ahead_factor_raw: i64,
+    minimum_speed_raw: i64,
+    sharing_maximum: i64,
+    sharing_multiplier: i64,
+    country_speed: i64,
+}
+
+#[derive(Clone, Copy)]
 struct ModSummary {
     total_bonus_raw: i64,
     year: i32,
@@ -228,7 +240,7 @@ pub fn days_left_at(remaining: u32, read_hour: i32, hour: i32) -> u32 {
     remaining.saturating_sub(elapsed_days)
 }
 
-fn modifier_value(rows: &[&ModRow], row: &ModRow) -> Option<i64> {
+fn modifier_value(rows: &[ModRow], row: &ModRow) -> Option<i64> {
     if !matches!(row.kind, M::COUNTRY_SPEED | M::COUNTRY_SOURCE | M::SHARING_MULTIPLIER | M::SCIENTIST_SOURCE) {
         return Some(row.raw);
     }
@@ -250,117 +262,212 @@ fn modifier_value(rows: &[&ModRow], row: &ModRow) -> Option<i64> {
     })
 }
 
-fn modifiers_summary(input: &SlotInput, shared: &[&ModRow], slot: &[&ModRow]) -> Option<ModSummary> {
-    if input.technology_present == 0 || slot.is_empty() || shared.is_empty() {
-        return None;
+fn validate_scope(rows: &[ModRow], expected_tech: u32) -> bool {
+    if rows.is_empty() {
+        return false;
     }
-    if [shared, slot].iter().any(|rows| rows.iter().enumerate().any(|(i, r)| r.ordinal as usize != i || r.name.len() > 512 || std::str::from_utf8(&r.name).is_err()))
-        || slot.iter().any(|r| r.technology_handle != input.technology_handle)
-        || shared.iter().any(|r| r.technology_handle != 0)
-    {
-        return None;
-    }
-    for scope in [shared, slot] {
-        for row in scope {
-            let owner = |ordinal: u32| scope.get(ordinal as usize).map(|r| r.kind);
-            let valid = match row.kind {
-                M::MODIFIER_METADATA => matches!(owner(row.source_id), Some(M::COUNTRY_SPEED | M::COUNTRY_SOURCE | M::SHARING_MULTIPLIER | M::SCIENTIST_SOURCE)),
-                M::SHARING_MEMBER | M::SHARING_MISSING_MEMBER | M::SHARING_FILTER => owner(row.count) == Some(M::SHARING),
-                M::SHARING_PREDECESSOR => owner(row.count) == Some(M::SHARING_MEMBER),
-                _ => true,
-            };
-            if !valid {
-                return None;
-            }
+    for (i, row) in rows.iter().enumerate() {
+        if row.ordinal as usize != i || !row.name_valid || row.technology_handle != expected_tech {
+            return false;
+        }
+        let owner = |ordinal: u32| rows.get(ordinal as usize).map(|r| r.kind);
+        let valid = match row.kind {
+            M::MODIFIER_METADATA => matches!(owner(row.source_id), Some(M::COUNTRY_SPEED | M::COUNTRY_SOURCE | M::SHARING_MULTIPLIER | M::SCIENTIST_SOURCE)),
+            M::SHARING_MEMBER | M::SHARING_MISSING_MEMBER | M::SHARING_FILTER => owner(row.count) == Some(M::SHARING),
+            M::SHARING_PREDECESSOR => owner(row.count) == Some(M::SHARING_MEMBER),
+            _ => true,
+        };
+        if !valid {
+            return false;
         }
     }
-    let unique = |rows: &[&ModRow], kind: u8| {
-        let mut matching = rows.iter().filter(|r| r.kind == kind);
-        let row = matching.next()?;
-        matching.next().is_none().then_some(row.raw)
-    };
-    if unique(slot, M::TECHNOLOGY)? != i64::from(input.technology_handle) {
+    true
+}
+
+fn shared_summary(shared: &[ModRow]) -> Option<SharedSummary> {
+    if !validate_scope(shared, 0) {
         return None;
     }
-    let year = i32::try_from(unique(slot, M::YEAR)?).ok()?;
-    let ahead_factor_raw = unique(shared, M::AHEAD_FACTOR)?;
-    let minimum_speed_raw = unique(shared, M::MINIMUM_SPEED)?;
-    let sharing_maximum = unique(shared, M::SHARING_MAXIMUM)?;
-    if sharing_maximum < 0 {
-        return None;
-    }
-    let effective = |rows: &[&ModRow], kind: u8| {
-        let mut matching = rows.iter().filter(|r| r.kind == kind);
-        let row = matching.next()?;
-        if matching.next().is_some() {
-            return None;
-        }
-        modifier_value(rows, row)
-    };
-    let sharing_multiplier = effective(shared, M::SHARING_MULTIPLIER)?;
-    let scientist_count = usize::try_from(unique(slot, M::SCIENTIST)?).ok()?;
-    let scientist_rows: Vec<_> = slot.iter().filter(|r| r.kind == M::SCIENTIST_CATEGORY).collect();
-    if scientist_rows.len() != scientist_count {
-        return None;
-    }
-    let scientist = i64::try_from(scientist_rows.iter().map(|r| i128::from(r.raw)).sum::<i128>()).ok()?;
-    let mut sharing = 0_i128;
-    let mut groups = Vec::new();
-    let mut members_of = HashMap::<u32, Vec<&ModRow>>::new();
-    let mut filters_of = HashMap::<u32, Vec<&ModRow>>::new();
-    let mut categories = HashSet::<(u32, &[u8])>::new();
-    let mut predecessor_rows = HashMap::<u32, Vec<&ModRow>>::new();
-    for &row in slot {
+    let mut ahead_factor: Option<i64> = None;
+    let mut minimum_speed: Option<i64> = None;
+    let mut sharing_max: Option<i64> = None;
+    let mut sharing_mult: Option<&ModRow> = None;
+    let mut country_speed: Option<&ModRow> = None;
+    for row in shared {
         match row.kind {
-            M::SHARING => groups.push(row),
-            M::SHARING_MEMBER | M::SHARING_MISSING_MEMBER => members_of.entry(row.count).or_default().push(row),
-            M::SHARING_FILTER => filters_of.entry(row.count).or_default().push(row),
-            M::SHARING_CATEGORY => {
-                categories.insert((row.source_id, row.name.as_slice()));
+            M::AHEAD_FACTOR => {
+                if ahead_factor.replace(row.raw).is_some() {
+                    return None;
+                }
             }
-            M::SHARING_PREDECESSOR => {
-                u32::try_from(row.raw).ok()?;
-                predecessor_rows.entry(row.count).or_default().push(row);
+            M::MINIMUM_SPEED => {
+                if minimum_speed.replace(row.raw).is_some() {
+                    return None;
+                }
+            }
+            M::SHARING_MAXIMUM => {
+                if sharing_max.replace(row.raw).is_some() {
+                    return None;
+                }
+            }
+            M::SHARING_MULTIPLIER => {
+                if sharing_mult.replace(row).is_some() {
+                    return None;
+                }
+            }
+            M::COUNTRY_SPEED => {
+                if country_speed.replace(row).is_some() {
+                    return None;
+                }
             }
             _ => {}
         }
     }
-    let doctrine = if groups.is_empty() { 0 } else { u8::try_from(unique(slot, M::SHARING_DOCTRINE)?).ok()? };
-    for row in &groups {
-        let members = members_of.get(&row.ordinal).map_or(&[][..], Vec::as_slice);
-        if members.len() != row.count as usize {
-            return None;
-        }
-        let mut contributors = 0_u32;
-        for member in members {
-            i32::try_from(member.raw).ok()?;
-            i32::try_from(member.auxiliary).ok()?;
-            let predecessors = predecessor_rows.get(&member.ordinal).map_or(&[][..], Vec::as_slice);
-            if member.kind == M::SHARING_MEMBER && member.raw >= member.auxiliary && (predecessors.is_empty() || predecessors.iter().any(|p| p.raw != 6 && p.raw != 1)) {
-                contributors += 1;
+    let sharing_maximum = sharing_max?;
+    if sharing_maximum < 0 {
+        return None;
+    }
+    Some(SharedSummary {
+        ahead_factor_raw: ahead_factor?,
+        minimum_speed_raw: minimum_speed?,
+        sharing_maximum,
+        sharing_multiplier: modifier_value(shared, sharing_mult?)?,
+        country_speed: modifier_value(shared, country_speed?)?,
+    })
+}
+
+fn modifiers_summary(input: &SlotInput, shared: &SharedSummary, slot: &[ModRow]) -> Option<ModSummary> {
+    if input.technology_present == 0 || !validate_scope(slot, input.technology_handle) {
+        return None;
+    }
+    let mut tech: Option<i64> = None;
+    let mut year: Option<i64> = None;
+    let mut scientist_count: Option<i64> = None;
+    let mut scientist_rows = 0usize;
+    let mut scientist_sum = 0_i128;
+    let mut category_speed: Option<i64> = None;
+    let mut design_team: Option<i64> = None;
+    let mut experience: Option<i64> = None;
+    let mut license: Option<i64> = None;
+    let mut has_sharing = false;
+    for row in slot {
+        match row.kind {
+            M::TECHNOLOGY => {
+                if tech.replace(row.raw).is_some() {
+                    return None;
+                }
             }
-        }
-        let filters = filters_of.get(&row.ordinal).map_or(&[][..], Vec::as_slice);
-        let matches = filters.is_empty() || filters.iter().any(|f| categories.contains(&(f.source_id, f.name.as_slice())));
-        let contribution = ((i128::from(row.raw) + i128::from(row.auxiliary))
-            .checked_mul(i128::from(contributors))?
-            .checked_mul(100_000 + i128::from(sharing_multiplier))?
-            / 100_000)
-            .clamp(0, i128::from(sharing_maximum));
-        if doctrine == 0 && matches {
-            sharing += contribution;
+            M::YEAR => {
+                if year.replace(row.raw).is_some() {
+                    return None;
+                }
+            }
+            M::SCIENTIST => {
+                if scientist_count.replace(row.raw).is_some() {
+                    return None;
+                }
+            }
+            M::SCIENTIST_CATEGORY => {
+                scientist_rows += 1;
+                scientist_sum += i128::from(row.raw);
+            }
+            M::CATEGORY_SPEED => {
+                if category_speed.replace(row.raw).is_some() {
+                    return None;
+                }
+            }
+            M::DESIGN_TEAM => {
+                if design_team.replace(row.raw).is_some() {
+                    return None;
+                }
+            }
+            M::EXPERIENCE => {
+                if experience.replace(row.raw).is_some() {
+                    return None;
+                }
+            }
+            M::LICENSE => {
+                if license.replace(row.raw).is_some() {
+                    return None;
+                }
+            }
+            M::SHARING => has_sharing = true,
+            _ => {}
         }
     }
-    sharing = sharing.clamp(0, i128::from(sharing_maximum));
-    let total = i128::from(effective(shared, M::COUNTRY_SPEED)?)
-        + i128::from(unique(slot, M::CATEGORY_SPEED)?)
-        + i128::from(unique(slot, M::DESIGN_TEAM)?)
-        + i128::from(unique(slot, M::EXPERIENCE)?)
-        + i128::from(unique(slot, M::LICENSE)?)
+    if tech? != i64::from(input.technology_handle) {
+        return None;
+    }
+    let year = i32::try_from(year?).ok()?;
+    if scientist_rows != usize::try_from(scientist_count?).ok()? {
+        return None;
+    }
+    let scientist = i64::try_from(scientist_sum).ok()?;
+    let mut sharing = 0_i128;
+    if has_sharing {
+        let mut groups = Vec::new();
+        let mut members_of = HashMap::<u32, Vec<&ModRow>>::new();
+        let mut filters_of = HashMap::<u32, Vec<&ModRow>>::new();
+        let mut categories = HashSet::<(u32, &[u8])>::new();
+        let mut predecessor_rows = HashMap::<u32, Vec<&ModRow>>::new();
+        let mut doctrine: Option<i64> = None;
+        for row in slot {
+            match row.kind {
+                M::SHARING => groups.push(row),
+                M::SHARING_MEMBER | M::SHARING_MISSING_MEMBER => members_of.entry(row.count).or_default().push(row),
+                M::SHARING_FILTER => filters_of.entry(row.count).or_default().push(row),
+                M::SHARING_CATEGORY => {
+                    categories.insert((row.source_id, row.name.as_slice()));
+                }
+                M::SHARING_PREDECESSOR => {
+                    u32::try_from(row.raw).ok()?;
+                    predecessor_rows.entry(row.count).or_default().push(row);
+                }
+                M::SHARING_DOCTRINE => {
+                    if doctrine.replace(row.raw).is_some() {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let doctrine = u8::try_from(doctrine?).ok()?;
+        for row in &groups {
+            let members = members_of.get(&row.ordinal).map_or(&[][..], Vec::as_slice);
+            if members.len() != row.count as usize {
+                return None;
+            }
+            let mut contributors = 0_u32;
+            for member in members {
+                i32::try_from(member.raw).ok()?;
+                i32::try_from(member.auxiliary).ok()?;
+                let predecessors = predecessor_rows.get(&member.ordinal).map_or(&[][..], Vec::as_slice);
+                if member.kind == M::SHARING_MEMBER && member.raw >= member.auxiliary && (predecessors.is_empty() || predecessors.iter().any(|p| p.raw != 6 && p.raw != 1)) {
+                    contributors += 1;
+                }
+            }
+            let filters = filters_of.get(&row.ordinal).map_or(&[][..], Vec::as_slice);
+            let matches = filters.is_empty() || filters.iter().any(|f| categories.contains(&(f.source_id, f.name.as_slice())));
+            let contribution = ((i128::from(row.raw) + i128::from(row.auxiliary))
+                .checked_mul(i128::from(contributors))?
+                .checked_mul(100_000 + i128::from(shared.sharing_multiplier))?
+                / 100_000)
+                .clamp(0, i128::from(shared.sharing_maximum));
+            if doctrine == 0 && matches {
+                sharing += contribution;
+            }
+        }
+        sharing = sharing.clamp(0, i128::from(shared.sharing_maximum));
+    }
+    let total = i128::from(shared.country_speed)
+        + i128::from(category_speed?)
+        + i128::from(design_team?)
+        + i128::from(experience?)
+        + i128::from(license?)
         + i128::from(scientist)
         + i128::from(input.speed_bonus_raw)
         + sharing;
-    Some(ModSummary { total_bonus_raw: i64::try_from(total).ok()?, year, ahead_factor_raw, minimum_speed_raw })
+    Some(ModSummary { total_bonus_raw: i64::try_from(total).ok()?, year, ahead_factor_raw: shared.ahead_factor_raw, minimum_speed_raw: shared.minimum_speed_raw })
 }
 
 fn modifier_rate(summary: &ModSummary, reduction: i64, hour: i32) -> Option<i128> {
@@ -401,6 +508,7 @@ fn tech_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct TechResolution {
     pub name: TextValue,
     pub art: Cell,
@@ -611,9 +719,13 @@ impl Fold for ResearchFolders {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum RowId {
     Country(u32),
     Slot(u32, u32),
@@ -623,6 +735,7 @@ pub struct Slots {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     folder_order: HashMap<String, usize>,
+    tech_cache: RefCell<HashMap<String, HashMap<Option<u32>, TechResolution>>>,
     shown: Shown<RowId>,
     link_col: usize,
     slice_col: usize,
@@ -635,10 +748,13 @@ pub struct Slots {
     inputs: BTreeMap<(u32, u32), SlotInput>,
     inputs_by_owner: HashMap<u32, BTreeSet<u32>>,
     active_assignments: BTreeMap<(u32, u32, u32), ActiveAssignment>,
-    modifiers: BTreeMap<(u32, u32, u32), ModRow>,
+    modifiers: HashMap<(u32, u32), Vec<ModRow>>,
+    shared_cache: RefCell<HashMap<u32, Option<SharedSummary>>>,
+    slot_rate_cache: RefCell<HashMap<(u32, u32), (u32, Option<ModSummary>)>>,
     modifiers_complete: bool,
     assignments_complete: bool,
-    emitted: HashMap<u32, (Vec<RowId>, Option<i32>)>,
+    emitted: HashMap<u32, (Vec<(RowId, Option<u32>)>, Option<i32>)>,
+    emitted_meta: HashMap<RowId, (RowKey, u8, Vec<u8>, Option<i32>)>,
     last_day_offset: HashMap<u32, i32>,
     refused: bool,
     seen_holders: u64,
@@ -651,6 +767,7 @@ impl Slots {
             names,
             definitions,
             folder_order,
+            tech_cache: RefCell::new(HashMap::new()),
             shown: Shown::new(table_columns()),
             link_col: fold::column(TableId::CountryLinks, LINK_FIELDS[0]),
             slice_col: fold::column(TableId::SliceReads, SLICE_FIELDS[0]),
@@ -663,10 +780,13 @@ impl Slots {
             inputs: BTreeMap::new(),
             inputs_by_owner: HashMap::new(),
             active_assignments: BTreeMap::new(),
-            modifiers: BTreeMap::new(),
+            modifiers: HashMap::new(),
+            shared_cache: RefCell::new(HashMap::new()),
+            slot_rate_cache: RefCell::new(HashMap::new()),
             modifiers_complete: false,
             assignments_complete: false,
             emitted: HashMap::new(),
+            emitted_meta: HashMap::new(),
             last_day_offset: HashMap::new(),
             refused: false,
             seen_holders: u64::MAX,
@@ -681,9 +801,12 @@ impl Slots {
         self.inputs_by_owner.clear();
         self.active_assignments.clear();
         self.modifiers.clear();
+        self.shared_cache.borrow_mut().clear();
+        self.slot_rate_cache.borrow_mut().clear();
         self.modifiers_complete = false;
         self.assignments_complete = false;
         self.emitted.clear();
+        self.emitted_meta.clear();
         self.last_day_offset.clear();
         self.seen_holders = u64::MAX;
     }
@@ -733,17 +856,22 @@ impl Slots {
     fn read_modifier(&self, table: &In<'_>, slot: u32, key: u128) -> ModRow {
         let c = self.modifier_cols;
         let num = |i: usize| table.number(c[i], slot).unwrap_or(0);
+        let kind = num(1) as u8;
+        let name_bytes = table.text(c[6], slot).unwrap_or(&[]);
+        let name_valid = name_bytes.len() <= 512 && std::str::from_utf8(name_bytes).is_ok();
+        let keep_name = matches!(kind, M::SHARING_CATEGORY | M::SHARING_FILTER);
         ModRow {
             country: (key >> 64) as u32,
             index: (key >> 32) as u32,
             ordinal: key as u32,
             technology_handle: num(0) as u32,
-            kind: num(1) as u8,
+            kind,
             raw: num(2),
             auxiliary: num(3),
             count: num(4) as u32,
             source_id: num(5) as u32,
-            name: table.text(c[6], slot).unwrap_or(&[]).to_vec(),
+            name_valid,
+            name: if keep_name { name_bytes.to_vec() } else { Vec::new() },
         }
     }
 
@@ -861,11 +989,75 @@ impl Slots {
             }
         }
         for (slot, key) in table.touched() {
-            let row = self.read_input(table, slot, key);
-            let country = row.country;
-            let index = row.index;
-            self.inputs_by_owner.entry(country).or_default().insert(index);
-            self.inputs.insert((country, index), row);
+            let country = (key >> 32) as u32;
+            let index = key as u32;
+            let c = self.input_cols;
+            let num = |i: usize| table.number(c[i], slot).unwrap_or(0);
+            let technology_handle = num(0) as u32;
+            let technology_present = num(1) as u8;
+            let token_bytes = table.text(c[2], slot).unwrap_or(&[]);
+            let progress_raw = num(3);
+            let cost_raw = num(4);
+            let cost_scale_raw = num(5);
+            let cost_debug = num(6) as u8;
+            let research_speed_raw = num(7);
+            let banked_days_raw = num(8);
+            let ahead_reduction_raw = num(9);
+            let speed_bonus_raw = num(10);
+            let database_index = table.number(c[11], slot).and_then(|v| i32::try_from(v).ok());
+            if let Some(existing) = self.inputs.get_mut(&(country, index)) {
+                if existing.technology_handle == technology_handle
+                    && existing.technology_present == technology_present
+                    && existing.progress_raw == progress_raw
+                    && existing.cost_raw == cost_raw
+                    && existing.cost_scale_raw == cost_scale_raw
+                    && existing.cost_debug == cost_debug
+                    && existing.research_speed_raw == research_speed_raw
+                    && existing.banked_days_raw == banked_days_raw
+                    && existing.ahead_reduction_raw == ahead_reduction_raw
+                    && existing.speed_bonus_raw == speed_bonus_raw
+                    && existing.database_index == database_index
+                    && existing.token.as_slice() == token_bytes
+                {
+                    continue;
+                }
+                existing.technology_handle = technology_handle;
+                existing.technology_present = technology_present;
+                if existing.token.as_slice() != token_bytes {
+                    existing.token.clear();
+                    existing.token.extend_from_slice(token_bytes);
+                }
+                existing.progress_raw = progress_raw;
+                existing.cost_raw = cost_raw;
+                existing.cost_scale_raw = cost_scale_raw;
+                existing.cost_debug = cost_debug;
+                existing.research_speed_raw = research_speed_raw;
+                existing.banked_days_raw = banked_days_raw;
+                existing.ahead_reduction_raw = ahead_reduction_raw;
+                existing.speed_bonus_raw = speed_bonus_raw;
+                existing.database_index = database_index;
+            } else {
+                self.inputs_by_owner.entry(country).or_default().insert(index);
+                self.inputs.insert(
+                    (country, index),
+                    SlotInput {
+                        country,
+                        index,
+                        technology_handle,
+                        technology_present,
+                        token: token_bytes.to_vec(),
+                        progress_raw,
+                        cost_raw,
+                        cost_scale_raw,
+                        cost_debug,
+                        research_speed_raw,
+                        banked_days_raw,
+                        ahead_reduction_raw,
+                        speed_bonus_raw,
+                        database_index,
+                    },
+                );
+            }
             if let Some(&canon) = self.link_slot_of.get(&country) {
                 dirty.insert(canon);
             }
@@ -915,7 +1107,11 @@ impl Slots {
             let h_slot = (key >> 80) as u32;
             let h_id = (key >> 48) as u32;
             let index = (key >> 16) as u32;
-            match self.read_assignment(table, slot, key) {
+            let next = self.read_assignment(table, slot, key);
+            if self.active_assignments.get(&(h_slot, h_id, index)) == next.as_ref() {
+                continue;
+            }
+            match next {
                 Some(a) => {
                     self.active_assignments.insert((h_slot, h_id, index), a);
                 }
@@ -931,6 +1127,8 @@ impl Slots {
         if !table.complete() {
             if self.modifiers_complete || !self.modifiers.is_empty() {
                 self.modifiers.clear();
+                self.shared_cache.borrow_mut().clear();
+                self.slot_rate_cache.borrow_mut().clear();
                 self.modifiers_complete = false;
                 *rebuild_all = true;
             }
@@ -940,9 +1138,14 @@ impl Slots {
         self.modifiers_complete = true;
         if whole {
             self.modifiers.clear();
+            self.shared_cache.borrow_mut().clear();
+            self.slot_rate_cache.borrow_mut().clear();
             for (slot, key) in table.rows() {
                 let row = self.read_modifier(table, slot, key);
-                self.modifiers.insert((row.country, row.index, row.ordinal), row);
+                self.modifiers.entry((row.country, row.index)).or_default().push(row);
+            }
+            for vec in self.modifiers.values_mut() {
+                vec.sort_unstable_by_key(|r| r.ordinal);
             }
             if !listing {
                 *rebuild_all = true;
@@ -952,22 +1155,99 @@ impl Slots {
         if table.quiet() {
             return;
         }
+        let mut dirty_shared: HashSet<u32> = HashSet::new();
+        let mut dirty_slots: HashSet<(u32, u32)> = HashSet::new();
         for &(_, key) in table.deleted() {
             let country = (key >> 64) as u32;
             let index = (key >> 32) as u32;
             let ordinal = key as u32;
-            if self.modifiers.remove(&(country, index, ordinal)).is_some()
-                && let Some(&canon) = self.link_slot_of.get(&country)
+            if let Some(vec) = self.modifiers.get_mut(&(country, index))
+                && let Ok(pos) = vec.binary_search_by_key(&ordinal, |r| r.ordinal)
             {
-                dirty.insert(canon);
+                vec.remove(pos);
+                if vec.is_empty() {
+                    self.modifiers.remove(&(country, index));
+                }
+                if index == u32::MAX {
+                    dirty_shared.insert(country);
+                } else {
+                    dirty_slots.insert((country, index));
+                }
+                if let Some(&canon) = self.link_slot_of.get(&country) {
+                    dirty.insert(canon);
+                }
             }
         }
         for (slot, key) in table.touched() {
-            let row = self.read_modifier(table, slot, key);
-            let country = row.country;
-            self.modifiers.insert((country, row.index, row.ordinal), row);
+            let country = (key >> 64) as u32;
+            let index = (key >> 32) as u32;
+            let ordinal = key as u32;
+            let c = self.modifier_cols;
+            let num = |i: usize| table.number(c[i], slot).unwrap_or(0);
+            let technology_handle = num(0) as u32;
+            let kind = num(1) as u8;
+            let raw = num(2);
+            let auxiliary = num(3);
+            let count = num(4) as u32;
+            let source_id = num(5) as u32;
+            let name_bytes = table.text(c[6], slot).unwrap_or(&[]);
+            let name_valid = name_bytes.len() <= 512 && (name_bytes.is_ascii() || std::str::from_utf8(name_bytes).is_ok());
+            let keep_name = matches!(kind, M::SHARING_CATEGORY | M::SHARING_FILTER);
+            let vec = self.modifiers.entry((country, index)).or_default();
+            match vec.binary_search_by_key(&ordinal, |r| r.ordinal) {
+                Ok(pos) => {
+                    let existing = &mut vec[pos];
+                    if existing.technology_handle == technology_handle
+                        && existing.kind == kind
+                        && existing.raw == raw
+                        && existing.auxiliary == auxiliary
+                        && existing.count == count
+                        && existing.source_id == source_id
+                        && existing.name_valid == name_valid
+                        && (!keep_name || existing.name.as_slice() == name_bytes)
+                    {
+                        continue;
+                    }
+                    existing.technology_handle = technology_handle;
+                    existing.kind = kind;
+                    existing.raw = raw;
+                    existing.auxiliary = auxiliary;
+                    existing.count = count;
+                    existing.source_id = source_id;
+                    existing.name_valid = name_valid;
+                    if keep_name {
+                        if existing.name.as_slice() != name_bytes {
+                            existing.name.clear();
+                            existing.name.extend_from_slice(name_bytes);
+                        }
+                    } else if !existing.name.is_empty() {
+                        existing.name.clear();
+                    }
+                }
+                Err(pos) => {
+                    vec.insert(pos, ModRow { country, index, ordinal, technology_handle, kind, raw, auxiliary, count, source_id, name_valid, name: if keep_name { name_bytes.to_vec() } else { Vec::new() } });
+                }
+            }
+            if index == u32::MAX {
+                dirty_shared.insert(country);
+            } else {
+                dirty_slots.insert((country, index));
+            }
             if let Some(&canon) = self.link_slot_of.get(&country) {
                 dirty.insert(canon);
+            }
+        }
+        if !dirty_shared.is_empty() {
+            let mut sc = self.shared_cache.borrow_mut();
+            for &c in &dirty_shared {
+                sc.remove(&c);
+            }
+            self.slot_rate_cache.borrow_mut().retain(|&(c, _), _| !dirty_shared.contains(&c));
+        }
+        if !dirty_slots.is_empty() {
+            let mut rc = self.slot_rate_cache.borrow_mut();
+            for key in dirty_slots {
+                rc.remove(&key);
             }
         }
     }
@@ -980,21 +1260,23 @@ impl Slots {
 
     fn remove_country(&mut self, slot: u32) {
         if let Some((keys, _)) = self.emitted.remove(&slot) {
-            for k in keys {
+            for (k, _) in keys {
                 self.shown.remove(k);
+                self.emitted_meta.remove(&k);
             }
         }
         self.last_day_offset.remove(&slot);
     }
 
     fn rebuild_country(&mut self, slot: u32, holders: &Holders, slices: &In<'_>, hour: i32) {
-        self.remove_country(slot);
         let Some(country) = holders.country(slot) else {
+            self.remove_country(slot);
             return;
         };
         let holder_ids: Vec<u32> = holders.holding().ids_of_slot(slot).collect();
         let covered_id = holder_ids.iter().copied().find(|&id| self.holder_coverage.contains(&(slot, id)));
         let Some(holder_id) = covered_id else {
+            self.remove_country(slot);
             self.emit_country_refusal(slot, &country.key, NO_COVERAGE);
             return;
         };
@@ -1013,10 +1295,12 @@ impl Slots {
         let read_hour = match mine.first() {
             Some(first_row) => {
                 let Some(first) = self.slice_hour(slices, INPUTS_TABLE, first_row.country) else {
+                    self.remove_country(slot);
                     self.emit_country_refusal(slot, &country.key, SLOTS_UNREAD);
                     return;
                 };
                 if !mine.iter().all(|r| self.slice_hour(slices, INPUTS_TABLE, r.country) == Some(first)) {
+                    self.remove_country(slot);
                     self.emit_country_refusal(slot, &country.key, SLOTS_SPLIT_READ);
                     return;
                 }
@@ -1025,27 +1309,65 @@ impl Slots {
             None => match owners.iter().filter_map(|&raw| self.slice_hour(slices, INPUTS_TABLE, raw)).max() {
                 Some(h) => h,
                 None => {
+                    self.remove_country(slot);
                     self.emit_country_refusal(slot, &country.key, NO_READ);
                     return;
                 }
             },
         };
         if read_hour > hour {
+            self.remove_country(slot);
             self.emit_country_refusal(slot, &country.key, NO_READ_BY_HOUR);
             return;
         }
         if !valid_inputs(&mine) {
+            self.remove_country(slot);
             self.emit_country_refusal(slot, &country.key, SLOTS_INVALID);
             return;
         }
         let mut keys = Vec::with_capacity(mine.len());
+        let mut keep_ids = HashSet::with_capacity(mine.len());
         let day_offset = (hour - read_hour).max(0) / 24;
+        let mut mod_hours: HashMap<u32, bool> = HashMap::new();
         for input in mine {
             let row_id = RowId::Slot(slot, input.index);
-            let row_key = RowKey::new(format!("{}/s/{}", country.key.as_str(), input.index));
-            let cells = self.slot_cells(slot, holder_id, input, read_hour, slices, hour);
-            self.shown.set(row_id, row_key, cells);
-            keys.push(row_id);
+            keep_ids.insert(row_id);
+            let mods_match = input.technology_present != 0
+                && self.modifiers_complete
+                && *mod_hours.entry(input.country).or_insert_with(|| self.slice_hour(slices, MODIFIERS_TABLE, input.country) == Some(read_hour));
+            let same_meta = self.emitted_meta.get(&row_id).is_some_and(|(ck, tp, tok, dbi)| {
+                *ck == country.key && *tp == input.technology_present && *dbi == input.database_index && (input.technology_present == 0 || tok.as_slice() == input.token.as_slice())
+            });
+            if same_meta {
+                let banked = Fixed::from_i64(input.banked_days_raw, 5).map_or_else(|_| Value::NotRecorded(reason("Saved days overflowed fixed range")), Value::known);
+                let read_cell = Cell::Value(Value::known(Fixed::integer(i128::from(read_hour))));
+                if input.technology_present == 0 {
+                    self.shown.set_cell(row_id, 6, Cell::Value(banked));
+                    self.shown.set_cell(row_id, 7, read_cell);
+                    keys.push((row_id, None));
+                } else {
+                    let (progress, days_left, base_rem) = self.slot_dynamic(slot, holder_id, input, read_hour, mods_match, hour);
+                    self.shown.set_cell(row_id, 4, Cell::Value(progress));
+                    self.shown.set_cell(row_id, 5, Cell::Value(days_left));
+                    self.shown.set_cell(row_id, 6, Cell::Value(banked));
+                    self.shown.set_cell(row_id, 7, read_cell);
+                    keys.push((row_id, base_rem));
+                }
+            } else {
+                let row_key = RowKey::new(format!("{}/s/{}", country.key.as_str(), input.index));
+                let (cells, base_rem) = self.slot_cells(slot, holder_id, input, read_hour, mods_match, hour);
+                self.shown.set(row_id, row_key, cells);
+                self.emitted_meta.insert(row_id, (country.key.clone(), input.technology_present, if input.technology_present != 0 { input.token.clone() } else { Vec::new() }, input.database_index));
+                keys.push((row_id, base_rem));
+            }
+        }
+        if let Some((old_keys, _)) = self.emitted.remove(&slot) {
+            for (old_id, _) in old_keys {
+                if !keep_ids.contains(&old_id) {
+                    self.shown.remove(old_id);
+                    self.emitted_meta.remove(&old_id);
+                }
+            }
         }
         self.emitted.insert(slot, (keys, Some(read_hour)));
         self.last_day_offset.insert(slot, day_offset);
@@ -1055,40 +1377,44 @@ impl Slots {
         let mut cells = vec![Cell::Empty; SLOTS.columns.len()];
         cells[1] = Cell::Text(TextValue::NotRecorded(reason(why)));
         self.shown.set(RowId::Country(slot), country_key.clone(), cells);
-        self.emitted.insert(slot, (vec![RowId::Country(slot)], None));
+        self.emitted.insert(slot, (vec![(RowId::Country(slot), None)], None));
     }
 
-    fn slot_cells(&self, holder_slot: u32, holder_id: u32, input: &SlotInput, read_hour: i32, slices: &In<'_>, hour: i32) -> Vec<Cell> {
-        let banked = Fixed::from_i64(input.banked_days_raw, 5).map_or_else(|_| Value::NotRecorded(reason("Saved days overflowed fixed range")), Value::known);
-        let slot_cell = Cell::Value(Value::known(Fixed::integer(i128::from(input.index))));
-        let read_cell = Cell::Value(Value::known(Fixed::integer(i128::from(read_hour))));
-        if input.technology_present == 0 {
-            return vec![
-                slot_cell,
-                Cell::Text(known_text(STATUS_IDLE)),
-                Cell::Text(known_text(STATUS_IDLE)),
-                Cell::Empty,
-                Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
-                Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
-                Cell::Value(banked),
-                read_cell,
-                Cell::Empty,
-                Cell::Empty,
-                Cell::Empty,
-            ];
-        }
-        let token = std::str::from_utf8(&input.token).unwrap_or("");
-        let db_idx = input.database_index.and_then(|v| (v > 0).then_some(v as u32));
-        let tech = resolve_technology(&self.names, &self.definitions, &self.folder_order, token, db_idx);
+    fn slot_dynamic(&self, holder_slot: u32, holder_id: u32, input: &SlotInput, read_hour: i32, mods_match: bool, hour: i32) -> (Value, Value, Option<u32>) {
         let cost = base_cost(input.cost_debug, input.cost_raw, input.cost_scale_raw);
         let progress = match cost.and_then(|c| progress_percent(input.progress_raw, c)) {
             Some(pct) => Value::known(pct),
             None => Value::NotRecorded(reason(PROGRESS_NOT_RECORDED)),
         };
-        let mods_rate = if self.modifiers_complete && self.slice_hour(slices, MODIFIERS_TABLE, input.country) == Some(read_hour) {
-            let shared: Vec<&ModRow> = self.modifiers.range((input.country, u32::MAX, 0)..=(input.country, u32::MAX, u32::MAX)).map(|(_, r)| r).collect();
-            let slot_mods: Vec<&ModRow> = self.modifiers.range((input.country, input.index, 0)..=(input.country, input.index, u32::MAX)).map(|(_, r)| r).collect();
-            modifiers_summary(input, &shared, &slot_mods).and_then(|s| modifier_rate(&s, input.ahead_reduction_raw, read_hour))
+        let mods_rate = if mods_match {
+            let cached = self
+                .slot_rate_cache
+                .borrow()
+                .get(&(input.country, input.index))
+                .copied()
+                .filter(|&(th, _)| th == input.technology_handle);
+            let summary = match cached {
+                Some((_, s)) => s,
+                None => {
+                    let shared = {
+                        let mut cache = self.shared_cache.borrow_mut();
+                        cache
+                            .entry(input.country)
+                            .or_insert_with(|| {
+                                let shared = self.modifiers.get(&(input.country, u32::MAX)).map_or(&[][..], Vec::as_slice);
+                                shared_summary(shared)
+                            })
+                            .clone()
+                    };
+                    let s = shared.as_ref().and_then(|shared| {
+                        let slot_mods = self.modifiers.get(&(input.country, input.index)).map_or(&[][..], Vec::as_slice);
+                        modifiers_summary(input, shared, slot_mods)
+                    });
+                    self.slot_rate_cache.borrow_mut().insert((input.country, input.index), (input.technology_handle, s));
+                    s
+                }
+            };
+            summary.and_then(|s| modifier_rate(&s, input.ahead_reduction_raw, read_hour))
         } else {
             None
         };
@@ -1097,23 +1423,65 @@ impl Slots {
             .get(&(holder_slot, holder_id, input.index))
             .filter(|a| input.database_index == Some(a.database_index) && a.token == input.token && a.started_after_hour.is_some() && read_hour - a.first_observed_hour < 24)
             .map(|_| i128::from(input.research_speed_raw));
-        let days_left = match cost.and_then(|c| mods_rate.or(fresh_rate).and_then(|r| remaining_days(input.progress_raw, c, r))) {
+        let base_rem = cost.and_then(|c| mods_rate.or(fresh_rate).and_then(|r| remaining_days(input.progress_raw, c, r)));
+        let days_left = match base_rem {
             Some(rem) => Value::known(Fixed::integer(i128::from(days_left_at(rem, read_hour, hour)))),
             None => Value::NotRecorded(reason(DAYS_LEFT_NOT_RECORDED)),
         };
-        vec![
-            slot_cell,
-            Cell::Text(known_text(STATUS_RESEARCHING)),
-            Cell::Text(tech.name),
-            tech.art,
-            Cell::Value(progress),
-            Cell::Value(days_left),
-            Cell::Value(banked),
-            read_cell,
-            Cell::Text(known_text(token)),
-            tech.folder_key,
-            tech.folder_name,
-        ]
+        (progress, days_left, base_rem)
+    }
+
+    fn slot_cells(&self, holder_slot: u32, holder_id: u32, input: &SlotInput, read_hour: i32, mods_match: bool, hour: i32) -> (Vec<Cell>, Option<u32>) {
+        let banked = Fixed::from_i64(input.banked_days_raw, 5).map_or_else(|_| Value::NotRecorded(reason("Saved days overflowed fixed range")), Value::known);
+        let slot_cell = Cell::Value(Value::known(Fixed::integer(i128::from(input.index))));
+        let read_cell = Cell::Value(Value::known(Fixed::integer(i128::from(read_hour))));
+        if input.technology_present == 0 {
+            return (
+                vec![
+                    slot_cell,
+                    Cell::Text(known_text(STATUS_IDLE)),
+                    Cell::Text(known_text(STATUS_IDLE)),
+                    Cell::Empty,
+                    Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
+                    Cell::Value(Value::NotApplicable(reason(IDLE_NOT_APPLICABLE))),
+                    Cell::Value(banked),
+                    read_cell,
+                    Cell::Empty,
+                    Cell::Empty,
+                    Cell::Empty,
+                ],
+                None,
+            );
+        }
+        let token = std::str::from_utf8(&input.token).unwrap_or("");
+        let db_idx = input.database_index.and_then(|v| (v > 0).then_some(v as u32));
+        let tech = {
+            let mut cache = self.tech_cache.borrow_mut();
+            if let Some(cached) = cache.get(token).and_then(|m| m.get(&db_idx)) {
+                cached.clone()
+            } else {
+                let resolved = resolve_technology(&self.names, &self.definitions, &self.folder_order, token, db_idx);
+                cache.entry(token.to_owned()).or_default().insert(db_idx, resolved.clone());
+                resolved
+            }
+        };
+        let (progress, days_left, base_rem) = self.slot_dynamic(holder_slot, holder_id, input, read_hour, mods_match, hour);
+        (
+            vec![
+                slot_cell,
+                Cell::Text(known_text(STATUS_RESEARCHING)),
+                Cell::Text(tech.name),
+                tech.art,
+                Cell::Value(progress),
+                Cell::Value(days_left),
+                Cell::Value(banked),
+                read_cell,
+                Cell::Text(known_text(token)),
+                tech.folder_key,
+                tech.folder_name,
+            ],
+            base_rem,
+        )
     }
 }
 
@@ -1195,16 +1563,26 @@ impl Fold for Slots {
                 self.rebuild_country(slot, holders, &slices, at.hour);
             }
         } else {
-            let expired: Vec<u32> = self
+            let expired: Vec<(u32, i32, i32)> = self
                 .emitted
                 .iter()
+                .filter(|&(slot, _)| !dirty.contains(slot))
                 .filter_map(|(&slot, (_, read_hour))| {
                     let read = (*read_hour)?;
                     let offset = (at.hour - read).max(0) / 24;
-                    (self.last_day_offset.get(&slot).copied() != Some(offset)).then_some(slot)
+                    (self.last_day_offset.get(&slot).copied() != Some(offset)).then_some((slot, read, offset))
                 })
                 .collect();
-            dirty.extend(expired);
+            for (slot, read, offset) in expired {
+                if let Some((rows, _)) = self.emitted.get(&slot) {
+                    for &(row_id, base_rem) in rows {
+                        if let Some(rem) = base_rem {
+                            self.shown.set_cell(row_id, 5, Cell::Value(Value::known(Fixed::integer(i128::from(days_left_at(rem, read, at.hour))))));
+                        }
+                    }
+                }
+                self.last_day_offset.insert(slot, offset);
+            }
             for slot in dirty {
                 self.rebuild_country(slot, holders, &slices, at.hour);
             }
@@ -1240,6 +1618,10 @@ impl Fold for Slots {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }
 

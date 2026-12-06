@@ -55,13 +55,13 @@ fn darkness(dark: &Dark) -> Darkness {
     }
 }
 
-pub(crate) fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>) {
+pub(crate) fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>, slots: &[u32]) {
     for (hour, gain) in gains {
         if after.is_some_and(|after| *hour <= after) || *hour > through {
             continue;
         }
         if let Gain::History { hour, records } = gain {
-            for event in replay.hour(*hour, records) {
+            for event in replay.hour_matching(*hour, records, |key| slots.contains(&spot_holder_slot(key))) {
                 match event {
                     HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => {
                         gaps.push(Gap { first: hour, last: None, kind: Darkness::Gap, reason: safe_reason(dark.reason()) });
@@ -424,9 +424,12 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         .filter_map(|(slot, a, z)| Some((u32::try_from(slot).ok()?, a, z)))
         .collect();
 
+    let mut stint_slots: Vec<u32> = stints.iter().map(|&(s, ..)| s).collect();
+    stint_slots.sort_unstable();
+    stint_slots.dedup();
     let mut replay = HistoryReplay::default();
     let mut gaps: Vec<Gap> = Vec::new();
-    slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps));
+    slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps, &stint_slots));
     let shown = replay.shown(first).runs;
 
     let mut journal = Journal::default();

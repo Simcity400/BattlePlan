@@ -10,5 +10,5 @@ The reply at an hour is one pure function of the episodes and that hour that kee
 
 Known limit: across sessions a raid's target building is compared by its lexical token, not by its spelling, so the same building under a new token after a load splits a raid, and a reused token naming another building can join two. It needs a raid carried over a load whose building token was renumbered, which has not been seen.
 
-[Raid log](../../crates/dashboard-intelligence/src/products/raids.rs) · [Raid tally](../../ui/src/dashboard/raids.ts)
+[Raid log](../../crates/dashboard-intelligence/src/products/raids.rs) · Raid tally
 

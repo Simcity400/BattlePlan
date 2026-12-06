@@ -58,7 +58,7 @@ impl ShownVision {
             let (send, made) = landed::channel();
             let progress = self.progress.clone();
             let started = std::thread::Builder::new().name("shown vision".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 let mut before = None;
                 for copy in receive {
                     let (seen, made) = copy.make_after(before.as_ref());

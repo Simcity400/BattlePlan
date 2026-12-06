@@ -1,5 +1,8 @@
+use foldhash::fast::FixedState;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+type KeyIndex = HashMap<RowKey, usize, FixedState>;
 
 use crate::format::Format;
 use crate::model::{DeltaError, Model};
@@ -28,22 +31,107 @@ impl Column {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct RowCells<C = Cell>(Arc<[C]>);
+
+impl<C> Clone for RowCells<C> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<C> Default for RowCells<C> {
+    fn default() -> Self {
+        Self(Arc::from([]))
+    }
+}
+
+impl<C> RowCells<C> {
+    #[inline]
+    pub fn as_slice(&self) -> &[C] {
+        &self.0
+    }
+}
+
+impl<C: Clone> RowCells<C> {
+    #[inline]
+    pub fn make_mut(&mut self) -> &mut [C] {
+        if Arc::get_mut(&mut self.0).is_none() {
+            self.0 = Arc::from(self.0.as_ref());
+        }
+        Arc::get_mut(&mut self.0).expect("unique row cells")
+    }
+}
+
+impl<C> std::ops::Deref for RowCells<C> {
+    type Target = [C];
+
+    #[inline]
+    fn deref(&self) -> &[C] {
+        &self.0
+    }
+}
+
+impl<C: Clone> std::ops::DerefMut for RowCells<C> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [C] {
+        self.make_mut()
+    }
+}
+
+impl<C> AsRef<[C]> for RowCells<C> {
+    #[inline]
+    fn as_ref(&self) -> &[C] {
+        &self.0
+    }
+}
+
+impl<C> From<Vec<C>> for RowCells<C> {
+    #[inline]
+    fn from(v: Vec<C>) -> Self {
+        Self(Arc::from(v))
+    }
+}
+
+impl<'a, C> IntoIterator for &'a RowCells<C> {
+    type Item = &'a C;
+    type IntoIter = std::slice::Iter<'a, C>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row<C = Cell> {
     pub key: RowKey,
-    pub cells: Vec<C>,
+    pub cells: RowCells<C>,
 }
 
-#[derive(Clone, Debug)]
+impl<C> Row<C> {
+    pub fn new(key: RowKey, cells: impl Into<RowCells<C>>) -> Self {
+        Self { key, cells: cells.into() }
+    }
+}
+
+#[derive(Debug)]
 pub struct Table<C = Cell> {
     columns: Arc<[Column]>,
     rows: Vec<Row<C>>,
-    index: HashMap<RowKey, usize>,
+    index: OnceLock<KeyIndex>,
+}
+
+impl<C: Clone> Clone for Table<C> {
+    fn clone(&self) -> Self {
+        Self { columns: Arc::clone(&self.columns), rows: self.rows.clone(), index: OnceLock::new() }
+    }
 }
 
 impl<C> Default for Table<C> {
     fn default() -> Self {
-        Self { columns: Arc::from([]), rows: Vec::new(), index: HashMap::new() }
+        Self { columns: Arc::from([]), rows: Vec::new(), index: OnceLock::new() }
     }
 }
 
@@ -67,7 +155,17 @@ pub enum TableError {
 
 impl<C> Table<C> {
     pub fn new(columns: Vec<Column>) -> Self {
-        Self { columns: columns.into(), rows: Vec::new(), index: HashMap::new() }
+        Self { columns: columns.into(), rows: Vec::new(), index: OnceLock::new() }
+    }
+
+    fn build_index(rows: &[Row<C>]) -> KeyIndex {
+        let mut index = KeyIndex::with_capacity_and_hasher(rows.len(), FixedState::default());
+        index.extend(rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)));
+        index
+    }
+
+    fn key_index(&self) -> &KeyIndex {
+        self.index.get_or_init(|| Self::build_index(&self.rows))
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -91,7 +189,7 @@ impl<C> Table<C> {
     }
 
     pub fn position(&self, key: &RowKey) -> Option<usize> {
-        self.index.get(key).copied()
+        self.key_index().get(key).copied()
     }
 
     pub fn row(&self, key: &RowKey) -> Option<&Row<C>> {
@@ -102,23 +200,22 @@ impl<C> Table<C> {
         self.rows.get(row).and_then(|r| r.cells.get(column))
     }
 
-    pub fn push(&mut self, key: RowKey, cells: Vec<C>) -> Result<usize, TableError> {
+    pub fn push(&mut self, key: RowKey, cells: impl Into<RowCells<C>>) -> Result<usize, TableError> {
+        let cells = cells.into();
         if cells.len() != self.columns.len() {
             return Err(TableError::Width);
         }
-        if self.index.contains_key(&key) {
+        if self.index.get().is_none() {
+            let _ = self.index.set(Self::build_index(&self.rows));
+        }
+        let index = self.index.get_mut().expect("index initialized");
+        if index.contains_key(&key) {
             return Err(TableError::DuplicateKey);
         }
         let at = self.rows.len();
-        self.index.insert(key.clone(), at);
+        index.insert(key.clone(), at);
         self.rows.push(Row { key, cells });
         Ok(at)
-    }
-
-    pub fn set(&mut self, row: usize, column: usize, cell: C) {
-        if let Some(c) = self.rows.get_mut(row).and_then(|r| r.cells.get_mut(column)) {
-            *c = cell;
-        }
     }
 
     pub fn sort_by(&mut self, mut f: impl FnMut(&Row<C>, &Row<C>) -> std::cmp::Ordering) {
@@ -127,17 +224,21 @@ impl<C> Table<C> {
     }
 
     fn reindex(&mut self) {
-        self.index.clear();
-        self.index.extend(self.rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)));
+        if let Some(index) = self.index.get_mut() {
+            index.clear();
+            index.reserve(self.rows.len());
+            index.extend(self.rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)));
+        }
     }
 
     pub fn check(&self, d: &TableDelta<C>) -> Result<(), DeltaError> {
         let base = d.reset.as_ref().unwrap_or(self);
+        let base_index = base.key_index();
         let width = base.columns.len();
         let named = |rule: &'static str, k: &RowKey| DeltaError::Refused(crate::model::Refusal::new(rule).row(k.clone()));
         let mut gone: HashSet<&RowKey> = HashSet::with_capacity(d.removed.len());
         for k in &d.removed {
-            if !base.index.contains_key(k) {
+            if !base_index.contains_key(k) {
                 return Err(named(UNKNOWN_ROW, k));
             }
             if !gone.insert(k) {
@@ -149,11 +250,11 @@ impl<C> Table<C> {
             if r.cells.len() != width {
                 return Err(named(WRONG_WIDTH, &r.key));
             }
-            if (base.index.contains_key(&r.key) && !gone.contains(&r.key)) || !added.insert(&r.key) {
+            if (base_index.contains_key(&r.key) && !gone.contains(&r.key)) || !added.insert(&r.key) {
                 return Err(named(DUPLICATE_KEY, &r.key));
             }
         }
-        let held = |k: &RowKey| (base.index.contains_key(k) && !gone.contains(k)) || added.contains(k);
+        let held = |k: &RowKey| (base_index.contains_key(k) && !gone.contains(k)) || added.contains(k);
         for (k, column, _) in &d.cells {
             if !held(k) {
                 return Err(named(UNKNOWN_ROW, k));
@@ -177,6 +278,106 @@ impl<C> Table<C> {
             }
         }
         Ok(())
+    }
+}
+
+impl<C: Clone> Table<C> {
+    pub fn set(&mut self, row: usize, column: usize, cell: C) {
+        if let Some(r) = self.rows.get_mut(row)
+            && column < r.cells.len()
+        {
+            r.cells.make_mut()[column] = cell;
+        }
+    }
+
+    pub fn apply_sorted(&mut self, removed: &[usize], inserted: Vec<(usize, Row<C>)>, changed: Vec<(usize, usize, C)>) {
+        for (at, column, cell) in changed {
+            self.set(at, column, cell);
+        }
+        if removed.is_empty() && inserted.is_empty() {
+            return;
+        }
+        let first_changed = removed.first().copied().unwrap_or(usize::MAX).min(inserted.first().map_or(usize::MAX, |&(pos, _)| pos));
+        let edits = removed.len() + inserted.len();
+        if edits.saturating_mul(edits) <= self.rows.len() {
+            if let Some(index) = self.index.get_mut() {
+                for &at in removed {
+                    if let Some(row) = self.rows.get(at) {
+                        index.remove(&row.key);
+                    }
+                }
+            }
+            for &at in removed.iter().rev() {
+                if at < self.rows.len() {
+                    self.rows.remove(at);
+                }
+            }
+            for (pos, row) in inserted {
+                let pos = pos.min(self.rows.len());
+                self.rows.insert(pos, row);
+            }
+            if let Some(index) = self.index.get_mut() {
+                let from = first_changed.min(self.rows.len());
+                for (i, row) in self.rows.iter().enumerate().skip(from) {
+                    index.insert(row.key.clone(), i);
+                }
+            }
+            return;
+        }
+        if first_changed > 0 && first_changed <= self.rows.len() {
+            if let Some(index) = self.index.get_mut() {
+                for &at in removed {
+                    if let Some(row) = self.rows.get(at) {
+                        index.remove(&row.key);
+                    }
+                }
+            }
+            let new_len = self.rows.len().saturating_sub(removed.len()) + inserted.len();
+            let mut next = Vec::with_capacity(new_len);
+            let mut rem = removed.iter().copied().peekable();
+            let mut ins = inserted.into_iter().peekable();
+            for (old_at, row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+                if rem.next_if_eq(&old_at).is_some() {
+                    continue;
+                }
+                while ins.peek().is_some_and(|(pos, _)| *pos == next.len()) {
+                    if let Some((_, added)) = ins.next() {
+                        next.push(added);
+                    }
+                }
+                next.push(row);
+            }
+            for (_, added) in ins {
+                next.push(added);
+            }
+            self.rows = next;
+            if let Some(index) = self.index.get_mut() {
+                for (i, row) in self.rows.iter().enumerate().skip(first_changed) {
+                    index.insert(row.key.clone(), i);
+                }
+            }
+            return;
+        }
+        let new_len = self.rows.len().saturating_sub(removed.len()) + inserted.len();
+        let mut next = Vec::with_capacity(new_len);
+        let mut rem = removed.iter().copied().peekable();
+        let mut ins = inserted.into_iter().peekable();
+        for (old_at, row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+            if rem.next_if_eq(&old_at).is_some() {
+                continue;
+            }
+            while ins.peek().is_some_and(|(pos, _)| *pos == next.len()) {
+                if let Some((_, added)) = ins.next() {
+                    next.push(added);
+                }
+            }
+            next.push(row);
+        }
+        for (_, added) in ins {
+            next.push(added);
+        }
+        self.rows = next;
+        self.reindex();
     }
 }
 
@@ -251,12 +452,13 @@ impl<C: Clone + PartialEq + Codec> Model for Table<C> {
             return TableDelta { reset: Some(next.clone()), ..TableDelta::default() };
         }
         let mut d = TableDelta::default();
+        let next_index = next.key_index();
         for r in &self.rows {
-            if !next.index.contains_key(&r.key) {
+            if !next_index.contains_key(&r.key) {
                 d.removed.push(r.key.clone());
             }
         }
-        let mut current: Vec<&RowKey> = self.rows.iter().map(|r| &r.key).filter(|k| next.index.contains_key(*k)).collect();
+        let mut current: Vec<&RowKey> = self.rows.iter().map(|r| &r.key).filter(|k| next_index.contains_key(*k)).collect();
         for r in &next.rows {
             match self.row(&r.key) {
                 Some(old) => {
@@ -352,7 +554,7 @@ impl<C: Codec> Codec for Row<C> {
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let key = RowKey::decode(r)?;
-        Ok(Row { key, cells: r.list(C::decode)? })
+        Ok(Row { key, cells: RowCells::from(r.list(C::decode)?) })
     }
 }
 

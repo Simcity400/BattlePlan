@@ -1064,6 +1064,10 @@ impl Fold for Projects {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out) && self.first_state.export(FIRST_STATE, out, put_phase) && self.keyed.export(out)
@@ -1220,7 +1224,12 @@ impl Stream for ProjectHistoryStream {
         let holders_changed = self.holding.version() != self.seen_holding;
         self.seen_holding = self.holding.version();
 
-        let mut changed = was_dark || holders_changed || !slices.quiet();
+        let slices_changed = slices.whole
+            || slices.moved
+            || (!slices.quiet()
+                && (slices.deleted().iter().any(|&(_, key)| (key >> 32) as u32 == PROJECTS_TABLE)
+                    || slices.touched().into_iter().any(|(_, key)| (key >> 32) as u32 == PROJECTS_TABLE)));
+        let mut changed = was_dark || holders_changed || slices_changed;
         if listing || links.whole {
             let mut next = HashMap::new();
             for (slot, key) in links.rows() {
@@ -1443,6 +1452,10 @@ impl Fold for ProjectNames {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

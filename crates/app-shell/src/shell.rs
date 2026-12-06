@@ -58,8 +58,8 @@ fn rebuilding(damage: &dashboard_engine::Damage) -> String {
     format!("rebuild {} {}..{}", damage.instance, damage.chunk.first(), damage.chunk.last())
 }
 
-fn undrawn(what: &str, why: &app_harness::capture::CaptureError) -> String {
-    use app_harness::capture::CaptureError;
+fn undrawn(what: &str, why: &app_capture::capture::CaptureError) -> String {
+    use app_capture::capture::CaptureError;
     eprintln!("battleplan: {what} {}: {why:?}", crate::dashboard::UNDRAWN);
     let plain = match why {
         CaptureError::EmptyDimensions { .. } => "the window has no area to draw in",
@@ -218,7 +218,7 @@ pub enum Done {
     ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
-    ExportPreviewed { token: Token, result: Result<(app_harness::Shot, u64, f64), String> },
+    ExportPreviewed { token: Token, result: Result<(app_capture::Shot, u64, f64), String> },
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
     ExportProbed(Option<String>),
@@ -327,6 +327,31 @@ struct Routing {
     copied_key: bool,
 }
 
+#[derive(Default)]
+struct LiveLaneState {
+    active: bool,
+    clock_hour: i32,
+    queue: Vec<LiveBatch>,
+}
+
+struct LiveBatch {
+    reader: Arc<Reader>,
+    branch: u64,
+    content: PathBuf,
+    page_gen: u64,
+    req_gen: u64,
+    hour: i32,
+    urgent: bool,
+    ask: u64,
+    items: Vec<(Instance, dashboard_engine::Request)>,
+    wanted: dashboard_engine::Wanted,
+}
+
+#[derive(Default)]
+struct LiveLane {
+    state: Mutex<LiveLaneState>,
+}
+
 pub struct Shell {
     pub(crate) app: App,
     pub(crate) gpu: Gpu,
@@ -381,7 +406,7 @@ pub struct Shell {
     pub(crate) published: crate::publish::Shared,
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
-    export_shot: Option<(Token, app_harness::Shot, u64, f64)>,
+    export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
     export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
     export_encoder: Option<Option<String>>,
     export_jobs: u64,
@@ -393,6 +418,8 @@ pub struct Shell {
     finish_budget: std::time::Duration,
     answer_wait: Option<std::time::Duration>,
     asked_live: u64,
+    live_tables: Arc<LiveLane>,
+    live_windows: Arc<LiveLane>,
     art_held: Option<(RecordingId, f64)>,
     unconfirmed: BTreeMap<Doc, String>,
     drawn_zoom: f32,
@@ -651,7 +678,7 @@ impl Shell {
         let mut shell = Self {
             app,
             text,
-            revision: app_harness::ctx_revision(mode, ppp),
+            revision: app_capture::ctx_revision(mode, ppp),
             look,
             grid,
             unavailable: crate::catalogue::unavailable(),
@@ -713,6 +740,8 @@ impl Shell {
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
             answer_wait: None,
             asked_live: 0,
+            live_tables: Arc::default(),
+            live_windows: Arc::default(),
             art_held: None,
             unconfirmed: BTreeMap::new(),
             drawn_zoom: 1.0,
@@ -816,7 +845,7 @@ impl Shell {
     }
 
     fn dress(&mut self) {
-        let mut look = app_harness::family_page::look(&self.tokens);
+        let mut look = app_capture::look(&self.tokens);
         if self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Solid {
             look.backdrop.lights.clear();
         }
@@ -1110,6 +1139,7 @@ impl Shell {
 
     pub fn display_rate(&mut self, hz: Option<f64>) {
         self.display_rate = hz;
+        viewer_runtime::display_refresh::pace_at(frame_rate(self.app.settings().value(), self.display_rate));
     }
 
     pub fn system_theme(&mut self, dark: bool) {
@@ -2114,7 +2144,8 @@ impl Shell {
 
     fn map_settle(&mut self, sample: Option<playback_clock::Sample>) {
         let map_ppp = self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
-        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample });
+        let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
+        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing });
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
@@ -2135,6 +2166,7 @@ impl Shell {
     }
 
     fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, at: MapAt<'_>) {
+        viewer_runtime::display_refresh::pace_at(frame_rate(self.app.settings().value(), self.display_rate));
         let covered = self.chrome_covered();
         let lend = match at {
             MapAt::Lend(lend) => Some(lend),
@@ -2190,7 +2222,8 @@ impl Shell {
                 (area, focused, sample)
             }
         };
-        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
+        let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
+        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
@@ -2242,35 +2275,135 @@ impl Shell {
         let mut waits = Vec::new();
         for crate::dashboard::Compared { role, branch, asks } in self.dashboard.compared(clock) {
             let Some(reader) = self.readers.get(&role).map(Arc::clone) else { continue };
-            waits.extend(self.ask_live(&reader, branch, asks.generation, &asks.wanted, asks.asks));
+            waits.extend(self.ask_live(&reader, branch, asks.generation, &asks.wanted, asks.asks, clock.position.floor() as i32));
         }
         waits
     }
 
-    fn ask_live(&mut self, reader: &Arc<Reader>, branch: u64, generation: u64, wanted: &dashboard_engine::Wanted, live: Vec<(Instance, dashboard_engine::Request)>) -> Vec<u64> {
-        let (at_hour, windows): (Vec<_>, Vec<_>) = live.into_iter().partition(|(_, request)| request.window.is_none());
-        let (gate, open) = std::sync::mpsc::channel::<()>();
-        let jobs = [(at_hour, Some(gate), None), (windows, None, Some(open))];
-        let mut asked = Vec::new();
-        for (live, gate, open) in jobs.into_iter().filter(|(live, ..)| !live.is_empty()) {
-            self.asked_live += 1;
-            let (ask, reader, wanted, content) = (self.asked_live, Arc::clone(reader), wanted.clone(), self.folders.content_cache.clone());
-            let requests: Vec<dashboard_engine::Request> = live.iter().map(|(_, request)| request.clone()).collect();
-            let failed = move |why: String| Done::Delivered { generation, ask, deliveries: requests.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
-            self.pool.run(move || {
-                if let Some(open) = open {
-                    let _ = open.recv();
+    fn ask_live(&mut self, reader: &Arc<Reader>, branch: u64, generation: u64, wanted: &dashboard_engine::Wanted, live: Vec<(Instance, dashboard_engine::Request)>, clock_hour: i32) -> Vec<u64> {
+        let content = self.folders.content_cache.clone();
+        let mut waits = Vec::new();
+        let (live_win, live_tbl): (Vec<_>, Vec<_>) = live.into_iter().partition(|(_, request)| request.window.is_some());
+        for (lane_name, lane, items) in [("live tables", Arc::clone(&self.live_tables), live_tbl), ("live windows", Arc::clone(&self.live_windows), live_win)] {
+            if items.is_empty() {
+                continue;
+            }
+            let mut by_hour: Vec<((u64, i32), Vec<(Instance, dashboard_engine::Request)>)> = Vec::new();
+            for item in items {
+                let key = (item.1.generation, item.1.hour);
+                if let Some((_, group)) = by_hour.iter_mut().find(|(held, _)| *held == key) {
+                    group.push(item);
+                } else {
+                    by_hour.push((key, vec![item]));
                 }
-                let deliveries = match reader.live(branch, &content) {
-                    Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &wanted)),
-                    Err(why) => live.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
-                };
-                drop(gate);
-                Done::Delivered { generation, ask, deliveries: io::answered(&reader, deliveries) }
-            }, failed);
-            asked.push(ask);
+            }
+            let spawn = {
+                let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.clock_hour = clock_hour;
+                state.queue.retain(|entry| entry.items.iter().any(|(_, r)| entry.wanted.wants(r)));
+                for ((req_gen, hour), group) in by_hour {
+                    let urgent = req_gen == 0 || hour <= clock_hour;
+                    if let Some(existing) = state.queue.iter_mut().find(|e| Arc::ptr_eq(&e.reader, reader) && e.branch == branch && e.page_gen == generation && e.req_gen == req_gen && e.hour == hour) {
+                        existing.items.extend(group);
+                        existing.wanted = wanted.clone();
+                        existing.urgent |= urgent;
+                        if urgent {
+                            if existing.ask == 0 {
+                                self.asked_live += 1;
+                                existing.ask = self.asked_live;
+                            }
+                            waits.push(existing.ask);
+                        }
+                    } else {
+                        let ask = if urgent {
+                            self.asked_live += 1;
+                            waits.push(self.asked_live);
+                            self.asked_live
+                        } else {
+                            0
+                        };
+                        state.queue.push(LiveBatch {
+                            reader: Arc::clone(reader),
+                            branch,
+                            content: content.clone(),
+                            page_gen: generation,
+                            req_gen,
+                            hour,
+                            urgent,
+                            ask,
+                            items: group,
+                            wanted: wanted.clone(),
+                        });
+                    }
+                }
+                for entry in &mut state.queue {
+                    entry.items.retain(|(_, r)| entry.wanted.wants(r));
+                }
+                state.queue.retain(|e| !e.items.is_empty());
+                if state.active {
+                    false
+                } else {
+                    state.active = true;
+                    true
+                }
+            };
+            if spawn {
+                struct ClearActive(Option<Arc<LiveLane>>);
+                impl Drop for ClearActive {
+                    fn drop(&mut self) {
+                        if let Some(lane) = self.0.take() {
+                            lane.state.lock().unwrap_or_else(PoisonError::into_inner).active = false;
+                        }
+                    }
+                }
+                let mut guard = ClearActive(Some(Arc::clone(&lane)));
+                self.pool.run_each(lane_name.to_owned(), move |emit| {
+                    let guard = &mut guard;
+                    loop {
+                        let next = {
+                            let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            for entry in &mut state.queue {
+                                entry.items.retain(|(_, r)| entry.wanted.wants(r));
+                            }
+                            state.queue.retain(|entry| !entry.items.is_empty());
+                            let best = state
+                                .queue
+                                .iter()
+                                .enumerate()
+                                .max_by(|(_, a), (_, b)| {
+                                    a.urgent
+                                        .cmp(&b.urgent)
+                                        .then_with(|| a.page_gen.cmp(&b.page_gen))
+                                        .then_with(|| a.req_gen.cmp(&b.req_gen))
+                                        .then_with(|| if a.urgent { a.hour.cmp(&b.hour) } else { b.hour.cmp(&a.hour) })
+                                })
+                                .map(|(i, _)| i);
+                            match best {
+                                Some(i) => state.queue.swap_remove(i),
+                                None => {
+                                    state.active = false;
+                                    guard.0 = None;
+                                    return;
+                                }
+                            }
+                        };
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match next.reader.live(next.branch, &next.content) {
+                            Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &next.items, &next.wanted)),
+                            Err(why) => next.items.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
+                        }));
+                        let deliveries = match ran {
+                            Ok(deliveries) => io::answered(&next.reader, deliveries),
+                            Err(payload) => {
+                                let why = payload.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "worker panicked".to_owned());
+                                next.items.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect()
+                            }
+                        };
+                        emit(Done::Delivered { generation: next.page_gen, ask: next.ask, deliveries });
+                    }
+                });
+            }
         }
-        asked
+        waits
     }
 
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
@@ -2389,7 +2522,8 @@ impl Shell {
             let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.into_iter().partition(|(instance, request)| native || dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
             let failed = |ask: u64, asks: Vec<dashboard_engine::Request>| move |why: String| Done::Delivered { generation, ask, deliveries: asks.into_iter().map(|request| Delivery { request, found: dashboard_engine::Found::Failed(why.clone()) }).collect() };
             let unread = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
-            let live_asks = self.ask_live(&reader, branch, generation, &wanted, live);
+            let clock_hour = clock.position.floor() as i32;
+            waits.extend(self.ask_live(&reader, branch, generation, &wanted, live, clock_hour));
             if !stored.is_empty() {
                 let (reader, asked) = (Arc::clone(&reader), stored.iter().map(|(_, request)| request.clone()).collect());
                 self.pool.run(move || {
@@ -2401,7 +2535,6 @@ impl Shell {
                     Done::Delivered { generation, ask: 0, deliveries }
                 }, failed(0, asked));
             }
-            waits.extend(live_asks);
         }
         waits.extend(self.compared_asks(&clock));
         if !waits.is_empty() {
@@ -2429,11 +2562,12 @@ impl Shell {
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let reduced = self.look.reduced;
-        let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
+        let fades = if dt > 0.0 && !reduced { app_capture::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };
         self.passes.end(Pass::Dashboard);
         let budget = crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns());
-        let updated = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, budget, &mut self.renderer);
+        let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, reduced, budget, &mut self.renderer);
         self.passes.end(Pass::Update);
         if let Err(why) = updated {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
@@ -2508,7 +2642,7 @@ impl Shell {
         }
         let layers = crate::details::stacked(page, map_pass, panes, Some(&mut self.chrome));
         let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers };
-        let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
+        let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
         if let Err(why) = drawn {
             self.post(About::Fact(FRAME.into()), undrawn("The frame", &why), Dismissal::ByUser);
         }
@@ -2723,7 +2857,7 @@ impl Shell {
                 layers.push(Layer::Chrome(chrome));
             }
             let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: Vec::new(), layers };
-            let drawn = DrawLayout::screen(frame.size, frame.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
+            let drawn = DrawLayout::screen(frame.size, frame.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture, layout, frame: app_capture::capture::FrameKey::screen(self.counts.frames) }, passes));
             match drawn {
                 Ok(_) => output.drawn = true,
                 Err(why) => self.post(About::Fact(FRAME.into()), undrawn("The pop-out map", &why), Dismissal::ByUser),

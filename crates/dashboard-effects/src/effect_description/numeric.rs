@@ -381,13 +381,13 @@ impl Renderer<'_, '_, '_> {
             } else {
                 value.to_owned()
             };
-            let stored = content_reader_save::SavedDate::parse(value.as_bytes()).map_err(|why| {
+            let stored = content_reader_save_core::SavedDate::parse(value.as_bytes()).map_err(|why| {
                 format!("create_import date requires the game-date parser: {why}")
             })?;
-            if stored != content_reader_save::SavedDate::Invalid {
+            if stored != content_reader_save_core::SavedDate::Invalid {
                 let (year, _, day) =
                     numeric_date_parts(stored.engine_hour().map_err(|why| why.to_string())?);
-                let content_reader_save::SavedDate::Calendar(calendar) = stored else {
+                let content_reader_save_core::SavedDate::Calendar(calendar) = stored else {
                     unreachable!()
                 };
                 date = format!("{year}.{}.{day}", calendar.month);

@@ -1770,7 +1770,7 @@ fn the_open_runs_are_indexed_so_a_close_finds_its_run_without_a_scan() {
     cells[R::Shape.at()] = Cell::Int(tag(crate::model::SHAPES, &crate::model::Shape::Bar));
     cells[R::Since.at()] = Cell::Int(tag(crate::model::SINCES, &crate::model::Since::Seen));
     cells[R::Until.at()] = Cell::Int(tag(UNTILS, &Until::Seen));
-    let runs = LogDelta { appended: vec![Row { key: run_key("a", "4"), cells }], cells: vec![(run_key("a", "2"), u32::try_from(R::End.at()).unwrap(), Cell::Int(39))], ..LogDelta::default() };
+    let runs = LogDelta { appended: vec![Row { key: run_key("a", "4"), cells: cells.into() }], cells: vec![(run_key("a", "2"), u32::try_from(R::End.at()).unwrap(), Cell::Int(39))], ..LogDelta::default() };
     model.apply(&TimelineDelta { hour: Some(41), runs, ..TimelineDelta::default() }).unwrap();
     assert_eq!(open(&model), vec![run_key("a", "3"), run_key("a", "4")], "a closed run leaves the index and an appended open run joins it");
     let back = Valid::<crate::model::TimelineModel>::read(&model.to_bytes()).unwrap();
@@ -1821,7 +1821,7 @@ fn a_gap_step_validates_only_the_changed_gap_without_cloning_the_model() {
     let until = u32::try_from(R::Until.at()).unwrap();
     let cells = (0..1_500).flat_map(|i| [(run_key("a", &format!("r{i}")), end, Cell::Int(i64::from(hour))), (run_key("a", &format!("r{i}")), until, Cell::Int(tag(UNTILS, &Until::Unseen)))]).collect();
     let gaps = crate::GapStep { tail: None, appended: vec![crate::Gap { first: hour + 1, last: None, kind: crate::Darkness::Blind, reason: reason("Not read") }] };
-    let delta = TimelineDelta { hour: Some(hour + 1), gaps, lanes: TableDelta { inserted: vec![Row { key: RowKey::from("b"), cells: lane }], ..TableDelta::default() }, runs: LogDelta { appended: vec![Row { key: run_key("b", "n"), cells: run }], cells, ..LogDelta::default() }, ..TimelineDelta::default() };
+    let delta = TimelineDelta { hour: Some(hour + 1), gaps, lanes: TableDelta { inserted: vec![Row { key: RowKey::from("b"), cells: lane.into() }], ..TableDelta::default() }, runs: LogDelta { appended: vec![Row { key: run_key("b", "n"), cells: run.into() }], cells, ..LogDelta::default() }, ..TimelineDelta::default() };
     crate::model::CLONES.with(|c| c.set(0));
     crate::model::EDITS.with(|c| c.set(0));
     m.apply(&delta).unwrap();
