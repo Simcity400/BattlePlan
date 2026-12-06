@@ -1,4 +1,5 @@
 pub mod construction;
+pub mod conversions;
 pub mod repairs;
 pub mod rings;
 pub mod spending;
@@ -29,6 +30,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&repairs::DATASET),
     dataset::Registration::Chain(&construction::DATASET),
     dataset::Registration::Chain(&lines::DATASET),
+    dataset::Registration::Chain(&conversions::DATASET),
     dataset::Registration::Chain(&designs::DATASET),
     dataset::Registration::Chain(&organisations::DATASET),
     dataset::Registration::Stream(&produced::DATASET),
