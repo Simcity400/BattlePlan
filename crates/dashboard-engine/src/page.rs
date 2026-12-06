@@ -253,13 +253,17 @@ pub const HOLD_FRAMES: u64 = 3;
 const OUTSIDE: &str = "The hour is outside the recording";
 const UNREASONED: &str = "The recording gives no reason";
 
+fn refusal(body: &Body) -> Option<Body> {
+    matches!(body, Body::NotOverTime { .. } | Body::NotShown { .. }).then(|| body.clone())
+}
+
 fn side(decision: &Decision) -> Option<Sided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None });
+    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None, refused: refusal(&decision.body) });
     match &decision.body {
         Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| {
             let next = decision.next.as_ref().and_then(Content::table).zip(decision.next_hour).map(|(state, hour)| (Side::Read(Arc::clone(state)), hour));
-            Sided { side: Side::Read(Arc::clone(state)), hour: at, next }
+            Sided { side: Side::Read(Arc::clone(state)), hour: at, next, refused: None }
         }),
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
@@ -272,11 +276,12 @@ fn side(decision: &Decision) -> Option<Sided> {
 
 fn window_side(decision: &Decision) -> Option<WindowSided> {
     let at = Some(decision.hour);
-    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at });
+    let without = |why: &str| Some(WindowSided { side: WindowSide::Without(Arc::from(why)), hour: at, refused: refusal(&decision.body) });
     match &decision.body {
-        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at }),
+        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::slice).map(|slice| WindowSided { side: WindowSide::Read(slice.clone()), hour: at, refused: None }),
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
+        Body::NotOverTime { detail } | Body::NotShown { detail } => without(detail),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }
