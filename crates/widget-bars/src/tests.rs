@@ -1093,6 +1093,8 @@ fn kept_rows_match_a_full_rebuild_where_the_property_found_a_difference() {
     let zeros = |n: usize, ranked: bool| ModelSpec { form: 0, rows: (0..n).map(|i| (i, Value::Zero, Value::Zero, String::new())).collect(), ranked, sorted: false, parts: vec!["a", "b"], mirrored: false };
     assert_eq!(kept_case(zeros(1, true), &[(Change::Edit(Edit::Value(0, Value::Zero)), vec![])], false, (200.0, 90.0), 0), Ok(()), "an unchanged ranked race keeps its rank cues");
     assert_eq!(kept_case(zeros(1, false), &[(Change::Form(3), vec![])], false, (200.0, 90.0), 0), Ok(()), "a hovered butterfly head stays hovered when the panel settles");
+    let removed = [(Change::Edit(Edit::Value(1_089_063_933_760, Value::Zero)), vec![]), (Change::Form(2), vec![]), (Change::Edit(Edit::Remove(6_906_024_391_249_665_271)), vec![])];
+    assert_eq!(kept_case(zeros(4, false), &removed, true, (591.613_95, 532.261_7), 14_614_843_102_905_541_179), Ok(()), "the net baseline ends at the last row when a row leaves");
 }
 
 proptest! {
