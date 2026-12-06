@@ -108,10 +108,13 @@ pub(crate) fn feed_many(campaign: &Campaign, fed: &[Fed<'_>], stretches: &[(u32,
             let fold = &mut feeding.fold;
             if let Some(run) = within {
                 let fresh = feeding.stretch != Some(index);
-                if let (Some((held, last)), Folding::Chain(fold)) = (feeding.ran, &mut *fold)
+                if let Some((held, last)) = feeding.ran
                     && item.joins.map_or(held != run, |joins| fresh && joins.contains(&hour))
                 {
-                    fold.joined(last + 1 < hour);
+                    match &mut *fold {
+                        Folding::Chain(fold) => fold.joined(last + 1 < hour),
+                        Folding::Stream(stream) => stream.joined(last + 1 < hour),
+                    }
                 }
                 feeding.ran = Some((run, hour));
                 feeding.stretch = Some(index);

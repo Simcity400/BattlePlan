@@ -17,7 +17,7 @@ use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
-use crate::leaders::{person, portrait_key, rank};
+use crate::leaders::{BattleBank, battle_columns, battle_counts, hold_battles, person, portrait_key, rank};
 
 pub const ROW_LEADER: &str = "leader";
 pub const ROW_TRAIT: &str = "trait";
@@ -47,9 +47,9 @@ pub const THIRD: ColumnSpec = ColumnSpec::new("third", CellKind::Value, "Plannin
 pub const FOURTH: ColumnSpec = ColumnSpec::new("fourth", CellKind::Value, "Logistics (army) or coordination (navy)").label("Fourth");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Commander or trait-training raw fixed5 experience").label("Experience");
 pub const REQUIRED: ColumnSpec = ColumnSpec::new("required", CellKind::Value, "Required raw fixed5 experience for the next skill level or trait").label("Required");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought in this run").label("Fought");
-pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won in this run").label("Won");
-pub const LOST: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Battles lost in this run").label("Lost");
+pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Fought");
+pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Won");
+pub const LOST: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Battles lost since the branch began, across loads: LeaderBattleTotals.lost of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Lost");
 pub const DATE_KIND: ColumnSpec = ColumnSpec::new("date-kind", CellKind::Text, "On a leader row: since, before, or unknown; on a trait row: held-before, gained, or first-observed");
 pub const DATE_HOUR: ColumnSpec = ColumnSpec::new("date-hour", CellKind::Value, "Service-start hour on a leader row, or trait date hour on a trait row").label("Date");
 pub const TRAITS_STATUS: ColumnSpec = ColumnSpec::new("traits-status", CellKind::Text, "Empty when UnitLeaderTraits is complete; otherwise the refusal reason");
@@ -83,7 +83,7 @@ pub const COLUMNS: [ColumnSpec; 23] = [
 
 pub static LEADER_CAREER: Descriptor = Descriptor {
     name: "land.leader-career",
-    version: 2,
+    version: 3,
     title: "Commander career snapshot",
     shape: Shape::Table,
     key: "One leader row per army or navy commander serving at the hour keyed by its 64-bit reference, plus held trait rows (<ref>/t/<ordinal>) and trait-training rows (<ref>/x/<ordinal>)",
@@ -196,6 +196,7 @@ fn trait_name(names: &Names, definitions: &Definitions, token: &str, tag: Option
 
 const HEADER: u128 = (handover::OWN as u128) << 120;
 const LEADER_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
+const BANK: u8 = handover::OWN + 2;
 
 const PRIORS: [PriorLeaders; 7] = [
     PriorLeaders::BranchStart,
@@ -295,6 +296,7 @@ pub struct LeaderCareerFold {
     trait_date_fields: [usize; 4],
     trait_exp_fields: [usize; 2],
     battles: [usize; 3],
+    bank: BattleBank,
     refused: bool,
     why: Option<String>,
     whole: bool,
@@ -396,7 +398,8 @@ impl LeaderCareerFold {
             trait_token: fold::column(TableId::UnitLeaderTraits, "token"),
             trait_date_fields: TRAIT_DATE_FIELDS.map(|f| fold::column(TableId::LeaderTraitDates, f)),
             trait_exp_fields: TRAIT_EXP_FIELDS.map(|f| fold::column(TableId::UnitLeaderTraitExperience, f)),
-            battles: BATTLE_FIELDS.map(|f| fold::column(TableId::LeaderBattleTotals, f)),
+            battles: battle_columns(),
+            bank: BattleBank::default(),
             refused: false,
             why: None,
             whole: false,
@@ -626,14 +629,7 @@ impl LeaderCareerFold {
                 (integer(level), max_val, req_val)
             }
         };
-        let battles = at.input(8);
-        let [fought, won, lost]: [Value; 3] = if battles.complete() {
-            let slot = battles.find(u128::from(handle));
-            std::array::from_fn(|i| integer(slot.and_then(|s| battles.number(self.battles[i], s)).unwrap_or(0)))
-        } else {
-            let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
-            [Value::NotRecorded(why.clone()), Value::NotRecorded(why.clone()), Value::NotRecorded(why)]
-        };
+        let [fought, won, lost] = battle_counts(&self.bank, &at.input(8), self.battles, handle);
         let (service_kind, service_hour) = match self.service_starts.get(&handle).copied() {
             Some(ServiceStart::Since { hour }) => (known_text(SERVICE_SINCE), Cell::Value(integer(i64::from(hour)))),
             Some(ServiceStart::Before { hour }) => (known_text(SERVICE_BEFORE), Cell::Value(integer(i64::from(hour)))),
@@ -873,6 +869,7 @@ impl Fold for LeaderCareerFold {
             at.input(9),
         );
         self.lexicon.hour(&tokens);
+        hold_battles(&mut self.bank, &battles, self.battles);
         let reread = std::mem::take(&mut self.whole);
 
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
@@ -1047,12 +1044,19 @@ impl Fold for LeaderCareerFold {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.keyed.settle();
+        self.bank.settle();
         self.shown.take(out)
     }
 
     fn settle(&mut self) -> bool {
         self.keyed.settle();
+        self.bank.settle();
         self.shown.settle()
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
+        self.whole = true;
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -1082,11 +1086,11 @@ impl Fold for LeaderCareerFold {
                 out(LEADER_RECORD | u128::from(handle), &bytes);
             }
         }
-        self.keyed.export(out)
+        self.bank.export(BANK, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::KEYS])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, BANK, BANK + 1, BANK + 2, handover::KEYS])?;
         self.shown.import(handover::SHOWN, records)?;
         let ids: Vec<(u64, u8, u32)> = self.shown.ids().collect();
         for (handle, kind, ordinal) in ids {
@@ -1096,9 +1100,10 @@ impl Fold for LeaderCareerFold {
                 _ => {}
             }
         }
-        for (key, bytes) in records.iter().filter(|(key, _)| ![handover::SHOWN, handover::KEYS].contains(&handover::part(*key))) {
+        for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
+        self.bank.import(BANK, records)?;
         self.keyed.import(records)?;
         self.whole = true;
         self.records.clear();
@@ -1108,6 +1113,7 @@ impl Fold for LeaderCareerFold {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let records = std::mem::take(&mut self.records);
         let keyed = self.keyed.changed(out);
+        let bank = self.bank.changed(BANK, out);
         if !self.shown.changed(handover::SHOWN, out) {
             return false;
         }
@@ -1115,7 +1121,7 @@ impl Fold for LeaderCareerFold {
             let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
             out(key, bytes.as_deref());
         }
-        keyed
+        keyed && bank
     }
 
     fn keys(&self) -> Option<&Keyed> {

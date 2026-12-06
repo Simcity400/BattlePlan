@@ -5,7 +5,7 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
-use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, enemy_killed_men, history_division, history_list, history_ordinal, manpower_sum};
+use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, history_division, history_list, history_ordinal, manpower_sum};
 use replay_data::rows::{DivisionManpowerContributor, NameOperands, TableId};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, TextValue, Value};
@@ -22,14 +22,13 @@ pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of
 pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "On a division's row, the recorded medal total of its history; on an award row, how many times that medal was awarded").label("Medals").unit("Medals");
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Manpower-normalised division experience, fixed-point with five decimals").label("Experience").decimals(5);
 pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name from NMilitary.UNIT_EXP_LEVELS and localisation").label("Level");
-pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men the division killed in the battles the recording holds, rounded to whole men").label("Enemy Killed").unit("Casualties");
 pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "The game's count of the men the division has lost, as its panel shows Casualties taken").label("Casualties Taken").unit("Casualties");
 
-pub const COLUMNS: [ColumnSpec; 11] = [PARENT, NAME, TEMPLATE, COUNTER, COUNTRY, FLAG, MEDALS, EXPERIENCE, LEVEL_NAME, KILLED, CASUALTIES];
+pub const COLUMNS: [ColumnSpec; 10] = [PARENT, NAME, TEMPLATE, COUNTER, COUNTRY, FLAG, MEDALS, EXPERIENCE, LEVEL_NAME, CASUALTIES];
 
 pub static DECORATED: Descriptor = Descriptor {
     name: "land.decorated-divisions",
-    version: 2,
+    version: 3,
     title: "Decorated divisions",
     shape: Shape::Table,
     key: "The division's recorded id (and <id>/m/<ordinal> for each distinct medal held); one division row for every division shown on the map whose recorded history holds at least one medal and whose country a slot holds",
@@ -37,22 +36,20 @@ pub static DECORATED: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A figure the recording does not hold is not recorded with its reason, never zero; a division whose history the game refused to give, or whose country no slot holds, is counted as not placed; the hour is refused, naming why, while Divisions or DivisionHistory is not complete or who holds each tag is not known",
+    missing: "Enemy killed is not in this table: kills run across loads, and land.division-choices carries them. A figure the recording does not hold is not recorded with its reason, never zero; a division whose history the game refused to give, or whose country no slot holds, is counted as not placed; the hour is refused, naming why, while Divisions or DivisionHistory is not complete or who holds each tag is not known",
 };
 
 const DIVISIONS: usize = 2;
 const HISTORY: usize = 3;
 const STATUS: usize = 4;
-const KILLS: usize = 5;
-const TEMPLATES: usize = 6;
-const ICONS: usize = 7;
-const LAND_INPUTS: usize = 8;
-const LEXICAL: usize = 9;
+const TEMPLATES: usize = 5;
+const ICONS: usize = 6;
+const LAND_INPUTS: usize = 7;
+const LEXICAL: usize = 8;
 
 const DIVISION_FIELDS: [&str; 4] = ["roster_owner", "expeditionary_owner", "template", "reveal_skip"];
 const HISTORY_FIELDS: [&str; 6] = ["available", "reason", "amount", "medal_token", "medal_definition", "medal_enabled"];
 const STATUS_FIELDS: [&str; 4] = ["career_counter", "name", "naming", "experience"];
-const KILL_FIELDS: [&str; 2] = ["killed_raw", "incomplete_from"];
 const ICON_FIELDS: [&str; 3] = ["priority_unit", "priority_unit_name", "custom_icon"];
 
 pub static DATASET: Dataset = Dataset {
@@ -63,7 +60,6 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Divisions, columns: &DIVISION_FIELDS, keyed: true },
         Input { table: TableId::DivisionHistory, columns: &HISTORY_FIELDS, keyed: false },
         Input { table: TableId::DivisionStatus, columns: &STATUS_FIELDS, keyed: true },
-        Input { table: TableId::DivisionKills, columns: &KILL_FIELDS, keyed: true },
         Input { table: TableId::DivisionTemplates, columns: &["name", "name_key"], keyed: true },
         Input { table: TableId::DivisionTemplateIcons, columns: &ICON_FIELDS, keyed: true },
         Input { table: TableId::DivisionLandInputs, columns: &["manpower"], keyed: true },
@@ -76,7 +72,6 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const UNPLACED: &str = "Some divisions are not ranked: the game refused their history, or no slot holds their country, at this hour";
-pub const KILLS_UNKNOWN: &str = game_model::division_career::KILLS_UNKNOWN;
 const CASUALTIES_MISSING: &str = "The division's casualties taken were not recorded at this hour";
 const EXPERIENCE_MISSING: &str = "The division's experience was not recorded at this hour";
 const MANPOWER_MISSING: &str = "The division's manpower was not recorded at this hour";
@@ -89,18 +84,6 @@ pub enum Medals {
 
 pub fn summary(division_and_list: u128) -> Option<u64> {
     (history_list(division_and_list) == HISTORY_SUMMARY).then_some(history_division(division_and_list))
-}
-
-pub fn men(raw: i64) -> i64 {
-    enemy_killed_men(raw)
-}
-
-pub fn killed(row: Option<(Option<i64>, Option<i64>)>) -> Value {
-    match row {
-        None => Value::known(Fixed::integer(0)),
-        Some((_, Some(_))) => Value::NotRecorded(reason(KILLS_UNKNOWN)),
-        Some((raw, None)) => Value::known(Fixed::integer(i128::from(men(raw.unwrap_or(0))))),
-    }
 }
 
 type AwardEntry = (Option<i32>, Option<i32>);
@@ -119,7 +102,6 @@ pub struct Decorated {
     division: [usize; 4],
     history: [usize; 6],
     status: [usize; 4],
-    kills: [usize; 2],
     template: [usize; 2],
     icon: [usize; 3],
     manpower: usize,
@@ -152,7 +134,6 @@ impl Decorated {
             division: DIVISION_FIELDS.map(|f| fold::column(TableId::Divisions, f)),
             history: HISTORY_FIELDS.map(|f| fold::column(TableId::DivisionHistory, f)),
             status: STATUS_FIELDS.map(|f| fold::column(TableId::DivisionStatus, f)),
-            kills: KILL_FIELDS.map(|f| fold::column(TableId::DivisionKills, f)),
             template: ["name", "name_key"].map(|f| fold::column(TableId::DivisionTemplates, f)),
             icon: ICON_FIELDS.map(|f| fold::column(TableId::DivisionTemplateIcons, f)),
             manpower: fold::column(TableId::DivisionLandInputs, "manpower"),
@@ -263,8 +244,7 @@ impl Decorated {
         self.unplaced.remove(&division);
         let template = u64::try_from(number(2)).unwrap_or(0);
         self.index(division, Some(template));
-        let (templates, icons, status, kills, land_inputs, lexical) =
-            (at.input(TEMPLATES), at.input(ICONS), at.input(STATUS), at.input(KILLS), at.input(LAND_INPUTS), at.input(LEXICAL));
+        let (templates, icons, status, land_inputs, lexical) = (at.input(TEMPLATES), at.input(ICONS), at.input(STATUS), at.input(LAND_INPUTS), at.input(LEXICAL));
         let template_name = match templates.find(u128::from(template)) {
             Some(slot) => template::name(&self.names, template::tag(held, owner), templates.text(self.template[0], slot), templates.text(self.template[1], slot)),
             None if templates.complete() => TextValue::NotRecorded(reason(NO_TEMPLATE)),
@@ -313,11 +293,6 @@ impl Decorated {
             None => Err(format!("The division's manpower is not known at this hour: {}", land_inputs.refusal(TableId::DivisionLandInputs))),
         };
         let (experience, _, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
-        let enemy = if kills.complete() {
-            killed(kills.find(u128::from(division)).map(|slot| (kills.number(self.kills[0], slot), kills.number(self.kills[1], slot))))
-        } else {
-            Value::NotRecorded(reason(&format!("Enemy killed is not known at this hour: {}", kills.refusal(TableId::DivisionKills))))
-        };
         let [_, _, flag, tag] = country.cells.clone();
         let parent_key = division.to_string();
         let cells = vec![
@@ -330,7 +305,6 @@ impl Decorated {
             Cell::Value(Value::known(Fixed::integer(i128::from(medals)))),
             Cell::Value(experience),
             Cell::Text(level_name),
-            Cell::Value(enemy),
             Cell::Value(casualties),
         ];
         self.shown.set((division, 0), RowKey::new(parent_key.clone()), cells);
@@ -374,7 +348,6 @@ impl Decorated {
                 Cell::Empty,
                 Cell::Empty,
                 Cell::Value(Value::known(Fixed::integer(i128::from(count)))),
-                Cell::Empty,
                 Cell::Empty,
                 Cell::Empty,
                 Cell::Empty,
@@ -460,7 +433,7 @@ impl Fold for Decorated {
             }
         }
         let tracked = |key: u128, medals: &HashMap<u64, Medals>| medals.contains_key(&(key as u64));
-        for input in [DIVISIONS, STATUS, KILLS, LAND_INPUTS] {
+        for input in [DIVISIONS, STATUS, LAND_INPUTS] {
             let table = at.input(input);
             dirty.extend(
                 table

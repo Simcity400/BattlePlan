@@ -57,17 +57,22 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("intelligence.raids", Shape::Total, Carry::None),
     ("intelligence.decryption", Shape::Points, Carry::Local),
     ("air.aces", Shape::Points, Carry::Local),
-    ("air.bombing", Shape::Total, Carry::Local),
-    ("naval.losses", Shape::Points, Carry::Local),
-    ("naval.sunk-classes", Shape::Total, Carry::Local),
+    ("air.bombing", Shape::Total, Carry::None),
+    ("naval.losses", Shape::Points, Carry::None),
+    ("air.losses", Shape::Points, Carry::None),
+    ("air.bombing-totals", Shape::Points, Carry::None),
+    ("wars.scoreboard", Shape::Points, Carry::None),
+    ("production.produced-types", Shape::Points, Carry::None),
+    ("production.produced-models", Shape::Points, Carry::None),
+    ("naval.sunk-classes", Shape::Total, Carry::None),
     ("players.apm", Shape::Total, Carry::Local),
     ("players.clock", Shape::Total, Carry::Local),
     ("politics.focus", Shape::Points, Carry::Local),
     ("politics.idea-names", Shape::Log, Carry::Union),
     ("politics.active-ideas", Shape::Spans, Carry::Local),
     ("politics.power-spending", Shape::Total, Carry::Local),
-    ("production.losses", Shape::Total, Carry::Local),
-    ("production.repairs", Shape::Total, Carry::Local),
+    ("production.losses", Shape::Total, Carry::None),
+    ("production.repairs", Shape::Total, Carry::None),
     ("research.technologies", Shape::Log, Carry::Local),
     ("research.projects", Shape::Points, Carry::Local),
     ("research.project-names", Shape::Log, Carry::Local),
@@ -91,7 +96,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("production.construction", Shape::Points, Carry::None),
     ("production.spending-months", Shape::Total, Carry::None),
     ("production.spending-month-totals", Shape::Points, Carry::None),
-    ("production.produced", Shape::Total, Carry::Local),
+    ("production.produced", Shape::Total, Carry::None),
     ("world.threat-events", Shape::Log, Carry::Concatenate),
 ];
 
@@ -340,8 +345,8 @@ pub fn fold_joined(campaign: &Campaign, registration: Registration, instance: &I
     one(campaign, Want { registration, instance, series: false, joins: Some(joins) }, stretches, hours)
 }
 
-pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
-    one(campaign, Want { registration, instance, series: true, joins: None }, stretches, hours)
+pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>) -> Hours {
+    one(campaign, Want { registration, instance, series: true, joins }, stretches, hours)
 }
 
 #[derive(Clone, Copy)]

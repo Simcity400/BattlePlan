@@ -248,7 +248,7 @@ fn parameters(descriptor: &Descriptor) -> String {
 }
 
 pub fn instance(name: &str, params: &[(String, String)]) -> Result<Instance, Refused> {
-    let Some(registration) = catalogue::dataset(name) else {
+    let Some(registration) = crate::details::reading::registered(name) else {
         return Err(Refused::asked(format!("{UNKNOWN_DATASET} {name}. Nearest: {}.", nearest(name).join(", "))));
     };
     let descriptor = registration.descriptor();

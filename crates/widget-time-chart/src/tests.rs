@@ -554,8 +554,8 @@ fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
 #[test]
 fn clicking_an_icon_over_a_nearby_tick_seeks_to_the_icon() {
     let kit = Kit::new();
-    let cx = kit.cx();
-    let mut panel = chart_panel((800.0, 260.0));
+    let cx = kit.cx().with_art(&reading::Placed);
+    let mut panel = chart_panel((800.0, 320.0));
     panel.set_model(widget_core::model::Valid::new(crowded()).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     let l = panel.layout().unwrap().clone();
@@ -952,7 +952,7 @@ fn a_share_paints_a_contributor_only_from_its_first_reading() {
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936 + 12, known(10));
     let m = b.build().unwrap().into_model();
-    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    let d = draw(&kit, &m, None, &ChartState::default(), 900.0, 300.0);
     assert_eq!(d.layout.shift, 3, "hours 8 to 15 share one bucket");
     let first = fills_of(&d, 1, &kit.cx()).iter().map(|f| f.0).fold(f64::INFINITY, f64::min);
     assert!(first >= 12.0 - 1e-3, "B is painted from hour {first}, before its first reading at 12");
@@ -1080,7 +1080,7 @@ fn hover_rows_announcements_and_the_point_node_carry_each_reading_s_own_hour() {
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 30)).unwrap();
     assert_eq!(tip.hour, Some(H1936 + 30));
-    assert_eq!(tip.rows.iter().map(|r| r.hour).collect::<Vec<_>>(), vec![Some(H1936 + 20), Some(H1936)]);
+    assert_eq!(tip.rows.iter().map(|r| (r.label.as_str(), r.hour)).collect::<Vec<_>>(), vec![("Belmar", Some(H1936)), ("Arvenia", Some(H1936 + 20))], "rows by value, each dated at its own reading");
     let point = d.scene.semantics().into_iter().find(|n| n.role == Role::Point).unwrap();
     assert_eq!(point.hour, Some(H1936 + 20));
     assert!(point.name.contains(&widget_core::date::format_date_time(H1936 + 20)), "{}", point.name);
@@ -1225,7 +1225,7 @@ fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
-    b.unit("civilian and military factories, all states");
+    b.months(false).unit("civilian and military factories, all states");
     for e in 0..4 {
         b.line(&format!("C{e}"), who(&format!("Country number {e}"), e as u8)).reading(H1936, known(10));
     }
@@ -1386,6 +1386,7 @@ pub(crate) struct Script {
     hour: i32,
     origin: i32,
     legend: Option<bool>,
+    end_labels: bool,
 }
 
 impl Script {
@@ -1398,6 +1399,7 @@ impl Script {
         if let Some(on) = self.legend {
             b.legend(on);
         }
+        b.end_labels(self.end_labels);
         if self.step {
             b.step();
         }
@@ -1428,7 +1430,7 @@ fn arb_script() -> impl Strategy<Value = Script> {
         let mut readings: Vec<(i32, String, Value)> = raw.into_iter().filter(|(h, l, _)| *h <= span && *l < lines).map(|(h, l, g)| (H1936 + h, keys[l].clone(), g.value())).collect();
         readings.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         readings.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-        Script { form, step, days, keys, born: lines, readings, gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None }
+        Script { form, step, days, keys, born: lines, readings, gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None, end_labels: true }
     })
 }
 
@@ -1669,7 +1671,7 @@ proptest! {
 #[test]
 fn a_seam_an_hour_and_a_second_seam_keep_the_scene_a_full_rebuild_draws() {
     let kit = Kit::new();
-    let script = Script { form: 0, step: false, days: None, keys: vec!["L0".into()], born: 1, readings: vec![(H1936, "L0".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 2048, origin: H1936, legend: None };
+    let script = Script { form: 0, step: false, days: None, keys: vec!["L0".into()], born: 1, readings: vec![(H1936, "L0".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 2048, origin: H1936, legend: None, end_labels: true };
     let edits = [(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::GapEnd, Vec::new()), (Edit::Seam(vec![None; 4]), Vec::new())];
     let steps = script_steps(script, &edits, false, (200.0, 140.0));
     let check = widget_core::testing::KeptKit::<TimeChart> {
@@ -1753,7 +1755,7 @@ fn a_kept_chunk_redraws_when_the_column_it_joins_across_its_seam_changes() {
     let kit = Kit::new();
     let cx = kit.cx();
     let size = (700.0, 300.0);
-    let base = |hour: i32| Script { form: 1, step: false, days: None, keys: vec!["L0".into(), "L1".into()], born: 2, readings: vec![(H1936, "L0".into(), known(100)), (H1936, "L1".into(), known(50)), (H1936 + 100, "L0".into(), known(-200)), (H1936 + 101, "L0".into(), known(100))], gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None };
+    let base = |hour: i32| Script { form: 1, step: false, days: None, keys: vec!["L0".into(), "L1".into()], born: 2, readings: vec![(H1936, "L0".into(), known(100)), (H1936, "L1".into(), known(50)), (H1936 + 100, "L0".into(), known(-200)), (H1936 + 101, "L0".into(), known(100))], gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None, end_labels: false };
     let laid = |hour: i32| TimeChart::layout(&base(hour).build(), None, &ChartState::default(), Rect::new(0.0, 0.0, size.0, size.1), &cx);
     let probe = laid(H1936 + 2000);
     let span = i32::try_from(probe.chunk << probe.shift).unwrap();
@@ -2104,7 +2106,7 @@ fn a_share_column_splits_where_a_contributor_turns_exact_or_changes_sign() {
     let mut b = TimeChartBuilder::share(H1936, H1936 + 5000, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).readings([(H1936, partial), (H1936 + 4, known(10))]);
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 700.0, 300.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 900.0, 300.0);
     assert_eq!(d.layout.shift, 3);
     let hatched = hatches_in_data_hours(&d);
     assert!(!hatched.is_empty() && hatched.iter().all(|h| h.1 <= 4.0 + 1e-3), "only the partial hours are unknown: {hatched:?}");
@@ -2188,8 +2190,9 @@ fn history_heads_and_hover_convert_a_value_the_same_way() {
     let kit = Kit::new();
     let v = Value::known(Fixed::new(1_937_151_026_254_469_121, 25).unwrap());
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Number(NumberFormat::new(2)));
-    b.line("A", who("A", 0)).readings([(H1936, v.clone()), (H1936 + 20, v)]);
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState { hover: Some(H1936 + 10), ..ChartState::default() }, 600.0, 240.0);
+    b.line("A", who("A", 0)).readings([(H1936, v.clone()), (H1936 + 20, v.clone())]);
+    b.line("A~0", who("Part", 1).role(crate::Role::Part)).readings([(H1936, v.clone()), (H1936 + 20, v)]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState { hover: Some(H1936 + 10), line: Some(RowKey::from("A")), ..ChartState::default() }, 600.0, 240.0);
     let drawn = presented(&d).into_iter().find(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| r.a[1]).unwrap();
     let hover = d.layout.hover.as_ref().unwrap().dots[0].value;
     let head = d.layout.lines[0].head.unwrap().now.y;
@@ -2666,7 +2669,7 @@ fn hovering_an_hour_a_held_window_keeps_as_one_summary_says_that_summary_and_its
     assert!(matches!(&row(at(mixed)).value, TipValue::Partial { figure, reason } if figure.contains('–') && reason == crate::family::PART_UNRECORDED), "a bucket with a missing hour says its range and that part is not recorded: {:?} for {sum:?}", row(at(mixed)).value);
     assert!(matches!(&row(at(plain)).value, TipValue::Figure(range) if range.contains('–')), "a bucket of readings says its lowest and highest: {:?}", row(at(plain)).value);
     assert!(full.series().value_at(&line.key, at(plain)).is_some() && held.series().value_at(&line.key, at(plain)).is_none(), "the held window has no reading at that hour, and invents none");
-    assert_eq!(tip(at(plain)).note, None, "the tooltip carries no note about the summary");
+    assert_eq!(tip(at(plain)).note.as_deref(), Some(crate::RANGES), "the summary is marked as a range");
     let edge = held.hour() - 10;
     assert!(matches!(&row(edge).value, TipValue::Figure(v) if !v.contains('–')), "past the window's edge an hour shows its own reading");
     assert_eq!(tip(edge).note, None);
@@ -2789,7 +2792,7 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
 }
 
 #[test]
-fn a_stacked_hover_waiting_for_its_hour_says_so_instead_of_dashes_and_stray_dates() {
+fn a_stacked_hover_over_a_summarised_column_says_its_summary_and_a_layer_with_none_is_not_recorded() {
     use widget_core::model::series::{Exact, Summary, flag};
     let held = Summary { first: 20.0, last: 20.0, min: 20.0, max: 20.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
     let unread = Summary { flags: flag::MISSING, ..Summary::EMPTY };
@@ -2804,8 +2807,9 @@ fn a_stacked_hover_waiting_for_its_hour_says_so_instead_of_dashes_and_stray_date
     let d = draw(&kit, &m, None, &hovered, 800.0, 320.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
     let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
-    assert!(matches!(row("Mobile Battalions").value, TipValue::Pending(_)) && row("Mobile Battalions").hour.is_none(), "a layer this column cannot sum waits for the hour, with no date of its own: {tip:?}");
-    assert!(matches!(row(crate::family::TOTAL).value, TipValue::Pending(_)), "and so does the total: {tip:?}");
+    assert_eq!(row("Infantry Battalions").value, TipValue::Figure("20".into()), "a layer the column holds says its summary: {tip:?}");
+    assert!(matches!(row("Mobile Battalions").value, TipValue::NotRecorded(_)), "a layer whose summary holds no reading is not recorded, never being read: {tip:?}");
+    assert!(matches!(row(crate::family::TOTAL).value, TipValue::NotRecorded(_)), "and the total it cannot sum is not known: {tip:?}");
 
     let mut r = TimeChartBuilder::stacked(at, at, "Line Battalions", Format::Integer);
     r.line("inf", who("Infantry Battalions", 0)).reading(at, known(20));
@@ -3084,7 +3088,7 @@ fn a_held_stack_or_share_column_draws_the_composition_recorded_at_its_end_hour()
 #[test]
 fn a_dropped_gap_redraws_the_kept_stacked_columns_it_darkened() {
     let kit = Kit::new();
-    let script = Script { form: 1, step: false, days: None, keys: vec!["L0".to_owned()], born: 1, readings: Vec::new(), gaps: Vec::new(), markers: Vec::new(), hour: 60_759_384, origin: 60_759_360, legend: None };
+    let script = Script { form: 1, step: false, days: None, keys: vec!["L0".to_owned()], born: 1, readings: Vec::new(), gaps: Vec::new(), markers: Vec::new(), hour: 60_759_384, origin: 60_759_360, legend: None, end_labels: true };
     let edits = vec![(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::Late(Some(G::V(-2))), Vec::new()), (Edit::GapBegin, Vec::new()), (Edit::DropGap, Vec::new())];
     let steps = script_steps(script, &edits, false, (200.0, 140.0));
     let check = widget_core::testing::KeptKit::<TimeChart> {

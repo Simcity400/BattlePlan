@@ -29,6 +29,8 @@ fn every_refusal_is_named_and_exits_non_zero() {
     let unknown = refused(&["read", "invented.battleplan", "world.factorys", "--hour", "5"]);
     assert_eq!(unknown.code, 2);
     assert!(unknown.why.contains(super::UNKNOWN_DATASET) && unknown.why.contains("world.factories"), "an unknown dataset names the nearest: {}", unknown.why);
+    let detail = refused(&["read", "invented.battleplan", "production.produced-models", "--hour", "5"]);
+    assert!(!detail.why.contains(super::UNKNOWN_DATASET), "a detail window's dataset is read as the window reads it: {}", detail.why);
 
     let param = refused(&["read", "invented.battleplan", "land.army", "--param", "colour=red", "--hour", "5"]);
     assert_eq!(param.code, 2);

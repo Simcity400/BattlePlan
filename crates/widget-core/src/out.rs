@@ -203,8 +203,22 @@ pub struct Picture<T> {
     pub projections: Vec<Projection>,
     pub stacks: Vec<Stack>,
     pub layers: HashMap<Key, f32>,
+    pub painted: Vec<Vec<(Key, f32)>>,
     pub wants: Wants,
     pub hour: Option<i32>,
+}
+
+pub(crate) fn paint_order(rows: &[(Key, f32)], layers: &HashMap<Key, f32>) -> Vec<usize> {
+    let mut order: Vec<(bool, f32, usize)> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, &(key, top))| match layers.get(&key) {
+            Some(&y) => (true, y, i),
+            None => (layers.is_empty(), top, i),
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
+    order.into_iter().map(|(.., i)| i).collect()
 }
 
 impl<T> Default for Picture<T> {
@@ -222,6 +236,7 @@ impl<T> Default for Picture<T> {
             projections: Vec::new(),
             stacks: Vec::new(),
             layers: HashMap::new(),
+            painted: Vec::new(),
             wants: Wants::default(),
             hour: None,
         }
@@ -246,6 +261,7 @@ enum Declaration {
     Domain(Domain),
     Projection(Projection),
     Stack(Stack),
+    Layered(Vec<(Key, f32)>),
     Art(Arc<str>, ArtSize),
     Wake(u32),
     Clock(i32),
@@ -270,6 +286,7 @@ impl<T> Picture<T> {
             }
             Declaration::Projection(p) => self.projections.push(Projection { opacity: p.opacity * dim, ..p }),
             Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
+            Declaration::Layered(rows) => self.painted.push(rows),
             Declaration::Art(handle, size) => {
                 if !self.wants.art.iter().any(|(held, at)| *held == handle && *at == size) {
                     self.wants.art.push((handle, size));
@@ -290,6 +307,7 @@ impl<T> Picture<T> {
             pulses: self.pulses.len(),
             projections: self.projections.len(),
             stacks: self.stacks.len(),
+            painted: self.painted.len(),
             art: self.wants.art.len(),
             wake_ms: self.wants.wake_ms,
             hour: self.hour,
@@ -306,6 +324,7 @@ impl<T> Picture<T> {
         self.pulses.truncate(mark.pulses);
         self.projections.truncate(mark.projections);
         self.stacks.truncate(mark.stacks);
+        self.painted.truncate(mark.painted);
         self.wants.art.truncate(mark.art);
         self.wants.wake_ms = mark.wake_ms;
         for r in replaced {
@@ -345,6 +364,7 @@ struct Mark {
     pulses: usize,
     projections: usize,
     stacks: usize,
+    painted: usize,
     art: usize,
     wake_ms: Option<u32>,
     hour: Option<i32>,
@@ -407,17 +427,11 @@ impl<T: Hash + Clone> Out<T> {
         self.picture.layers.extend(held);
     }
 
-    pub fn layered(&self, rows: impl IntoIterator<Item = (Key, f32)>) -> Vec<usize> {
-        let mut order: Vec<(bool, f32, usize)> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(i, (key, top))| match self.picture.layers.get(&key) {
-                Some(&y) => (true, y, i),
-                None => (self.picture.layers.is_empty(), top, i),
-            })
-            .collect();
-        order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
-        order.into_iter().map(|(.., i)| i).collect()
+    pub fn layered(&mut self, rows: impl IntoIterator<Item = (Key, f32)>) -> Vec<usize> {
+        let rows: Vec<(Key, f32)> = rows.into_iter().collect();
+        let order = paint_order(&rows, &self.picture.layers);
+        self.record(Declaration::Layered(rows));
+        order
     }
 
     pub fn begin(&mut self) {
@@ -435,6 +449,7 @@ impl<T: Hash + Clone> Out<T> {
         p.projections.clear();
         p.stacks.clear();
         p.layers.clear();
+        p.painted.clear();
         p.wants.art.clear();
         p.wants.wake_ms = None;
         self.body = None;

@@ -357,9 +357,9 @@ pub struct ChartLayout {
     pub months: Option<MonthsPlace>,
     pub unit: Option<(String, ShapedText)>,
     pub playback: Option<(i32, f32)>,
-    pub epoch: u64,
     pub parts: (usize, scene_style::ColourRole),
     pub panels: Option<crate::panels::PanelsPlace>,
+    pub value_slot: (Vec<String>, f32),
     pub stamps: Stamps,
 }
 
@@ -367,8 +367,43 @@ pub fn chunk_origin(l: &ChartLayout, chunk: u64) -> u64 {
     ((chunk * l.chunk) << l.shift) / l.grain * l.grain
 }
 
-pub fn axis_key(epoch: u64) -> AxisKey {
-    AxisKey(Key::of(("time-chart-domain", epoch)))
+pub(crate) fn merge_tolerance(domain: &Domain, plot: Rect, width: f32) -> f32 {
+    let (lo, hi) = domain.shown_at_rest();
+    let exact = if hi > lo && plot.height() > 0.0 { f32::midpoint(width, 0.0) * (hi - lo) / plot.height() } else { 0.0 };
+    if exact.is_finite() && exact > 0.0 { exact.log2().floor().exp2() } else { 0.0 }
+}
+
+fn value_texts(form: Form, format: &widget_core::Format, (lo, hi): (f64, f64)) -> Vec<String> {
+    let mut texts = vec![widget_core::missing::DASH.to_owned()];
+    if form == Form::Share {
+        texts.extend([(1, 1), (99, 100), (99, 1000)].into_iter().filter_map(|(n, d)| widget_core::format::format_share_ratio(n, d).ok()));
+    } else {
+        let compact = widget_core::format::FormatOptions { compact: true, ..widget_core::format::FormatOptions::default() };
+        for bound in [lo, hi].into_iter().filter(|b| b.is_finite() && *b != 0.0) {
+            let sign = bound.signum();
+            let most = bound.abs();
+            let repunits = (0..24).map(|digits| (10f64.powi(digits) - 1.0) / 9.0 + 0.111_111).take_while(|f| *f <= most);
+            for figure in std::iter::once(most).chain(repunits) {
+                let Ok(fixed) = widget_core::Fixed::from_f64(sign * figure) else { continue };
+                if let Ok(f) = widget_core::format::format_value(&widget_core::Value::known(fixed), format, &compact) {
+                    texts.push(f.drawn);
+                }
+            }
+        }
+    }
+    let mut texts: Vec<String> = texts.into_iter().map(|t| t.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()).collect();
+    texts.sort();
+    texts.dedup();
+    texts
+}
+
+fn widest_value(texts: &[String], cx: &Ctx<'_>) -> f32 {
+    let digit = ('0'..='9').map(|d| (d, cx.shape(&d.to_string(), TypeRole::Data, None).width)).fold(('0', f32::NEG_INFINITY), |a, b| if b.1 > a.1 { b } else { a }).0;
+    texts.iter().map(|t| cx.shape(&t.replace('0', &digit.to_string()), TypeRole::Data, None).width).fold(0.0f32, f32::max)
+}
+
+pub fn axis_key() -> AxisKey {
+    AxisKey(Key::of("time-chart-domain"))
 }
 
 fn fills_at(model: &TimeChartModel, lines: &[LinePlace], hour: i32, y_px: impl Fn(f32) -> f32, cx: &Ctx<'_>) -> Vec<(f32, f32, Color)> {
@@ -465,7 +500,7 @@ pub(crate) fn date_chip(hour: i32, x: f32, l: &ChartLayout, prior: Option<&DateC
     let label = widget_core::date::format_day(hour);
     let date = match prior.filter(|c| c.date.label == label) {
         Some(c) => c.date.clone(),
-        None => widget_core::states::slotted_date(hour, true, st.date_chip_font, cx),
+        None => widget_core::states::slotted_date(hour, true, st.date_chip_font, cx, prior.map(|c| &c.date)),
     };
     let w = (date.width + st.date_chip_pad + st.date_chip_pad).ceil();
     let x0 = (x - f32::midpoint(w, 0.0)).round().min(l.body.x1 - w).max(l.plot.x0);
@@ -627,11 +662,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     });
     let mut prior = prior;
     let jump = prior.as_ref().is_none_or(|p| jumped(p.model, model, cx.tokens.followers.rank_cue.jump_hour_count));
-    let epoch = prior.as_ref().map_or(0, |p| p.layout.epoch + u64::from(jump));
     let st: &TimeChartStyle = &cx.styles.time_chart;
     let spec = model.spec();
     if spec.split && spec.form == Form::Lines && spec.months.is_none() && model.has_parts() {
-        return crate::panels::layout(model, state, body, cx, prior.map(|p| p.layout), epoch);
+        return crate::panels::layout(model, state, body, cx, prior.map(|p| p.layout), jump);
     }
     let small = body.width() <= st.small_width || body.height() <= st.small_height;
     let narrow = body.width() <= st.small_width;
@@ -789,18 +823,20 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let mut k = keep.iter();
         labels.retain(|_| k.next().copied().unwrap_or(false));
     }
-    let column = if labels.is_empty() {
-        st.plot_right_pad
-    } else {
-        let widest = labels.iter().map(|l| l.width).fold(0.0f32, f32::max);
+    let named = labels.iter().map(|l| l.width - l.value.width).fold(0.0f32, f32::max);
+    let labelled = !labels.is_empty();
+    let column_for = |value: f32| {
+        if !labelled {
+            return st.plot_right_pad;
+        }
         let ratio = if narrow { st.end_label_narrow_ratio } else { st.end_label_column_ratio };
         let cap = st.end_label_max_column.max((body.width() * ratio).floor());
-        cap.min(st.end_label_min_column.max((st.end_label_offset + widest + st.end_label_pad).ceil()))
+        cap.min(st.end_label_min_column.max((st.end_label_offset + named + value + st.end_label_pad).ceil()))
     };
     let span = window.1 - window.0;
     let floor = model.floor().max(next.map_or(0, TimeChartModel::floor));
-    let shift_at = |left: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE)).max(floor);
-    let guess = shift_at(body.x0 + st.y_axis_min_width.ceil());
+    let shift_at = |left: f32, column: f32| shift_for(span / ((body.x1 - column).max(left + 1.0) - left).max(f32::MIN_POSITIVE)).max(floor);
+    let guess = shift_at(body.x0 + st.y_axis_min_width.ceil(), column_for(0.0));
     let glide = (window.0.min(window_next.0), window.1.max(window_next.1));
     let log_asked = spec.log && spec.form == Form::Lines && spec.axis.full.is_none() && spec.months.is_none();
     let log_on = log_asked && positive_extent(model, glide, guess).is_some();
@@ -871,6 +907,15 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     };
     let widest = y_ticks.iter().map(|(_, t)| t.width).fold(0.0f32, f32::max);
+    let value_slot = if !labelled {
+        (Vec::new(), 0.0)
+    } else {
+        let texts = value_texts(spec.form, &spec.format, (axis.lo, axis.hi));
+        let kept = prior.as_ref().filter(|p| p.layout.value_slot.0 == texts).map(|p| p.layout.value_slot.1);
+        let width = kept.unwrap_or_else(|| widest_value(&texts, cx));
+        (texts, width)
+    };
+    let column = column_for(value_slot.1);
     let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap).ceil();
     let right = (body.x1 - column).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
@@ -889,7 +934,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let target = positive((axis.lo as f32, axis.hi as f32));
     let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((scale.y(a as f32), scale.y(b as f32))));
-    let domain = Domain { key: axis_key(epoch), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
+    let domain = Domain { key: axis_key(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
     let reach = span.max(window_next.1 - window_next.0).max(1.0) as u64;
     let grain = u64::from(BLOCK_HOURS).max(reach.next_power_of_two());
     let x_origin = ((window.0.max(0.0) as u64) / grain * grain) as f32;
@@ -1186,13 +1231,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let styles = b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| styled(x, y));
         let same_gaps = b.gaps == gaps && b.last_gap_end == last_gap_end && b.origin == model.origin();
         let line_base = p.extends && b.plot == plot && b.form == spec.form && b.scale == scale;
+        let merged_alike = |o: &LinePlace, n: &LinePlace| merge_tolerance(&b.domain, b.plot, o.width) == merge_tolerance(&domain, plot, n.width);
         if line_base && b.lines.len() == lines.len() {
             for (o, n) in b.lines.iter().zip(&mut lines) {
                 if !styled(o, n) {
                     continue;
                 }
                 if n.sparse {
-                    if o.sparse && b.step == step && b.x_origin == x_origin && same_gaps && o.points == n.points && o.tail == n.tail && (n.tail.is_some() || (p.still && o.head == n.head)) {
+                    if o.sparse && merged_alike(o, n) && b.step == step && b.x_origin == x_origin && same_gaps && o.points == n.points && o.tail == n.tail && (n.tail.is_some() || (p.still && o.head == n.head)) {
                         n.stamp = o.stamp;
                     }
                 } else if !o.sparse && n.tail.is_some() && o.tail == n.tail {
@@ -1200,7 +1246,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 }
             }
         }
-        let history = line_base && b.shift == shift && b.chunk == chunk && b.grain == grain && b.step == step && b.stack_key == stack_key && styles;
+        let history = line_base && b.shift == shift && b.chunk == chunk && b.grain == grain && b.step == step && b.stack_key == stack_key && styles && b.lines.iter().zip(&lines).all(|(o, n)| merged_alike(o, n));
         let chunked_quiet = spec.form == Form::Lines && same_gaps && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(o, n)| n.sparse || (!o.sparse && o.points == n.points && o.tail == n.tail && n.tail.is_some()));
         let cap = |l: &LinePlace| l.tail.map(|t| t.bucket);
         let capped_alike = |c: u64| {
@@ -1303,9 +1349,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         months,
         unit,
         playback,
-        epoch,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
         panels: None,
+        value_slot,
         stamps,
     };
     if layout.months.is_some() {
@@ -1373,7 +1419,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
         dots.iter().min_by(|a, b| (l.y_px(a.value) - y).abs().total_cmp(&(l.y_px(b.value) - y).abs())).map(|d| d.key.clone())
     });
     let parted = l.form == Form::Lines && model.has_parts();
-    dots.retain(|d| parted && Some(&d.key) == nearest.as_ref());
+    dots.retain(|d| l.form != Form::Lines || (parted && Some(&d.key) == nearest.as_ref()));
     let px = l.to_px(at);
     let chip = Some(date_chip(hour, px, l, prior, cx));
     let held = HoverPlace::held(model, state, hour);

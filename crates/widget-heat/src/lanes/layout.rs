@@ -276,7 +276,7 @@ fn date_chip(hour: i32, x: f32, geo: &Geo, prior: Option<&DateChip>, cx: &Ctx<'_
     let label = format_day(hour);
     let date = match prior.filter(|c| c.date.label == label) {
         Some(c) => c.date.clone(),
-        None => widget_core::states::slotted_date(hour, true, st.date_chip_font, cx),
+        None => widget_core::states::slotted_date(hour, true, st.date_chip_font, cx, prior.map(|c| &c.date)),
     };
     let w = (date.width + st.date_chip_pad + st.date_chip_pad).ceil();
     let x0 = (x - f32::midpoint(w, 0.0)).round().min(geo.plot.x1 - w).max(geo.plot.x0);

@@ -117,6 +117,7 @@ fn produced_snapshot(hour: i32, carbine_units: i64, carbine_ic: i64, refit_units
         lines_coverage: Some(ProductionCoverage { observation: Some(0), units_unknown_from: None, spending_unknown_from: None, reason: 0 }),
         rocket_coverage: [None, None],
         models,
+        missed_at_load: false,
     }
 }
 
@@ -228,7 +229,7 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
 
     let (zero_id, zero_wants) = bench.open(production::PRODUCED, "KQB#1", 24);
     let [Wanted::Produced { seq: zseq, .. }] = zero_wants.as_slice() else { panic!("zero read") };
-    let zero_snap = CountryProducedSnapshot { hour: 24, country_name: Some("Keqqb League".into()), country_recorded: true, world_rockets: true, lines_coverage: None, rocket_coverage: [None, None], models: BTreeMap::new() };
+    let zero_snap = CountryProducedSnapshot { hour: 24, country_name: Some("Keqqb League".into()), country_recorded: true, world_rockets: true, lines_coverage: None, rocket_coverage: [None, None], models: BTreeMap::new(), missed_at_load: false };
     bench.host.deliver_produced(zero_id, *zseq, Ok(ProducedRead { now: Some(zero_snap), before: None, before_hour: None }));
     bench.sync();
     let zero_access = bench.host.access(&bench.details, 1.0);

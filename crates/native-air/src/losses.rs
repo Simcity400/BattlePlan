@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
@@ -11,7 +13,7 @@ use replay_data::rows::{AirLossTotalRow, TableId};
 use views::series::part_key;
 
 use crate::choices::cause_label;
-use widget_core::model::{Cell, Column, Paint};
+use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Value};
 
 pub const TAKEN_PART: u32 = 0;
@@ -21,7 +23,7 @@ pub const CAUSE_PREFIX: &str = "cause:";
 pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
     "taken",
     CellKind::Value,
-    "Own aircraft lost across all regions and causes, in hundred-thousandths of an aircraft",
+    "Own aircraft lost across all regions and causes since the branch began, across loads, in hundred-thousandths of an aircraft",
 )
 .label("Own Losses")
 .unit("Aircraft")
@@ -30,7 +32,7 @@ pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
 pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
     "dealt",
     CellKind::Value,
-    "Enemy aircraft destroyed across all regions and causes, in hundred-thousandths of an aircraft",
+    "Enemy aircraft destroyed across all regions and causes since the branch began, across loads, in hundred-thousandths of an aircraft",
 )
 .label("Enemy Losses")
 .unit("Aircraft")
@@ -60,7 +62,7 @@ pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], de
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 2,
+    version: 3,
     title: "Air kills & losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded air losses at the hour; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
@@ -68,7 +70,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[REGIONS_PARAM, CAUSES_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero",
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -81,7 +83,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::AirLossTotals, columns: &FIELDS, keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::BranchStart,
     series: true,
     open: |instance, facts| fold::lent(AirLosses::filtered(Filter::of(instance)), facts, DATASET.inputs),
 };
@@ -120,6 +122,7 @@ impl Filter {
 }
 
 pub const ABSENT: &str = "AirLossTotals holds no air losses for this country at this hour";
+pub const MISSED_AT_LOAD: &str = "Air losses in hours the recording missed at a load are not counted";
 pub const UNATTRIBUTED: &str = "Some events since the totals' start have no recorded country; this country's share of them is not known";
 pub const OVERFLOW_WHY: &str = "Air loss total overflowed or was not recorded at this hour";
 const UNPLACED_WHY: &str = "Some air loss totals could not be placed on a country because who holds a tag is not known at this hour";
@@ -152,26 +155,56 @@ fn build_columns(causes: &[u32]) -> Vec<Column> {
     cols
 }
 
-fn fixed5(raw: i128, missing: u32, unattributed: bool) -> Value {
-    if missing > 0 {
-        return Value::NotRecorded(reason(OVERFLOW_WHY));
-    }
-    match Fixed::new(raw, 5) {
-        Ok(fixed) if unattributed => Value::partial(fixed, reason(UNATTRIBUTED), Bound::AtLeast),
-        Ok(fixed) => Value::known(fixed),
-        Err(_) => Value::NotRecorded(reason(OVERFLOW_WHY)),
+fn lower(unattributed: bool, missed: bool) -> Option<String> {
+    match (unattributed, missed) {
+        (true, true) => Some(format!("{UNATTRIBUTED}; {MISSED_AT_LOAD}")),
+        (true, false) => Some(UNATTRIBUTED.to_owned()),
+        (false, true) => Some(MISSED_AT_LOAD.to_owned()),
+        (false, false) => None,
     }
 }
 
-fn series_reading(raw: i128, missing: u32, unattributed: bool) -> Reading {
+fn fixed5(raw: i128, missing: u32, unattributed: bool, missed: bool) -> Value {
+    if missing > 0 {
+        return Value::NotRecorded(reason(OVERFLOW_WHY));
+    }
+    match (Fixed::new(raw, 5), lower(unattributed, missed)) {
+        (Ok(fixed), Some(why)) => Value::partial(fixed, reason(&why), Bound::AtLeast),
+        (Ok(fixed), None) => Value::known(fixed),
+        (Err(_), _) => Value::NotRecorded(reason(OVERFLOW_WHY)),
+    }
+}
+
+fn series_reading(raw: i128, missing: u32, unattributed: bool, missed: bool) -> Reading {
     if missing > 0 {
         return Reading::Missing(Arc::from(OVERFLOW_WHY));
     }
-    match i64::try_from(raw) {
-        Ok(value) if unattributed => Reading::AtLeast(value, Arc::from(UNATTRIBUTED)),
-        Ok(value) => Reading::Value(value),
-        Err(_) => Reading::Missing(Arc::from(OVERFLOW_WHY)),
+    match (i64::try_from(raw), lower(unattributed, missed)) {
+        (Ok(value), Some(why)) => Reading::AtLeast(value, Arc::from(why)),
+        (Ok(value), None) => Reading::Value(value),
+        (Err(_), _) => Reading::Missing(Arc::from(OVERFLOW_WHY)),
     }
+}
+
+const SCALARS: u8 = handover::OWN;
+const RAW: u8 = handover::OWN + 1;
+const BANK: u8 = handover::OWN + 2;
+
+type RawKey = (u32, u32, u32, u32);
+
+fn put_raw(entry: &RawEntry, w: &mut Writer) {
+    w.opt(&entry.dealt, |w, v| w.i128(*v));
+    w.opt(&entry.taken, |w, v| w.i128(*v));
+}
+
+fn raw_of(r: &mut Reader<'_>) -> Result<RawEntry, CodecError> {
+    Ok(RawEntry { dealt: r.opt(|r| r.i128())?, taken: r.opt(|r| r.i128())? })
+}
+
+fn banked_of(entry: RawEntry) -> [i64; 4] {
+    let part = |value: Option<i128>| value.and_then(|v| i64::try_from(v).ok());
+    let (dealt, taken) = (part(entry.dealt), part(entry.taken));
+    [dealt.unwrap_or(0), taken.unwrap_or(0), i64::from(dealt.is_none()), i64::from(taken.is_none())]
 }
 
 fn decode_key(key: u128) -> (u32, u32, u32, u32) {
@@ -179,7 +212,7 @@ fn decode_key(key: u128) -> (u32, u32, u32, u32) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RawEntry {
+pub(crate) struct RawEntry {
     dealt: Option<i128>,
     taken: Option<i128>,
 }
@@ -195,6 +228,23 @@ struct HolderTotals {
 }
 
 impl HolderTotals {
+    fn merged(&self, other: &HolderTotals) -> HolderTotals {
+        let mut by_cause = self.by_cause.clone();
+        for (&cause, &(sum, missing)) in &other.by_cause {
+            let cell = by_cause.entry(cause).or_default();
+            cell.0 += sum;
+            cell.1 = cell.1.saturating_add(missing);
+        }
+        HolderTotals {
+            dealt_sum: self.dealt_sum + other.dealt_sum,
+            dealt_missing: self.dealt_missing.saturating_add(other.dealt_missing),
+            taken_sum: self.taken_sum + other.taken_sum,
+            taken_missing: self.taken_missing.saturating_add(other.taken_missing),
+            by_cause,
+            row_count: self.row_count.saturating_add(other.row_count),
+        }
+    }
+
     fn apply(&mut self, cause: u32, entry: RawEntry, sign: i128) {
         if sign > 0 {
             self.row_count = self.row_count.saturating_add(1);
@@ -237,8 +287,11 @@ pub struct AirLosses {
     shown: Shown<u32>,
     causes: Vec<u32>,
     extra_causes: BTreeMap<u32, u32>,
-    raw_rows: HashMap<(u32, u32, u32, u32), RawEntry>,
+    raw_rows: Kept<RawKey, RawEntry>,
     by_holder: HashMap<(u32, u32), HolderTotals>,
+    bank: Banked<RawKey, 4>,
+    banked: HashMap<(u32, u32), HolderTotals>,
+    told: handover::Scalars,
     fields: [usize; 4],
     seen_holders: u64,
     unattributed_flags: (bool, bool),
@@ -265,8 +318,11 @@ impl AirLosses {
             shown: Shown::new(build_columns(&causes)),
             causes,
             extra_causes: BTreeMap::new(),
-            raw_rows: HashMap::new(),
+            raw_rows: Kept::new(),
             by_holder: HashMap::new(),
+            bank: Banked::default(),
+            banked: HashMap::new(),
+            told: handover::Scalars::default(),
             fields: FIELDS.map(|f| fold::column(TableId::AirLossTotals, f)),
             seen_holders: u64::MAX,
             unattributed_flags: (false, false),
@@ -297,7 +353,27 @@ impl AirLosses {
         }
     }
 
+    fn rebank(&mut self) {
+        self.banked.clear();
+        let banked: Vec<(RawKey, [i64; 4])> = self.bank.banked_keys().filter_map(|key| self.bank.banked(key).map(|counts| (*key, *counts))).collect();
+        for ((slot, id, _, cause), [dealt, taken, dealt_missing, taken_missing]) in banked {
+            let entry = RawEntry { dealt: (dealt_missing == 0).then_some(i128::from(dealt)), taken: (taken_missing == 0).then_some(i128::from(taken)) };
+            self.banked.entry((slot, id)).or_default().apply(cause, entry, 1);
+        }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.bool(self.stale);
+            w.bool(self.refused);
+            w.u64(self.seen_holders);
+            w.bool(self.unattributed_flags.0);
+            w.bool(self.unattributed_flags.1);
+        })
+    }
+
     fn insert_raw(&mut self, key: (u32, u32, u32, u32), entry: RawEntry) -> bool {
+        self.bank.hold(key, banked_of(entry));
         let (slot, id, _, cause) = key;
         if let Some(old) = self.raw_rows.insert(key, entry) {
             if old == entry {
@@ -314,6 +390,7 @@ impl AirLosses {
     }
 
     fn remove_raw(&mut self, key: (u32, u32, u32, u32)) -> bool {
+        self.bank.release(&key);
         let Some(old) = self.raw_rows.remove(&key) else {
             return false;
         };
@@ -328,14 +405,19 @@ impl AirLosses {
         true
     }
 
-    fn active_totals(&self, holders: &Holders, slot: u32) -> Option<&HolderTotals> {
-        holders.holding().ids_of_slot(slot).find_map(|id| self.by_holder.get(&(slot, id)))
+    fn active_totals(&self, holders: &Holders, slot: u32) -> Option<HolderTotals> {
+        holders.holding().ids_of_slot(slot).find_map(|id| match (self.by_holder.get(&(slot, id)), self.banked.get(&(slot, id))) {
+            (None, None) => None,
+            (Some(now), None) => Some(now.clone()),
+            (None, Some(before)) => Some(before.clone()),
+            (Some(now), Some(before)) => Some(now.merged(before)),
+        })
     }
 
     fn unattributed_state(&self) -> (bool, bool) {
         let mut taken = false;
         let mut dealt = false;
-        for (&(slot, _), totals) in &self.by_holder {
+        for (&(slot, _), totals) in self.by_holder.iter().chain(&self.banked) {
             if slot == AirLossTotalRow::NONE {
                 taken |= totals.taken_missing > 0 || totals.taken_sum != 0;
                 dealt |= totals.dealt_missing > 0 || totals.dealt_sum != 0;
@@ -346,8 +428,11 @@ impl AirLosses {
 
     fn desired_causes(&self) -> Vec<u32> {
         let mut causes = PROVED_CAUSES.to_vec();
-        for &cause in self.extra_causes.keys() {
-            causes.push(cause);
+        let banked: BTreeSet<u32> = self.banked.values().flat_map(|totals| totals.by_cause.keys().copied()).filter(|&cause| cause_name(cause).is_none()).collect();
+        for cause in self.extra_causes.keys().copied().chain(banked) {
+            if !causes.contains(&cause) {
+                causes.push(cause);
+            }
         }
         causes.retain(|&cause| self.filter.keeps(cause));
         causes
@@ -358,13 +443,14 @@ impl AirLosses {
             self.shown.remove(slot);
             return;
         };
+        let missed = self.bank.missed();
         let mut cells = Vec::with_capacity(6 + self.causes.len());
         cells.extend(country.cells.iter().cloned());
-        cells.push(Cell::Value(fixed5(totals.taken_sum, totals.taken_missing, unattributed.0)));
-        cells.push(Cell::Value(fixed5(totals.dealt_sum, totals.dealt_missing, unattributed.1)));
+        cells.push(Cell::Value(fixed5(totals.taken_sum, totals.taken_missing, unattributed.0, missed)));
+        cells.push(Cell::Value(fixed5(totals.dealt_sum, totals.dealt_missing, unattributed.1, missed)));
         for &cause in &self.causes {
             let (sum, missing) = totals.by_cause.get(&cause).copied().unwrap_or((0, 0));
-            cells.push(Cell::Value(fixed5(sum, missing, unattributed.0)));
+            cells.push(Cell::Value(fixed5(sum, missing, unattributed.0, missed)));
         }
         self.shown.set(slot, country.key.clone(), cells);
     }
@@ -372,10 +458,11 @@ impl AirLosses {
     fn emit_series_slot(&mut self, slot: u32, holders: &Holders, unattributed: (bool, bool)) {
         let taken_key = part_key(u64::from(slot), TAKEN_PART);
         let dealt_key = part_key(u64::from(slot), DEALT_PART);
+        let missed = self.bank.missed();
         let readings = self.shown.has(slot).then(|| self.active_totals(holders, slot)).flatten().map(|totals| {
             (
-                series_reading(totals.taken_sum, totals.taken_missing, unattributed.0),
-                series_reading(totals.dealt_sum, totals.dealt_missing, unattributed.1),
+                series_reading(totals.taken_sum, totals.taken_missing, unattributed.0, missed),
+                series_reading(totals.dealt_sum, totals.dealt_missing, unattributed.1, missed),
             )
         });
         match readings {
@@ -414,7 +501,8 @@ impl AirLosses {
     fn unplaced(&self, holders: &Holders, unattributed: (bool, bool)) -> Population {
         let holding = holders.holding();
         let mut count = 0_u32;
-        for &(slot, id) in self.by_holder.keys() {
+        let pairs: BTreeSet<(u32, u32)> = self.by_holder.keys().chain(self.banked.keys()).copied().collect();
+        for (slot, id) in pairs {
             if slot == AirLossTotalRow::NONE {
                 continue;
             }
@@ -463,10 +551,13 @@ impl Fold for AirLosses {
             self.by_holder.clear();
             self.extra_causes.clear();
             self.stale = true;
+            self.bank.stale();
         } else if table.whole || self.stale {
             self.raw_rows.clear();
             self.by_holder.clear();
             self.extra_causes.clear();
+            self.bank.fresh();
+            self.bank.clear_held();
             for (row_slot, raw_key) in table.rows() {
                 let key = decode_key(raw_key);
                 if !self.filter.admits(key) {
@@ -541,7 +632,7 @@ impl Fold for AirLosses {
 
         if all {
             touched.extend(self.shown.ids());
-            touched.extend(self.by_holder.keys().filter_map(|&(slot, _)| (slot != AirLossTotalRow::NONE).then_some(slot)));
+            touched.extend(self.by_holder.keys().chain(self.banked.keys()).filter_map(|&(slot, _)| (slot != AirLossTotalRow::NONE).then_some(slot)));
         }
         touched.extend(rekeyed);
         let touched: Vec<u32> = touched.into_iter().collect();
@@ -570,7 +661,9 @@ impl Fold for AirLosses {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
+        let (bank, banked) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked));
         *self = AirLosses::filtered(self.filter.clone());
+        (self.bank, self.banked) = (bank, banked);
         shown.clear();
         shown.reset(build_columns(&self.causes));
         shown.populate(Population::default());
@@ -580,14 +673,60 @@ impl Fold for AirLosses {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.raw_rows.settle();
+        self.bank.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.raw_rows.settle();
+        self.bank.settle();
         self.shown.settle()
+    }
 
+    fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
+        self.rebank();
+        self.stale = true;
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.series.export(handover::SERIES, out) && self.raw_rows.export(RAW, out, put_raw) && self.bank.export(BANK, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, handover::SERIES, RAW, BANK, BANK + 1, BANK + 2])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the air losses' loose fields are not one record".to_owned());
+        };
+        (self.stale, self.refused, self.seen_holders, self.unattributed_flags) = handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?))))?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.series.import(handover::SERIES, records)?;
+        self.bank.import(BANK, records)?;
+        let mut raw = Kept::new();
+        raw.import(RAW, records, raw_of)?;
+        self.by_holder.clear();
+        self.extra_causes.clear();
+        for (&(slot, id, _, cause), &entry) in raw.iter() {
+            self.bump_extra_cause(cause, true);
+            self.by_holder.entry((slot, id)).or_default().apply(cause, entry, 1);
+        }
+        self.raw_rows = raw;
+        self.rebank();
+        self.causes = self.shown.columns().iter().filter_map(|column| column.key.strip_prefix(CAUSE_PREFIX)?.parse().ok()).collect();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let series = self.series.changed(handover::SERIES, out);
+        let raw = self.raw_rows.changed(RAW, out, put_raw);
+        let bank = self.bank.changed(BANK, out);
+        scalars && shown && series && raw && bank
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
