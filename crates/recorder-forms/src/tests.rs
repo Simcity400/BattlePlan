@@ -537,12 +537,10 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
             let from = if branch { recorded.stretches[0].first } else { stretch.first };
             let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
             let charted = charted_over_time(&dataset.registration);
+            let joins: Vec<i32> = recorded.stretches.iter().skip(1).map(|held| held.first).collect();
             let own = match charted {
-                true => dataset_fixtures::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
-                false if branch => {
-                    let joins: Vec<i32> = recorded.stretches.iter().skip(1).map(|held| held.first).collect();
-                    dataset_fixtures::shapes::fold_joined(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last, &joins)
-                }
+                true => dataset_fixtures::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last, branch.then_some(joins.as_slice())),
+                false if branch => dataset_fixtures::shapes::fold_joined(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last, &joins),
                 false => dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
             };
             let form = if charted { format!("{name}{}", crate::SERIES) } else { name.to_owned() };
@@ -843,13 +841,17 @@ fn a_form_written_before_its_fold_carried_across_a_load_says_it_counts_from_the_
     let reader = opened(&recorded);
     let tip = recorded.stretches.last().expect("a run").run;
     let line = reader.line(u64::from(tip.0), &recording::Choices::default()).expect("the line to the last run");
-    for name in crate::decl::CARRIED_FROM.iter().map(|(name, _)| *name) {
-        let written = registration(name).expect("a registered dataset").descriptor().version;
-        for stretch in &recorded.stretches {
-            let loaded = stretch.run != recorded.stretches[0].run;
-            assert_eq!(crate::back::restarted(&reader, &line, stretch.last, name, written), None, "{name} in run {}: this recorder's fold carries across a load", stretch.run.0);
-            let older = crate::back::restarted(&reader, &line, stretch.last, name, written + 1);
-            assert_eq!(older.as_deref(), loaded.then_some(crate::decl::RESTARTED), "{name} in run {}: a form older than the fold that carries says so after a load, and only there", stretch.run.0);
+    for dataset in crate::decl::CARRIED_FROM.iter().map(|(name, _)| *name) {
+        let descriptor = registration(dataset).expect("a registered dataset").descriptor();
+        let written = descriptor.version;
+        for instance in crate::instances(descriptor) {
+            let name = crate::form_name(&instance);
+            for stretch in &recorded.stretches {
+                let loaded = stretch.run != recorded.stretches[0].run;
+                assert_eq!(crate::back::restarted(&reader, &line, stretch.last, &name, written), None, "{name} in run {}: this recorder's fold carries across a load", stretch.run.0);
+                let older = crate::back::restarted(&reader, &line, stretch.last, &name, written + 1);
+                assert_eq!(older.as_deref(), loaded.then_some(crate::decl::RESTARTED), "{name} in run {}: a form older than the fold that carries says so after a load, and only there", stretch.run.0);
+            }
         }
     }
 }
@@ -1269,15 +1271,15 @@ fn charted_over_time(registration: &Registration) -> bool {
 #[test]
 fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 55);
+    assert_eq!(names.len(), 60);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 55);
+    assert_eq!(unique.len(), 60);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
-    assert_eq!(fold_shapes_names().len(), 54);
+    assert_eq!(fold_shapes_names().len(), 59);
     for (name, _, _) in dataset_fixtures::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }

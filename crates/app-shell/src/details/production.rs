@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use app_state::details::{DetailId, Details, Fit, Window};
 use game_model::production_detail::{
-    CountryProducedSnapshot, FACTORS, LineBreakdownInputs, MEASURES, ProducedAmount, ProducedCount, ProducedDetailView, ProducedMeasure, ProductionLineBreakdown, evaluate_line_breakdown,
+    CountryProducedSnapshot, FACTORS, LineBreakdownInputs, MEASURES, ProducedAmount, ProducedCount, ProducedDetailView, ProducedMeasure, ProducedUnknown, ProductionLineBreakdown, evaluate_line_breakdown,
     evaluate_produced, format_fixed5_exact, format_ic_fixed5, format_units, sort_produced_models, window_back,
 };
 use native_production::detail::{line_breakdown, produced};
@@ -646,10 +646,16 @@ fn wrap_lines(input: &str, style: &TypeStyle, max_width: f32, text: &dyn TextMea
 
 fn format_produced_amount(amount: ProducedAmount, count: ProducedCount) -> (String, Option<&'static str>, bool) {
     match amount.value {
-        Some(v) => match count {
-            ProducedCount::Ic => (format!("{} IC", format_ic_fixed5(v)), None, false),
-            ProducedCount::Units => (format_units(v), None, false),
-        },
+        Some(v) => {
+            let shown = match count {
+                ProducedCount::Ic => format!("{} IC", format_ic_fixed5(v)),
+                ProducedCount::Units => format_units(v),
+            };
+            match amount.at_least() {
+                true => (format!("at least {shown}"), amount.reason.map(ProducedUnknown::reason_text), false),
+                false => (shown, None, false),
+            }
+        }
         None => (DASH.to_owned(), None, true),
     }
 }
