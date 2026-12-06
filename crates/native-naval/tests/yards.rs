@@ -43,8 +43,11 @@ impl DefinitionSource for YardDefs {
     fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
         Ok((province == 7007).then_some(4))
     }
+    fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+        Ok((token == "zq_hull").then(|| "interface_category_screen_ships".to_owned()))
+    }
     fn digest(&self, hash: &mut Hasher) {
-        hash.update(b"naval-yards-test-defs/v1");
+        hash.update(b"naval-yards-test-defs/v2");
     }
 }
 
@@ -435,6 +438,8 @@ fn refit_history_keeps_each_line_and_the_designs_it_refitted_from_after_it_ends(
         assert_eq!(cell(h5, &key, "ships"), &whole(1));
         assert!(matches!(cell(h5, &key, "ic"), Cell::Value(Value::NotApplicable(why)) if why.as_str() == refit_history::NOT_SPLIT), "the line's IC is not split by source");
     }
+    assert_eq!(shown(cell(h5, line, "category-key")), Some("interface_category_screen_ships"));
+    assert_eq!(shown(cell(h5, line, "factory")), Some("Dockyards"), "a ship category is built by dockyards");
     let single = "MNN#1/t7/v1001/r502";
     assert!(shown(cell(h5, single, "from")).is_some_and(|from| from.contains("Zeqq Cutter")), "a line with one source names it on the line");
     assert_eq!(cell(h5, single, "ic"), &Cell::Value(Value::known(Fixed::new(7_000, 5).unwrap())));
