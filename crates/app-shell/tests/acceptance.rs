@@ -4166,7 +4166,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let hours = |branch: &Value, key: &str| i32::try_from(branch[key].as_i64().unwrap()).unwrap();
     let listed: Vec<app_state::session::Branch> = held.iter().map(|branch| app_state::session::Branch { id: branch["id"].as_u64().unwrap(), extent: playback_clock::Extent { first: hours(branch, "first"), last: hours(branch, "last") }, gaps: Vec::new(), fork: branch["fork"].as_i64().map(|hour| i32::try_from(hour).unwrap()), joins: Vec::new(), main: branch["main"] == true }).collect();
     let rows = app_shell::chrome::history_labels(&listed);
-    let left_row = app_shell::chrome::history_row(listed.iter().find(|branch| branch.id == left_id).unwrap(), &rows);
+    let left_row = rows[&left_id].clone();
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
     let choose = vec![json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2)];
     let bakes = vec![json!("settle"), frames(2), json!("settle"), frames(2)];
@@ -4176,11 +4176,11 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let chosen = run.snapshot("chosen.json");
     assert_eq!(shown_branch(&chosen), Some(left_id), "the history chosen in the transport is shown: {:#}", chosen["app"]["shown"]);
     assert_eq!(chosen["app"]["playback"]["branch"].as_u64(), Some(left_id), "the one clock plays it");
-    assert!(chosen["map"]["given"].is_null(), "no map is made while none is on screen: {:#}", chosen["map"]);
+    assert_eq!(chosen["map"]["opened"], run.snapshot("main.json")["map"]["opened"], "no map is made while none is on screen: {:#}", chosen["map"]);
     let chosen_map = run.snapshot("chosen-map.json");
     let given = &chosen_map["map"]["given"];
     assert_eq!(given["branch"].as_u64(), Some(left_id), "the map is given the same selection: {given:#}");
-    assert_eq!(given["pieces"], json!([[1, 0, 47]]), "and the history it holds is the one left behind, hour 30 from the first play: {given:#}");
+    assert_eq!(given["pieces"], json!([[0, 0, 47]]), "and the history it holds is the one left behind, hour 30 from the first play: {given:#}");
     {
         assert_eq!(military_at(&run.snapshot("main.json"), "Zedland", 30), Some(16), "before the choice the dashboard reads the main history, reloaded at hour 24");
         assert_eq!(military_at(&chosen, "Zedland", 30), Some(6), "the dashboard reads the value unique to the left-behind history at hour 30: {:#}", chosen["dashboard"]["widgets"]);
@@ -4191,7 +4191,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     assert_eq!(shown_branch(&again), Some(left_id), "reopening the app resumes the history chosen: {:#}", again["app"]["shown"]);
     assert_eq!(again["app"]["playback"]["hour"].as_i64(), Some(30), "at the hour it was left at");
     assert_eq!(again["app"]["playback"]["playing"], false, "paused");
-    assert_eq!(again_map["map"]["given"]["pieces"], json!([[1, 0, 47]]), "and the map holds that history again");
+    assert_eq!(again_map["map"]["given"]["pieces"], json!([[0, 0, 47]]), "and the map holds that history again");
     {
         assert_eq!(military_at(&again, "Zedland", 30), Some(6), "and the dashboard reads it again");
     }

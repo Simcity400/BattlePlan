@@ -97,12 +97,6 @@ pub fn history_labels(branches: &[Branch]) -> BTreeMap<u64, String> {
         .collect()
 }
 
-pub fn history_row(branch: &Branch, labels: &BTreeMap<u64, String>) -> String {
-    use widget_core::date::format_date_time;
-    let label = labels.get(&branch.id).cloned().unwrap_or_else(|| branch.id.to_string());
-    format!("{label} · {} to {}", format_date_time(branch.extent.first), format_date_time(branch.extent.last))
-}
-
 pub fn choice_row(first: i32, last: i32) -> String {
     use widget_core::date::format_date_time;
     format!("Play of {} – {}", format_date_time(first), format_date_time(last))
