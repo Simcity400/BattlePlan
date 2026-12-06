@@ -935,7 +935,7 @@ fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
     let grid_top = opened_dashboard(&run, &recording)["dashboard"]["widgets"][0]["shown"][1].as_f64().unwrap();
     pages_file(&run, &fixture::stacked());
     let header = json!({ "wheel": { "x": 700.0, "y": grid_top + 4.0, "dy": -100000.0 } });
-    let steps = script([opened(&recording), vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("top.json") }), header, frames(3), json!("settle"), frames(3)]]);
+    let steps = script([opened(&recording), vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("top.json") }), header, frames(3), json!("settle"), frames(3), app(json!({ "Playback": "Toggle" })), frames(30)]]);
     let end = run.play(steps, &[]);
     let top = run.snapshot("top.json");
     let widgets = top["dashboard"]["widgets"].as_array().unwrap();
@@ -948,7 +948,7 @@ fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
     }
     let last = alone.last().unwrap()["placement"].as_u64().unwrap();
     let revealed = widget(&end, last);
-    assert_eq!(revealed["hidden"], false, "scrolled into the area, it is shown: {revealed:#}");
+    assert_eq!(revealed["hidden"], false, "scrolled into the area, it is shown, and stays shown while playing: {revealed:#}");
     assert!(revealed["requests"].as_u64().unwrap() > 0 || revealed["patches"].as_u64().unwrap() > 0, "and asks and draws: {revealed:#}");
 }
 

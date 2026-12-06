@@ -483,7 +483,7 @@ impl Chrome {
         }
         *fresh = true;
         let platform = egui::PlatformOutput { cursor_icon: held.cursor, accesskit_update, ..Default::default() };
-        Some(Out { acts: Vec::new(), scroll: 0.0, repaint: held.due.map(|due| (due - *time).max(0.0)), central: held.central, typing: held.typing, platform })
+        Some(Out { acts: Vec::new(), scroll: held.scroll, repaint: held.due.map(|due| (due - *time).max(0.0)), central: held.central, typing: held.typing, platform })
     }
 
     fn lay(&mut self, shown: &Shown<'_>, size: crate::shell::Pixels, scale: f32) {
@@ -745,6 +745,7 @@ impl Chrome {
                     cursor: output.platform_output.cursor_icon,
                     typing,
                     central,
+                    scroll,
                     due: repaint.map(|delay| self.time + delay),
                     quiet: acts.is_empty(),
                 });
