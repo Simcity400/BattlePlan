@@ -16,6 +16,7 @@ const FUEL_ICON: &str = "fuel_icon";
 const ICON_EDGE: u32 = 32;
 
 pub const SCALE: u32 = 100_000;
+pub const HOURS_A_DAY: i128 = 24;
 
 pub struct FuelBranches;
 
@@ -128,7 +129,7 @@ fn reply(frame: &DecodedFrame, tag: &str, id: u32, labels: &Labels) -> FuelBranc
             out.consumers = rows
                 .iter()
                 .filter(|row| row.country == id)
-                .map(|row| FuelConsumerRow { index: row.index, requested: row.requested_raw.to_string(), received: row.received_raw.to_string(), priority: row.priority })
+                .map(|row| FuelConsumerRow { index: row.index, requested: (i128::from(row.requested_raw) * HOURS_A_DAY).to_string(), received: (i128::from(row.received_raw) * HOURS_A_DAY).to_string(), priority: row.priority })
                 .collect();
             out.consumers.sort_by_key(|row| row.index);
         }

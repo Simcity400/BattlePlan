@@ -81,10 +81,10 @@ fn fuel_branches_hold_each_branchs_received_share_and_consumers_their_figures() 
     let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["0/0", "0/1", "0/2", "0/4", "1/0", "branch#0", "branch#1", "branch#2", "branch#4"]);
     assert_eq!(cell(h0, "branch#0", "name"), &known("Zeqq land arm"));
-    assert!(!matches!(cell(h0, "branch#2", "name"), Cell::Text(TextValue::Known(_))), "a branch the localisation does not name is not given a name");
+    assert_eq!(cell(h0, "branch#2", "name"), &known("TOPBAR_NAVY"), "a branch the localisation does not name shows its key");
     assert!(says(cell(h0, "branch#4", "name"), BEYOND));
-    assert_eq!(cell(h0, "0/0", REQUESTED), &value(1_000_000, 5));
-    assert_eq!(cell(h0, "0/0", RECEIVED), &value(800_000, 5));
+    assert_eq!(cell(h0, "0/0", REQUESTED), &value(24_000_000, 5), "the game shows a branch's hourly request over 24 hours as its fuel a day");
+    assert_eq!(cell(h0, "0/0", RECEIVED), &value(19_200_000, 5));
     assert_eq!(h0.population.unplaced, 1);
     assert!(at(&states, CONSUMERS_GONE).missing.as_ref().is_some_and(|why| why.contains("Fuel consumers are not recorded")));
 }
@@ -108,8 +108,8 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let link = model.rows.column(widget_bars::col::ACTION).unwrap();
     assert!(model.rows.rows().iter().all(|row| row.cells[link].text().and_then(TextValue::text).map(|t| t.as_str()) == Some(crate::fuel_branches_view::DETAIL)), "every branch bar opens the branch fuel window");
     let of = |key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(format!("{slot}/{key}").as_str())).unwrap(), model.rows.column(col).unwrap()).clone();
-    assert_eq!(of("0", bars_col::VALUE), value(800_000, 5));
-    assert_eq!(of("0", bars_col::TARGET), value(1_000_000, 5), "the request is the bar's target");
+    assert_eq!(of("0", bars_col::VALUE), value(19_200_000, 5));
+    assert_eq!(of("0", bars_col::TARGET), value(24_000_000, 5), "the request is the bar's target");
     assert_eq!(of("2", bars_col::VALUE), Cell::Value(Value::known(Fixed::ZERO)));
     assert!(!matches!(of("2", bars_col::TARGET), Cell::Value(Value::Known(_))), "a branch that requested nothing has no target");
     assert_eq!(of("0", bars_col::NAME), known("Zeqq land arm"));
@@ -118,7 +118,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(3)))]).unwrap();
     let three = program(&chosen, h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(three.spec.0.axis_format, widget_core::Format::Number(widget_core::NumberFormat::new(3)), "Fuel decimals sets the places fuel is printed to");
-    assert_eq!(three.rows.cell(three.rows.position(&RowKey::from(format!("{slot}/0").as_str())).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(800_000, 5), "never the amount");
+    assert_eq!(three.rows.cell(three.rows.position(&RowKey::from(format!("{slot}/0").as_str())).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(19_200_000, 5), "never the amount");
 
     let none = program(&country(&BARS_VIEW, Some("PQQ")), h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(none.rows.len(), 0);
@@ -161,16 +161,16 @@ fn fuel_by_branch_over_time_draws_one_countrys_received_share_per_branch() {
 #[test]
 fn fuel_datasets_stored_bytes_and_version_pins() {
     let campaign = campaign();
-    let pins: [(Registration, &str); 2] = [(Registration::Stream(&fuel_branches::DATASET), "3883 bytes f66d2546a4474e0ef32526c88da772689328e958f62b17f1f878a3910da0bb89"), (Registration::Chain(&fuel_consumers::DATASET), "4069 bytes 9e50fc72ff99f1affd15029efdda7db6669ffb856f8098cba6b83118334ea51f")];
-    for (registration, _) in pins {
+    let pins: [(Registration, u32, &str); 2] = [(Registration::Stream(&fuel_branches::DATASET), 1, "3883 bytes f66d2546a4474e0ef32526c88da772689328e958f62b17f1f878a3910da0bb89"), (Registration::Chain(&fuel_consumers::DATASET), 2, "4101 bytes e256f8b8befe0b98e224f027996a2837c33da1d741aeb30a0e12356afc7deb16")];
+    for (registration, _, _) in pins {
         let descriptor = registration.descriptor();
         let instance = descriptor.instance(descriptor.defaults());
         bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
         println!("{}: {}", descriptor.name, bake::testing::stored_digest(&campaign, registration, &instance, &[8, 17]));
     }
-    for (registration, pin) in pins {
+    for (registration, version, pin) in pins {
         let descriptor = registration.descriptor();
-        bake::testing::assert_pin(&campaign, registration, &descriptor.instance(descriptor.defaults()), &[8, 17], 1, pin);
+        bake::testing::assert_pin(&campaign, registration, &descriptor.instance(descriptor.defaults()), &[8, 17], version, pin);
     }
 }
 
