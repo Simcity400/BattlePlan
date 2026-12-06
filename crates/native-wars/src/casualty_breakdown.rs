@@ -33,7 +33,7 @@ pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAK
 
 pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
-    version: 1,
+    version: 2,
     title: "Casualties breakdown",
     shape: Shape::Table,
     key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (WarId hour.number, ~war:several, ~war:none, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
@@ -41,7 +41,7 @@ pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while holders are unknown or CasualtyLifetimes is unavailable or not recorded; a truncated CasualtyLifetimes hour leaves the whole not recorded and emits an Unread war relations bucket while keeping witnessed enemies inspectable; an unrecorded live or ended lifetime counter leaves its enemy, war and whole not recorded; a country whose CasualtyTotals row is partial (or while CasualtyTotals is incomplete) shows witnessed figures as partial; relations outside the recording client's war overview fall under Ungrouped casualties, and relations placed in multiple wars fall under Multiple wars",
+    missing: "The hour is refused while holders are unknown or CasualtyLifetimes is unavailable or not recorded; a truncated CasualtyLifetimes hour leaves the whole not recorded and emits an Unread war relations bucket while keeping witnessed enemies inspectable; an unrecorded live or ended lifetime counter leaves its enemy, war and whole not recorded; a country whose CasualtyTotals row was ever partial on the branch, or one of whose relations was live when the recording went dark and was not seen again (or while CasualtyTotals is incomplete), shows witnessed figures as partial; every relation the branch has seen is kept across loads, an ended one at its last recorded count; relations outside the recording client's war overview fall under Ungrouped casualties, and relations placed in multiple wars fall under Multiple wars",
 };
 
 const LIFETIMES_INPUT: usize = war_view::FIRST_FREE;
@@ -266,6 +266,8 @@ const FIELDS_PART: u8 = handover::OWN;
 const LIVES_PART: u8 = handover::OWN + 1;
 const WATCH_PART: u8 = handover::OWN + 2;
 const BOOK_PART: u8 = handover::OWN + 4;
+const PARTIAL_PART: u8 = handover::OWN + 9;
+const STATE: u8 = 1;
 
 pub fn table_columns() -> Vec<Column> {
     COLUMNS
@@ -369,7 +371,8 @@ pub struct CasualtyBreakdownFold {
     partial_col: usize,
     lives: Kept<u128, LifeState>,
     lives_hour: Option<i32>,
-    partial_ids: BTreeSet<Identity>,
+    partial_ids: Kept<Identity, ()>,
+    dark: bool,
     totals_refusal: Option<String>,
     truncated: Option<String>,
     emitted: BTreeSet<RowId>,
@@ -390,7 +393,8 @@ impl CasualtyBreakdownFold {
             partial_col: fold::column(TableId::CasualtyTotals, "partial"),
             lives: Kept::new(),
             lives_hour: None,
-            partial_ids: BTreeSet::new(),
+            partial_ids: Kept::new(),
+            dark: false,
             totals_refusal: None,
             truncated: None,
             emitted: BTreeSet::new(),
@@ -405,20 +409,21 @@ impl CasualtyBreakdownFold {
         handover::bytes(|w| {
             put_why(&self.refused, w);
             w.opt(&self.lives_hour, |w, &hour| w.i64(i64::from(hour)));
+            w.u8(STATE);
+            w.bool(self.dark);
         })
     }
 
     fn reset_stretch(&mut self) {
-        self.lives.clear();
         self.book.close_open();
         self.watch.gap();
-        self.partial_ids.clear();
         self.totals_refusal = None;
         self.truncated = None;
         self.seen = u64::MAX;
     }
 
     fn refuse(&mut self, why: String) {
+        self.dark = true;
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -433,37 +438,19 @@ impl CasualtyBreakdownFold {
         let totals = at.input(TOTALS_INPUT);
         if !totals.complete() {
             let why = totals.refusal(TableId::CasualtyTotals);
-            let changed = self.totals_refusal.as_deref() != Some(why.as_str()) || !self.partial_ids.is_empty();
+            let changed = self.totals_refusal.as_deref() != Some(why.as_str());
             self.totals_refusal = Some(why);
-            self.partial_ids.clear();
             return changed;
         }
         let mut changed = self.totals_refusal.take().is_some();
-        if reload || totals.whole || totals.moved || changed {
-            let mut next = BTreeSet::new();
-            for (slot, key) in totals.rows() {
-                if totals.number(self.partial_col, slot).is_some_and(|p| p != 0) {
-                    next.insert(total_identity(key));
-                }
-            }
-            if next != self.partial_ids {
-                self.partial_ids = next;
-                changed = true;
-            }
+        let whole = reload || totals.whole || totals.moved || changed;
+        if !whole && totals.quiet() {
             return changed;
         }
-        if totals.quiet() {
-            return false;
-        }
-        for &(_, key) in totals.deleted() {
-            changed |= self.partial_ids.remove(&total_identity(key));
-        }
-        for (slot, key) in totals.touched() {
-            let id = total_identity(key);
+        let listed = if whole { totals.rows() } else { totals.touched() };
+        for (slot, key) in listed {
             if totals.number(self.partial_col, slot).is_some_and(|p| p != 0) {
-                changed |= self.partial_ids.insert(id);
-            } else {
-                changed |= self.partial_ids.remove(&id);
+                changed |= self.partial_ids.insert(total_identity(key), ()).is_none();
             }
         }
         changed
@@ -498,6 +485,7 @@ impl CasualtyBreakdownFold {
                 }
                 present.insert(key, (input.number(self.life_cols[0], slot), input.number(self.life_cols[1], slot)));
             }
+            let lost = self.dark && !is_truncated;
             for (key, state) in living {
                 let next = if let Some(&(taken_a, taken_b)) = present.get(&key) {
                     let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
@@ -512,6 +500,12 @@ impl CasualtyBreakdownFold {
                     }
                     LifeState { unwitnessed_now: true, ..state }
                 } else {
+                    if lost {
+                        let ends = Lifetime::of(key);
+                        for id in [ends.a, ends.b] {
+                            self.partial_ids.insert(id, ());
+                        }
+                    }
                     LifeState { living: false, unwitnessed_now: false, ..state }
                 };
                 changed = true;
@@ -521,7 +515,7 @@ impl CasualtyBreakdownFold {
                 }
             }
             for (key, (taken_a, taken_b)) in present {
-                if !self.lives.contains_key(&key) {
+                if self.lives.get(&key).is_none_or(|state| !state.living) {
                     let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
                     self.lives.insert(key, LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false }.kept());
                     changed = true;
@@ -537,6 +531,9 @@ impl CasualtyBreakdownFold {
             }
         }
         self.lives_hour = Some(at.hour);
+        if !is_truncated {
+            self.dark = false;
+        }
         changed
     }
 
@@ -569,7 +566,7 @@ impl CasualtyBreakdownFold {
                 by_owner.entry(life.b).or_default().push((key, life.a, false, state));
             }
         }
-        for &id in &self.partial_ids {
+        for &id in self.partial_ids.keys() {
             if self.book.get(id).is_some() {
                 by_owner.entry(id).or_default();
             }
@@ -591,7 +588,7 @@ impl CasualtyBreakdownFold {
             let owner_paint = owner_cells[1].paint();
             let owner_art = owner_cells[2].art().cloned();
             let owner_last = (!owner_rec.live).then_some(owner_rec.last_hour);
-            let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains(&owner_id).then_some(READ_IN_PART));
+            let totals_issue = self.totals_refusal.as_deref().or_else(|| self.partial_ids.contains_key(&owner_id).then_some(READ_IN_PART));
 
             type PairAcc = (Result<i128, String>, Option<i32>, bool);
             let mut wars: BTreeMap<WarBucket, BTreeMap<Identity, PairAcc>> = BTreeMap::new();
@@ -823,6 +820,7 @@ impl Fold for CasualtyBreakdownFold {
         self.lives.settle();
         self.watch.settle();
         self.book.settle();
+        self.partial_ids.settle();
         self.keyed.settle();
         self.shown.take(out)
     }
@@ -833,6 +831,7 @@ impl Fold for CasualtyBreakdownFold {
         self.lives.settle();
         self.watch.settle();
         self.book.settle();
+        self.partial_ids.settle();
         self.keyed.settle();
         self.shown.settle()
 
@@ -852,22 +851,36 @@ impl Fold for CasualtyBreakdownFold {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out, put_life) && self.watch.export(WATCH_PART, out) && self.book.export(BOOK_PART, out) && self.keyed.export(out)
+        self.shown.export(handover::SHOWN, out)
+            && self.lives.export(LIVES_PART, out, put_life)
+            && self.watch.export(WATCH_PART, out)
+            && self.book.export(BOOK_PART, out)
+            && self.partial_ids.export(PARTIAL_PART, out, |_, _| {})
+            && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART, handover::KEYS];
+        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART, PARTIAL_PART, handover::KEYS];
         parts.extend(Watch::parts(WATCH_PART));
         parts.extend(IdentityBook::parts(BOOK_PART));
         handover::claimed(records, &parts)?;
-        let (refused, lives_hour) = one_record(records, FIELDS_PART, "casualty breakdown's fields", |r| Ok((why_of(r)?, r.opt(hour_of)?)))?;
+        let (refused, lives_hour, dark) = one_record(records, FIELDS_PART, "casualty breakdown's fields", |r| {
+            let held = (why_of(r)?, r.opt(hour_of)?);
+            match r.u8()? {
+                STATE => Ok((held.0, held.1, r.bool()?)),
+                tag => Err(CodecError::BadTag(tag)),
+            }
+        })
+        .map_err(|why| format!("{why}: the earlier session kept its casualties in an older form that did not carry them across a load"))?;
         self.refused = refused;
         self.lives_hour = lives_hour;
+        self.dark = dark;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.lives.import(LIVES_PART, records, life_of)?;
         self.watch.import(WATCH_PART, records)?;
         self.book.import(BOOK_PART, records)?;
+        self.partial_ids.import(PARTIAL_PART, records, |_| Ok(()))?;
         self.keyed.import(records)?;
         self.emitted = self.shown.ids().collect();
         Ok(())
@@ -879,8 +892,9 @@ impl Fold for CasualtyBreakdownFold {
         let lives = self.lives.changed(LIVES_PART, out, put_life);
         let watch = self.watch.changed(WATCH_PART, out);
         let book = self.book.changed(BOOK_PART, out);
+        let partial = self.partial_ids.changed(PARTIAL_PART, out, |_, _| {});
         let keyed = self.keyed.changed(out);
-        scalars && shown && lives && watch && book && keyed
+        scalars && shown && lives && watch && book && partial && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

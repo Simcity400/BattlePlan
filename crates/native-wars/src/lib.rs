@@ -9,6 +9,7 @@ pub mod occupation_trend;
 pub mod occupied_states;
 pub mod occupied_states_table;
 pub mod occupiers;
+pub mod casualty_lives;
 pub mod casualty_totals;
 pub mod casualties;
 pub mod casualty_pairs;
