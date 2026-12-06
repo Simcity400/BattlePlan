@@ -36,6 +36,7 @@ pub enum Look {
     Cell { selected: bool, ring: bool, band: bool, gap: bool },
     Slider,
     Card { selected: bool },
+    Tile { selected: bool, filled: bool },
     Search { holding: bool },
     Bare,
 }

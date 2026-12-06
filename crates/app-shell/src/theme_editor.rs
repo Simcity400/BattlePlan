@@ -181,11 +181,12 @@ fn swatch(m: &mut Menu<'_>, id: egui::Id, size: f32, colour: Option<scene_style:
     let c = m.kit.c;
     let round = f32::midpoint(size, 0.0);
     let (response, ()) = m.hit(id, Look::Bare, Sense::click(), build::fixed(size, size), |m, response| {
-        if let Some(colour) = colour {
-            m.add(build::fixed(size, size), Mark::Swatch { colour: ink_of(colour), radius: round });
-        }
         let ring = if response.hovered() || response.has_focus() { c.focus_line } else { c.control_line };
-        m.overlay(|m| m.add(build::fixed(size, size), Mark::Plate { fill: None, line: Some((ring, 1.0)), width: c.control_stroke, radius: round }));
+        let edge = Style { size: build::sq(size, size), padding: build::pad(c.control_stroke, c.control_stroke), ..build::column(0.0) };
+        let at = m.add(edge, Mark::Plate { fill: None, line: Some((ring, 1.0)), width: c.control_stroke, radius: round });
+        if let Some(colour) = colour {
+            m.inside(at, |m| m.add(build::grow(Style::default()), Mark::Swatch { colour: ink_of(colour), radius: round }));
+        }
     });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     response
@@ -347,7 +348,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, place: &mut Place, field: &Fi
                 edit(acts, with_colour(theme, half, field.pick, None));
             }
         }
-        let opened = swatch(m, key.with("swatch"), c.builder_swatch_size, colour, &label);
+        let opened = swatch(m, key.with("swatch"), c.builder_swatch_size, colour, &format!("{CHOOSE_A_COLOUR}: {label}"));
         let ctx = m.ctx();
         if opened.clicked() {
             state.selected = Some(field.pick);
@@ -358,7 +359,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, place: &mut Place, field: &Fi
             edit(acts, with_colour(theme, half, field.pick, Some(chosen)));
         }
         place.picker = place.picker.or(shown);
-        if let Some(typed) = hex_field(m, egui::Id::new(("theme editor hex", field.pick, half)), &label, colour) {
+        if let Some(typed) = hex_field(m, egui::Id::new(("theme editor hex", field.pick, half)), &format!("{label} {HEX}"), colour) {
             edit(acts, with_colour(theme, half, field.pick, Some(typed)));
         }
     });
@@ -390,7 +391,8 @@ fn heading(m: &mut Menu<'_>, title: &str, detail: Option<&str>, trailing: impl F
 fn labelled(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     let gap = m.kit.space(SpaceRole::Sm);
-    m.boxed(Style { min_size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, ..build::row(gap) }, |m| {
+    let style = Style { min_size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(gap), height: length(m.kit.space(SpaceRole::Xs)) }, ..build::row(gap) };
+    m.boxed(style, |m| {
         m.boxed(Style { size: taffy::Size { width: length(c.builder_label_width), height: auto() }, ..build::row(0.0) }, |m| m.label(label, TypeRole::Body, c.quiet_ink, false));
         m.filler();
         m.row(gap, add);
@@ -419,11 +421,14 @@ fn contrast_badge(kit: &Kit, role: ColourRole) -> Option<(String, ColourRole)> {
 fn strip(m: &mut Menu<'_>, colours: &[scene_marks::Color]) {
     let c = m.kit.c;
     let radius = m.kit.tokens.radius.get(c.chip_radius);
-    m.boxed(Style { size: taffy::Size { width: auto(), height: length(c.builder_chip_height) }, align_items: AlignItems::STRETCH, ..build::row(0.0) }, |m| {
-        for colour in colours {
-            m.add(build::grow(Style::default()), Mark::Swatch { colour: *colour, radius: 0.0 });
-        }
-        m.overlay(|m| m.add(Style { size: taffy::Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() }, Mark::Plate { fill: None, line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius }));
+    let edge = Style { padding: build::pad(c.control_stroke, c.control_stroke), ..build::column(0.0) };
+    let at = m.add(edge, Mark::Plate { fill: None, line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius });
+    m.inside(at, |m| {
+        m.boxed(Style { size: taffy::Size { width: auto(), height: length(c.builder_chip_height) }, align_items: AlignItems::STRETCH, ..build::row(0.0) }, |m| {
+            for colour in colours {
+                m.add(build::grow(Style::default()), Mark::Swatch { colour: *colour, radius: 0.0 });
+            }
+        });
     });
     m.space(m.kit.space(SpaceRole::Xs));
 }
