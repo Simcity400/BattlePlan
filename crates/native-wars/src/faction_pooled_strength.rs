@@ -157,7 +157,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         _ => {}
     }
     if rows.is_empty() {
-        return Err(spec.empty.to_owned());
+        return no_pool(hour, spec.label, spec.empty);
     }
     let whole = header.as_ref().and_then(Value::measured);
     let summary = match spec.wanted {
