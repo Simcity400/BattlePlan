@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,11 +45,6 @@ fn cell_reason(cell: &Cell) -> Option<&str> {
 
 fn kind_of(descriptor: &Descriptor, key: &str) -> Option<CellKind> {
     descriptor.columns.iter().find(|column| column.key == key || (column.family && key.starts_with(column.key))).map(|column| column.kind)
-}
-
-pub fn is_new(path: &Path) -> bool {
-    let mut header = [0; recording_format::header::HEADER_BYTES];
-    std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header)).is_ok() && recording_format::header::check(&header).is_ok()
 }
 
 pub struct Reading {

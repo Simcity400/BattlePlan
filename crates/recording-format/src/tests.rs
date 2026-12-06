@@ -13,7 +13,7 @@ use crate::file::RecordingFile;
 use crate::forms::{self, Carry, FormDecl, FormKind, Seed, total_number, total_status};
 use crate::header::{FORMAT, HEADER_BYTES, MAGIC};
 use crate::ids::{Field, FormId, Hour, Key, RunId, StringId, TableId};
-use crate::refused::{OLDER_FORMAT, Refused};
+use crate::refused::Refused;
 use crate::scan::{column_at, log_at, spans_at};
 use crate::standing::Standing;
 use crate::writer::FileWriter;
@@ -69,7 +69,7 @@ fn an_old_recording_is_refused_by_name() {
         older.extend_from_slice(&[0; 64]);
         let refused = RecordingFile::open(Arc::new(older)).err().expect("an older format is refused");
         assert_eq!(refused, Refused::OlderFormat { format: Some(format) });
-        assert_eq!(refused.to_string(), OLDER_FORMAT);
+        assert_eq!(refused.to_string(), format!("BattlePlan recording format {format} is no longer supported."));
         assert_eq!(refused.name(), "older recording format");
     }
 

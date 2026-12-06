@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use dashboard_engine::{Content, Found, Read, Request, Store};
+use dashboard_engine::{Content, Found, Request};
 use dataset::log_read::Page;
 use dataset::stream::Dark;
 use dataset::{Descriptor, Instance, Shape, State};
@@ -14,30 +13,24 @@ use views::{Base, Beside, LogAsk, Scope, Side};
 use widget_core::model::{Cell, Paint};
 use widget_core::{Bound, TextValue, Value};
 
-use bake::{Done, Ended, Plan, Progress};
-
 pub const COMMAND: &str = "data";
 
 pub const USAGE: &str = "battleplan data datasets [--json]
-battleplan data read RECORDING DATASET [--param NAME=VALUE]... (--hour WHEN | --from WHEN --to WHEN) [--format json|csv] [--out FILE] [--branch ID] [--join SEGMENT:PARENT]... [--data DIR]
+battleplan data read RECORDING DATASET [--param NAME=VALUE]... (--hour WHEN | --from WHEN --to WHEN) [--format json|csv] [--out FILE] [--branch ID] [--join SEGMENT:PARENT]...
 
 WHEN is one of the recording's game hours, or a game date YEAR.MONTH.DAY or YEAR.MONTH.DAY.HOUR (HOUR 1 to 24; a date without one is its first hour).
 A table or a series is read at every hour asked; a log lists the occurrences born in the hours asked, as known at the last of them.
 --branch picks a history (the main history when left out, as the app opens a recording); --join SEGMENT:PARENT picks where a history goes on from.
---data names the folder holding BattlePlan's data, as the app's own --data does; without it the user's own folder is used.
-Data not baked yet is baked first into that folder's cache, as the app's background bake does, and later reads use it; a recording in the newer format is read directly, and nothing is baked or written.
+Reads come directly from the recording.
 
-exit status: 0 done; 1 the recording, the bake or the read failed; 2 the request names a dataset, parameter, hour or argument it cannot have";
+exit status: 0 done; 1 the recording could not be read; 2 the request names a dataset, parameter, hour or argument it cannot have";
 
 pub const UNKNOWN_DATASET: &str = "No dataset is named";
 pub const NOT_A_PARAMETER: &str = "is not a parameter of";
 pub const NOT_A_CHOICE: &str = "cannot be";
 pub const OUTSIDE: &str = "is outside the history read";
 pub const UNREADABLE: &str = "cannot be read";
-pub const NOT_BAKED: &str = "is not baked";
-pub const BUSY: &str = "Another bake was writing this campaign's data (BattlePlan may be open on it), so some of it was left to that bake; read again when it has finished";
 pub const HISTORY: &str = "is a history of runs, read by the app as a window of changes; this command reads tables, series and logs";
-pub const BAKING: &str = "is not wholly baked for this history yet; baking it first, as the app's background bake does, into";
 pub const PAGE: u32 = 256;
 
 const HOUR_NOTE: &str = "*";
@@ -85,9 +78,9 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
     run_on(&args, &mut io::stdout().lock(), &mut io::stderr())
 }
 
-pub fn run_on(args: &[String], stdout: &mut dyn Write, stderr: &mut (dyn Write + Send)) -> i32 {
+pub fn run_on(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let mut out = io::BufWriter::new(stdout);
-    let result = command(args, &mut out, stderr).and_then(|()| out.flush().map_err(Refused::from));
+    let result = command(args, &mut out).and_then(|()| out.flush().map_err(Refused::from));
     match result {
         Ok(()) => 0,
         Err(refused) if refused.code == CLOSED => 0,
@@ -118,7 +111,7 @@ fn reach_console() {
 #[cfg(not(windows))]
 fn reach_console() {}
 
-pub fn command(args: &[String], out: &mut dyn Write, stderr: &mut (dyn Write + Send)) -> Result<(), Refused> {
+pub fn command(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
     match args.first().map(String::as_str) {
         Some("datasets") => {
             let json = match &args[1..] {
@@ -128,7 +121,7 @@ pub fn command(args: &[String], out: &mut dyn Write, stderr: &mut (dyn Write + S
             };
             datasets(json, out)
         }
-        Some("read") => read(&args[1..], out, stderr),
+        Some("read") => read(&args[1..], out),
         Some("help" | "--help" | "-h") => Ok(writeln!(out, "{USAGE}")?),
         _ => Err(Refused::asked(USAGE)),
     }
@@ -144,13 +137,12 @@ struct Asked {
     out: Option<PathBuf>,
     branch: Option<u64>,
     joins: BTreeMap<u64, u64>,
-    data: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<Asked, Refused> {
     let mut positional = Vec::new();
     let mut params = Vec::new();
-    let (mut hour, mut from, mut to, mut format, mut out, mut branch, mut data) = (None, None, None, Format::Json, None, None, None);
+    let (mut hour, mut from, mut to, mut format, mut out, mut branch) = (None, None, None, Format::Json, None, None);
     let mut joins = BTreeMap::new();
     let mut at = 0;
     while at < args.len() {
@@ -184,7 +176,6 @@ fn parse(args: &[String]) -> Result<Asked, Refused> {
                 let (segment, parent) = pair.ok_or_else(|| Refused::asked(format!("--join takes two history numbers, SEGMENT:PARENT, not {value:?}")))?;
                 joins.insert(segment, parent);
             }
-            "--data" => data = Some(PathBuf::from(value)),
             other => return Err(Refused::asked(format!("read has no argument {other}\n\n{USAGE}"))),
         }
     }
@@ -195,7 +186,7 @@ fn parse(args: &[String]) -> Result<Asked, Refused> {
         (None, Some(from), Some(to)) => return Err(Refused::asked(format!("--from {from} comes after --to {to}"))),
         _ => return Err(Refused::asked(format!("read takes either --hour, or both --from and --to\n\n{USAGE}"))),
     };
-    Ok(Asked { recording: PathBuf::from(recording), dataset, params, from, to, format, out, branch, joins, data })
+    Ok(Asked { recording: PathBuf::from(recording), dataset, params, from, to, format, out, branch, joins })
 }
 
 pub fn when(text: &str) -> Result<i32, Refused> {
@@ -364,48 +355,26 @@ pub fn datasets(json: bool, out: &mut dyn Write) -> Result<(), Refused> {
     Ok(())
 }
 
-fn read(args: &[String], out: &mut dyn Write, stderr: &mut (dyn Write + Send)) -> Result<(), Refused> {
+fn read(args: &[String], out: &mut dyn Write) -> Result<(), Refused> {
     let asked = parse(args)?;
     let instance = instance(&asked.dataset, &asked.params)?;
     if instance.descriptor.shape == Shape::History {
         return Err(Refused::asked(format!("{instance} {HISTORY}")));
-    }
-    if reader::is_new(&asked.recording) {
-        return read_on_reader(&asked, &instance, out);
-    }
-    let folders = match &asked.data {
-        Some(data) => platform::Folders::under(data, data),
-        None => platform::Folders::from_env(),
-    };
-    let cache_dir = folders.cache().map_err(|error| Refused::failed(format!("BattlePlan's data folder is not known: {error}")))?;
-    let content_cache = cache_dir.join("viewer");
-    for folder in [&cache_dir, &content_cache] {
-        platform::refuse_overwriting(&asked.recording, folder).map_err(|error| Refused::failed(error.to_string()))?;
     }
     if let Some(file) = &asked.out
         && same_file(file, &asked.recording)
     {
         return Err(Refused::asked(format!("--out {} is the recording; BattlePlan never writes into a recording", file.display())));
     }
-    let inputs = crate::Inputs { branch: asked.branch, joins: asked.joins.clone(), content_cache };
-    let opened = crate::open_with(&asked.recording, &inputs).map_err(|error| Refused::failed(format!("The recording {} {UNREADABLE}: {error}", asked.recording.display())))?;
-    for hour in [asked.from, asked.to] {
-        if !(opened.span.first()..=opened.span.last()).contains(&hour) {
-            return Err(outside(hour, opened.branch, opened.span));
-        }
+    let opened = reader::open(&asked.recording, asked.branch, &asked.joins).map_err(|error| Refused::failed(format!("The recording {} {UNREADABLE}: {error}", asked.recording.display())))?;
+    if let Some(hour) = [asked.from, asked.to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)) {
+        return Err(outside(hour, opened.branch, opened.span));
     }
-    let cache = timeline::Cache::new(&cache_dir, u64::MAX).map_err(|error| Refused::failed(format!("The cache {} cannot be opened: {error}", cache_dir.display())))?;
-    let mut store = Store::new(cache.clone(), opened.recording.clone(), opened.span, catalogue::dataset);
-    let wanted = needs(&instance);
-    if wanted.iter().any(|i| {
-        let progress = store.progress(i);
-        progress.hours_baked < progress.hours
-    }) {
-        say(stderr, &format!("{instance} {BAKING} {}", cache_dir.display()));
-        bake(&opened, &cache, &wanted, stderr)?;
-        store.bake_ended();
+    let mut reading = opened.reading;
+    if instance.descriptor.shape != Shape::Log {
+        table_at(&mut reading, &instance, asked.from)?;
     }
-    emit(&mut store, &instance, &asked, opened.branch, out)
+    emit(&mut reading, &instance, &asked, opened.branch, out)
 }
 
 fn emit(store: &mut dyn Reads, instance: &Instance, asked: &Asked, branch: u64, out: &mut dyn Write) -> Result<(), Refused> {
@@ -426,34 +395,11 @@ fn outside(hour: i32, branch: u64, span: timeline::Span) -> Refused {
     Refused::asked(format!("Hour {} {OUTSIDE} (history {branch}), which holds hours {} to {}", dated(hour), dated(span.first()), dated(span.last())))
 }
 
-fn read_on_reader(asked: &Asked, instance: &Instance, out: &mut dyn Write) -> Result<(), Refused> {
-    if let Some(file) = &asked.out
-        && same_file(file, &asked.recording)
-    {
-        return Err(Refused::asked(format!("--out {} is the recording; BattlePlan never writes into a recording", file.display())));
-    }
-    let opened = reader::open(&asked.recording, asked.branch, &asked.joins).map_err(|error| Refused::failed(format!("The recording {} {UNREADABLE}: {error}", asked.recording.display())))?;
-    if let Some(hour) = [asked.from, asked.to].into_iter().find(|hour| !(opened.span.first()..=opened.span.last()).contains(hour)) {
-        return Err(outside(hour, opened.branch, opened.span));
-    }
-    let mut reading = opened.reading;
-    if instance.descriptor.shape != Shape::Log {
-        table_at(&mut reading, instance, asked.from)?;
-    }
-    emit(&mut reading, instance, asked, opened.branch, out)
-}
-
 pub trait Reads {
     fn ask(&mut self, instance: &Instance, request: &Request) -> Found;
 
     fn shown(&self, _instance: &Instance, _state: &State) -> Result<(), Refused> {
         Ok(())
-    }
-}
-
-impl Reads for Store {
-    fn ask(&mut self, instance: &Instance, request: &Request) -> Found {
-        self.read(instance, request).found
     }
 }
 
@@ -468,51 +414,6 @@ fn holders() -> Instance {
     dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults())
 }
 
-pub fn needs(instance: &Instance) -> Vec<Instance> {
-    let mut wanted = vec![instance.clone()];
-    if instance.descriptor.shape == Shape::Series && *instance != holders() {
-        wanted.push(holders());
-    }
-    wanted
-}
-
-fn bake(opened: &bake::Opened, cache: &timeline::Cache, wanted: &[Instance], stderr: &mut (dyn Write + Send)) -> Result<(), Refused> {
-    let plan = Plan { instances: crate::cli::planned(&[], wanted), from: None, through: None, workers: 1, registered: catalogue::datasets().collect() };
-    let stop = AtomicBool::new(false);
-    let mut finished = None;
-    let said = Mutex::new(stderr);
-    for run in crate::cli::runs(&plan, wanted) {
-        let progress = |p: Progress| {
-            if let Done::Skipped(skip) = p.done {
-                let skipped = format!("{} hours {}..{} skipped: {}", run.instances[p.instance], p.chunk.first(), p.chunk.last(), skip.described());
-                say(*said.lock().unwrap_or_else(PoisonError::into_inner), &skipped);
-            }
-        };
-        let ran = bake::bake(opened, cache, &run, &progress, &stop);
-        let going = matches!(ran.ended, Ended::Complete | Ended::Skipped | Ended::Withheld(_));
-        finished = Some(ran);
-        if !going {
-            break;
-        }
-    }
-    let stderr = said.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let baked = finished.ok_or_else(|| Refused::failed("The bake planned no run"))?;
-    if baked.report.total().skips() > 0 {
-        say(stderr, BUSY);
-    }
-    match baked.ended {
-        Ended::Complete | Ended::Skipped => Ok(()),
-        Ended::Withheld(failed) => {
-            for (dataset, why) in &failed {
-                say(stderr, &format!("the bake withheld {dataset}: {why}"));
-            }
-            Ok(())
-        }
-        Ended::Failed(error) => Err(Refused::failed(format!("The bake failed: {error}"))),
-        Ended::Interrupted => Err(Refused::failed("The bake was interrupted; what was baked is kept and the next read resumes from it")),
-    }
-}
-
 static HOLDERS_READ: views::Read = views::Read { dataset: &dataset::holders::HOLDERS, params: &[] };
 
 fn request(hour: i32, generation: u64, window: Option<Scope>) -> Request {
@@ -522,7 +423,7 @@ fn request(hour: i32, generation: u64, window: Option<Scope>) -> Request {
 fn refusal(instance: &Instance, hour: i32, found: Found) -> Refused {
     match found {
         Found::Reading { .. } => Refused::failed(format!("{instance} gave a reading this command does not know at hour {hour}")),
-        Found::Nothing => Refused::failed(format!("{instance} {NOT_BAKED} at hour {}. {BUSY}.", dated(hour))),
+        Found::Nothing => Refused::failed(format!("{instance} was not recorded at hour {}.", dated(hour))),
         Found::Outside => Refused::asked(format!("Hour {} {OUTSIDE}", dated(hour))),
         Found::Gap(gap) => Refused::failed(gap.reason.to_string()),
         Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) => Refused::failed(why),
@@ -549,7 +450,7 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
     }
     let side = match store.ask(&holders(), &request(hour, 0, None)) {
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
-        Found::Nothing => Side::Without(Arc::from(format!("world.holders {NOT_BAKED} at this hour, so who held each slot is not known."))),
+        Found::Nothing => Side::Without(Arc::from("world.holders was not recorded at this hour, so who held each slot is not known.")),
         Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::Damaged { why, .. } => Side::Without(Arc::from(why)),
         Found::Gap(gap) => Side::Without(gap.reason),
         Found::Outside | Found::Reading { .. } => Side::Without(Arc::from("world.holders gave no table at this hour.")),
@@ -568,7 +469,7 @@ pub fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u
             Base::Log(page) => Ok(page.as_ref().clone()),
             Base::Series(_) | Base::History { .. } => Err(Refused::failed(format!("{instance} did not read as a log"))),
         },
-        Found::Reading { shows, .. } => Err(Refused::failed(format!("{instance} {NOT_BAKED} through hour {} (only through {}). {BUSY}.", dated(hour), dated(shows)))),
+        Found::Reading { shows, .. } => Err(Refused::failed(format!("{instance} is recorded only through hour {}, before the requested hour {}.", dated(shows), dated(hour)))),
         other => Err(refusal(instance, hour, other)),
     }
 }
