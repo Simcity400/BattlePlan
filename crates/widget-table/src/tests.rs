@@ -3389,6 +3389,18 @@ fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_
     assert_eq!(top(&second, anchor.as_str()), top(&first, anchor.as_str()), "the rows on screen hold still");
     assert!(second.scroll > first.scroll && top(&first, anchor.as_str()).is_some(), "the list grew above the view");
     assert!(second.fresh.is_some(), "a New Events pill offers the newer rows");
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(before.clone()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 200.0));
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(widget_core::model::Valid::new(after.clone()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let (pill, _) = p.layout().unwrap().fresh.clone().expect("the panel offers the pill too");
+    let spoken = p.semantics().into_iter().find(|n| n.name == crate::layout::FRESH).expect("the pill is named");
+    assert_eq!(spoken.bounds, pill, "the pill is drawn where its layout puts it, not moved with a row");
+    assert!(matches!(p.pick(pill.centre()).map(|h| h.target), Some(widget_core::Target::Body(TableTarget::Fresh))), "and a press there reaches it");
     let mut back = TableFamily::settle(&after, &second, &settled);
     back.list.scroll = 0.0;
     let at_top = draw(&kit, &after, None, &back, body(600.0, 300.0)).layout;

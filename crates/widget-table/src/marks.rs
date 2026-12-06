@@ -171,6 +171,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         out.group(base.child(("nodes", index)), p.stamp, |out| nodes(l, p, index, base, out));
     }
     out.b.set_clip(ClipId::WIDGET);
+    out.still();
     if let Some((rect, text)) = &l.fresh {
         let key = Key::of(("table", "fresh"));
         let st = &cx.styles.table;
@@ -179,7 +180,6 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         out.area(TableTarget::Fresh, *rect);
         out.b.node_in(Node::new(key, Role::Button, *rect).name(crate::layout::FRESH), table_key());
     }
-    out.still();
 }
 
 fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
