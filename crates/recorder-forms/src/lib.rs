@@ -255,6 +255,10 @@ impl RecordedForms {
         };
         dataset.writer = Self::writer(dataset);
         dataset.carry = carried(decl, registration).then(|| CarryWriter::new(tables.declare(state_spec(TableId::Carry(form), &[(ColumnKind::Bytes, Class::Rare)]))));
+        if decl.not_live.is_none() && decl::carried_from(decl.name).is_some() {
+            let version = decl_form(tables, decl::version_form(&name, descriptor.version), FormKind::Points, Carry::Local, Seed::Run);
+            tables.declare(state_spec(TableId::Form(version), &[(ColumnKind::Number, Class::Rare)]));
+        }
     }
 
     fn withhold(dataset: &mut Recorded, tables: &mut FormTables<'_>, why: &str) {
