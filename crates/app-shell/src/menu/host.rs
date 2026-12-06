@@ -76,6 +76,75 @@ fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::Laye
     }
 }
 
+pub struct Surface<'a> {
+    pub id: Id,
+    pub label: &'a str,
+    pub order: egui::Order,
+    pub padding: Vec2,
+    pub width: Option<f32>,
+    pub min_width: f32,
+    pub max_height: Option<f32>,
+    pub interactable: bool,
+    pub scrim: bool,
+}
+
+pub struct Hosted<R> {
+    pub inner: R,
+    pub rect: egui::Rect,
+    pub scope: PopoverScope,
+    pub layer: egui::LayerId,
+}
+
+pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: PopoverScope, opacity: f32, place: impl FnOnce(Vec2) -> egui::Pos2, add: impl FnOnce(&mut Menu<'_>) -> R) -> Hosted<R> {
+    let c = kit.c;
+    let prev = if scope.just_opened { Arc::new(Laid::default()) } else { last_laid(ctx, surface.id).unwrap_or_default() };
+    let estimated = if prev.size.0 > 0.0 { Vec2::new(prev.size.0, prev.size.1) } else { Vec2::new(surface.width.unwrap_or(surface.min_width.max(c.menu_width)), c.popover_initial_extent) };
+    let viewport = ctx.content_rect();
+    let origin = place(estimated);
+    let layer = egui::LayerId::new(surface.order, surface.id);
+    wheel(ctx, &prev, origin, layer);
+    let slot = reserve(ctx);
+    let pad = surface.padding;
+    let root = Style {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::STRETCH,
+        padding: taffy::Rect { left: length(pad.x), right: length(pad.x), top: length(pad.y), bottom: length(pad.y) },
+        overflow: taffy::Point { x: taffy::Overflow::Clip, y: taffy::Overflow::Clip },
+        ..Default::default()
+    };
+    let max_w = (viewport.width() - c.popover_edge - c.popover_edge).max(c.popover_min_size);
+    let max_h = surface.max_height.unwrap_or_else(|| (viewport.height() - c.popover_edge - c.popover_edge).max(c.popover_min_size));
+    let bounds = Bounds { width: surface.width.map(|w| w.min(max_w)), min_width: surface.min_width, max: (max_w, max_h) };
+    let area = egui::Area::new(surface.id).order(surface.order).fixed_pos(origin).constrain(false).interactable(surface.interactable).show(ctx, |ui| {
+        if !surface.label.is_empty() {
+            ctx.accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(egui::accesskit::Role::Dialog);
+                node.set_label(surface.label);
+            });
+        }
+        let plate = egui::Rect::from_min_size(origin, estimated);
+        ui.allocate_rect(plate, egui::Sense::hover());
+        let mut menu = Menu::new(ui, kit.clone(), scope, surface.id.with("menu root"), root, Arc::clone(&prev), origin);
+        let inner = menu.scroll(surface.id.with("menu scroll"), (max_h - pad.y - pad.y).max(0.0), add);
+        let (nodes, scope) = menu.finish();
+        (inner, nodes, scope)
+    });
+    let (inner, nodes, scope) = area.inner;
+    let measure = super::measure(ctx);
+    let text = Text { tokens: &kit.tokens, measure: &*measure };
+    let laid = Arc::new(super::lay_out(&nodes, bounds, &text, &|id| super::build::offset_of(ctx, id)));
+    if (laid.size.0 - estimated.x).abs() > 1.0 || (laid.size.1 - estimated.y).abs() > 1.0 || laid.items.len() != prev.items.len() {
+        ctx.request_repaint();
+    }
+    let rect = egui::Rect::from_min_size(origin, Vec2::new(laid.size.0, laid.size.1));
+    ctx.data_mut(|data| data.insert_temp(laid_id(surface.id), Arc::clone(&laid)));
+    let scrim = surface.scrim.then(|| super::from_egui(viewport));
+    fill(ctx, slot, Sheet { id: surface.id, origin: (origin.x, origin.y), laid, opacity, scrim });
+    kit_ui::record_active_popover(ctx, surface.id, true);
+    Hosted { inner, rect, scope, layer }
+}
+
 pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> PopoverResponse<R> {
     let kit = kit.floating().compact();
     let c = kit.c;
@@ -86,10 +155,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
     let just_opened = previous.is_none_or(|s| s.last_frame.saturating_add(1) < frame_nr);
     let opener = if just_opened { config.opener.or_else(|| ctx.memory(|memory| memory.focused())) } else { previous.and_then(|s| s.opener).or(config.opener) };
     let opened_at = if just_opened { now } else { previous.map_or(now, |s| s.opened_at) };
-    let prev = if just_opened { Arc::new(Laid::default()) } else { last_laid(ctx, config.id).unwrap_or_default() };
-    let estimated = if prev.size.0 > 0.0 { Vec2::new(prev.size.0, prev.size.1) } else { Vec2::new(config.width.or(config.min_width).unwrap_or(c.menu_width), c.popover_initial_extent) };
     let viewport = ctx.content_rect();
-    let base = kit_ui::popover_placement(&c, config.anchor, estimated, viewport, config.align);
     let in_seconds = f64::from(kit.tokens.motion.overlay_in.seconds());
     let (opacity, offset_y) = if kit.reduced || in_seconds <= 0.0 {
         (1.0, 0.0)
@@ -103,46 +169,23 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
             (1.0, 0.0)
         }
     };
-    let origin = egui::pos2(base.x, base.y + offset_y);
-    wheel(ctx, &prev, origin, egui::LayerId::new(config.order, config.id));
-    let slot = reserve(ctx);
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
-    let pad = config.padding.unwrap_or(Vec2::splat(c.popover_pad));
-    let root = Style {
-        display: Display::Flex,
-        flex_direction: FlexDirection::Column,
-        align_items: AlignItems::STRETCH,
-        padding: taffy::Rect { left: length(pad.x), right: length(pad.x), top: length(pad.y), bottom: length(pad.y) },
-        overflow: taffy::Point { x: taffy::Overflow::Clip, y: taffy::Overflow::Clip },
-        ..Default::default()
+    let shape = Surface {
+        id: config.id,
+        label: config.label,
+        order: config.order,
+        padding: config.padding.unwrap_or(Vec2::splat(c.popover_pad)),
+        width: config.width,
+        min_width: config.min_width.unwrap_or(c.widget_menu_min_width),
+        max_height: config.max_height,
+        interactable: true,
+        scrim: false,
     };
-    let max_w = (viewport.width() - c.popover_edge - c.popover_edge).max(c.popover_min_size);
-    let max_h = config.max_height.unwrap_or_else(|| (viewport.height() - c.popover_edge - c.popover_edge).max(c.popover_min_size));
-    let bounds = Bounds { width: config.width.map(|w| w.min(max_w)), min_width: config.min_width.unwrap_or(c.widget_menu_min_width), max: (max_w, max_h) };
-    let area = egui::Area::new(config.id).order(config.order).fixed_pos(origin).constrain(false).show(ctx, |ui| {
-        if !config.label.is_empty() {
-            ctx.accesskit_node_builder(ui.unique_id(), |node| {
-                node.set_role(egui::accesskit::Role::Dialog);
-                node.set_label(config.label);
-            });
-        }
-        let plate = egui::Rect::from_min_size(origin, estimated);
-        ui.allocate_rect(plate, egui::Sense::hover());
-        let mut menu = Menu::new(ui, kit.clone(), scope, config.id.with("menu root"), root, Arc::clone(&prev), origin);
-        let inner = menu.scroll(config.id.with("menu scroll"), (max_h - pad.y - pad.y).max(0.0), add);
-        let (nodes, scope) = menu.finish();
-        (inner, nodes, scope)
-    });
-    let (inner, nodes, scope) = area.inner;
-    let measure = super::measure(ctx);
-    let text = Text { tokens: &kit.tokens, measure: &*measure };
-    let laid = Arc::new(super::lay_out(&nodes, bounds, &text, &|id| super::build::offset_of(ctx, id)));
-    if (laid.size.0 - estimated.x).abs() > 1.0 || (laid.size.1 - estimated.y).abs() > 1.0 || laid.items.len() != prev.items.len() {
-        ctx.request_repaint();
-    }
-    let rect = egui::Rect::from_min_size(origin, Vec2::new(laid.size.0, laid.size.1));
-    ctx.data_mut(|data| data.insert_temp(laid_id(config.id), Arc::clone(&laid)));
-    fill(ctx, slot, Sheet { id: config.id, origin: (origin.x, origin.y), laid, opacity });
+    let place = |estimated: Vec2| {
+        let base = kit_ui::popover_placement(&c, config.anchor, estimated, viewport, config.align);
+        egui::pos2(base.x, base.y + offset_y)
+    };
+    let Hosted { inner, rect, scope, .. } = surface(ctx, &kit, &shape, scope, opacity, place, add);
     let escape = !scope.escape_consumed && ctx.input(|input| input.key_pressed(egui::Key::Escape));
     let outside_click = !just_opened && !scope.keep_open && ctx.input(|input| input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(|pt| !rect.contains(pt) && !config.anchor.rect.contains(pt)));
     let close_reason = if scope.close_requested {

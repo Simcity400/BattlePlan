@@ -21,6 +21,7 @@ pub struct Menu<'u> {
     scrolls: Vec<Id>,
     groups: Vec<egui::Ui>,
     in_hit: u32,
+    quiet: u32,
 }
 
 pub fn sq(w: f32, h: f32) -> Size<Dimension> {
@@ -54,7 +55,7 @@ fn centred(style: Style) -> Style {
 impl<'u> Menu<'u> {
     pub fn new(ui: &'u mut egui::Ui, kit: Kit, scope: PopoverScope, root: Id, style: Style, prev: Arc<Laid>, origin: egui::Pos2) -> Self {
         let node = Node { key: root, parent: None, style, kind: Kind::Box };
-        Self { ui, kit, scope, nodes: vec![node], stack: vec![0], counts: vec![0], prev, origin, scrolls: Vec::new(), groups: Vec::new(), in_hit: 0 }
+        Self { ui, kit, scope, nodes: vec![node], stack: vec![0], counts: vec![0], prev, origin, scrolls: Vec::new(), groups: Vec::new(), in_hit: 0, quiet: 0 }
     }
 
     pub fn finish(self) -> (Vec<Node>, PopoverScope) {
@@ -233,7 +234,16 @@ impl<'u> Menu<'u> {
         self.ctx().request_repaint();
     }
 
+    pub fn dimmed<R>(&mut self, on: bool, f: impl FnOnce(&mut Self) -> R) -> R {
+        let step = u32::from(on);
+        self.quiet += step;
+        let inner = f(self);
+        self.quiet -= step;
+        inner
+    }
+
     pub fn hit<R>(&mut self, id: Id, look: Look, sense: Sense, style: Style, f: impl FnOnce(&mut Self, &Response) -> R) -> (Response, R) {
+        let sense = if self.quiet > 0 { Sense::hover() } else { sense };
         let at = self.put(id, style, Kind::Hit { id, look, live: Live::default() });
         let response = self.interact(id, sense);
         let live = Live {
@@ -269,17 +279,17 @@ impl<'u> Menu<'u> {
     }
 
     pub fn text(&mut self, text: &str, role: TypeRole, ink: ColourRole) {
-        let at = self.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
+        let at = self.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: self.quiet > 0 });
         self.speak(at, text);
     }
 
     pub fn label(&mut self, text: &str, role: TypeRole, ink: ColourRole, dim: bool) {
-        let at = self.add(Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim });
+        let at = self.add(Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: dim || self.quiet > 0 });
         self.speak(at, text);
     }
 
     pub fn wrapped(&mut self, text: &str, role: TypeRole, ink: ColourRole) {
-        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: false });
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: self.quiet > 0 });
         self.speak(at, text);
     }
 
@@ -291,6 +301,7 @@ impl<'u> Menu<'u> {
     }
 
     pub fn icon(&mut self, icon: Icon, size: f32, ink: ColourRole, dim: bool) {
+        let dim = dim || self.quiet > 0;
         self.add(fixed(size, size), Kind::Icon { icon, ink, dim });
     }
 
@@ -542,7 +553,7 @@ impl<'u> Menu<'u> {
         let ink = self.kit.ink(c.overlay_ink);
         let slot = id.with("slot");
         let rect = self.shown_rect(slot);
-        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0));
+        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0)).interactive(self.quiet == 0);
         let response = self.surface().put(rect, edit);
         response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
         self.reveal(&response);

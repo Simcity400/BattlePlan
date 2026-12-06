@@ -6,7 +6,7 @@ use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, Optio
 use app_state::session::{Campaign, Slot};
 use app_state::pages::{PageTask, PagesEvent, Panel, Shift};
 use app_state::playback::{PlaybackEvent, Speed};
-use egui::{Color32, CornerRadius, Id, Order, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
+use egui::{Color32, CornerRadius, Id, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
 
 use crate::arrange::{
@@ -15,7 +15,7 @@ use crate::arrange::{
     TITLE, UNDO, ZOOM, editing, own_views, view_name,
 };
 use crate::components::{
-    self as kit_ui, AnchorRect, Confirmation, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, PopoverHeadingActions, Size, SurfaceLevel,
+    self as kit_ui, AnchorRect, ConfirmChoice, Confirmation, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, PopoverHeadingActions, Size,
 };
 use crate::chrome::Act;
 use crate::icons::{self, Icon};
@@ -387,8 +387,8 @@ pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, 
     match panel {
         Panel::Closed => {}
         Panel::Picker { query, chosen } => catalogue_modal(ctx, kit, app, query, chosen.as_ref(), unavailable, acts),
-        Panel::ConfirmDiscard => confirm_modal(ctx, kit, "Discard your changes?", "The layout returns to how it was saved.", CONFIRM_DISCARD, acts),
-        Panel::ConfirmReset => confirm_modal(ctx, kit, "Reset this layout?", "The page returns to its default widgets. Nothing is saved until you choose Done.", CONFIRM_RESET, acts),
+        Panel::ConfirmDiscard => confirm_menu(ctx, kit, crate::frame::Ctl::Discard, Confirmation { title: "Discard your changes?", detail: "The layout returns to how it was saved.", action: CONFIRM_DISCARD }, acts),
+        Panel::ConfirmReset => confirm_menu(ctx, kit, crate::frame::Ctl::ResetLayout, Confirmation { title: "Reset this layout?", detail: "The page returns to its default widgets. Nothing is saved until you choose Done.", action: CONFIRM_RESET }, acts),
     }
 }
 
@@ -398,13 +398,15 @@ pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut V
         PageTask::Renaming { label, .. } => rename_page_modal(ctx, kit, label, acts),
         PageTask::Deleting { page } => {
             let label = app.pages().document().page(page).map(|page| page.label.clone()).unwrap_or_default();
-            confirm_modal(ctx, kit, &format!("Delete “{label}”?"), "Its widgets and layouts are removed.", CONFIRM_DELETE, acts);
+            let at = app.pages().document().pages.iter().position(|shown| shown.id == *page).unwrap_or(0);
+            let title = format!("Delete “{label}”?");
+            confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE }, acts);
         }
     }
 }
 
 #[expect(clippy::too_many_arguments, reason = "frame overlay renders the open per-control popover or reset undo toast")]
-pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, chooser: &CountryChooser<'_>, icon_menu: Option<&IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
+pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, icon_menu: Option<&IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
     match app.frames() {
         Frames::Resting { .. } => {}
         Frames::Open { placement, popover, .. } => {
@@ -413,7 +415,7 @@ pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], 
             }
         }
         Frames::Undoable { placement, left, .. } => {
-            undo_toast(ctx, kit, spots, grid, *placement, *left, acts);
+            undo_toast(ctx, kit, spots, *placement, *left, acts);
         }
     }
     if let Some(menu) = icon_menu {
@@ -424,22 +426,14 @@ pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], 
     }
 }
 
-fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], grid: egui::Rect, placement: PlacementId, left: f64, acts: &mut Vec<Act>) {
+fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], placement: PlacementId, left: f64, acts: &mut Vec<Act>) {
     let title = spots.iter().find(|spot| spot.placement == placement).map(|spot| spot.title.clone()).unwrap_or_default();
-    let at = egui::pos2(grid.center().x, grid.bottom() - kit.c.button_height - kit.space(scene_style::SpaceRole::Xl));
-    egui::Area::new(Id::new("undo toast")).order(Order::Foreground).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).show(ctx, |ui| {
-        kit_ui::floating(ui, kit, kit_ui::overlay_plate(kit, SurfaceLevel::Overlay), |ui, kit| {
-            ui.horizontal(|ui| {
-                ui.label(kit.text(format!("“{title}” was reset."), TypeRole::Body, kit.c.overlay_ink));
-                let seconds = left.ceil().max(0.0) as u32;
-                let undo = kit_ui::button(ui, kit, Kind::Primary, Size::Small, &format!("{UNDO} ({seconds})"));
-                undo.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, UNDO));
-                if undo.clicked() {
-                    acts.push(frames(FramesEvent::Undo));
-                }
-            });
-        });
-    });
+    let text = format!("“{title}” was reset.");
+    let undo = format!("{UNDO} ({})", left.ceil().max(0.0) as u32);
+    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(&undo), lasts: false };
+    if crate::menu::toast::toast(ctx, kit, &shown) == crate::menu::toast::Outcome::Action {
+        acts.push(frames(FramesEvent::Undo));
+    }
 }
 
 fn rename_page_modal(ctx: &egui::Context, kit: &Kit, label: &str, acts: &mut Vec<Act>) {
@@ -468,21 +462,20 @@ fn rename_page_modal(ctx: &egui::Context, kit: &Kit, label: &str, acts: &mut Vec
     }
 }
 
-fn confirm_modal(ctx: &egui::Context, kit: &Kit, title: &str, detail: &str, act: &str, acts: &mut Vec<Act>) {
-    kit_ui::modal(ctx, kit, title, |ui, kit| {
-        kit_ui::heading(ui, kit, title);
-        ui.label(kit.text(detail, TypeRole::Body, kit.c.overlay_quiet_ink));
-        ui.horizontal(|ui| {
-            if kit_ui::button(ui, kit, Kind::Danger, Size::Regular, act).clicked() {
-                acts.push(pages(PagesEvent::Confirm));
-            }
-            if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL).clicked() {
-                acts.push(pages(PagesEvent::Back));
-            }
-        });
+fn confirm_menu(ctx: &egui::Context, kit: &Kit, asked: crate::frame::Ctl, confirmation: Confirmation<'_>, acts: &mut Vec<Act>) {
+    let id = Id::new(("confirm", confirmation.action));
+    let opener = crate::frame::input::id_of(asked);
+    let anchor = ctx.read_response(opener).map_or_else(|| egui::Rect::from_center_size(ctx.content_rect().center_top(), Vec2::ZERO), |response| response.rect);
+    let config = PopoverConfig::new(id, AnchorRect::of(anchor), confirmation.title).align(PopoverAlign::End).padding(Vec2::splat(kit.c.widget_menu_pad)).opener(Some(opener));
+    let out = crate::menu::popover(ctx, kit, config, |m| {
+        let entered = m.scope.just_opened;
+        m.confirm(confirmation, entered)
     });
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-        acts.push(pages(PagesEvent::Back));
+    match out.inner {
+        ConfirmChoice::Confirm => acts.push(pages(PagesEvent::Confirm)),
+        ConfirmChoice::Cancel => acts.push(pages(PagesEvent::Back)),
+        ConfirmChoice::Pending if out.closed => acts.push(pages(PagesEvent::Back)),
+        ConfirmChoice::Pending => {}
     }
 }
 
@@ -2104,7 +2097,7 @@ fn time_mode_disabled_reason(kind: TimeKind, supported: bool, has_campaign: bool
 }
 
 fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    use crate::components::calendar::{CalendarBounds, DatePickerConfig, date_time_picker, validate_hour};
+    use crate::components::calendar::{self, CalendarBounds, End, Picked, validate_hour};
 
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -2232,53 +2225,23 @@ fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, a
         }
         TimeMode::Range { from, to } if entry.times.contains(&TimeKind::Range) => {
             if let Some(b) = &bounds {
-                let kit = m.kit.clone();
-                let (next_range, child_escape, child_hit) = m.slot(Id::new(("time range", placement.id.0)), |ui| {
-                    let gap = kit.space(scene_style::SpaceRole::Md);
-                    let field_w = f32::midpoint(ui.available_width() - gap, 0.0).floor().max(c.popover_min_inner_width);
-                    let mut next_range = None;
-                    let mut child_escape = false;
-                    let mut child_hit = false;
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        for (end, label, align) in [(false, "From", PopoverAlign::Start), (true, "To", PopoverAlign::End)] {
-                            ui.allocate_ui_with_layout(Vec2::new(field_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                let (value, other) = if end { (to, from) } else { (from, to) };
-                                let out = date_time_picker(
-                                    ui,
-                                    &kit,
-                                    DatePickerConfig {
-                                        id: Id::new((if end { "time range to" } else { "time range from" }, placement.id.0)),
-                                        label,
-                                        hide_label: false,
-                                        value: Some(value),
-                                        other_value: Some(other),
-                                        bounds: Some(b),
-                                        commit_label: "Done",
-                                        require_armed: false,
-                                        muted_icon: false,
-                                        width: field_w,
-                                        align,
-                                    },
-                                    None,
-                                );
-                                child_escape |= out.consumed_escape;
-                                child_hit |= out.pointer_inside_popup;
-                                if let Some(hour) = out.changed {
-                                    next_range = Some(if end { (hour.min(from), hour) } else { (hour, hour.max(to)) });
+                let calendar_id = Id::new(("time range", placement.id.0));
+                let open = calendar::is_open(&ctx, calendar_id);
+                let gap = m.kit.space(scene_style::SpaceRole::Md);
+                padded(m, |m| {
+                    m.boxed(build::row(gap), |m| {
+                        for (end, name, hour) in [(End::From, calendar::FROM, from), (End::To, calendar::TO, to)] {
+                            let anchor = calendar_id.with(name);
+                            m.boxed(build::grow(build::column(c.menu_item_gap)), |m| {
+                                m.text(name, TypeRole::Label, c.overlay_quiet_ink);
+                                if calendar::trigger(m, anchor, name, &widget_core::date::format_date_time(hour), None, open).clicked() {
+                                    calendar::open_range(&ctx, calendar_id, anchor, from, to, end, b);
                                 }
                             });
                         }
                     });
-                    (next_range, child_escape, child_hit)
                 });
-                if child_hit {
-                    m.scope.keep_open();
-                }
-                if child_escape {
-                    m.scope.consume_escape();
-                }
-                if let Some((next_from, next_to)) = next_range
+                if let Some(Picked::Range(next_from, next_to)) = calendar::calendar_in(m, calendar_id, b, sample_hour, calendar::APPLY)
                     && (next_from != from || next_to != to)
                 {
                     acts.push(set(Change::Time(TimeMode::Range { from: next_from, to: next_to })));

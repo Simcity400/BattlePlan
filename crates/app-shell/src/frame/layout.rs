@@ -540,6 +540,11 @@ impl Builder<'_> {
                 vec![self.ghost(Ctl::ZoomOut, c.bar_zoom_button_size, true, Icon::ZoomOut, c.bar_zoom_glyph_size), slider, self.ghost(Ctl::ZoomIn, c.bar_zoom_button_size, true, Icon::ZoomIn, c.bar_zoom_glyph_size), label],
             ));
         }
+        if let Some(chip) = &bar.exporting {
+            let mut chip = self.chip(Ctl::Exporting, vec![self.icon(Icon::Download, c.bar_zoom_glyph_size, Ink::Tint), self.fill_text(&chip.title, c.bar_chip_font, Ink::Text)]);
+            chip.style.flex_shrink = 0.0;
+            right.push(chip);
+        }
         let clear = c.caption_width * CAPTIONS as f32 - c.bar_pad_right;
         kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), ..row(c.bar_stub_gap) }, Kind::Region(Region::BarRight), right));
         let bar_row = el(Style { size: tall(c.bar_row_height), ..row(0.0) }, Kind::Region(Region::BarRow), kids);
@@ -827,6 +832,7 @@ mod tests {
                 history: None,
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
                 aircraft: None,
+                exporting: None,
                 tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, gaps: Vec::new(), marks: Vec::new(), prepared: None, enabled: true, playing: false, key: 1 }),
@@ -955,6 +961,17 @@ mod tests {
         }
         let narrow = laid(&m, (760.0, 900.0), &Scroll::default());
         assert!(narrow.aircraft_folded && narrow.find(Ctl::More).is_some(), "out of room, the chip lives in More");
+    }
+
+    #[test]
+    fn an_export_running_behind_shows_its_chip_in_the_right_group_away_from_play() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        m.bar.exporting = Some(crate::frame::ExportChip { title: "Exporting 23%".into(), spoken: "Exporting 23%".into() });
+        let l = laid(&m, (1600.0, 900.0), &Scroll::default());
+        let chip = l.rect_of(Ctl::Exporting).expect("the chip is in the bar");
+        let speed = l.rect_of(Ctl::Speed).expect("speed");
+        let export = l.rect_of(Ctl::ExportPage).expect("export");
+        assert!(chip.x0 > speed.x1 && chip.x0 >= export.x1, "the chip sits at the right end of the bar, never beside play: {chip:?} {speed:?}");
     }
 
     #[test]

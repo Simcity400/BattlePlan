@@ -43,6 +43,7 @@ pub enum Ctl {
     Done,
     DoneMenu,
     Aircraft,
+    Exporting,
     More,
     ZoomOut,
     Zoom,
@@ -172,6 +173,12 @@ pub struct AircraftChip {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ExportChip {
+    pub title: String,
+    pub spoken: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Bar {
     pub sidebar_shown: bool,
     pub breadcrumb: Option<(String, String)>,
@@ -180,6 +187,7 @@ pub struct Bar {
     pub history: Option<String>,
     pub page_actions: PageActions,
     pub aircraft: Option<AircraftChip>,
+    pub exporting: Option<ExportChip>,
     pub tools: Option<Tools>,
 }
 

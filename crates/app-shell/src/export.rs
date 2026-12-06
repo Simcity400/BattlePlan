@@ -578,6 +578,15 @@ struct Page {
     layout: DrawLayout,
 }
 
+pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens) -> Result<Renderer, String> {
+    let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(text)).map_err(|error| crate::shell::unstarted(&error))?;
+    renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
+    renderer.set_faces(&tokens.lens);
+    renderer.set_tier(GlassTier::Full);
+    crate::shell::load_ramps(&mut renderer, tokens);
+    Ok(renderer)
+}
+
 impl Page {
     fn new(run: &Run<'_>, content: &Content, rects: &BTreeMap<PlacementId, Rect>, scale: f32) -> Result<Self, String> {
         let native = run.reader.native().ok_or(NOT_NATIVE)?;
@@ -586,10 +595,7 @@ impl Page {
         let tokens = Tokens::resolve(&run.recipe.inputs.theme, scale);
         let styles = FamilyStyles::at(scale);
         let device = run.device;
-        let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
-        renderer.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
-        renderer.set_faces(&tokens.lens);
-        renderer.set_tier(GlassTier::Full);
+        let mut renderer = page_renderer(device, &run.text, &tokens)?;
         let page = ExactPage::of(content, rects, &mut renderer)?;
         let mut art = Art::default();
         let installed = run.art.as_ref().map(|_| PathBuf::new());
@@ -728,7 +734,7 @@ pub fn preview(run: &Run<'_>, target: PreviewTarget) -> Result<app_harness::Shot
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let plan = plan(run.recipe, run.reader).map_err(Stopped::failed)?;
     let frames = u32::try_from(plan.summary().schedule.total_frames).unwrap_or(u32::MAX);
-    watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.from, phase: Phase::Preparing });
+    watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     let mut painter = Painter::new(run).map_err(Stopped::failed)?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
@@ -929,10 +935,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
             config.output = Output::Video;
             config.from = from;
             config.to = to;
-            config.fps = match fps {
-                30 => app_state::export::Fps::Thirty,
-                _ => app_state::export::Fps::Sixty,
-            };
+            config.fps = app_state::export::Fps::of(fps).ok_or_else(|| format!("--fps takes {}", app_state::export::FPS_CHOICES))?;
             config.hours_per_second = speed.unwrap_or(if to - from > 2_400 { 72.0 } else { 24.0 });
             config.skip_gaps = !linear;
             config.cut_card_seconds = cut_seconds;

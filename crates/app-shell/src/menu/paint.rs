@@ -131,25 +131,31 @@ impl Sheeted<'_> {
                 }
             }
             Look::Field => {
-                let (width, line) = if live.focused { (c.focus_stroke, c.focus_line) } else { (c.control_stroke, c.control_line) };
+                let (width, line) = if live.focused || live.lit { (c.focus_stroke, c.focus_line) } else { (c.control_stroke, c.control_line) };
                 b.rect(key, rect, &RectStyle::fill(self.ink(c.button_band)).radius(chip).stroke(width * self.p.s, self.ink(line)));
             }
-            Look::Cell { selected, today } => {
+            Look::Cell { selected, ring, band, gap } => {
                 let fill = if selected {
                     Some(self.ink(c.primary_band))
                 } else if active {
                     Some(self.ink(c.row_hover_band))
+                } else if band {
+                    Some(self.ink(c.range_band))
                 } else {
                     None
                 };
                 if let Some(fill) = fill {
-                    b.rect(key, rect, &RectStyle::fill(fill).radius(chip));
+                    b.rect(key, rect, &RectStyle::fill(fill).radius(if band && !selected && !active { 0.0 } else { chip }));
                 }
-                if today && !selected {
-                    b.rect(key.child("today"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(chip).stroke(c.control_stroke * self.p.s, self.ink(c.guide_line)));
+                if gap && !selected {
+                    let hatch = scene_marks::Hatch { pitch: c.picker_hatch_pitch * self.p.s, width: c.picker_hatch_stroke * self.p.s, radius: chip, line: self.ink(ColourRole::MissingHatch), ground: self.ink(ColourRole::MissingFill) };
+                    b.hatch(key.child("gap"), rect, &hatch);
+                }
+                if ring && !selected {
+                    b.rect(key.child("ring"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(chip).stroke(c.focus_stroke * self.p.s, self.ink(c.primary_band)));
                 }
                 if live.focused {
-                    self.ring(b, key, rect, chip, true);
+                    self.ring(b, key, rect, chip, false);
                 }
             }
             Look::Slider => {
@@ -209,6 +215,9 @@ impl Painter<'_> {
         let mut out: Out<()> = Out::new();
         for (n, sheet) in sheets.iter().enumerate() {
             let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin };
+            if let Some(scrim) = sheet.scrim {
+                out.b.rect(Key::of(("menu scrim", n)), at.r(scrim.translate(-sheet.origin.0, -sheet.origin.1)), &RectStyle::fill(faded(at.ink(self.c.scrim_band), self.c.scrim_opacity)));
+            }
             self.sheet(&mut out, n, &at, sheet);
         }
         let (build, picture) = out.finish();

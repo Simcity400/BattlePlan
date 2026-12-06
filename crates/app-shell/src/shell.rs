@@ -71,6 +71,12 @@ fn undrawn(what: &str, why: &app_harness::capture::CaptureError) -> String {
     format!("{what} {}: {plain}.", crate::dashboard::UNDRAWN)
 }
 
+pub fn load_ramps(renderer: &mut Renderer, tokens: &scene_style::Tokens) {
+    for kind in [scene_style::RampKind::Sequential, scene_style::RampKind::Diverging] {
+        renderer.set_ramp(widget_core::paint::ramp_id(kind), tokens.ramp(kind));
+    }
+}
+
 pub(crate) fn unstarted(error: &scene_render::OptionsError) -> String {
     eprintln!("battleplan: drawing couldn’t be set up: {error:?}");
     format!("Drawing couldn’t be set up: {error}.")
@@ -821,9 +827,7 @@ impl Shell {
             look.backdrop.lights.clear();
         }
         look.dress(&mut self.renderer);
-        for kind in [scene_style::RampKind::Sequential, scene_style::RampKind::Diverging] {
-            self.renderer.set_ramp(widget_core::paint::ramp_id(kind), self.tokens.ramp(kind));
-        }
+        load_ramps(&mut self.renderer, &self.tokens);
     }
 
     pub fn app(&self) -> &App {
@@ -4394,19 +4398,19 @@ impl Shell {
                     app_state::export::Output::Video => crate::export::dialog::TITLE_VIDEO,
                     app_state::export::Output::Picture => crate::export::dialog::TITLE_PICTURE,
                 };
+                let name = crate::export::dialog::job_of(&self.app).map_or(name, |job| crate::export::dialog::file_name(self.app.pages(), job));
                 self.pool.run(move || Done::ExportPicked { token, path: crate::io::pick_media(title, &name, output.extension()) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
             }
             ExportEffect::RenderPreview { token, job } => {
+                let named = job.destination.clone().unwrap_or_else(|| std::env::temp_dir().join(crate::export::dialog::file_name(self.app.pages(), &job)));
+                let job = app_state::export::Job { destination: Some(named), ..job };
                 let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
                     (Ok(inputs), Some(reader)) => (inputs, reader),
                     (Err(why), _) => return queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
                     (_, None) => return queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: NOT_OPEN.into() })),
                 };
                 let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
-                let at = match job.config.output {
-                    app_state::export::Output::Picture => job.config.at.floor() as i32,
-                    app_state::export::Output::Video => job.config.from,
-                };
+                let at = job.config.first_hour();
                 self.export_jobs += 1;
                 let work = video_export::Work { job: self.export_jobs, generation: 1 };
                 self.pool.run_named(
