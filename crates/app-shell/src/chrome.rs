@@ -282,6 +282,7 @@ pub struct Chrome {
     model: Option<crate::frame::Model>,
     playhead: crate::frame::input::Playhead,
     menus: Vec<crate::menu::Sheet>,
+    previews: Vec<crate::add_widgets::Preview>,
     measure: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     pub causes: Vec<String>,
 }
@@ -326,6 +327,7 @@ impl Chrome {
             model: None,
             playhead: crate::frame::input::Playhead::default(),
             menus: Vec::new(),
+            previews: Vec::new(),
             measure: None,
             causes: Vec::new(),
         };
@@ -381,6 +383,10 @@ impl Chrome {
 
     pub fn context(&self) -> &egui::Context {
         &self.ctx
+    }
+
+    pub fn catalogue_previews(&self) -> &[crate::add_widgets::Preview] {
+        &self.previews
     }
 
     pub fn scroll_by(&mut self, points: f32) {
@@ -496,6 +502,7 @@ impl Chrome {
             && let Some(out) = self.keep(shown, frame, pixels_per_point * zoom)
         {
             self.menus.clear();
+            self.previews.clear();
             return out;
         }
         self.kept = None;
@@ -613,6 +620,7 @@ impl Chrome {
         });
         self.model = Some(model);
         self.menus = crate::menu::sheets(&self.ctx);
+        self.previews = crate::add_widgets::previews(&self.ctx);
         let typing = match self.ctx.memory(|memory| memory.focused()) {
             Some(id) if id == search_id() => Some(app_state::input::Field::Search),
             Some(id) if egui::text_edit::TextEditState::load(&self.ctx, id).is_some() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
@@ -1678,6 +1686,9 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, notices: &[N
 
 fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
     let app = shown.app;
+    if matches!(crate::arrange::editing(app), Some((_, app_state::pages::Panel::Picker { .. }))) {
+        return;
+    }
     let mut lines: Vec<(String, Severity, Option<(&'static str, Act)>)> = Vec::new();
     if app.campaigns().shown().is_some() && app.location() == Location::Analytics {
         let folders = app.folders();
@@ -1770,6 +1781,7 @@ fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
 }
 
 fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32) -> (egui::Rect, f32) {
+    let scroll_by = scroll_by + ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::new(crate::arrange::GRID_REVEAL))).unwrap_or(0.0);
     let output = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]).show(ui, |ui| {
         if scroll_by != 0.0 {
             ui.scroll_with_delta(egui::vec2(0.0, -scroll_by));
