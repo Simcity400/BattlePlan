@@ -197,7 +197,7 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
     assert_eq!(bench.host.census().targets, 0, "shares page renderer with zero retained colour targets");
 
     let access = bench.host.access(&bench.details, 1.0);
-    assert_eq!(access[0].title, "Equipment produced — Keqqa Federation");
+    assert_eq!(access[0].title, "Equipment Produced — Keqqa Federation");
     let find = |name: &str| access[0].nodes.iter().find(|n| n.name == name);
     assert_eq!(find("Total").and_then(|n| n.value.as_deref()), Some("800 IC"));
     assert_eq!(find("Keqqa Carbine Mk 1 · Zeqq Carbines").and_then(|n| n.value.as_deref()), Some("800 IC"));
