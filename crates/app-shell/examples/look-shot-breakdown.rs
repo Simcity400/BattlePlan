@@ -52,25 +52,11 @@ struct Shape {
     #[serde(default)]
     unit: Option<String>,
     #[serde(default)]
-    period: Option<String>,
-    #[serde(default)]
-    comparison: Option<Comparison>,
-    #[serde(default)]
     parts: Vec<Part>,
     #[serde(default)]
     missing_parts: Vec<Part>,
     #[serde(default)]
-    missing_unrecorded: Option<String>,
-    #[serde(default)]
     missing_reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Comparison {
-    label: String,
-    value: i64,
-    #[serde(default)]
-    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +75,6 @@ struct Part {
 struct Child {
     key: String,
     name: String,
-    tint: u8,
     value: i64,
 }
 

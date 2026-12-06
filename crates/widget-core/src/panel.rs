@@ -611,6 +611,19 @@ impl<F: Family> Panel<F> {
         F::back(self.model.as_deref(), &self.state)
     }
 
+    pub fn set_root(&mut self, root: &[String]) {
+        let state = F::rooted(&self.state, root);
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+    }
+
+    pub fn drilled_root(&self) -> Option<(Vec<String>, String)> {
+        let drill = self.drill()?;
+        Some((F::root_of(self.model.as_deref(), &self.state), drill.title(&self.frame.title)))
+    }
+
     pub fn tooltip(&self) -> Option<Tooltip> {
         if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
             && let Some(d) = self.drill()

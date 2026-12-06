@@ -8,6 +8,8 @@ use crate::model::{Answer, TimeChartModel};
 pub const SO_FAR: &str = "So Far";
 pub const DRILL_HINT: &str = "Click For Its Months";
 pub const IN: &str = "In";
+pub const YEAR: &str = "y:";
+pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Columns {
