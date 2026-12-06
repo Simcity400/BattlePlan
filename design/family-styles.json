@@ -607,10 +607,6 @@
    "role": "negative",
    "on": ["panel", "hoverBand", "selectedBand"]
   },
-  "liftPlate": "glass-panel-flat",
-  "liftShadow": "elevation-lifted-row",
-  "liftPadX": 6,
-  "liftRadius": 8,
   "rankMotion": "rank-follower",
   "axisMotion": "motion-axis",
   "padBottom": 1,

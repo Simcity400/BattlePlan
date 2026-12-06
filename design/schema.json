@@ -85,7 +85,6 @@
   "timeChart.fillInkLight": "colour",
   "table.rankMotion": "follower",
   "bars.rankMotion": "follower",
-  "bars.liftShadow": "elevation",
   "table.rowHeight": "density",
   "table.behindBarHeight": "density",
   "table.mediaRowHeight": "density",
@@ -611,10 +610,6 @@
    "rankInk",
    "rankUpMark",
    "rankDownMark",
-   "liftPlate",
-   "liftShadow",
-   "liftPadX",
-   "liftRadius",
    "rankMotion",
    "axisMotion",
    "padBottom",
@@ -1339,7 +1334,8 @@
  "followers": {
   "rank-follower": ["intervalCount", "minMs", "maxMs"],
   "rank-cue": ["showMs", "fadeMs", "jumpMs", "jumpHourCount"],
-  "axis-follower": ["growRatio", "shrinkRatio", "shrinkDelayMs"]
+  "axis-follower": ["growRatio", "shrinkRatio", "shrinkDelayMs"],
+  "bar-follower": ["settleMs"]
  },
  "tokens": {
   "themeInputs": {
