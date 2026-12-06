@@ -280,7 +280,7 @@ fn read_from(
             .into_owned(),
         format: replay.format.version(),
         capture_mode: replay.capture_mode.into(),
-        campaign_key: crate::map_settings::try_campaign_key(replay)?,
+        campaign_key: crate::map_settings::try_campaign_key(&replay.campaign_id)?,
         branches,
         countries: Vec::new(),
         player_country_id: None,

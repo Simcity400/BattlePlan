@@ -13,10 +13,6 @@ pub use viewer_playback::{on_reader, reader_frames};
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
-pub fn omitted(replay: &replay::campaign::Replay) -> Option<&'static str> {
-    replay_data::scope::omits(replay.capture_mode)
-}
-
 pub fn game_map_scale(user: &Path) -> (f32, Option<String>) {
     let display = content_reader_settings::settings::read_display(user).map_err(|error| error.to_string());
     let monitors = content_reader_settings::settings::desktops().map_err(|error| error.to_string());
@@ -81,7 +77,7 @@ pub struct Setup {
     config: Config,
     options: Options,
     error: Option<String>,
-    replay: Option<(viewer_playback::on_reader::Held, String)>,
+    replay: Option<(Arc<viewer_playback::on_reader::OnReader>, String)>,
     settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
 }
 
@@ -109,14 +105,8 @@ impl Setup {
     }
 
     #[must_use]
-    pub fn replay(mut self, replay: Arc<replay::campaign::Replay>, revision: String) -> Self {
-        self.replay = Some((viewer_playback::on_reader::Held::Replay(replay), revision));
-        self
-    }
-
-    #[must_use]
     pub fn reading(mut self, on: Arc<viewer_playback::on_reader::OnReader>, revision: String) -> Self {
-        self.replay = Some((viewer_playback::on_reader::Held::Reader(on), revision));
+        self.replay = Some((on, revision));
         self
     }
 

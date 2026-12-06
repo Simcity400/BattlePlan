@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
 use dashboard_base::catalogue::Catalogue;
@@ -268,12 +267,6 @@ impl ArtAtlas for Art {
     }
 }
 
-pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
-    let key = dashboard_base::SourceKey { source_id: "battleplan-art".into(), revision: path.display().to_string() };
-    let source = Arc::new(dashboard_base::stamps::span("art: recording source", || dashboard_base::Source::open_choosing(key, path.to_owned(), choices, &AtomicBool::new(false))).map_err(|error| format!("Couldn’t open the recording for its art: {error}"))?);
-    read_from(source, game, user, cache)
-}
-
 pub(crate) fn options(game: &Path, user: &Path, cache: &Path) -> dashboard_base::products::ContentOptions {
     let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
     dashboard_base::products::ContentOptions { options, allow_unverified: true, presentation: Default::default() }
@@ -281,13 +274,6 @@ pub(crate) fn options(game: &Path, user: &Path, cache: &Path) -> dashboard_base:
 
 fn installed(pack: Option<Arc<Pack>>, flags: Result<Flags, String>, build: Build) -> Arc<dyn Loader> {
     Arc::new(Installed { pack, flags, build, catalogue: OnceLock::new(), resources: OnceLock::new(), shield: OnceLock::new() })
-}
-
-pub fn read_from(source: Arc<dashboard_base::Source>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
-    let content = options(game, user, cache);
-    let flags = source.in_scope(|| dashboard_base::stamps::span("art: flags", || Flags::for_source(&source, &content.options))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
-    let pack = source.facts().ok();
-    Ok(installed(pack, flags, Box::new(move || dashboard_base::catalogue::recorded_catalogue(&source, &content))))
 }
 
 fn session_pack(recorded: &Recorded) -> Result<Arc<Pack>, String> {
@@ -847,7 +833,6 @@ mod tests {
             ("user/mod/zz_replacing.mod", descriptor.as_str()),
             ("user/dlc_load.json", r#"{"enabled_mods":["mod/zz_replacing.mod"],"disabled_dlcs":[]}"#),
         ];
-        let (path, options) = dashboard_base::test_fixtures::recording_with_facts(&root, &files);
         let native = dashboard_base::test_fixtures::native_recording_with_facts(&root, &files);
         let mut strip = Vec::new();
         {
@@ -870,44 +855,14 @@ mod tests {
         std::fs::write(root.join("gfx/interface/zz_resources.png"), strip).unwrap();
         std::fs::write(root.join("gfx/interface/zz_replaced.png"), png_1x1([1, 2, 3, 255])).unwrap();
 
-        let loader = read(&path, &BTreeMap::new(), &options.options.game_dir, &options.options.user_dir, &root.join("art-cache")).unwrap();
+        let recorded = Recorded::open_path(&native).unwrap();
+        let loader = read_native(&recorded, &root, &root.join("user"), &root.join("art-cache"));
 
         let flag = at(&*loader, &dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle).unwrap();
         assert_eq!((flag.width, flag.height, flag.rgba.as_slice()), (1, 1, &[10, 20, 30, 255][..]));
 
         let replaced = at(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_replaced.png"), "eq").handle).unwrap();
         assert_eq!(replaced.rgba, [5, 6, 7, 255], "the recorded mod stack's icon replaces the base game's");
-
-        let recorded = Recorded::open_path(&native).unwrap();
-        let on_reader = read_native(&recorded, &options.options.game_dir, &options.options.user_dir, &root.join("art-cache"));
-        let kinds = [
-            dataset::art::flag(["ZZA_alt", "ZZA"], "ZZA").handle,
-            dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_replaced.png"), "eq").handle,
-            dataset::art::sprite("GFX_zz_sprite", "spr").handle,
-            dataset::art::sprite("GFX_zz_absent", "abs").handle,
-            dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle,
-            dataset::art::equipment(EquipmentIcon::Sprite("GFX_zz_equip"), "eq").handle,
-            dataset::art::equipment(EquipmentIcon::Unresolved("no zz equipment picture"), "eq").handle,
-            dataset::art::unit("zz_troopers", "tr").handle,
-            dataset::art::unit("zz_absent", "abs").handle,
-            dataset::art::portrait(1, "gfx/leaders/zz_portrait.png", "p").handle,
-            dataset::art::portrait(0, "GFX_zz_portrait", "p").handle,
-            dataset::art::resource("zz_ore", 1, "ore").handle,
-            dataset::art::resource("zz_absent", 1, "abs").handle,
-            dataset::art::text_icon("zz_quill_icon", "q").handle,
-            dataset::art::text_icon("zz_absent_icon", "abs").handle,
-            dataset::art::template(7, Some("zz_troopers"), "tr").handle,
-            dataset::art::template(121, Some("zz_troopers"), "tr").handle,
-            dataset::art::template(121, Some("zz_absent"), "abs").handle,
-            dataset::art::template(121, None, "custom").handle,
-        ];
-        for handle in &kinds {
-            match (at(&*loader, handle), at(&*on_reader, handle)) {
-                (Ok(old), Ok(new)) => assert_eq!((new.name, new.width, new.height, new.rgba), (old.name, old.width, old.height, old.rgba), "{handle}: a new-format recording draws the art the old format draws"),
-                (Err(old), Err(new)) => assert_eq!(new.reason, old.reason, "{handle}: a new-format recording names the placeholder the old format names"),
-                (old, new) => panic!("{handle}: the old format gives {:?}, the new {:?}", old.map(|image| image.name), new.map(|image| image.name)),
-            }
-        }
 
         let eq_path = at(&*loader, &dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_equip.png"), "eq").handle).unwrap();
         assert_eq!((eq_path.width, eq_path.height, eq_path.rgba.as_slice()), (1, 1, &[44, 55, 66, 255][..]));

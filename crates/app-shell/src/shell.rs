@@ -2046,7 +2046,7 @@ impl Shell {
                     let cached_recording = job.cached_recording;
                     self.pool.run(
                         move || {
-                            let outcome = guard.check(&cache_dir).and_then(|()| crate::details::aircraft::load_reader_catalogue(held.native().recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, &cancel));
+                            let outcome = guard.check(&cache_dir).and_then(|()| crate::details::aircraft::load_catalogue(held.native().recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, &cancel));
                             Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope, outcome })
                         },
                         move |why| Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope: failed_scope, outcome: Err(why) }),

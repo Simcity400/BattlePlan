@@ -10,7 +10,6 @@ use dashboard_engine::{Content, Decision, Delivery, Found, Page, Placement, Requ
 use dataset::Instance;
 use playback_clock::Extent;
 use replay::campaign::live::Compaction;
-use viewer::embed::on_reader::Held;
 use viewer::embed::reader_frames::{Framed, Frames};
 use widget_core::Body;
 
@@ -105,7 +104,7 @@ impl Watching {
     }
 
     fn frames(&self) -> Frames {
-        let Ok((Held::Reader(on), _)) = self.reader().map_source() else { panic!("the map reads this recording through its reader") };
+        let Ok((on, _)) = self.reader().map_source() else { panic!("the map reads this recording through its reader") };
         Frames::new(on.reader(), on.choices().clone())
     }
 }
@@ -185,7 +184,7 @@ fn a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_rev
 
     let sample = watching.app.sample().unwrap();
     let old = match watching.reader().map_source() {
-        Ok((Held::Reader(on), _)) => Arc::downgrade(on.recorded()),
+        Ok((on, _)) => Arc::downgrade(on.recorded()),
         _ => panic!("the old reader feeds the map"),
     };
     let (newest, reader) = io::reopen(&path, joins).expect("the newest whole revision opens");

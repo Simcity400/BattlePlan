@@ -1,7 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use content_reader_equipment_graphics::equipment_graphics::{self, aircraft};
 use content_reader_key_names::{equipment, terrain};
@@ -9,13 +7,6 @@ use content_reader_layers::{LayerRole, ResolvedLayers};
 use content_reader_localisation::localisation::{self, Localisation};
 use content_reader_mesh::mesh::{self, MeshProducts as _};
 use content_reader_parser::parser;
-use replay_columnar::manifest::Status;
-use replay_data::cadence::cadence_in;
-use replay_data::format::FormatVersion;
-use replay_data::rows::TableId;
-use replay_recording::cells::TableReader;
-use replay_recording::columnar_frames::Recording;
-
 pub use game_model::aircraft_catalogue::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,139 +97,6 @@ impl DesignRows {
     }
 }
 
-fn cancelled_error() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "Aircraft catalogue cancelled")
-}
-
-pub fn scan_recording(
-    recording: &Recording,
-    recording_revision: impl Into<String>,
-    cancelled: &AtomicBool,
-) -> io::Result<RecordedDesigns> {
-    if cancelled.load(Ordering::Acquire) {
-        return Err(cancelled_error());
-    }
-    if let Some(damage) = recording.unlocated() {
-        return Err(damage);
-    }
-    let identity = recording.identity()?;
-    let mods: BTreeMap<String, String> = identity
-        .mods
-        .into_iter()
-        .map(|recorded| (recorded.id, recorded.display_name))
-        .collect();
-    let recording_revision = recording_revision.into();
-    let mut warnings = Vec::new();
-
-    let fields = (|| -> io::Result<(usize, usize, usize)> {
-        let eq_col = recording.field(TableId::VariantDefinitions, "equipment_token")?;
-        let entity_col = recording.field(TableId::VariantDefinitions, "explicit_entity")?;
-        let literal_col = recording.field(TableId::LexicalTokens, "literal")?;
-        Ok((eq_col, entity_col, literal_col))
-    })();
-    let (eq_col, entity_col, literal_col) = match fields {
-        Ok(cols) => cols,
-        Err(why) => {
-            warnings.push(format!("Recorded designs were not read: {why}"));
-            return Ok(DesignRows::default().designs(recording_revision, mods, &identity.language, warnings));
-        }
-    };
-    let display_col = recording
-        .field(TableId::VariantDefinitions, "display_name")
-        .ok();
-    let variant_col = recording
-        .field(TableId::VariantDefinitions, "variant_name")
-        .ok();
-    let mut variant_cols = vec![eq_col, entity_col];
-    if let Some(col) = display_col {
-        variant_cols.push(col);
-    }
-    if let Some(col) = variant_col {
-        variant_cols.push(col);
-    }
-
-    let format = FormatVersion::read(recording.format()).ok();
-    let mut found = DesignRows::default();
-
-    for run in 0..recording.run_count() {
-        if cancelled.load(Ordering::Acquire) {
-            return Err(cancelled_error());
-        }
-        let run_info = recording.run(run)?;
-        if run_info.ordinals == 0 {
-            continue;
-        }
-        let mut variants = TableReader::new(
-            recording,
-            run,
-            TableId::VariantDefinitions,
-            Some(&variant_cols),
-        )?;
-        let mut lexical =
-            TableReader::new(recording, run, TableId::LexicalTokens, Some(&[literal_col]))?;
-        lexical.index_keys();
-        let mut scanned_state = false;
-
-        for ordinal in 0..run_info.ordinals {
-            if cancelled.load(Ordering::Acquire) {
-                return Err(cancelled_error());
-            }
-            if ordinal == 0 {
-                variants.seek(recording, 0)?;
-                lexical.seek(recording, 0)?;
-                scanned_state = false;
-            } else {
-                variants.step(recording)?;
-                lexical.step(recording)?;
-                if !variants.changes().quiet() || !lexical.changes().quiet() {
-                    scanned_state = false;
-                }
-            }
-            let hour = run_info
-                .first_hour
-                .saturating_add(i32::try_from(ordinal).unwrap_or(i32::MAX));
-            let read_now = variants.was_read()
-                || format.is_some_and(|version| {
-                    cadence_in(TableId::VariantDefinitions, version).is_refresh(hour)
-                });
-            if !read_now
-                || variants.status() != Status::Complete
-                || lexical.status() != Status::Complete
-                || scanned_state
-            {
-                continue;
-            }
-            let variants_view = variants.view();
-            let lexical_view = lexical.view();
-            for slot in variants_view.rows() {
-                let Some(entity_bytes) = variants_view
-                    .text(entity_col, slot)
-                    .and_then(|id| variants_view.string(id))
-                    .filter(|bytes| !bytes.is_empty())
-                else {
-                    continue;
-                };
-                let kind = variants_view
-                    .number(eq_col, slot)
-                    .and_then(|number| u32::try_from(number).ok())
-                    .and_then(|token| lexical.slot(u128::from(token)))
-                    .and_then(|lex_slot| lexical_view.text(literal_col, lex_slot))
-                    .and_then(|id| lexical_view.string(id))
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .unwrap_or_default();
-                let names = [display_col, variant_col]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|col| variants_view.text(col, slot).and_then(|id| variants_view.string(id)));
-                found.note(kind, entity_bytes, names);
-            }
-            scanned_state = true;
-        }
-    }
-
-    Ok(found.designs(recording_revision, mods, &identity.language, warnings))
-}
-
 pub struct RecordingIndex {
     recording_revision: String,
     recorded_stack_key: [u8; 32],
@@ -255,17 +113,6 @@ pub struct RecordingIndex {
 }
 
 impl RecordingIndex {
-    pub fn from_recording(
-        recording: &Recording,
-        recording_revision: impl Into<String>,
-        recorded_layers: &ResolvedLayers,
-        recorded_localisation: Option<&Localisation>,
-        cancelled: &AtomicBool,
-    ) -> io::Result<Self> {
-        let designs = scan_recording(recording, recording_revision, cancelled)?;
-        Ok(Self::build(designs, recorded_layers, recorded_localisation))
-    }
-
     pub fn build(
         recorded_designs: RecordedDesigns,
         recorded_layers: &ResolvedLayers,
@@ -861,10 +708,7 @@ mod tests {
 
     use content_reader_layers::ResolveOptions;
     use content_reader_layers::content::visual::{self, Choice, RecordedMod};
-    use replay_columnar::envelope;
-    use replay_data::identity::{Identity, IdentityCodec, Mod, Verification};
-    use replay_data::rows::{LexicalTokenRow, VariantDefinitionRow};
-    use replay_journal::synthetic::{Input, Sample, Synthetic};
+    use std::sync::atomic::AtomicBool;
 
     use super::*;
 
@@ -906,115 +750,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    fn encode_identity(language: &str, mods: &[(&str, &str)]) -> Vec<u8> {
-        let identity = Identity {
-            game_version: "Synthetic 1.0".to_owned(),
-            exe_hash: [1; 32],
-            exe_size: 1,
-            vanilla_hash: [2; 32],
-            dlc: Vec::new(),
-            mods: mods
-                .iter()
-                .map(|(id, name)| Mod {
-                    id: (*id).to_owned(),
-                    display_name: (*name).to_owned(),
-                    declared_version: "1.0".to_owned(),
-                    hash: [0; 32],
-                })
-                .collect(),
-            coverage_policy: 5,
-            language: language.to_owned(),
-            recorder_version: "0.1.0-test".to_owned(),
-            collector_hash: [3; 32],
-            verification: Verification::Unchecked,
-        };
-        let mut out = Vec::new();
-        identity.encode(&mut out).unwrap();
-        out
-    }
-
-    fn synthetic_recording(
-        identity_content: Vec<u8>,
-        runs: &[(u64, i32, u32)],
-        mut write: impl FnMut(&mut Synthetic, u32, u32),
-    ) -> Recording {
-        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-        let identity = envelope::Identity {
-            schema: envelope::schema_digest(&replay_recording::schema::schema().unwrap()),
-            campaign: b"zz-air-cat-test".to_vec(),
-            content: identity_content,
-            capture_mode: 0,
-        };
-        let mut file = replay_journal::fixtures::writer(writers, identity, |_| {});
-        for (run, &(branch, first_hour, hours)) in (0u32..).zip(runs) {
-            file.start_run(branch, envelope::epoch::START, first_hour)
-                .unwrap();
-            let mut synthetic = Synthetic::new(branch, first_hour).unwrap();
-            for ordinal in 0..hours {
-                write(&mut synthetic, run, ordinal);
-                synthetic
-                    .end_encoded(|manifest, sections| file.hour(manifest, sections))
-                    .unwrap()
-                    .unwrap();
-            }
-        }
-        let bytes = file
-            .finish()
-            .unwrap()
-            .finish_runs(&[], true, |_| Ok(()))
-            .unwrap()
-            .0
-            .into_inner();
-        Recording::open(bytes).unwrap()
-    }
-
-    fn write_tables(
-        synthetic: &mut Synthetic,
-        read: bool,
-        tokens: &[(u32, &str)],
-        variants: &[(u64, u32, &str, &str)],
-    ) {
-        let lex_rows: Vec<LexicalTokenRow> = tokens
-            .iter()
-            .map(|&(token, literal)| LexicalTokenRow {
-                token,
-                literal: literal.as_bytes().to_vec(),
-            })
-            .collect();
-        let var_rows: Vec<VariantDefinitionRow> = variants
-            .iter()
-            .map(|&(id, equipment_token, model, display)| VariantDefinitionRow {
-                id,
-                equipment_token,
-                explicit_entity: model.as_bytes().to_vec(),
-                display_name: display.as_bytes().to_vec(),
-                ..Default::default()
-            })
-            .collect();
-        synthetic
-            .table(
-                TableId::LexicalTokens,
-                Input::Snapshot {
-                    rows: &lex_rows,
-                    partial: None,
-                    read: true,
-                    sample: Sample::FromReadBit,
-                },
-            )
-            .unwrap();
-        synthetic
-            .table(
-                TableId::VariantDefinitions,
-                Input::Snapshot {
-                    rows: &var_rows,
-                    partial: None,
-                    read,
-                    sample: Sample::FromReadBit,
-                },
-            )
-            .unwrap();
     }
 
     const SYNTHETIC_BASE: &[(&str, &str)] = &[
@@ -1088,85 +823,6 @@ mod tests {
     }
 
     #[test]
-    fn scan_recording_reads_every_branch_skips_unread_hours_and_separates_session_tokens() {
-        let identity = encode_identity("l_english", &[("test2", "Skyline Wings")]);
-        let recording = synthetic_recording(identity, &[(1, 100, 2), (2, 200, 1)], |syn, run, ord| {
-            match (run, ord) {
-                (0, 0) => write_tables(
-                    syn,
-                    true,
-                    &[(7, "zz_scout_frame_1"), (8, "zz_rifle_kit_0")],
-                    &[
-                        (1, 7, "zz_custom_wing_entity", "Night Owl"),
-                        (2, 8, "", ""),
-                        (3, 8, "zz_rifle_entity", ""),
-                    ],
-                ),
-                (0, 1) => write_tables(
-                    syn,
-                    false,
-                    &[(7, "zz_scout_frame_1")],
-                    &[(1, 7, "zz_carried_unread_entity", "")],
-                ),
-                (1, 0) => write_tables(
-                    syn,
-                    true,
-                    &[(7, "zz_rifle_kit_0"), (9, "zz_scout_frame_1")],
-                    &[
-                        (1, 7, "zz_shared_entity", ""),
-                        (4, 9, "zz_second_branch_entity", "Dawn Falcon"),
-                    ],
-                ),
-                _ => unreachable!(),
-            }
-        });
-
-        let scanned = scan_recording(&recording, "rev-scan", &AtomicBool::new(false)).unwrap();
-        assert_eq!(scanned.recording_revision, "rev-scan");
-        assert_eq!(scanned.recorded_language, "english");
-        assert_eq!(scanned.mods.get("test2").map(String::as_str), Some("Skyline Wings"));
-        assert_eq!(
-            scanned.designs,
-            vec![
-                RecordedDesign {
-                    equipment: "zz_rifle_kit_0".into(),
-                    model: "zz_rifle_entity".into(),
-                    variants: Vec::new(),
-                },
-                RecordedDesign {
-                    equipment: "zz_rifle_kit_0".into(),
-                    model: "zz_shared_entity".into(),
-                    variants: Vec::new(),
-                },
-                RecordedDesign {
-                    equipment: "zz_scout_frame_1".into(),
-                    model: "zz_custom_wing_entity".into(),
-                    variants: vec!["Night Owl".into()],
-                },
-                RecordedDesign {
-                    equipment: "zz_scout_frame_1".into(),
-                    model: "zz_second_branch_entity".into(),
-                    variants: vec!["Dawn Falcon".into()],
-                },
-            ]
-        );
-        assert!(
-            !scanned
-                .designs
-                .iter()
-                .any(|d| d.model == "zz_carried_unread_entity")
-        );
-
-        let cancelled = AtomicBool::new(true);
-        assert_eq!(
-            scan_recording(&recording, "rev-scan", &cancelled)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::Interrupted
-        );
-    }
-
-    #[test]
     fn query_origin_refusals_and_paging_follow_picker_order() {
         content_reader_script::test_game::enter();
         let root = TempRoot::new("picker_order");
@@ -1175,24 +831,9 @@ mod tests {
         layers.layers[0].role = LayerRole::Vanilla;
         let loc = localisation::read(&layers, "english").unwrap();
 
-        let identity = encode_identity("l_english", &[]);
-        let recording = synthetic_recording(identity, &[(1, 100, 1)], |syn, _, _| {
-            write_tables(
-                syn,
-                true,
-                &[(7, "zz_scout_frame_1")],
-                &[(1, 7, "zz_designer_wing_entity", "Night Owl")],
-            );
-        });
-
-        let index = RecordingIndex::from_recording(
-            &recording,
-            "rev-1",
-            &layers,
-            Some(&loc),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let mut rows = DesignRows::default();
+        rows.note("zz_scout_frame_1", b"zz_designer_wing_entity", [b"Night Owl".as_slice()]);
+        let index = RecordingIndex::build(rows.designs("rev-1".into(), BTreeMap::new(), "english", Vec::new()), &layers, Some(&loc));
         let input = PresentationInput::recorded(&layers, Some(&loc), "english");
         let presented = PresentedCatalogue::build(&index, &input);
 
