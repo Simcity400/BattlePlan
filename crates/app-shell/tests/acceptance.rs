@@ -539,7 +539,7 @@ fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
 fn a_failed_settings_write_shows_the_failure_and_its_retry() {
     let run = Run::new("unwritten");
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
-    let steps = script([vec![frames(1), light(), frames(1), json!("settle"), frames(1), json!({ "press": "Settings" }), frames(2)]]);
+    let steps = script([past_first_run(), vec![frames(1), light(), frames(1), json!("settle"), frames(1), json!({ "press": "Settings" }), frames(2)]]);
     let end = play_failing_save(&run, steps, &[]);
     assert_eq!(end["app"]["writes"]["settings"]["state"], "failed", "{:#}", end["app"]["writes"]);
     assert!(find(&end, app_shell::chrome::TRY_AGAIN).is_some(), "the failed write offers its retry");
@@ -872,7 +872,7 @@ mod fixture {
 fn a_failed_layouts_write_shows_the_failure_and_its_retry() {
     let run = Run::new("layouts-unwritten");
     std::fs::create_dir_all(config(&run).join("pages.json")).unwrap();
-    let steps = script([vec![
+    let steps = script([past_first_run(), vec![
         frames(1),
         app(json!({ "Pages": "AddPage" })),
         frames(1),
@@ -3546,7 +3546,7 @@ fn a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_nei
 fn play_failing_save(run: &Run, steps: Value, extra: &[&str]) -> Value {
     let out = run.attempt(steps, &run.dir.join("end.json"), extra);
     let said = said(&out);
-    assert!(!out.status.success() && said.contains(app_shell::shell::NOT_SAVED), "the run ends by naming the save that failed: {said}");
+    assert!(!out.status.success() && said.starts_with(&format!("battleplan: {}", app_shell::shell::NOT_SAVED)), "the script runs whole and the run ends by naming the save that failed: {said}");
     run.snapshot("end.json")
 }
 
