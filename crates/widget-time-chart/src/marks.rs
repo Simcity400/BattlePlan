@@ -953,8 +953,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
 }
 
 fn sub_pixel(l: &ChartLayout, line: &LinePlace) -> f32 {
-    let (lo, hi) = l.domain.shown_at_rest();
-    if hi > lo && l.plot.height() > 0.0 { f32::midpoint(line.width, 0.0) * (hi - lo) / l.plot.height() } else { 0.0 }
+    crate::layout::merge_tolerance(&l.domain, l.plot, line.width)
 }
 
 fn dot(out: &mut Out<ChartTarget>, lone: &mut Option<(Point, Color)>, line: &LinePlace, group: Key, n: &mut u32, o: f32) {
