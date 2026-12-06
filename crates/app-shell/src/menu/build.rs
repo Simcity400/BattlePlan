@@ -646,6 +646,10 @@ impl<'u> Menu<'u> {
     }
 
     pub fn segments(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool) -> Option<usize> {
+        self.segments_held(id, labels, tips, selected, full, &[])
+    }
+
+    pub fn segments_held(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool, held: &[usize]) -> Option<usize> {
         let c = self.kit.c;
         let mut chosen = None;
         let track = Style { padding: pad(c.tab_track_pad, c.tab_track_pad), ..row(c.tab_gap) };
@@ -654,21 +658,23 @@ impl<'u> Menu<'u> {
         self.inside(at, |m| {
             for (index, label) in labels.iter().enumerate() {
                 let on = selected == Some(index);
+                let open = !held.contains(&index);
                 let base = centred(Style { size: Size { width: auto(), height: length(c.tab_height) }, padding: pad(c.tab_pad_x, 0.0), ..row(0.0) });
                 let style = if full { grow(base) } else { base };
                 let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
-                    m.text(label, c.tab_font, if on { c.tab_selected_ink } else { c.tab_ink });
+                    let ink = if on { c.tab_selected_ink } else { c.tab_ink };
+                    m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: (*label).to_owned(), role: c.tab_font, ink, lines: Lines::One, dim: !open });
                 });
                 response.widget_info(|| {
-                    let mut info = WidgetInfo::labeled(WidgetType::Button, true, *label);
+                    let mut info = WidgetInfo::labeled(WidgetType::Button, open, *label);
                     info.selected = on.then_some(true);
                     info
                 });
-                let response = match tips.get(index) {
+                let response = match tips.get(index).filter(|tip| !tip.is_empty()) {
                     Some(tip) => kit_ui::on_hover_tooltip(response, &m.kit, tip, false),
                     None => response,
                 };
-                if response.clicked() {
+                if response.clicked() && open {
                     chosen = Some(index);
                 }
             }

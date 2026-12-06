@@ -118,6 +118,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         row_choices: None,
         cells: None,
         unavailable: &empty_unavailable,
+        map_still: None,
         header: None,
         diagnostics: None,
         draft_refused: &draft_refused,

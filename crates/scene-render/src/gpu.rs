@@ -65,6 +65,7 @@ pub(crate) struct LightsGpu {
     pub colours: [[f32; 4]; 4],
     pub pattern: [f32; 4],
     pub ink: [f32; 4],
+    pub image: [f32; 4],
 }
 
 #[repr(C)]

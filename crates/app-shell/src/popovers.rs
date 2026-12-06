@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
 use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, OptionValue, PageId, Placement, PlacementId, Reads, TimeKind, TimeMode, ViewEntry, ViewRef};
@@ -249,10 +247,10 @@ fn custom_speed(text: &str) -> Option<Speed> {
     text.trim().parse::<f64>().ok().and_then(|hours| Speed::custom(hours).ok())
 }
 
-pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
+pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, offer: &crate::add_widgets::Offer<'_>, acts: &mut Vec<Act>) {
     match panel {
         Panel::Closed => {}
-        Panel::Picker { query, chosen } => crate::add_widgets::modal(ctx, kit, app, query, chosen.as_ref(), unavailable, acts),
+        Panel::Picker { query, chosen } => crate::add_widgets::modal(ctx, kit, app, query, chosen.as_ref(), offer, acts),
         Panel::ConfirmDiscard => confirm_menu(ctx, kit, crate::frame::Ctl::Discard, Confirmation { title: "Discard your changes?", detail: "The layout returns to how it was saved.", action: CONFIRM_DISCARD }, acts),
         Panel::ConfirmReset => confirm_menu(ctx, kit, crate::frame::Ctl::ResetLayout, Confirmation { title: "Reset this layout?", detail: "The page returns to its default widgets. Nothing is saved until you choose Done.", action: CONFIRM_RESET }, acts),
     }
