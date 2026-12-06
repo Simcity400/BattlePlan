@@ -227,7 +227,8 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let population = cells::population_of(bytes_of(&values[ATTR_POPULATION as usize][at])).expect("population reads");
     let table = table_of(file, dir, name).expect("the form is declared");
     let (alive, values) = fields(file, dir, table, hour);
-    if !totals && values.len() >= 2 {
+    assert_eq!(values.len(), 2);
+    if !totals {
         let kept_columns: Vec<usize> = columns
             .iter()
             .enumerate()
@@ -260,11 +261,11 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
         }
         let key: Key = keys.key(ordinal as u32).expect("an assigned ordinal");
         if Some(column_of(key)) == name_key {
-            dataset::keyed::NameKey::of(bytes_of(&values[if totals { total_status(0) as usize } else { 0 }][ordinal])).expect("a kept name key reads");
+            dataset::keyed::NameKey::of(bytes_of(&values[total_status(0) as usize][ordinal])).expect("a kept name key reads");
             continue;
         }
-        let rank = || if totals { number_of(&values[total_number(0) as usize][ordinal]).expect("a rank") as u64 } else { i64::from_le_bytes(bytes_of(&values[0][ordinal]).try_into().expect("a rank")) as u64 };
-        let cell = || if totals { total_cell(&values, ordinal) } else { cells::cell(bytes_of(&values[0][ordinal])).expect("a cell reads") };
+        let rank = || number_of(&values[total_number(0) as usize][ordinal]).expect("a rank") as u64;
+        let cell = || total_cell(&values, ordinal);
         rows.entry(row_of(key)).or_default().take(column_of(key), rank, cell);
     }
     let mut ordered: Vec<HeldRow> = rows.into_values().collect();
@@ -871,7 +872,6 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, nam
     let base_name = name.split('?').next().unwrap_or(name);
     let reg = registration(base_name).expect("a registered dataset");
     let decl = crate::decl::written_of(base_name).expect("a declared dataset");
-    let name_key = crate::named::naming_of(base_name).and_then(crate::named::Naming::key).map(column_id);
     let held = carried(reader, at, attrs);
     let recording::Carried::Table { columns: width, keys, cells: values } = &held.body else { panic!("a chain table's attributes are a table") };
     let row = keys.iter().position(|&key| key == ATTR_KEY).expect("the attributes row");
@@ -885,41 +885,26 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, nam
     let population = cells::population_of(&read_bytes(&row[ATTR_POPULATION as usize])).expect("population reads");
     let body = carried(reader, at, form);
     let recording::Carried::Table { columns: body_width, keys, cells: values } = &body.body else { panic!("a chain form is a table") };
-    if *body_width >= 2 {
-        let kept_columns: Vec<usize> = columns
-            .iter()
-            .enumerate()
-            .filter_map(|(at, column)| reg.descriptor().column(&column.key).is_none_or(|spec| kept(decl, spec)).then_some(at))
-            .collect();
-        let mut ordered: Vec<(RowKey, Vec<Cell>)> = Vec::with_capacity(keys.len());
-        for row_idx in 0..keys.len() {
-            let row = &values[row_idx * body_width..(row_idx + 1) * body_width];
-            let _rank = read_number(&row[usize::from(crate::chain::PACKED_RANK)]).expect("a rank") as u64;
-            let raw = read_bytes(&row[usize::from(crate::chain::PACKED_ROW)]);
-            let (key, row_cells, _) = crate::chain::unpack_row(&raw, &kept_columns, columns.len()).expect("a packed row reads");
-            ordered.push((key, row_cells));
-        }
-        ordered.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
-        let mut out = Table::new(columns);
-        for (key, row_cells) in ordered {
-            out.push(key, row_cells).expect("a rebuilt row fits");
-        }
-        return State { table: out, missing, population };
+    assert_eq!(*body_width, 2);
+    let kept_columns: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(at, column)| reg.descriptor().column(&column.key).is_none_or(|spec| kept(decl, spec)).then_some(at))
+        .collect();
+    let mut ordered: Vec<(RowKey, Vec<Cell>)> = Vec::with_capacity(keys.len());
+    for row_idx in 0..keys.len() {
+        let row = &values[row_idx * body_width..(row_idx + 1) * body_width];
+        let _rank = read_number(&row[usize::from(crate::chain::PACKED_RANK)]).expect("a rank") as u64;
+        let raw = read_bytes(&row[usize::from(crate::chain::PACKED_ROW)]);
+        let (key, row_cells, _) = crate::chain::unpack_row(&raw, &kept_columns, columns.len()).expect("a packed row reads");
+        ordered.push((key, row_cells));
     }
-    let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
-    for (at, &key) in keys.iter().enumerate() {
-        let bytes = read_bytes(&values[at]);
-        if Some(column_of(key)) == name_key {
-            dataset::keyed::NameKey::of(&bytes).expect("a kept name key reads");
-            continue;
-        }
-        let rank =|| i64::from_le_bytes(bytes.as_slice().try_into().expect("a rank")) as u64;
-        let cell = || cells::cell(&bytes).expect("a cell reads");
-        rows.entry(row_of(key)).or_default().take(column_of(key), rank, cell);
+    ordered.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+    let mut out = Table::new(columns);
+    for (key, row_cells) in ordered {
+        out.push(key, row_cells).expect("a rebuilt row fits");
     }
-    let mut ordered: Vec<HeldRow> = rows.into_values().collect();
-    ordered.sort_by(|a, b| a.key.as_ref().map(RowKey::as_str).cmp(&b.key.as_ref().map(RowKey::as_str)));
-    State { table: assembled(columns, ordered), missing, population }
+    State { table: out, missing, population }
 }
 
 fn dark_of_standing(standing: &recording::Standing) -> Option<Dark> {

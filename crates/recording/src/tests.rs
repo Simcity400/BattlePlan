@@ -1964,6 +1964,29 @@ fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask
 }
 
 #[test]
+fn a_one_column_chain_is_refused_even_when_it_occurs_only_in_a_later_run() {
+    use recording_format::{Carry, Class, ColumnKind, FileWriter, FormDecl, FormKind, RunStart, Seed, StartReason, TableSpec};
+    for (companion, widths, refused) in [(true, [2, 2], false), (true, [2, 1], true), (false, [1, 1], false)] {
+        let mut writer = FileWriter::create(Vec::new()).unwrap();
+        let declaration = |name: &str| FormDecl { name: name.into(), kind: FormKind::Points, carry: Carry::Local, seed: Seed::Run, carry_table: false };
+        let form = writer.form(declaration("sample"));
+        if companion {
+            writer.form(declaration("sample#table"));
+        }
+        for (index, width) in widths.into_iter().enumerate() {
+            let run = RunId(index as u32);
+            let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).unwrap();
+            let fields = [(ColumnKind::Number, Class::Rare), (ColumnKind::Bytes, Class::Rare)];
+            started.declare(TableSpec::state(TableId::Form(form), Refresh::Hourly, false, &fields[2 - width..]));
+            writer.end_hour(run, 0).unwrap();
+            writer.finish_run(run).unwrap();
+        }
+        let error = open_file(writer.into_sink()).err();
+        assert_eq!(error.as_ref().map(|error| error.name), refused.then_some("one-column chain form"));
+    }
+}
+
+#[test]
 fn a_run_keeps_the_hour_it_was_loaded_at_and_a_run_begun_otherwise_names_none() {
     use recording_format::{FileWriter, RunStart, StartReason};
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");

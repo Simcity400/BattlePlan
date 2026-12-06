@@ -706,6 +706,9 @@ impl LiveWriter {
             }
             Err(refused) => return Err(refused.into()),
         };
+        for dir in recording::run_directories(&recording) {
+            dir.map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
+        }
         let length = recording.revision().length;
         file.set_len(length)?;
         let (records, runs) = read_records(&recording)?;

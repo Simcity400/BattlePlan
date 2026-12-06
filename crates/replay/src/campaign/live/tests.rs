@@ -1403,7 +1403,6 @@ mod definitions {
         let column = dir.tables[at]
             .spec
             .column(recording_format::Field::Value(1))
-            .or_else(|| dir.tables[at].spec.column(recording_format::Field::Value(0)))
             .expect("its bytes");
         let cells = recording_format::scan::column_at(&file, &dir, at, column, hour).unwrap().unwrap_or_default();
         cells
