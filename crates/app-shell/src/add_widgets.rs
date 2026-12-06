@@ -267,6 +267,10 @@ fn inside(rect: egui::Rect, view: egui::Rect) -> bool {
     rect.width() >= 1.0 && rect.height() >= 1.0 && view.contains_rect(rect)
 }
 
+pub(crate) fn search_id() -> Id {
+    Id::new("picker query")
+}
+
 pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option<&ViewRef>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
     let id = Id::new("add widgets");
     let session_id = id.with("session");
@@ -299,16 +303,12 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     }
     let slot = |kind: &str| all.iter().position(|card| card.kind == kind).map_or(0, |at| u32::try_from(at + 1).unwrap_or(u32::MAX));
 
-    let search_id = Id::new("picker query");
+    let search_id = search_id();
     let mut events: Vec<PagesEvent> = Vec::new();
     let mut close = false;
     let mut flash: Option<String> = None;
     let mut ready_flash: Option<PresetId> = None;
     let mut chosen_look = look;
-    let typing_elsewhere = ctx.memory(|memory| memory.focused().is_some_and(|focused| focused != search_id && egui::text_edit::TextEditState::load(ctx, focused).is_some()));
-    if !typing_elsewhere && !ctx.memory(|memory| memory.has_focus(search_id)) && ctx.input(|input| input.key_pressed(egui::Key::Slash) && !input.modifiers.ctrl && !input.modifiers.alt) {
-        ctx.memory_mut(|memory| memory.request_focus(search_id));
-    }
     if searching && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         events.push(PagesEvent::Query(String::new()));
     }

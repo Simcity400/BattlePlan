@@ -345,7 +345,6 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
     let fill = screen.width() < c.settings_modal_fill_below;
     let margin = c.settings_modal_margin;
     let size = if fill { screen.size() } else { egui::vec2((screen.width() - margin - margin).min(c.settings_modal_max_width), (screen.height() - margin - margin).min(c.settings_modal_max_height)) };
-    let typing = ctx.memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     let mut close = false;
     let shape = crate::menu::Modal { id: modal_id(), label: SETTINGS, width: size.x, height: Some(size.y), radius: (!fill).then_some(c.overlay_radius) };
     let out = crate::menu::modal(ctx, kit, &shape, |m| {
@@ -373,9 +372,6 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
     if close || out.dismissed {
         closed(ctx);
         acts.push(Act::app(AppEvent::Go(app.back())));
-    }
-    if !typing && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Slash)) {
-        ctx.memory_mut(|memory| memory.request_focus(search_id()));
     }
 }
 

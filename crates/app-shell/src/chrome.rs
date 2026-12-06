@@ -519,7 +519,12 @@ impl Chrome {
         let mut acts = access_acts;
         let mut central = screen;
         if std::mem::take(&mut self.focus_search) {
-            self.ctx.memory_mut(|memory| memory.request_focus(search_id()));
+            let target = match shown.app.location() {
+                Location::Settings(_) => crate::settings_page::search_id(),
+                _ if crate::arrange::editing(shown.app).is_some_and(|(_, panel)| matches!(panel, app_state::pages::Panel::Picker { .. })) => crate::add_widgets::search_id(),
+                _ => search_id(),
+            };
+            self.ctx.memory_mut(|memory| memory.request_focus(target));
         }
         let kit = self.kit.clone();
         let search = &mut self.search;

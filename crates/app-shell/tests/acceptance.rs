@@ -499,6 +499,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
     let steps = script([
         vec![frames(1), json!({ "snapshot": run.path("first.json") }), json!({ "press": app_shell::settings_page::CLOSE_SETTINGS }), frames(2), json!({ "snapshot": run.path("closed.json") })],
         vec![json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("folders.json") })],
+        vec![json!({ "key": { "name": "Slash" } }), json!({ "text": "/" }), frames(2), json!({ "snapshot": run.path("slash.json") })],
         vec![json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
         vec![json!({ "press": "Appearance" }), frames(2), json!({ "press": LIGHT }), frames(2), json!("settle"), frames(1)],
     ]);
@@ -507,6 +508,11 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
     assert_eq!(run.snapshot("closed.json")["app"]["location"], "Map", "Close Settings leaves the first run");
     let folders = run.snapshot("folders.json");
     assert_eq!(folders["app"]["location"], json!({ "Settings": "Folders" }), "the sidebar's Settings opens Settings again");
+    let slash = run.snapshot("slash.json");
+    let focused = slash["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).cloned();
+    assert_eq!(focused.as_ref().and_then(|n| n["label"].as_str()), Some(app_shell::settings_page::SEARCH_SETTINGS_LABEL), "/ moves the keyboard to the search of Settings, not the sidebar's under it: {focused:?}");
+    assert_eq!(focused.as_ref().and_then(|n| n["value"].as_str()), Some(""), "and the slash is not typed into it");
+    assert_eq!(slash["app"]["location"], json!({ "Settings": "Folders" }));
     for field in ["Game Folder", "Paradox User Folder", "Recordings Folder", app_shell::settings_page::CHOOSE] {
         assert!(find(&folders, field).is_some(), "the folders page offers {field}");
     }
@@ -1141,9 +1147,19 @@ fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_c
         vec![json!({ "resize": [1920, 1080] }), frames(2), json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("all.json") }), json!({ "shot": run.path("picker.png") })],
         vec![json!({ "press": FIND_VIEW }), frames(1), json!({ "text": card.title }), frames(2), json!({ "snapshot": run.path("found.json") })],
         choose,
-        vec![json!({ "press": ADD_TO_PAGE }), frames(2), json!({ "snapshot": run.path("added.json") }), json!({ "press": CLOSE_PICKER }), frames(2)],
+        vec![json!({ "press": ADD_TO_PAGE }), frames(2), json!({ "snapshot": run.path("added.json") })],
+        vec![json!({ "press": app_shell::menu::build::CLEAR_SEARCH }), frames(1), json!({ "press": app_shell::add_widgets::GALLERY }), frames(2)],
+        vec![json!({ "key": { "name": "Slash" } }), json!({ "text": "/" }), frames(1), json!({ "text": card.title }), frames(2), json!({ "snapshot": run.path("slashed.json") })],
+        vec![json!({ "key": { "name": "Escape" } }), frames(2), json!({ "snapshot": run.path("cleared.json") }), json!({ "press": CLOSE_PICKER }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
+    let slashed = run.snapshot("slashed.json");
+    let listed_query = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == FIND_VIEW && n["role"] == "TextInput").and_then(|n| n["value"].as_str()).unwrap_or("").to_owned();
+    let focused =|snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
+    assert_eq!(focused(&slashed).as_deref(), Some(FIND_VIEW), "/ in the gallery moves the keyboard to the search: {:#}", slashed["app"]["input"]);
+    assert!(listed_query(&slashed) == card.title, "and what follows is the search, without the slash: {:?}", listed_query(&slashed));
+    let cleared = run.snapshot("cleared.json");
+    assert!(listed_query(&cleared).is_empty() && find(&cleared, CLOSE_PICKER).is_some(), "the first Esc clears the search and keeps the catalogue open");
     let all = run.snapshot("all.json");
     let unavailable = app_shell::catalogue::unavailable();
     let groups: std::collections::BTreeSet<&str> = catalogue.views.iter().map(|e| e.category.as_str()).collect();
