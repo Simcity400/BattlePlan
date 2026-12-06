@@ -146,6 +146,11 @@ fn config(run: &Run) -> PathBuf {
 
 const LIGHT: &str = "Colour Scheme: Light";
 
+fn named_theme(name: &str) -> Value {
+    let theme = app_state::settings::Theme { id: name.into(), name: name.into(), ..app_state::look::built_in_theme(app_state::look::reference()) };
+    serde_json::to_value(theme).unwrap()
+}
+
 fn light() -> Value {
     let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     settings["appearance"]["scheme"] = json!("Light");
@@ -698,8 +703,7 @@ fn the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_orde
 fn file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_started() {
     let run = Run::new("lane");
     let to = run.path("theme.json");
-    let theme = |name: &str| json!({ "id": name, "name": name, "dark": {}, "light": {} });
-    let export = |name: &str| app(json!({ "Files": { "Start": { "ExportTheme": { "theme": theme(name), "to": to } } } }));
+    let export = |name: &str| app(json!({ "Files": { "Start": { "ExportTheme": { "theme": named_theme(name), "to": to } } } }));
     let steps = script([vec![frames(1), json!("hold-files"), export("first"), frames(1), app(json!({ "Files": "Cancel" })), frames(1), export("second"), frames(1), json!({ "snapshot": run.path("held.json") }), json!("release-files"), frames(1), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     let held = run.snapshot("held.json");
@@ -1685,7 +1689,7 @@ fn user_sequence(seed: u64, recordings: &[String], files: &Path, length: usize) 
                 vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "down": { "x": x + 40, "y": y, "button": "secondary" } }), frames(1), json!({ "up": { "x": x + 40, "y": y, "button": "secondary" } }), json!({ "up": { "x": x + 80, "y": y } })]
             }
             16 => if random.below(2) == 0 { vec![json!("device-lost")] } else { vec![json!("hide"), frames(2), json!("unhide")] },
-            17 => vec![json!("hold-pool"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": { "id": "theme-p", "name": "P", "dark": {}, "light": {} }, "to": files.join("export.json") } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-pool")],
+            17 => vec![json!("hold-pool"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": named_theme("theme-p"), "to": files.join("export.json") } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-pool")],
             _ => {
                 let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
                 settings["appearance"]["scheme"] = json!("Light");
@@ -2229,16 +2233,23 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
     let run = Run::new(&format!("every-family-{id}"));
     let recording = run.recording("campaign");
     let sidebar = opened_dashboard(&run, &recording);
-    let node = sidebar["accessibility"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .take_while(|node| node["label"].as_str() != Some(app_shell::access::DASHBOARD))
-        .find(|node| node["role"] == "Button" && node["label"].as_str() == Some(page.label.as_str()) && node["bounds"].is_array())
-        .unwrap_or_else(|| panic!("sidebar lists page “{}”", page.label));
-    let b: Vec<f64> = node["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let (tab_x, tab_y) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-    let visit = || vec![json!({ "click": { "x": tab_x, "y": tab_y } }), frames(2), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(2)];
+    let tab = |label: &str| sidebar["accessibility"].as_array().unwrap().iter().take_while(|node| node["label"].as_str() != Some(app_shell::access::DASHBOARD)).find(|node| node["role"] == "Button" && node["label"].as_str() == Some(label) && node["bounds"].is_array()).cloned();
+    let centre = |node: &Value| {
+        let b: Vec<f64> = node["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+    };
+    let to_tab = match tab(&page.label) {
+        Some(node) => {
+            let (x, y) = centre(&node);
+            vec![json!({ "click": { "x": x, "y": y } })]
+        }
+        None => {
+            let first = tab(&catalogue.pages[0].label).unwrap_or_else(|| panic!("sidebar lists the first page “{}”", catalogue.pages[0].label));
+            let (x, y) = centre(&first);
+            vec![json!({ "wheel": { "x": x, "y": y, "dy": -400.0 } }), frames(2), json!({ "press": page.label })]
+        }
+    };
+    let visit = || [to_tab.clone(), vec![frames(2), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(2)]].concat();
     let probe = |height: u32, name: &str| -> (Value, Value) {
         let steps = vec![vec![json!({ "draw": false })], opened(&recording), vec![json!({ "resize": [1280, height] }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{name}-landing.json")) })], visit(), vec![json!({ "snapshot": run.path(&format!("{name}.json")) })]];
         run.play(script(steps), &[]);
