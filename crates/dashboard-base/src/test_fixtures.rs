@@ -44,7 +44,6 @@ pub fn content_identity_with_tables(
             cache_dir: root.join("cache"),
         },
         allow_unverified: true,
-        presentation: Default::default(),
     };
     std::fs::create_dir_all(root.join("dlc")).unwrap();
     declare_languages(root);
