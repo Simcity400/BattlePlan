@@ -7,7 +7,7 @@ use game_model::naval_battle::{
     NO_FLEETS, NO_NAMED_SHIPS, NavalBattleDetail, NavalBattleStatus, NavalFleetSide, NavalResultAt, SinkingSummary,
 };
 use scene_marks::{ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
-use scene_style::{ChromeStyle, ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole, TypeStyle};
+use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole, TypeStyle};
 use super::land_battle::{countries_summary, figure_display};
 use crate::missing::{BUSY, DASH, DATA_MISSING};
 use widget_core::tooltip::{TipRow, TipValue, Tone};
@@ -191,7 +191,7 @@ pub fn lay_sides(
     text: &dyn TextMeasure,
     nodes: &mut Vec<crate::access::Node>,
 ) {
-    let styles = FamilyStyles::at(tokens.scale);
+    let styles = tokens.styles();
     let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let pad = tokens.space.get(SpaceRole::Sm);
@@ -371,7 +371,7 @@ pub fn lay_unlinked_sinking(
     tokens: &Tokens,
     text: &dyn TextMeasure,
 ) -> DetailsLaid {
-    let styles = FamilyStyles::at(tokens.scale);
+    let styles = tokens.styles();
     let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let pad = tokens.space.get(SpaceRole::Sm);
@@ -554,7 +554,7 @@ pub fn lay_details(
     tokens: &Tokens,
     text: &dyn TextMeasure,
 ) -> DetailsLaid {
-    let styles = FamilyStyles::at(tokens.scale);
+    let styles = tokens.styles();
     let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let pad = tokens.space.get(SpaceRole::Sm);

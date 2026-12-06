@@ -146,7 +146,6 @@ mod tests {
             launch: None,
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
-            built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
             paths: app_state::settings::PathSyntax::Unix,
             grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
         };

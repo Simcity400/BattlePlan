@@ -91,8 +91,7 @@ fn expected(b: &Build) -> Vec<(Record, SlotRecord)> {
                     translate: [t.translate.x, t.translate.y],
                     scale: [t.scale.x, t.scale.y],
                     opacity: t.opacity,
-                    wave: [0.0, 0.0],
-                    phase: 0.0,
+                    ..SlotRecord::IDENTITY
                 }
             };
             out.push((Record { slot: 0, ..*r }, s));

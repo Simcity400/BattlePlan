@@ -29,9 +29,8 @@ use crate::update::{Update, UpdateEffect, UpdateEvent};
 pub enum Section {
     Folders,
     Appearance,
-    Graphics,
-    Updates,
-    Diagnostics,
+    Map,
+    About,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +50,6 @@ pub struct Start {
     pub launch: Option<Launch>,
     pub session: Folders,
     pub set_aside: Folders,
-    pub built_in_themes: Vec<String>,
     pub paths: PathSyntax,
     pub grid: GridMetrics,
 }
@@ -229,7 +227,6 @@ pub struct App {
     borrowed: bool,
     notices: Notices,
     files: FileJobs,
-    built_in_themes: Vec<String>,
     paths: PathSyntax,
     grid: GridMetrics,
     set_aside: Folders,
@@ -305,7 +302,6 @@ impl App {
             borrowed: false,
             notices: Notices::new(notices),
             files: FileJobs::default(),
-            built_in_themes: start.built_in_themes,
             paths: start.paths,
             grid: start.grid,
             set_aside: start.set_aside,
@@ -351,6 +347,10 @@ impl App {
             Location::Settings(_) => self.back,
             here => here,
         }
+    }
+
+    pub fn page(&self) -> Location {
+        self.back()
     }
 
     pub fn campaigns(&self) -> &Campaigns {
@@ -853,7 +853,7 @@ impl App {
             AppEvent::PopOut(PopOutEvent::Open) if self.showing().is_none() => Outcome::refuse(NOTHING_TO_POP_OUT),
             AppEvent::PopOut(event) => self.popout.step(event).map(AppEffect::PopOut),
             AppEvent::MapHere(id) => {
-                let on_page = self.location == Location::Analytics && self.map_tiles().contains(&id);
+                let on_page = self.page() == Location::Analytics && self.map_tiles().contains(&id);
                 if !on_page || self.popout.open() || self.borrowed {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
@@ -903,22 +903,34 @@ impl App {
             AppEvent::Files(FilesEvent::StartUnder(..)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Files(FilesEvent::Start(job @ Job::StoreImage { .. })) => {
                 let Job::StoreImage { use_for, .. } = &job else { unreachable!("matched above") };
-                let under = self.settings.value().choice(use_for);
+                let under = self.settings.value().choice(use_for, self.theme.draft());
                 self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
             }
             AppEvent::Files(FilesEvent::Retry) if matches!(self.files.state(), crate::files::Files::Failed { job: Job::StoreImage { .. }, .. }) => {
                 let Some(job) = self.files.job().cloned() else { unreachable!("matched above") };
                 let Job::StoreImage { use_for, .. } = &job else { unreachable!("matched above") };
-                let under = self.settings.value().choice(use_for);
+                let under = self.settings.value().choice(use_for, self.theme.draft());
                 self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
             }
             AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
                 let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
-                if self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for)) {
+                if self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for, self.theme.draft())) {
                     let notice = Notice { about: crate::notice::About::Fact(format!("kept image {image}")), text: crate::files::not_chosen(&image), dismissal: crate::notice::Dismissal::ByUser };
                     let outcome = self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files);
                     self.notices.step(NoticeEvent::Raise(notice));
                     return outcome;
+                }
+                if use_for == crate::files::ImageUse::Backdrop {
+                    let Some(mut draft) = self.theme.draft().cloned() else {
+                        return self.files.step(FilesEvent::NotDone { token, why: crate::files::NO_THEME_OPEN.into() }).map(AppEffect::Files);
+                    };
+                    draft.style.backdrop = crate::settings::Backdrop::Image(image.clone());
+                    let mut out: Vec<AppEffect> = match self.files.step(FilesEvent::Stored { token, image }).split() {
+                        Ok(effects) => effects.into_iter().map(AppEffect::Files).collect(),
+                        Err(outcome) => return outcome,
+                    };
+                    out.extend(self.theme_step(ThemeEvent::Edit(draft)).unwrap_or_default());
+                    return Outcome::Applied(out);
                 }
                 let next = self.settings.value().with_image(image.clone(), &use_for);
                 if let Err(refusal) = Document::check(&next) {
@@ -942,8 +954,9 @@ impl App {
                 };
                 match imported {
                     Some(theme) if self.theme == ThemeEditor::Closed => {
-                        self.theme.step(ThemeEvent::Begin { base: None, draft: theme });
-                        self.location = Location::Settings(Section::Appearance);
+                        let half = crate::settings::Half::Dark;
+                        self.theme.step(ThemeEvent::Begin { base: None, draft: theme, half });
+                        self.location = self.back();
                     }
                     Some(theme) => {
                         let about = crate::notice::About::Fact(format!("imported theme {}", theme.id));
@@ -1292,13 +1305,21 @@ impl App {
     }
 
     fn theme_step(&mut self, event: ThemeEvent) -> Result<Vec<AppEffect>, Outcome<AppEffect>> {
+        let opening = matches!(event, ThemeEvent::Begin { .. });
         let (theme, next) = self.themed(event)?;
+        let closing = theme == ThemeEditor::Closed && self.theme != ThemeEditor::Closed;
         self.theme = theme;
+        if opening {
+            self.location = self.back();
+        } else if closing {
+            self.back = self.back();
+            self.location = Location::Settings(Section::Appearance);
+        }
         Ok(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect())
     }
 
     fn not_built_in(&self, next: &Settings) -> Result<(), Refusal> {
-        let built_in = |theme: &&crate::settings::Theme| self.built_in_themes.iter().any(|name| name.trim().to_lowercase() == theme.name.trim().to_lowercase());
+        let built_in = |theme: &&crate::settings::Theme| crate::look::built_ins().any(|built| built.name.to_lowercase() == theme.name.trim().to_lowercase());
         match next.themes.iter().find(built_in) {
             Some(theme) => Err(Refusal(crate::settings::built_in(&theme.name))),
             None => Ok(()),
@@ -1586,11 +1607,11 @@ impl App {
         if self.popout.open() {
             return Some(MapSurface::PopOut);
         }
-        let in_app = matches!(self.location, Location::Map | Location::Analytics);
+        let in_app = matches!(self.page(), Location::Map | Location::Analytics);
         if in_app && self.borrowed {
             return Some(MapSurface::Battle);
         }
-        match self.location {
+        match self.page() {
             Location::Map => Some(MapSurface::Page),
             Location::Analytics => {
                 let tiles = self.map_tiles();

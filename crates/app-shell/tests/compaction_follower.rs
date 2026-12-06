@@ -36,7 +36,6 @@ fn app() -> App {
         launch: None,
         session: Default::default(),
         set_aside: Default::default(),
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: if cfg!(windows) { app_state::settings::PathSyntax::Windows } else { app_state::settings::PathSyntax::Unix },
         grid: app_state::layout::GridMetrics { row: 26.0, gap: 6.0 },
     });

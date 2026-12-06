@@ -55,7 +55,6 @@ fn ready_fly_app() -> (App, Token) {
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: PathSyntax::Unix,
         grid: GridMetrics { row: 48.0, gap: 8.0 },
     };

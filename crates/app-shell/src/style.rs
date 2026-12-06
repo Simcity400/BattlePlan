@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use app_state::settings::{Motion, Settings};
 use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
-use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Srgb8, Theme, ThemeInputs, Tokens, TypeFamily, TypeRole, TypeStyle};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole, Theme, Tokens, TypeFamily, TypeRole, TypeStyle};
 
 pub use crate::components::colour;
 
@@ -21,6 +21,7 @@ pub fn family_name(family: TypeFamily) -> &'static str {
         TypeFamily::Display => "display",
         TypeFamily::Tables => "tables",
         TypeFamily::Diagnostics => "diagnostics",
+        TypeFamily::Figures => "figures",
     }
 }
 
@@ -68,7 +69,7 @@ pub fn fonts_for(families: &scene_text::Families, catalogue: Option<&scene_text:
         fonts.font_data.insert(face.name.to_owned(), Arc::new(egui::FontData::from_static(face.bytes)));
         names.push(face.name.to_owned());
     }
-    let mut chosen = [None, None, None, None];
+    let mut chosen = [None, None, None, None, None];
     for (slot, family) in chosen.iter_mut().zip(families) {
         let Some(family) = family else { continue };
         let key = format!("chosen {family}");
@@ -108,21 +109,20 @@ pub fn fonts_for(families: &scene_text::Families, catalogue: Option<&scene_text:
         fonts.families.insert(FontFamily::Name(family_name(family).into()), lead(&chosen[family.index()], inter_list));
     }
     let mono = &tabular_list[usize::from(chosen[TypeFamily::Interface.index()].is_some())..];
-    fonts.families.insert(FontFamily::Name(family_name(TypeFamily::Diagnostics).into()), lead(&chosen[TypeFamily::Diagnostics.index()], mono));
+    for family in [TypeFamily::Diagnostics, TypeFamily::Figures] {
+        fonts.families.insert(FontFamily::Name(family_name(family).into()), lead(&chosen[family.index()], mono));
+    }
     fonts
 }
 
-pub fn typography(settings: &Settings) -> scene_style::Typography {
-    let sizes = &settings.typography;
-    let defaults = app_state::settings::Typography::default();
-    let ratio = |size: u8, default: u8| f32::from(size) / f32::from(default);
-    let drawn = settings.drawn_families();
-    scene_style::Typography {
-        interface: ratio(sizes.interface_size, defaults.interface_size),
-        display: ratio(sizes.display_size, defaults.display_size),
-        diagnostics: ratio(settings.drawn_diagnostics_size(), defaults.diagnostics_size),
-        own: drawn.map(|family| family.is_some()),
-    }
+pub fn families(theme: &app_state::settings::Theme) -> scene_text::Families {
+    let [titles, text, figures] = app_state::look::fonts(theme);
+    [text.clone(), titles, text, None, figures]
+}
+
+pub fn typography(settings: &Settings, families: &scene_text::Families) -> scene_style::Typography {
+    let size = f32::from(settings.typography.size) / f32::from(app_state::settings::Typography::default().size);
+    scene_style::Typography { interface: size, display: size, diagnostics: size, own: families.clone().map(|family| family.is_some()) }
 }
 
 pub fn visuals(tokens: &Tokens, c: &ChromeStyle) -> egui::Visuals {
@@ -200,7 +200,7 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     style
 }
 
-fn paint(colour: scene_style::Colour) -> egui::Color32 {
+pub fn paint(colour: scene_style::Colour) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(colour.srgb.r, colour.srgb.g, colour.srgb.b, scene_style::pack_alpha(colour.alpha))
 }
 
@@ -219,54 +219,12 @@ pub fn theme_mode(settings: &Settings, system_dark: bool) -> Mode {
     }
 }
 
-pub const CANVAS: &str = "canvas";
-pub const ACCENT: &str = "accent";
-pub const GLOW: &str = "glow";
-
-fn inputs(settings: &Settings, mode: Mode) -> Result<ThemeInputs, String> {
-    let look = &settings.appearance;
-    let id = match mode {
-        Mode::Dark => &look.dark_theme,
-        Mode::Light => &look.light_theme,
-    };
-    let reference = ThemeInputs::reference(mode);
-    let Some(custom) = settings.themes.iter().find(|theme| &theme.id == id) else { return Ok(ThemeInputs { contrast: look.contrast, ..reference }) };
-    let values = match mode {
-        Mode::Dark => &custom.dark,
-        Mode::Light => &custom.light,
-    };
-    let read = |key: &str, fallback: Srgb8| match values.get(key) {
-        Some(text) => Srgb8::from_hex(text).map_err(|_| format!("The theme “{}” gives {key} as “{text}”, which isn’t a #rrggbb colour.", custom.name)),
-        None => Ok(fallback),
-    };
-    Ok(ThemeInputs { canvas: read(CANVAS, reference.canvas)?, accent: read(ACCENT, reference.accent)?, glow: read(GLOW, reference.glow)?, contrast: look.contrast, mode })
-}
-
-fn appearance(settings: &Settings) -> scene_style::Appearance {
-    let look = &settings.appearance;
-    scene_style::Appearance {
-        glass: look.glass,
-        chrome_glass: look.chrome_glass,
-        radius: look.radius,
-        chart_motion: match look.chart_motion {
-            app_state::settings::ChartMotion::Snappy => scene_style::ChartMotion::Snappy,
-            app_state::settings::ChartMotion::Smooth => scene_style::ChartMotion::Smooth,
-            app_state::settings::ChartMotion::Cinematic => scene_style::ChartMotion::Cinematic,
-        },
-    }
-}
-
 pub fn built_in(settings: &Settings, mode: Mode) -> Theme {
-    Theme::built_in(mode).with_appearance(&appearance(settings))
+    app_state::look::fallback(mode, settings.appearance.chart_motion)
 }
 
 pub fn theme(settings: &Settings, mode: Mode) -> Result<Theme, String> {
-    let inputs = inputs(settings, mode)?;
-    if inputs == ThemeInputs::reference(mode) {
-        return Ok(built_in(settings, mode));
-    }
-    let appearance = appearance(settings);
-    Theme::custom(inputs).map(|theme| theme.with_appearance(&appearance)).map_err(|error| error.to_string())
+    app_state::look::resolve(settings, mode)
 }
 
 pub fn reduced(settings: &Settings, system_reduced: bool) -> bool {
@@ -295,7 +253,7 @@ pub fn system_reduced_motion() -> bool {
 pub struct Look {
     pub mode: Mode,
     pub appearance: app_state::settings::Appearance,
-    pub themes: Vec<app_state::settings::Theme>,
+    pub theme: app_state::settings::Theme,
     pub scale: u32,
     pub interface: u16,
     pub reduced: bool,
@@ -305,15 +263,17 @@ pub struct Look {
 
 impl Look {
     pub fn of(settings: &Settings, (system_dark, system_reduced): (bool, bool), pixels_per_point: f32) -> Self {
+        let theme = app_state::look::chosen(settings);
+        let families = families(&theme);
         Self {
             mode: theme_mode(settings, system_dark),
             appearance: settings.appearance.clone(),
-            themes: settings.themes.clone(),
+            typography: typography(settings, &families),
+            families,
+            theme,
             scale: pixels_per_point.to_bits(),
             interface: settings.map.interface_scale,
             reduced: reduced(settings, system_reduced),
-            families: settings.drawn_families(),
-            typography: typography(settings),
         }
     }
 }
@@ -328,7 +288,8 @@ pub struct Styled {
 pub fn styled(theme: &Theme, pixels_per_point: f32) -> Result<Styled, String> {
     let scale = Scale::new(pixels_per_point).map_err(|_| "The window reports no usable scale.")?;
     let unit = Scale::new(1.0).map_err(|_| "no unit scale")?;
-    Ok(Styled { tokens: Tokens::resolve(theme, scale), styles: FamilyStyles::at(scale), logical: Tokens::resolve(theme, unit), logical_styles: FamilyStyles::at(unit) })
+    let (tokens, logical) = (Tokens::resolve(theme, scale), Tokens::resolve(theme, unit));
+    Ok(Styled { styles: tokens.styles(), logical_styles: logical.styles(), tokens, logical })
 }
 
 impl Styled {
@@ -368,12 +329,12 @@ mod tests {
     #[test]
     fn the_chrome_draws_a_role_in_its_chosen_family_and_a_family_no_longer_installed_in_inter() {
         let catalogue = catalogue();
-        let chosen: scene_text::Families = [Some("Test Tabular".into()), None, None, None];
+        let chosen: scene_text::Families = [Some("Test Tabular".into()), None, None, None, None];
         let body = FontId::new(12.0, FontFamily::Proportional);
         let inter = width(fonts(), body.clone(), "1111");
         let drawn = width(fonts_for(&chosen, Some(&catalogue)), body.clone(), "1111");
         assert!(drawn > inter + 1.0, "the interface family measures its own ones: {drawn} vs {inter}");
-        let gone: scene_text::Families = [Some("A Font Since Removed".into()), Some("A Font Since Removed".into()), None, Some("A Font Since Removed".into())];
+        let gone: scene_text::Families = [Some("A Font Since Removed".into()), Some("A Font Since Removed".into()), None, None, Some("A Font Since Removed".into())];
         let fallen = fonts_for(&gone, Some(&catalogue));
         let defaults = fonts();
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
@@ -383,25 +344,28 @@ mod tests {
     }
 
     #[test]
-    fn each_role_maps_to_its_own_chrome_family_only_when_it_has_one_and_the_defaults_are_todays() {
-        let tokens = Tokens::resolve(&Theme::built_in(Mode::Dark), Scale::new(1.0).unwrap());
-        assert_eq!(font_id(&tokens, TypeRole::Title), FontId::new(tokens.type_scale.title.size, FontFamily::Proportional));
-        assert_eq!(font_id(&tokens, TypeRole::Data), FontId::new(tokens.type_scale.data.size, FontFamily::Monospace));
-        let style = egui_style(&tokens, &FamilyStyles::at(Scale::new(1.0).unwrap()), false);
-        assert_eq!(style.text_styles[&TextStyle::Monospace], FontId::new(tokens.type_scale.data.size, FontFamily::Monospace), "the diagnostics report draws as it always has");
-        let mut settings = Settings::default();
-        settings.fonts.display = "Test Tabular".into();
-        settings.fonts.diagnostics = "Test Tabular".into();
-        settings.typography.advanced = true;
-        settings.typography.display_size = 20;
-        settings.typography.diagnostics_size = 8;
-        let typed = tokens.clone().typed(typography(&settings));
-        assert_eq!(font_id(&typed, TypeRole::Title), FontId::new(tokens.type_scale.title.size * 20.0 / 14.0, FontFamily::Name("display".into())));
-        assert_eq!(font_id(&typed, TypeRole::Body), font_id(&tokens, TypeRole::Body), "the interface keeps Inter at its size");
-        let style = egui_style(&typed, &FamilyStyles::at(Scale::new(1.0).unwrap()), false);
-        assert_eq!(style.text_styles[&TextStyle::Monospace], FontId::new(tokens.type_scale.data.size * 8.0 / 12.0, FontFamily::Name("diagnostics".into())));
-        let defs = fonts_for(&settings.drawn_families(), Some(&catalogue()));
-        assert_eq!(defs.families[&FontFamily::Name("display".into())].first().map(String::as_str), Some("chosen Test Tabular"));
-        assert_eq!(defs.families[&FontFamily::Name("diagnostics".into())].first().map(String::as_str), Some("chosen Test Tabular"));
+    fn a_theme_s_titles_text_and_figures_fonts_draw_their_roles_and_the_bundled_faces_are_found() {
+        let atlas = app_state::look::built_in_theme(app_state::look::built_in("atlas").unwrap());
+        let families = families(&atlas);
+        assert_eq!(families, [Some("Source Serif 4".into()), Some("Fraunces".into()), Some("Source Serif 4".into()), None, Some("IBM Plex Mono".into())]);
+        let tokens = Tokens::resolve(&Theme::built_in(Mode::Dark), Scale::new(1.0).unwrap()).typed(typography(&Settings::default(), &families));
+        assert_eq!(font_id(&tokens, TypeRole::Title).family, FontFamily::Name("display".into()));
+        assert_eq!(font_id(&tokens, TypeRole::Data).family, FontFamily::Name("figures".into()), "tabular roles draw in the Figures font");
+        assert_eq!(font_id(&tokens, TypeRole::Body).family, FontFamily::Proportional);
+        let bundled = scene_text::Catalogue::bundled();
+        for name in ["Fraunces", "Source Serif 4", "IBM Plex Mono", "IBM Plex Sans Condensed", "Space Grotesk", "Space Mono", "Manrope"] {
+            assert!(bundled.regular(name).is_some(), "{name} is bundled");
+        }
+        let defs = fonts_for(&families, Some(&bundled));
+        assert_eq!(defs.families[&FontFamily::Name("figures".into())].first().map(String::as_str), Some("chosen IBM Plex Mono"));
+        let plain = app_state::look::built_in_theme(app_state::look::reference());
+        assert_eq!(families_of(&plain), [None, None, None, None, None], "BattlePlan draws Inter everywhere");
+        let mut bigger = Settings::default();
+        bigger.typography.size = 20;
+        assert_eq!(typography(&bigger, &families_of(&plain)).interface, 20.0 / 16.0);
+    }
+
+    fn families_of(theme: &app_state::settings::Theme) -> scene_text::Families {
+        families(theme)
     }
 }

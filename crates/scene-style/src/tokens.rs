@@ -5,6 +5,7 @@ use crate::generated::{
     FocusRing, Followers, GATE, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_GRAIN, GLASS_HIGHLIGHT, GLASS_LEGIBLE, GLASS_SATURATION,
     GlassSurface, Grid, LENS, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
 };
+use crate::library::BackdropStyle;
 use crate::glass::{Backdrop, GlassRecipe, GlassTier, LiquidGlass, Material, legible_window};
 use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
@@ -42,9 +43,9 @@ impl Tokens {
     pub fn resolve(theme: &Theme, scale: Scale) -> Self {
         let appearance = *theme.appearance();
         let stroke = Strokes::at(scale);
-        let radius = appearance.radii(Radii::at(scale));
+        let radius = appearance.radii(scale);
         let blur = appearance.blurs(Blurs::at(scale));
-        let colour = *theme.colour();
+        let colour = appearance.panels.applied(theme.colour());
         let elevation = Elevations::at(theme.mode(), scale, &colour);
         let inks = GLASS_LEGIBLE.map(|role| colour.get(role));
         let materials = GlassSurface::ALL.map(|surface| {
@@ -143,10 +144,24 @@ impl Tokens {
     }
 
     pub fn backdrop(&self) -> Backdrop {
+        let lit = self.appearance.backdrop == BackdropStyle::Ambient;
         Backdrop {
             canvas: self.colour(BACKDROP_CANVAS),
-            lights: BACKDROP_LIGHTS.map(|role| self.colour(role)),
+            lights: BACKDROP_LIGHTS.map(|role| if lit { self.colour(role) } else { self.colour(role).with_alpha(0.0) }),
             bake_blur: self.blur.get(BACKDROP_BAKE_BLUR),
+            pattern: self.appearance.pattern,
+            pattern_ink: self.colour(ColourRole::BackdropPattern),
+            scale: self.scale.px(1.0),
         }
+    }
+}
+
+impl Tokens {
+    pub fn styles(&self) -> crate::generated::FamilyStyles {
+        let design = Appearance::REFERENCE.radii(self.scale);
+        crate::generated::FamilyStyles::at(self.scale).cornered(|role| {
+            let at = design.get(role);
+            if at > 0.0 { self.radius.get(role) / at } else { 1.0 }
+        })
     }
 }

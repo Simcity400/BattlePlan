@@ -1,4 +1,3 @@
-use app_state::app::Location;
 use scene_marks::{Rect, TextMeasure};
 use scene_style::{ChromeStyle, Tokens, TypeRole};
 use taffy::prelude::*;
@@ -60,7 +59,6 @@ pub enum Zone {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Slot {
     Search,
-    SettingsNav,
     Update,
     Rename(usize),
 }
@@ -348,7 +346,7 @@ impl Builder<'_> {
         }
     }
 
-    fn sidebar(&self, side: &super::Side, location: Location, brand: Option<scene_marks::ArtId>) -> (El, f32, f32) {
+    fn sidebar(&self, side: &super::Side, brand: Option<scene_marks::ArtId>) -> (El, f32, f32) {
         let c = self.c;
         let brand = el(
             Style { size: tall(c.side_brand_height), padding: pad(c.side_brand_pad_left, 0.0, 0.0, 0.0), ..row(c.side_brand_gap) },
@@ -380,11 +378,8 @@ impl Builder<'_> {
             vec![],
         ));
         let mut pages_content = 0.0;
-        let mut library_content = 0.0;
-        let settings = matches!(location, Location::Settings(_));
-        if settings && side.settings_nav {
-            kids.push(el(Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: Size { width: auto(), height: length(0.0) }, ..Default::default() }, Kind::Slot(Slot::SettingsNav), vec![]));
-        } else {
+        let library_content;
+        {
             let mut nav = vec![self.nav(Ctl::Map, Icon::Map, crate::chrome::CAMPAIGN_MAP, side.map_current, false, vec![])];
             nav.push(el(
                 Style { size: tall(c.side_sep_stroke), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
@@ -631,7 +626,7 @@ fn shell(b: &Builder<'_>, model: &Model, size: (f32, f32), fold: usize) -> (Vec<
     let mut root_kids = Vec::new();
     let mut contents = (0.0, 0.0);
     if let Some(side) = model.side.as_ref().filter(|side| !side.peeking) {
-        let (el, pages, library) = b.sidebar(side, model.location, model.brand);
+        let (el, pages, library) = b.sidebar(side, model.brand);
         contents = (pages, library);
         root_kids.push(el);
     }
@@ -687,7 +682,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         lay_lists(&b, side, &mut items, at, contents, scroll, &mut laid);
     }
     if let Some(side) = model.side.as_ref().filter(|side| side.peeking) {
-        let (el, pages, library) = b.sidebar(side, model.location, model.brand);
+        let (el, pages, library) = b.sidebar(side, model.brand);
         let start = items.len();
         place(el, (0.0, 0.0), (side.width.min(size.0), size.1), Zone::Side, None, &mut items);
         laid.side = region(&items, start, Region::Side).map(|at| items[at].rect);
@@ -778,6 +773,7 @@ pub fn rail(laid: &Laid, width: f32) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_state::app::Location;
     use crate::frame::{Bar, CampaignChip, LibLine, PageRow, Row, Side, Timeline, Transport, line};
     use scene_style::{FamilyStyles, Mode, Scale, Theme};
 
@@ -816,7 +812,6 @@ mod tests {
                 pages: (0..pages).map(|at| PageRow { id: app_state::layout::PageId(format!("p{at}")), icon: Icon::Grid, label: format!("Page {at}"), count: at, current: at == 0 }).collect(),
                 library: (0..library).map(|at| row(at, at == 0)).collect(),
                 settings_current: false,
-                settings_nav: false,
                 update: false,
             }),
             bar: Bar {

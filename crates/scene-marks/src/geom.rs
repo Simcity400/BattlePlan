@@ -80,7 +80,7 @@ impl Rect {
         Rect::new(self.x0, y0, self.x1, y1)
     }
 
-    pub(crate) fn to_array(self) -> [f32; 4] {
+    pub fn to_array(self) -> [f32; 4] {
         [self.x0, self.y0, self.x1, self.y1]
     }
 }
@@ -199,6 +199,16 @@ impl<T: Copy> From<T> for Tween<T> {
     fn from(v: T) -> Self {
         Self { from: v, to: v }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Nudge {
+    pub by: [f32; 4],
+    pub shade: f32,
+}
+
+impl Nudge {
+    pub const NONE: Nudge = Nudge { by: [0.0; 4], shade: 0.0 };
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

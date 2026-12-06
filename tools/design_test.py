@@ -320,15 +320,19 @@ class Design(unittest.TestCase):
             self.assertIn("ms: ms(self.rank_follower.ms)", (root / design.OUTPUT).read_text(encoding="utf-8"))
             self.refused(root, "tokens.json", lambda t: t["appearance"]["chartMotion"].update(smoothMs=1000), "appearance.chartMotion.snappyMs", "followers.rank-follower.ms from 2 ms to 0 ms")
 
-    def test_accepted_radius_ranges_produce_finite_radii_at_scale_one(self):
+    def test_a_built_in_theme_is_refused_by_name_unless_every_part_is_one_the_app_draws(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
-            radius = lambda change: lambda t: t["appearance"]["radius"].update(change)
-            self.refused(root, "tokens.json", radius({"reference": 1e-45, "min": 0}), "appearance.radius", "finite")
-            self.refused(root, "tokens.json", radius({"max": 3e38}), "appearance.radius", "finite")
-            between = lambda t: (t["appearance"]["radius"].update(reference=1, min=0, max=11), next(r for r in t["radius"] if r["role"] == "radius-overlay").update(value=30934759015802732751651180588902121472))
-            self.refused(root, "tokens.json", between, "appearance.radius", "finite")
-            self.edit(root, "tokens.json", radius({"reference": 0.5, "min": 0}))
+            theme = lambda at, change: lambda t: change(t["themes"][at])
+            self.refused(root, "tokens.json", theme(1, lambda e: e["dark"]["colours"].update({"not-a-role": "#ffffff"})), "themes.poppy.dark.colours", "not-a-role")
+            self.refused(root, "tokens.json", theme(1, lambda e: e["light"]["series"].append("rgba(1,2,3,0.5)")), "themes.poppy.light.series", "opaque")
+            self.refused(root, "tokens.json", theme(1, lambda e: e["style"]["corners"].update(panel=29)), "themes.poppy.style.corners.panel", "roleMax")
+            self.refused(root, "tokens.json", theme(1, lambda e: e["style"].update(glass=101)), "themes.poppy.style.glass")
+            self.refused(root, "tokens.json", theme(1, lambda e: e["style"].update(pattern="stripes")), "themes.poppy.style.pattern")
+            self.refused(root, "tokens.json", theme(0, lambda e: e["style"].update(corners={"mark": 1, "chip": 1, "control": 1, "panel": 1, "overlay": 1, "round": "round"})), "themes.battleplan.style.corners", "radius roles")
+            self.refused(root, "tokens.json", theme(1, lambda e: e.update(kind="built-in")), "themes", "built-in")
+            self.refused(root, "tokens.json", lambda t: t["themes"][2].update(id="poppy"), "themes", "twice")
+            self.edit(root, "tokens.json", theme(1, lambda e: e["style"]["corners"].update(panel=28, chip="round")))
             self.assertEqual(run(root, "generate")[0], 0)
 
     def test_the_decimal_immediately_below_the_f32_overflow_midpoint_is_accepted(self):
@@ -346,8 +350,8 @@ class Design(unittest.TestCase):
             root = self.copy(temp)
             setting = lambda key, change: lambda t: t["appearance"][key].update(change)
             self.refused(root, "tokens.json", setting("glass", {"max": 78.000001}), "appearance.glass", "f32")
-            self.refused(root, "tokens.json", setting("radius", {"reference": 1e-46, "min": 0}), "appearance.radius", "f32")
-            self.edit(root, "tokens.json", setting("glass", {"max": 78.00001}))
+            self.refused(root, "tokens.json", setting("corners", {"reference": 1e-46, "min": 0}), "appearance.corners", "f32")
+            self.edit(root, "tokens.json", lambda t: (setting("glass", {"max": 78.00001})(t), [theme["style"].update(glass=78) for theme in t["themes"]]))
             self.assertEqual(run(root, "generate")[0], 0)
 
     def test_glazing_preserves_a_colour_alias_without_an_alpha_override(self):

@@ -282,8 +282,7 @@ fn listed(unsaved: &crate::leaving::Unsaved) -> BTreeSet<Item> {
 
 fn target(settings: &crate::settings::Settings, use_for: &ImageUse) -> String {
     match use_for {
-        ImageUse::Backdrop => format!("{:?}", settings.appearance.backdrop.kind),
-        ImageUse::WorkspaceBackdrop => format!("{:?}", settings.appearance.workspace_backdrop.as_ref().map(|backdrop| &backdrop.kind)),
+        ImageUse::Backdrop => "the theme being edited".into(),
         ImageUse::SidebarIcon(id) => format!("{:?}", settings.sidebar_icons.get(id).map(|style| &style.icon)),
         ImageUse::WidgetIcon(kind) => format!("{:?}", settings.widget_icons.get(kind).map(|style| &style.icon)),
     }
@@ -451,7 +450,7 @@ fn token_for(app: &App, want: impl Fn(&Request) -> bool, pick: u32) -> Token {
 }
 
 fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
-    let theme = Theme { id: format!("t{}", pick % 2), name: format!("Theme {}", pick % 2), dark: Default::default(), light: Default::default() };
+    let theme = Theme { id: format!("t{}", pick % 2), name: format!("Theme {}", pick % 2), ..crate::look::built_in_theme(crate::look::reference()) };
     let surface = [MapSurface::Page, MapSurface::PopOut, MapSurface::Widget(crate::layout::PlacementId(pick % 4)), MapSurface::Battle][pick as usize % 4];
     let role = Role((pick % 3) as u16);
     match choice % 64 {
@@ -523,7 +522,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
             ][pick as usize % 3]
                 .clone()
         }
-        27 => AppEvent::Theme([crate::settings::ThemeEvent::Begin { base: None, draft: theme }, crate::settings::ThemeEvent::Save, crate::settings::ThemeEvent::Cancel][pick as usize % 3].clone()),
+        27 => AppEvent::Theme([crate::settings::ThemeEvent::Begin { base: None, draft: theme, half: crate::settings::Half::Dark }, crate::settings::ThemeEvent::Save, crate::settings::ThemeEvent::Cancel][pick as usize % 3].clone()),
         28 => AppEvent::ExportOf([Target::Map, Target::Page(crate::layout::PageId("land".into()))][pick as usize % 2].clone()),
         29 => AppEvent::Frames(crate::frame::FramesEvent::Undo),
         30 => AppEvent::Pages([PagesEvent::Name("Copy".into()), PagesEvent::Save(SaveAs::New), PagesEvent::Save(SaveAs::Update), PagesEvent::Discard, PagesEvent::Confirm][pick as usize % 5].clone()),
@@ -546,7 +545,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
 
 fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
     let first = app.pages().placements().first().map_or(crate::layout::PlacementId(1), |p| p.id);
-    let theme = Theme { id: "t9".into(), name: "Theme 9".into(), dark: Default::default(), light: Default::default() };
+    let theme = Theme { id: "t9".into(), name: "Theme 9".into(), ..crate::look::built_in_theme(crate::look::reference()) };
     let page = PageId(["overview", "land"][pick as usize % 2].into());
     let dirty = app.pages().dirty(app.pages().shown());
     let zoomed = AppEvent::Frames(crate::frame::FramesEvent::Set(first, crate::layout::Change::Zoom(150)));
@@ -622,10 +621,10 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
             }
         }
         21..=28 => match (app.files().kind(), pick % 3) {
-            ("idle", _) => AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop })),
+            ("idle", _) => AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::SidebarIcon("library".into()) })),
             ("busy", 0) => {
                 let mut next = app.settings().value().clone();
-                next.appearance.backdrop.kind = [crate::settings::BackdropKind::Ambient, crate::settings::BackdropKind::Solid][pick as usize / 3 % 2].clone();
+                next.sidebar_icons.entry("library".into()).or_default().icon = [None, Some(crate::settings::Icon::Named("map".into()))][pick as usize / 3 % 2].clone();
                 AppEvent::Settings(next)
             }
             ("busy", 1) => AppEvent::SettingsWrite(SaveEvent::Written(token_for(app, |r| *r == Request::Settings, pick | 1))),
