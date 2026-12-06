@@ -613,6 +613,37 @@ static CARD: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("c
 static FLOW: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("flow", Family::Flow, Program::Flow(flow)));
 static MATRIX: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("matrix", Family::HeatMatrix, Program::HeatMatrix(matrix)));
 
+fn needs_holders(options: &Options, state: &dataset::State, population: &dataset::rows::Population, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_meter::MeterModel>, String> {
+    match beside.of(&dataset::holders::HOLDERS) {
+        Some(views::Side::Without(why)) => Err(why.to_string()),
+        _ => meter(options, state, population, beside, hour),
+    }
+}
+
+const SIDED_READS: &[Reads] = &[Reads { dataset: &dataset::catalogue::ARMY, params: &[] }, views::series::HOLDERS];
+
+static SIDED: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| View { reads: SIDED_READS, ..per_hour("sided", Family::Meter, Program::Meter(needs_holders)) });
+
+#[test]
+fn a_read_beside_the_first_that_the_recording_cannot_give_shows_its_plain_refusal_never_data_missing() {
+    let kit = Kit::new();
+    let mut page = page(&[(&*SIDED, Rect::new(0.0, 0.0, 520.0, 300.0))], Span::new(0, 5_000).unwrap());
+    let clock = Clock { position: 700.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let refused = "world.holders is not in this recording format: the recording holds no form named world.holders";
+    for _ in 0..4 {
+        for request in page.requests(&clock) {
+            let found = if page.engine().instance(request.source).name() == dataset::holders::HOLDERS.name {
+                Found::NotShown(refused.to_owned())
+            } else {
+                Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(army_state(request.hour)) }
+            };
+            page.deliver(crate::core::Delivery { request, found });
+        }
+        page.update(&kit.cx(), &clock, 0.0, Fades::NONE, |_, _| {});
+    }
+    assert_eq!(page.hosted(0).body(), &Body::NotShown { detail: refused.to_owned() }, "the side's refusal by name is the widget's own, said plainly with its key kept for Details");
+}
+
 static LANES: View = View {
     kind: "test",
     view: "lanes",
@@ -762,6 +793,7 @@ static PICK_ROWS: views::Choices = views::Choices {
     group: None,
     choose: "Choose a row",
     find: "Find a row",
+    every: None,
     unset: views::Unset::Choose,
 };
 

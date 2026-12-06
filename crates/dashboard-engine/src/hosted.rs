@@ -190,6 +190,7 @@ pub struct Sided {
     pub side: Side,
     pub hour: Option<i32>,
     pub next: Option<(Side, i32)>,
+    pub refused: Option<Body>,
 }
 
 fn same_next(a: &Option<(Side, i32)>, b: &Option<(Side, i32)>) -> bool {
@@ -204,6 +205,7 @@ fn same_next(a: &Option<(Side, i32)>, b: &Option<(Side, i32)>) -> bool {
 pub struct WindowSided {
     pub side: WindowSide,
     pub hour: Option<i32>,
+    pub refused: Option<Body>,
 }
 
 fn table(content: &Content) -> Result<&State, String> {
@@ -684,6 +686,7 @@ pub(crate) struct Widget<P: Projection> {
     window_reads: Vec<views::Read>,
     window_beside: Vec<WindowSide>,
     window_at: Vec<Option<i32>>,
+    refused: Vec<Option<Body>>,
     pictured: Option<i32>,
     projection: P,
     panel: Panel<P::Family>,
@@ -831,6 +834,7 @@ where
             window_reads,
             window_beside,
             window_at: vec![None; wcount],
+            refused: vec![None; count + wcount],
             pictured: None,
             projection,
             panel,
@@ -994,6 +998,10 @@ where
         }).collect()
     }
 
+
+    fn refused_beside(&self, reason: &str) -> Option<Body> {
+        self.refused.iter().flatten().find(|body| matches!(body, Body::NotShown { detail } | Body::NotOverTime { detail } if reason.contains(detail.as_str()))).cloned()
+    }
 
     fn clear(&mut self) {
         self.panel.clear_model();
@@ -1303,6 +1311,7 @@ where
     fn beside(&mut self, at: usize, sided: Sided) {
         let Some(&(false, idx)) = self.side_index.get(at) else { return };
         let Some(held) = self.beside.get_mut(idx) else { return };
+        self.refused[at] = sided.refused;
         let moved = self.beside_at[idx] != sided.hour || !same_next(&self.beside_next[idx], &sided.next);
         self.beside_at[idx] = sided.hour;
         self.beside_next[idx] = sided.next;
@@ -1323,6 +1332,7 @@ where
     fn beside_window(&mut self, at: usize, sided: WindowSided) {
         let Some(&(true, idx)) = self.side_index.get(at) else { return };
         let Some(held) = self.window_beside.get_mut(idx) else { return };
+        self.refused[at] = sided.refused;
         let moved = self.window_at[idx] != sided.hour;
         self.window_at[idx] = sided.hour;
         if held.same(&sided.side) {
@@ -1419,8 +1429,9 @@ where
                     Err(reason) if reason == PENDING => self.unchanged(&decision),
                     Err(reason) => {
                         self.clear();
-                        self.failed = Some(reason.clone());
-                        (Body::NotRecorded { reason: Some(reason), span: None }, decision.chip, decision.generation)
+                        let body = self.refused_beside(&reason).unwrap_or_else(|| Body::NotRecorded { reason: Some(reason.clone()), span: None });
+                        self.failed = Some(reason);
+                        (body, decision.chip, decision.generation)
                     }
                 },
                 (Body::Held { since }, Some(now)) if decision.behind && decision.generation.is_some_and(|newer| self.kept.as_ref().is_none_or(|k| newer > k.generation)) => {
