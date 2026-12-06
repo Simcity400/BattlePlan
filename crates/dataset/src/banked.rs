@@ -65,8 +65,9 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
             self.stale();
             return;
         }
+        let returned = self.flags.contains_key(&STALE);
         self.fresh();
-        if table.whole {
+        if table.whole || returned {
             return self.hold_all(table.rows().into_iter().map(|(slot, at)| (key(at), counts(slot))));
         }
         for &(_, at) in table.deleted() {
@@ -211,6 +212,26 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
 #[cfg(test)]
 mod tests {
     use super::Banked;
+
+    #[test]
+    fn a_table_read_again_after_an_hour_it_was_not_whole_holds_its_rows_as_they_stand() {
+        use replay_data::rows::{DivisionKillsRow, TableId};
+        use replay_journal::synthetic::{Input, Sample};
+        let held = crate::testing::recording(3, |synthetic, hour| {
+            let rows = [DivisionKillsRow { division: 102, killed_raw: if hour == 0 { 8 } else { 5 }, incomplete_from: None }];
+            synthetic.table(TableId::DivisionKills, Input::Snapshot { rows: &rows, partial: (hour == 1).then_some(1), read: true, sample: Sample::FromReadBit }).unwrap();
+        });
+        let input = crate::fold::Input { table: TableId::DivisionKills, columns: &["killed_raw"], keyed: true };
+        let killed = crate::fold::column(TableId::DivisionKills, "killed_raw");
+        let mut cursor = held.cursor(0, std::slice::from_ref(&input));
+        let mut bank: Banked<u64, 1> = Banked::default();
+        for hour in 0..3 {
+            let at = cursor.at(hour, hour == 0);
+            let kills = at.input(0);
+            bank.read(&kills, |key| key as u64, |slot| [kills.number(killed, slot).unwrap_or(0)]);
+        }
+        assert_eq!(bank.held().map(|(&key, &counts)| (key, counts)).collect::<Vec<_>>(), vec![(102, [5])], "a count that changed while its table was not wholly read is held as it stands once the table is read again");
+    }
 
     #[test]
     fn a_join_banks_the_run_and_a_missed_or_stale_one_is_a_lower_bound() {
