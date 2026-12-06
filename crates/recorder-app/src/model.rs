@@ -45,7 +45,6 @@ pub enum Act {
     Waiting { session: String, campaign: String, discard: bool },
     AskDiscardWaiting(Option<String>),
     Reveal(String),
-    Compress(String),
     Relist,
     Dismiss,
     Disclose(Option<String>),
@@ -99,7 +98,6 @@ pub enum Plain {
     ShowFiles,
     Folder,
     Reveal(String),
-    Compress(String),
     OpenRelease(String),
 }
 
@@ -111,7 +109,6 @@ impl Plain {
             Plain::ShowFiles => "Couldn’t show the session’s files.",
             Plain::Folder => "Couldn’t open the recordings folder.",
             Plain::Reveal(_) => "Couldn’t show the recording in its folder.",
-            Plain::Compress(_) => "Couldn’t compress the recording.",
             Plain::OpenRelease(_) => "Couldn’t open the release notes.",
         }
     }
@@ -174,7 +171,6 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
                 Plain::ShowFiles => commands::show_session_files(host),
                 Plain::Folder => commands::open_recordings_folder(),
                 Plain::Reveal(path) => commands::reveal_recording(&path),
-                Plain::Compress(path) => commands::compress_recording(host, &path),
                 Plain::OpenRelease(version) => app_update::open_release(&version),
             };
             Reply::Plain { result, sentence }
@@ -577,7 +573,6 @@ impl Model {
             Act::ShowFiles => self.plain(Plain::ShowFiles),
             Act::Folder => self.plain(Plain::Folder),
             Act::Reveal(path) => self.plain(Plain::Reveal(path)),
-            Act::Compress(path) => self.plain(Plain::Compress(path)),
             Act::OpenRelease(version) => self.plain(Plain::OpenRelease(version)),
             Act::Settings(patch) => self.save(Save::Patch(patch)),
             Act::Campaign(campaign, record, next) => self.save(Save::Campaign(campaign, record, next)),

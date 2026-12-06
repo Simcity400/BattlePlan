@@ -10,7 +10,7 @@ use crate::{
 use app_update::{Action, Channel, UpdateState};
 use egui::{Color32, Response, Sense, TextureHandle, Ui, Vec2};
 use replay_data::scope::CaptureMode;
-use replay_settings::{compression::Compression, recorder_settings::NextLoad};
+use replay_settings::recorder_settings::NextLoad;
 use scene_style::{ColourRole, SpaceRole, TypeRole};
 use std::collections::HashMap;
 
@@ -417,7 +417,6 @@ impl Draw<'_> {
     fn saved(&mut self, ui: &mut Ui, row: &Saved, folder: Option<&str>) {
         let name = words::recording_display_name(&row.path);
         let full = words::qualified_name(folder, &row.path);
-        let kept = words::compress_kept(row.job.as_ref());
         ui.horizontal(|ui| {
             self.flag(ui, row.flag.as_ref(), &name, ROW_FLAG);
             ui.vertical(|ui| {
@@ -432,21 +431,11 @@ impl Draw<'_> {
                     Some(folder) => format!("{folder} · {}", words::saved_meta(row)),
                     None => words::saved_meta(row),
                 };
-                let ink = if kept { self.kit.c.notice_ink } else { self.kit.c.quiet_ink };
-                let label = ui.add(egui::Label::new(self.kit.text(meta, TypeRole::Label, ink)).wrap());
-                if let Some(detail) = words::compress_detail(row.job.as_ref()) {
-                    label.on_hover_text(detail);
-                }
+                ui.add(egui::Label::new(self.kit.text(meta, TypeRole::Label, self.kit.c.quiet_ink)).wrap());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.button(ui, Kind::Quiet, "Show In Folder", true) {
                     self.act(Act::Reveal(row.path.clone()));
-                }
-                if words::compress_offered(self.model.settings.as_ref().map(|view| &view.settings), row) {
-                    let compress = kit::button(ui, self.kit, Kind::Secondary, "Compress", true).on_hover_text(words::COMPRESS_TOOLTIP);
-                    if compress.clicked() {
-                        self.act(Act::Compress(row.path.clone()));
-                    }
                 }
             });
         });
@@ -498,20 +487,6 @@ impl Draw<'_> {
                 draw.act(Act::View(View::Record));
             }
         });
-        self.row(ui, "Compression", |draw, ui| {
-            if let Some(compression) = kit::tabs(ui, draw.kit, "Compression", settings.compression, &[(Compression::Low, "Low"), (Compression::High, "High")], true) {
-                draw.act(Act::Settings(SettingsPatch { compression: Some(compression), ..SettingsPatch::default() }));
-            }
-        });
-        kit::quiet(ui, self.kit, words::COMPRESSION_NOTE);
-        if settings.compression == Compression::Low {
-            if let Some(on) = self.switch(ui, "Auto Compress", Some(words::AUTO_COMPRESS_NOTE), settings.auto_compress) {
-                self.act(Act::Settings(SettingsPatch { auto_compress: Some(on), ..SettingsPatch::default() }));
-            }
-        } else {
-            self.row(ui, "Auto Compress", |draw, ui| kit::quiet(ui, draw.kit, "Low only"));
-            ui.indent("auto-compress-high", |ui| kit::quiet(ui, self.kit, words::AUTO_COMPRESS_HIGH));
-        }
         ui.add_space(self.kit.space(SpaceRole::Sm));
         kit::group(ui, self.kit, "Folders");
         self.row(ui, "Recordings Folder", |draw, ui| {

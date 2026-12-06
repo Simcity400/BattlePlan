@@ -1,5 +1,4 @@
 use crate::{
-    compress::Job,
     flags::FlagImage,
     panel::Prompt,
     recordings::{Saved, Status as Row, Unsaved},
@@ -10,11 +9,6 @@ use game_base::calendar::game_date;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
 use widget_core::date::{format_date, short_month};
 
-pub const COMPRESSION_NOTE: &str = "Low: the recorder keeps pace with the game. High: a smaller file, and the recorder can fall behind at full speed.";
-pub const AUTO_COMPRESS_NOTE: &str = "After saving, compresses the recording to High (smaller file) in the background.";
-pub const AUTO_COMPRESS_HIGH: &str = "Only with Low compression. High recordings are already compressed as they’re made.";
-pub const COMPRESS_TOOLTIP: &str = "Compress in the background";
-pub const COMPRESSED_LEVEL: i32 = 19;
 pub const UPDATE_READ_FAILED: &str = "Couldn’t check for updates.";
 pub const MODE_FIXED: &str = "Fixed while connected to the game, including at its menu. A different mode starts a new recording file.";
 pub const MODE_FREE: &str = "A campaign recorded in the other mode continues in a new recording file.";
@@ -362,38 +356,8 @@ pub fn waiting_count(unsaved: &[Unsaved]) -> usize {
     unsaved.iter().filter(|row| row.status != Row::Recording).count()
 }
 
-fn kept_clause(reason: &str) -> &str {
-    reason.split(": ").next().unwrap_or(reason)
-}
-
-pub fn compress_text(job: Option<&Job>) -> Option<String> {
-    Some(match job? {
-        Job::Queued => "Waiting to compress".into(),
-        Job::Compressing { units, total } => format!("Compressing {}%", units * 100 / (*total).max(1)),
-        Job::Unconfirmed { reason } => format!("Compression not confirmed: {}", kept_clause(reason).trim_end_matches('.')),
-        Job::Kept { reason } => format!("Kept as recorded: {}", kept_clause(reason).trim_end_matches('.')),
-    })
-}
-
-pub fn compress_detail(job: Option<&Job>) -> Option<String> {
-    match job? {
-        Job::Kept { reason } | Job::Unconfirmed { reason } if kept_clause(reason) != reason => Some(reason.clone()),
-        _ => None,
-    }
-}
-
-pub fn compress_kept(job: Option<&Job>) -> bool {
-    matches!(job, Some(Job::Kept { .. } | Job::Unconfirmed { .. }))
-}
-
-pub fn compress_offered(settings: Option<&RecorderSettings>, row: &Saved) -> bool {
-    settings.is_some_and(|settings| settings.compression == replay_settings::compression::Compression::Low)
-        && row.level != Some(COMPRESSED_LEVEL)
-        && (row.job.is_none() || compress_kept(row.job.as_ref()))
-}
-
 pub fn saved_meta(row: &Saved) -> String {
-    joined(&[span_text(row.first_hour, row.last_hour), Some(megabytes(row.bytes)), compress_text(row.job.as_ref())]).unwrap_or_default()
+    joined(&[span_text(row.first_hour, row.last_hour), Some(megabytes(row.bytes))]).unwrap_or_default()
 }
 
 pub fn recording_display_name(path: &str) -> String {
@@ -958,13 +922,7 @@ mod tests {
     }
 
     #[test]
-    fn compression_and_same_named_recordings_are_described_without_guessing() {
-        assert_eq!(compress_text(Some(&Job::Compressing { units: 1, total: 3 })).as_deref(), Some("Compressing 33%"));
-        assert_eq!(compress_text(Some(&Job::Compressing { units: 1, total: 0 })).as_deref(), Some("Compressing 100%"));
-        let kept = Job::Kept { reason: "The disk is full: 3 MB free.".into() };
-        assert_eq!(compress_text(Some(&kept)).as_deref(), Some("Kept as recorded: The disk is full"));
-        assert_eq!(compress_detail(Some(&kept)).as_deref(), Some("The disk is full: 3 MB free."));
-        assert_eq!(compress_detail(Some(&Job::Kept { reason: "Already small.".into() })), None);
+    fn same_named_recordings_are_described_without_guessing() {
         let paths = [r"C:\a\x\One.battleplan".to_owned(), r"C:\b\x\one.battleplan".to_owned(), r"C:\a\Two.battleplan".to_owned()];
         assert_eq!(distinguishing_folders(&paths), [Some(r"a\x".to_owned()), Some(r"b\x".to_owned()), None]);
         assert_eq!(recording_display_name(&paths[0]), "One");
