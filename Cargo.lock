@@ -7784,6 +7784,7 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "game-model",
+ "native-naval",
  "proptest",
  "recorder-derive-framework",
  "replay-capture-spool",
