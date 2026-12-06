@@ -660,7 +660,7 @@ pub fn view_name(entry: &ViewEntry) -> String {
 }
 
 #[expect(clippy::too_many_arguments, reason = "overlay pass gathers each frame-owned overlay input without allocating a wrapper")]
-pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, unavailable: &BTreeMap<ViewRef, String>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
+pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, offer: &crate::add_widgets::Offer<'_>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
     if let Some((draft, panel)) = editing(app) {
         let picking = matches!(panel, Panel::Picker { .. });
         egui::Area::new(Id::new("edit overlay")).enabled(!picking).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
@@ -670,7 +670,7 @@ pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid:
                 edit_spot(ui, kit, app, draft, spots, cells, acts);
             }
         });
-        crate::popovers::panel_overlays(ctx, kit, app, panel, unavailable, acts);
+        crate::popovers::panel_overlays(ctx, kit, app, panel, offer, acts);
     }
     crate::popovers::page_task_overlay(ctx, kit, app, acts);
     crate::popovers::frame_overlay(ctx, kit, app, spots, chooser, icon_menu, pointer, acts);

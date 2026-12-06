@@ -214,6 +214,7 @@ pub enum Done {
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
     ExportPreviewed { token: Token, result: Result<(app_capture::Shot, u64, f64), String> },
+    MapStill { key: MapStillKey, result: Result<app_capture::Shot, String> },
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
     ExportProbed(Option<String>),
@@ -279,6 +280,16 @@ pub struct FrameOutput {
     pub exit: bool,
     pub platform: Option<egui::PlatformOutput>,
 }
+
+type MapStillKey = (app_state::session::RecordingId, u64, i32);
+
+struct MapStillHeld {
+    key: MapStillKey,
+    shown: crate::add_widgets::MapStill,
+    texture: Option<egui::TextureHandle>,
+}
+
+const MAP_STILL_SIZE: [u32; 2] = [960, 540];
 
 enum MapAt<'a> {
     Page,
@@ -399,6 +410,8 @@ pub struct Shell {
     export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
     export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
     backdrop_pixels: Option<crate::theme_file::Pixels>,
+    map_still: Option<MapStillHeld>,
+    picking: bool,
     export_encoder: Option<Option<String>>,
     export_jobs: u64,
     export_counts: Option<(u64, f64)>,
@@ -712,6 +725,8 @@ impl Shell {
             export_shot: None,
             export_texture: None,
             backdrop_pixels: None,
+            map_still: None,
+            picking: false,
             export_encoder: None,
             export_jobs: 0,
             export_counts: None,
@@ -1388,8 +1403,61 @@ impl Shell {
         self.deadline = self.deadline.min(self.time + seconds);
     }
 
+    fn follow_map_still(&mut self) {
+        let picking = self.app.location() == Location::Analytics && crate::arrange::editing(&self.app).is_some_and(|(_, panel)| matches!(panel, app_state::pages::Panel::Picker { .. }));
+        let opened = picking && !self.picking;
+        self.picking = picking;
+        if !picking {
+            return;
+        }
+        let Some((recording, branch)) = self.app.campaigns().shown() else {
+            self.map_still = None;
+            return;
+        };
+        let hour = self.app.sample().map_or(branch.extent.first, |sample| (sample.position.floor() as i32).clamp(branch.extent.first, branch.extent.last));
+        let key: MapStillKey = (recording.id.clone(), branch.id, hour);
+        let stale = self.map_still.as_ref().is_none_or(|held| held.key.0 != key.0 || held.key.1 != key.1 || (opened && held.key.2 != key.2));
+        if !stale || self.map_still.as_ref().is_some_and(|held| held.shown == crate::add_widgets::MapStill::Drawing && held.key == key) {
+            return;
+        }
+        let extent = branch.extent;
+        let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
+        let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None };
+        let job = app_state::export::Job { recording: key.0.clone(), branch: key.1, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
+        let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
+            (Ok(inputs), Some(reader)) => (inputs, reader),
+            (Err(why), _) => {
+                self.map_still = Some(MapStillHeld { key, shown: crate::add_widgets::MapStill::Failed(why), texture: None });
+                return;
+            }
+            (_, None) => {
+                self.map_still = Some(MapStillHeld { key, shown: crate::add_widgets::MapStill::Failed(NOT_OPEN.into()), texture: None });
+                return;
+            }
+        };
+        let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+        self.export_jobs += 1;
+        let work = video_export::Work { job: self.export_jobs, generation: 1 };
+        self.map_still = Some(MapStillHeld { key: key.clone(), shown: crate::add_widgets::MapStill::Drawing, texture: None });
+        let failed = key.clone();
+        self.pool.run_named(
+            "catalogue map".to_owned(),
+            move || {
+                let result = (|| {
+                    let recipe = crate::export::freeze(inputs, &reader)?;
+                    let control = crate::export::Control::default();
+                    let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                    crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(hour))
+                })();
+                Done::MapStill { key, result }
+            },
+            move |why| Done::MapStill { key: failed, result: Err(why) },
+        );
+    }
+
     fn chrome_pass(&mut self, dt: f64, focused: bool) -> egui::PlatformOutput {
         let events = std::mem::take(&mut self.routing.chrome);
+        self.follow_map_still();
         let (export_preview, export_counts) = self.export_shown();
         let export_encoder = self.export_encoder.clone().flatten();
         let export_summary = self.export_summary.as_ref().and_then(|(_, summary)| summary.clone());
@@ -1453,6 +1521,7 @@ impl Shell {
                 origin: self.central.min - egui::vec2(0.0, self.dashboard.offset() / self.pixels_per_point),
             }),
             unavailable: &self.unavailable,
+            map_still: self.map_still.as_ref().map(|held| &held.shown),
             header: header.as_ref(),
             diagnostics: diagnostics.as_deref(),
             draft_refused: &self.draft_refused,
@@ -5256,6 +5325,20 @@ impl Shell {
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
             Done::ExportPicked { token, path } => queue.push_back(AppEvent::Export(ExportEvent::Picked { token, path })),
+            Done::MapStill { key, result } => {
+                if let Some(held) = self.map_still.as_mut().filter(|held| held.key == key) {
+                    match result {
+                        Ok(shot) => {
+                            let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
+                            let texture = self.chrome.context().load_texture("catalogue map", image, egui::TextureOptions::LINEAR);
+                            held.shown = crate::add_widgets::MapStill::Shown { texture: texture.id(), size: [shot.width, shot.height], hour: key.2 };
+                            held.texture = Some(texture);
+                        }
+                        Err(why) => held.shown = crate::add_widgets::MapStill::Failed(why),
+                    }
+                    self.redraw = true;
+                }
+            }
             Done::ExportPreviewed { token, result } => match result {
                 Ok((shot, frames, seconds)) => {
                     self.export_shot = Some((token, shot, frames, seconds));
