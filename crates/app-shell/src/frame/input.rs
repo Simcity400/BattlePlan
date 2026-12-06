@@ -1146,27 +1146,13 @@ fn scroll(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid) {
     }
 }
 
-pub fn keep_shown(frame: &mut Frame, laid: &Laid, ctl: Ctl) {
-    let Some(rect) = laid.rect_of(ctl).or_else(|| laid.find(ctl).map(|p| p.rect)) else { return };
-    match ctl {
-        Ctl::Page(_) => {
-            if let Some((region, _)) = laid.pages {
-                if rect.y0 < region.y0 {
-                    frame.scroll.pages -= region.y0 - rect.y0;
-                } else if rect.y1 > region.y1 {
-                    frame.scroll.pages += rect.y1 - region.y1;
-                }
-            }
-        }
-        Ctl::Line(_) => {
-            if let Some((region, _)) = laid.library {
-                if rect.y0 < region.y0 {
-                    frame.scroll.library -= region.y0 - rect.y0;
-                } else if rect.y1 > region.y1 {
-                    frame.scroll.library += rect.y1 - region.y1;
-                }
-            }
-        }
-        _ => {}
-    }
+pub fn reveal_page(frame: &mut Frame, laid: &Laid, c: &scene_style::ChromeStyle, at: usize) -> bool {
+    let Some((region, content)) = laid.pages else { return false };
+    let top = c.nav_children_pad_top + at as f32 * (c.nav_child_height + c.side_nav_gap);
+    let bottom = top + c.nav_child_height;
+    let offset = frame.scroll.pages.clamp(0.0, (content - region.height()).max(0.0));
+    let next = if top < offset { top } else if bottom > offset + region.height() { bottom - region.height() } else { offset };
+    let moved = (next - frame.scroll.pages).abs() > f32::EPSILON;
+    frame.scroll.pages = next;
+    moved
 }
