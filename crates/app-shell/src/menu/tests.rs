@@ -194,7 +194,7 @@ fn hovered_tip(modal_open: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
     let menu = Id::new("test menu");
     let frame = |time: f64, events: Vec<egui::Event>| {
         let mut button = egui::Rect::NOTHING;
-        let _ = ctx.run_ui(input(time, events), |ui| {
+        ctx.run_ui(input(time, events), |ui| {
             let draw = |m: &mut Menu<'_>| m.ghost(ghost, crate::icons::Icon::Plus, "Add Bars", false, 28.0, 16.0).rect;
             button = if modal_open {
                 modal(ui.ctx(), &kit, &shape, draw).inner
@@ -202,7 +202,7 @@ fn hovered_tip(modal_open: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
                 let opener = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0));
                 popover(ui.ctx(), &kit, PopoverConfig::new(menu, AnchorRect::of(opener), "Test Menu"), draw).inner
             };
-        });
+        }).textures_delta.clear();
         button
     };
     frame(0.0, Vec::new());
@@ -240,7 +240,7 @@ fn field_clip(over: Over) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
     let menu = Id::new("test menu");
     let mut clip = egui::Rect::NOTHING;
     for time in [0.0, 0.1, 0.2] {
-        let _ = ctx.run_ui(input(time, Vec::new()), |ui| {
+        ctx.run_ui(input(time, Vec::new()), |ui| {
             clip = crate::components::uncovered_clip(ui, field);
             match over {
                 Over::Nothing => {}
@@ -256,7 +256,7 @@ fn field_clip(over: Over) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
                     });
                 }
             }
-        });
+        }).textures_delta.clear();
     }
     (field, clip, ctx.memory(|memory| memory.area_rect(menu)))
 }
@@ -268,7 +268,7 @@ fn an_egui_field_under_a_menu_is_clipped_to_its_uncovered_part_and_under_a_modal
     let (field, clip, menu) = field_clip(Over::Menu);
     let menu = menu.expect("the menu is shown");
     assert!(menu.intersects(field), "the menu opens over the field: {menu:?} {field:?}");
-    assert!(clip.is_positive() && !clip.intersects(menu) && clip.left() == field.left(), "the field keeps only the part left of the menu: {clip:?} beside {menu:?}");
+    assert!(clip.is_positive() && !clip.intersect(menu).is_positive() && clip.left() == field.left(), "the field keeps only the part left of the menu: {clip:?} beside {menu:?}");
     let (_, clip, _) = field_clip(Over::Modal);
     assert!(!clip.is_positive(), "under a modal's scrim the field draws nothing: {clip:?}");
 }
