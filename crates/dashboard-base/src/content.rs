@@ -355,12 +355,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
             return known.clone();
         }
         let icons = self.icons()?;
-        let shown = self.source.in_scope(|| crate::products::equipment_icon::query_icon(icons, query)).map(|icon| {
-            icon.map(|icon| match icon {
-                crate::products::equipment_icon::Icon::Sprite(name) => dataset::definitions::Picture::Sprite(name),
-                crate::products::equipment_icon::Icon::Path(path) => dataset::definitions::Picture::Path(path),
-            })
-        });
+        let shown = self.source.in_scope(|| crate::products::equipment_icon::query_icon(icons, query)).map(|icon| icon.map(dataset::definitions::Picture::from));
         self.variant_icons.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(query.clone(), shown.clone());
         shown
     }
@@ -730,6 +725,52 @@ mod tests {
 
         let unopened = super::definitions(&source, None).idea("zz_quill_act").unwrap_err();
         assert!(unopened.contains("not opened"), "{unopened}");
+        drop(source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_designs_picture_is_chosen_from_the_recordings_own_content_as_today() {
+        use dataset::definitions::{Picture, RecordedIcon, VariantIconQuery};
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("map")).unwrap();
+        let mut bmp = vec![0_u8; 58];
+        bmp[..2].copy_from_slice(b"BM");
+        for (at, value) in [(2, 58_u32), (10, 54), (14, 40), (18, 1), (22, 1)] {
+            bmp[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bmp[26..28].copy_from_slice(&1_u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&24_u16.to_le_bytes());
+        bmp[54..57].copy_from_slice(&[0, 0, 1]);
+        std::fs::write(root.join("map/provinces.bmp"), bmp).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                ("common/defines/zz.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23},NBuildings={MAX_BUILDING_LEVELS=13}}"),
+                ("map/default.map", "definitions=definition.csv provinces=provinces.bmp terrain=terrain.bmp rivers=rivers.bmp heightmap=heightmap.bmp tree_definition=trees.bmp continent=continent.txt"),
+                ("map/definition.csv", "0;0;0;0;land;false;unknown;0\n1;1;0;0;land;false;unknown;0\n"),
+                ("map/continent.txt", "continents={zz_continent}"),
+                ("common/units/equipment/zz.txt", "equipments={ zz_rifle={ is_archetype=yes type=infantry } zz_rifle_1={ archetype=zz_rifle } }"),
+                ("gfx/interface/equipmentdesigner/graphic_db/zz.txt", "default = { zz_rifle_1 = { pool = { icons = { GFX_zz_rifle_pooled } } } }"),
+                ("interface/zz_equipment.gfx", "spriteTypes={ spriteType={ name=\"GFX_zz_rifle_medium\" texturefile=\"gfx/zz/rifle.dds\" } spriteType={ name=\"GFX_zz_rifle_pooled\" texturefile=\"gfx/zz/pooled.dds\" } }"),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-pictures-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let today = super::definitions(&source, Some(&options));
+        let recorded = crate::products::equipment_icon::recorded_pictures(pack_facts(&source));
+        let new = &*recorded.definitions;
+        let query = |entry: RecordedIcon| VariantIconQuery { equipment: "zz_rifle_1".to_owned(), entry, capital: false, designer: Ok(None), owner: Ok(None) };
+        let named = query(RecordedIcon::Sprite("GFX_zz_rifle_medium".to_owned()));
+        assert_eq!(new.variant_icon(&named), Ok(Some(Picture::Sprite("GFX_zz_rifle_medium".to_owned()))), "a design's recorded sprite is its picture");
+        same!(today, new, variant_icon(&named));
+        same!(today, new, variant_icon(&query(RecordedIcon::Pool)));
+        same!(today, new, variant_icon(&query(RecordedIcon::Sprite("GFX_zz_absent".to_owned()))));
+        same!(today, new, variant_icon(&query(RecordedIcon::Inactive)));
+        let unknown = VariantIconQuery { equipment: "zz_absent_equipment".to_owned(), ..named };
+        assert!(new.variant_icon(&unknown).is_err_and(|why| why.contains("zz_absent_equipment")), "equipment the recording does not hold is refused by name");
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
     }
