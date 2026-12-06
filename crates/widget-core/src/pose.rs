@@ -370,8 +370,14 @@ impl Pose {
                 _ => Ease::at(to, shade),
             };
             moved |= before != Some(now);
-            scene.set_transform(e.key, scene.transform(e.within).unwrap_or(Transform::IDENTITY));
-            scene.set_nudge(e.key, now.nudge(to, shade));
+            let rides = scene.transform(e.within).unwrap_or(Transform::IDENTITY);
+            if e.shift {
+                scene.set_transform(e.key, e.placed(rides, now.to.map(|f| f.position)));
+                scene.set_nudge(e.key, Nudge::NONE);
+            } else {
+                scene.set_transform(e.key, rides);
+                scene.set_nudge(e.key, now.nudge(to, shade));
+            }
             kept.insert(e.key, now);
         }
         self.eases = kept;
