@@ -192,8 +192,8 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
     let (labels, leaders) = if l.labels.is_empty() {
         (Vec::new(), Vec::new())
     } else {
-        let leader = |e: &EndLabel| Some(Leader { key: Key::of(("tc", "leader", l.epoch, e.key.as_str())), x: plot.x1 + st.leader_inset, min: st.leader_min_gap });
-        let items: Vec<StackItem> = l.labels.iter().map(|e| StackItem { key: Key::of(("tc", "label", l.epoch, e.key.as_str())), x: l.label_x, anchor: e.anchor, height: st.end_label_height, leader: leader(e) }).collect();
+        let leader = |e: &EndLabel| Some(Leader { key: Key::of(("tc", "leader", e.key.as_str())), x: plot.x1 + st.leader_inset, min: st.leader_min_gap });
+        let items: Vec<StackItem> = l.labels.iter().map(|e| StackItem { key: Key::of(("tc", "label", e.key.as_str())), x: l.label_x, anchor: e.anchor, height: st.end_label_height, leader: leader(e) }).collect();
         let keys = items.iter().map(|i| i.key).collect();
         let leaders = items.iter().map(|i| i.leader.map(|d| d.key)).collect();
         out.stack(Stack { axis: l.domain.key, px: (plot.y1, plot.y0), lane: l.label_lane, gap: st.end_label_gap, opacity: 1.0, glide: true, items });
@@ -370,6 +370,7 @@ fn tlabel_key(hour: i32) -> Key {
 }
 
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    out.clock(model.hour());
     if let Some(p) = &l.panels {
         crate::panels::marks(model, l, p, cx, out);
         return;

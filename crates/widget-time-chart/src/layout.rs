@@ -357,7 +357,6 @@ pub struct ChartLayout {
     pub months: Option<MonthsPlace>,
     pub unit: Option<(String, ShapedText)>,
     pub playback: Option<(i32, f32)>,
-    pub epoch: u64,
     pub parts: (usize, scene_style::ColourRole),
     pub panels: Option<crate::panels::PanelsPlace>,
     pub stamps: Stamps,
@@ -367,8 +366,8 @@ pub fn chunk_origin(l: &ChartLayout, chunk: u64) -> u64 {
     ((chunk * l.chunk) << l.shift) / l.grain * l.grain
 }
 
-pub fn axis_key(epoch: u64) -> AxisKey {
-    AxisKey(Key::of(("time-chart-domain", epoch)))
+pub fn axis_key() -> AxisKey {
+    AxisKey(Key::of("time-chart-domain"))
 }
 
 fn fills_at(model: &TimeChartModel, lines: &[LinePlace], hour: i32, y_px: impl Fn(f32) -> f32, cx: &Ctx<'_>) -> Vec<(f32, f32, Color)> {
@@ -627,11 +626,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     });
     let mut prior = prior;
     let jump = prior.as_ref().is_none_or(|p| jumped(p.model, model, cx.tokens.followers.rank_cue.jump_hour_count));
-    let epoch = prior.as_ref().map_or(0, |p| p.layout.epoch + u64::from(jump));
     let st: &TimeChartStyle = &cx.styles.time_chart;
     let spec = model.spec();
     if spec.split && spec.form == Form::Lines && spec.months.is_none() && model.has_parts() {
-        return crate::panels::layout(model, state, body, cx, prior.map(|p| p.layout), epoch);
+        return crate::panels::layout(model, state, body, cx, prior.map(|p| p.layout), jump);
     }
     let small = body.width() <= st.small_width || body.height() <= st.small_height;
     let narrow = body.width() <= st.small_width;
@@ -889,7 +887,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let target = positive((axis.lo as f32, axis.hi as f32));
     let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((scale.y(a as f32), scale.y(b as f32))));
-    let domain = Domain { key: axis_key(epoch), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
+    let domain = Domain { key: axis_key(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
     let reach = span.max(window_next.1 - window_next.0).max(1.0) as u64;
     let grain = u64::from(BLOCK_HOURS).max(reach.next_power_of_two());
     let x_origin = ((window.0.max(0.0) as u64) / grain * grain) as f32;
@@ -1303,7 +1301,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         months,
         unit,
         playback,
-        epoch,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
         panels: None,
         stamps,
@@ -1373,7 +1370,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
         dots.iter().min_by(|a, b| (l.y_px(a.value) - y).abs().total_cmp(&(l.y_px(b.value) - y).abs())).map(|d| d.key.clone())
     });
     let parted = l.form == Form::Lines && model.has_parts();
-    dots.retain(|d| parted && Some(&d.key) == nearest.as_ref());
+    dots.retain(|d| l.form != Form::Lines || (parted && Some(&d.key) == nearest.as_ref()));
     let px = l.to_px(at);
     let chip = Some(date_chip(hour, px, l, prior, cx));
     let held = HoverPlace::held(model, state, hour);
