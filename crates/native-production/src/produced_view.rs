@@ -186,7 +186,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     let format = if units(options) { Format::Integer } else { Format::Decimal1 };
     let bind = Bind { ranks: true, unit: Some(Arc::clone(&drawn.unit)), format: Some(format), detail: Some(Arc::from(DETAIL)), ..views::common::countries(Bind::race(AMOUNT.key), options) };
     let Population { refused, unplaced, breakdown } = population.clone();
-    widget_bars::project_population(&bind, &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+    widget_bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {

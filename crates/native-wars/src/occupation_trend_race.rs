@@ -45,7 +45,7 @@ fn base(key: &RowKey) -> &str {
     key.as_str().split_once(':').map_or(key.as_str(), |(base, _)| base)
 }
 
-fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -85,7 +85,7 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
         unplaced: population.unplaced,
         breakdown: population.breakdown.clone(),
     };
-    widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())
+    widget_bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {

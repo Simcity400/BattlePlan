@@ -4,7 +4,7 @@ use scene_marks::motion::{Decimal, nice_ceiling, ticks};
 use scene_marks::{Color, Corners, Hatch, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{BarsStyle, ColourRole, Density, SpaceRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline, readable_on};
-use widget_core::fit::{Priority, Slot, allocate, longest_indices, use_alt_for_group_with};
+use widget_core::fit::{Priority, Slot, allocate, longest_indices};
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, RowKey, Table};
 use widget_core::paint::{LegendEntry, Pattern, legend_height, missing_stub, tick_label};
@@ -399,7 +399,6 @@ pub struct Geo {
     pub show_readout: bool,
     pub show_pair: bool,
     pub value_inside: bool,
-    pub use_tags: bool,
     pub short: bool,
     pub gap: f32,
 }
@@ -1424,32 +1423,6 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
     }
-    if g.name_w > 0.0
-        && let Some(nc) = cols.name
-        && (cols.short.is_some() || cols.country.is_some())
-    {
-        let name_style = cx.ty(st.name_font);
-        let rows: Vec<usize> = (0..shown).collect();
-        g.use_tags = use_alt_for_group_with(
-            &rows,
-            sample,
-            |&i| {
-                if alt_of(t, cols, i).is_none() {
-                    return 0;
-                }
-                t.cell(i, nc).text().and_then(TextValue::text).map_or(0, |x| x.as_str().len())
-            },
-            |&i| {
-                let _ = alt_of(t, cols, i)?;
-                let text = t.cell(i, nc).text()?;
-                let f = name_of(text);
-                if f.look.is_missing() {
-                    return Some(true);
-                }
-                Some(cx.text.width(&f.drawn, &name_style) <= g.name_w)
-            },
-        );
-    }
     g
 }
 
@@ -1621,8 +1594,7 @@ fn place(
             let spoken_name = match who_name {
                 Some(f) => {
                     if g.name_w > 0.0 {
-                        let tag = (!name_missing).then(|| alt_of(t, cols, i)).flatten();
-                        let shaped = cx.fit_group_label(&f.drawn, tag, g.use_tags, st.name_font, g.name_w);
+                        let shaped = cx.fit_label(&f.drawn, st.name_font, g.name_w);
                         r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
                     }

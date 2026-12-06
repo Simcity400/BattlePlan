@@ -1757,8 +1757,8 @@ mod tests {
         }
         fn event(&self, token: &str) -> Result<Option<definitions::Event>, String> {
             match token {
-                "zz_untitled.1" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new() })),
-                "zz_unnamed.2" => Ok(Some(definitions::Event { title_key: Ok(Some("zz_unnamed.2.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new() })),
+                "zz_untitled.1" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: false })),
+                "zz_unnamed.2" => Ok(Some(definitions::Event { title_key: Ok(Some("zz_unnamed.2.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: false })),
                 _ => Ok(None),
             }
         }

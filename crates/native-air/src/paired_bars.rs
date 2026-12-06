@@ -5,7 +5,7 @@ use dataset::State;
 use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT};
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::{Options, Population};
+use views::{Beside, Options, Population};
 use widget_bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_core::model::{Cell, RowKey, Table, Valid};
 use widget_core::value::{Direction, compare_rows, ranks_zero};
@@ -216,7 +216,7 @@ fn lower_bounds(table: &Table, col: usize, picks: &[Pick]) -> usize {
         .count()
 }
 
-pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<BarsModel>, String> {
+pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -279,6 +279,7 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
         builder.follow(followed.as_str());
     }
 
+    let followed_who = views::common::followed_who(options, beside);
     for pick in picks {
         match pick {
             Pick::Row(i) => {
@@ -286,7 +287,8 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
                 builder.sides_row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[l]), value_of(&row.cells[r]));
             }
             Pick::Missing { key, value } => {
-                builder.sides_row(key.as_str(), absent_who(&key, spec.no_row), value.clone(), value);
+                let who = followed_who.clone().filter(|_| follow.as_ref() == Some(&key)).unwrap_or_else(|| absent_who(&key, spec.no_row));
+                builder.sides_row(key.as_str(), who, value.clone(), value);
             }
         }
     }
