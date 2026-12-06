@@ -260,6 +260,7 @@
    "tightPadRight",
    "tightGap",
    "tightControlGap",
+   "compactWidth",
    "iconGlyphSize",
    "iconOpacity",
    "iconMark",

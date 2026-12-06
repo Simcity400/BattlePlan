@@ -145,6 +145,7 @@
   "tightPadRight": 4,
   "tightGap": 4,
   "tightControlGap": 4,
+  "compactWidth": 400,
   "iconGlyphSize": 15,
   "iconOpacity": 0.8,
   "iconMark": {

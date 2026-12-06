@@ -422,7 +422,28 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_core::ViewSwitch> {
         label: format!("{title} view"),
         choices: kin.iter().map(|other| view_label(other).to_owned()).collect(),
         current: u16::try_from(current).unwrap_or(u16::MAX),
+        icon: view_icon(kin[current]),
     })
+}
+
+pub fn view_icon(view: &views::View) -> Icon {
+    use views::Family;
+    match view.family {
+        Family::Table => Icon::Table,
+        Family::Bars if view.view == "mix" => Icon::Layers,
+        Family::Bars if view.view == "butterfly" || view.label == "Butterfly" => Icon::ChartButterfly,
+        Family::Bars => Icon::ChartBars,
+        Family::TimeChart if matches!(view.view, "mix" | "breakdown" | "tension") => Icon::ChartArea,
+        Family::TimeChart if view.view == "months" => Icon::ChartBars,
+        Family::TimeChart => Icon::ChartLine,
+        Family::Breakdown if view.view == "mosaic" => Icon::Grid,
+        Family::Breakdown => Icon::Sunburst,
+        Family::Meter => Icon::Sliders,
+        Family::Card => Icon::Layout,
+        Family::Flow => Icon::Flows,
+        Family::HeatMatrix => Icon::Grid,
+        Family::Timeline | Family::HeatLanes => Icon::Calendar,
+    }
 }
 
 pub const MAP_TITLE: &str = "Campaign Map";
@@ -747,7 +768,7 @@ mod tests {
             assert!(named.iter().map(|view| order.iter().position(|known| known == view)).is_sorted(), "{kind}: the views the old app had keep its order: {named:?}");
             assert!(kin.iter().skip(named.len()).all(|view| !order.contains(&view.view)), "{kind}: a view the old app did not have follows them");
             let picked: Vec<&str> = listed.iter().filter(|listed| listed.kind == *kind).map(|listed| listed.view.as_str()).collect();
-            let owned: Vec<String> = crate::arrange::own_views(kind).into_iter().map(|(view, _)| view.view).collect();
+            let owned: Vec<String> = crate::arrange::own_views(kind).into_iter().map(|(view, _, _)| view.view).collect();
             assert_eq!(picked, kin.iter().map(|view| view.view).collect::<Vec<_>>(), "{kind}: the picker lists the views in the switch's order");
             assert_eq!(owned, picked, "{kind}: the View tab lists them in that order too");
         }
