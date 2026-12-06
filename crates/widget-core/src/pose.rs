@@ -314,7 +314,8 @@ impl Pose {
             return;
         }
         let same_rows = self.order.len() == wanted.len() && wanted.keys().all(|key| self.order.contains_key(key));
-        if fresh || !same_rows || self.order_age >= settle {
+        let placed = self.order.iter().all(|(key, &y)| self.glides.get(key).is_none_or(|f| (f.position - y).abs() < 1.0));
+        if fresh || !same_rows || (placed && self.order_age >= settle) {
             self.order = wanted;
             self.order_age = if fresh { f32::INFINITY } else { 0.0 };
         }
