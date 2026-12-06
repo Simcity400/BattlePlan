@@ -106,7 +106,7 @@ pub static NAMES_DATASET: Dataset = Dataset {
     descriptor: &NAMES,
     inputs: &TABLE_INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(IdeaTable::new(Mode::Names, facts), facts, NAMES_DATASET.inputs),
 };
