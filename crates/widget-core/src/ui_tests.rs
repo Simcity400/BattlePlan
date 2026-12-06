@@ -256,7 +256,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     ];
     for body in missing {
         let (spoken, targets, hatched) = state(&body);
-        assert_eq!(spoken, vec!["Not recorded".to_owned(), "Change time".to_owned()], "{body:?}");
+        assert_eq!(spoken, vec!["Not recorded".to_owned(), "Change Time".to_owned()], "{body:?}");
         assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
         assert!(!hatched, "missing data is never a hatched box: {body:?}");
     }
@@ -264,7 +264,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     let (spoken, targets, hatched) = state(&Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) });
     assert_eq!(spoken.len(), 2, "{spoken:?}");
     assert!(spoken[0].starts_with("This time is outside the recording. The recording covers "), "an error the user acts on keeps its plain sentence: {spoken:?}");
-    assert_eq!(spoken[1], "Change time");
+    assert_eq!(spoken[1], "Change Time");
     assert_eq!(targets, vec![Target::Action(Action::ChangeTime)]);
     assert!(!hatched, "a time outside the recording is never a hatched box");
 
@@ -2689,7 +2689,7 @@ fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_a
 
     assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::ChooseCountry)]);
     let semantics = panel.semantics();
-    let choose = semantics.iter().find(|n| n.role == Role::Button && n.name == "Choose country").expect("Choose country button");
+    let choose = semantics.iter().find(|n| n.role == Role::Button && n.name == "Choose Country").expect("Choose country button");
     assert_eq!(panel.activate(&cx, choose.key), vec![Intent::State(Action::ChooseCountry)]);
     let country = semantics.iter().find(|n| n.role == Role::Button && n.name == "Army size: choose countries").expect("header country control");
     assert_eq!(panel.activate(&cx, country.key), vec![Intent::Control(FrameControl::Country)]);

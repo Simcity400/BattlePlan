@@ -638,12 +638,12 @@ pub enum Action {
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
-            Action::ChangeTime => "Change time",
+            Action::ChangeTime => "Change Time",
             Action::Details { .. } => "Details",
             Action::Retry(_) => "Retry",
-            Action::ChooseCountry => "Choose country",
-            Action::ChooseCountries => "Choose countries",
-            Action::ChooseHolder => "Choose country",
+            Action::ChooseCountry => "Choose Country",
+            Action::ChooseCountries => "Choose Countries",
+            Action::ChooseHolder => "Choose Country",
             Action::Choose(label) => label,
         }
     }
