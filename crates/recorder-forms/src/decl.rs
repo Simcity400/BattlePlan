@@ -45,6 +45,8 @@ pub const DECLS: &[Decl] = &[
     decl("land.leader-commands", Shape::Spans, Carry::None, &[]),
     decl("land.leader-command-names", Shape::Log, Carry::Union, &[]),
     decl("land.service-record", Shape::Log, Carry::None, &["title", "place"]),
+    decl("land.losses-month-totals", Shape::Points, Carry::None, &[]),
+    decl("land.equipment-losses-months", Shape::Points, Carry::None, &[]),
     decl("intelligence.raids", Shape::Total, Carry::None, &[]),
     decl("air.aces", Shape::Points, Carry::Local, &["country", "aircraft", "killer"]),
     decl("air.bombing", Shape::Total, Carry::Local, &[]),
