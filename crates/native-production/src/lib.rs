@@ -17,6 +17,7 @@ pub mod produced_types;
 pub mod produced_view;
 pub mod stockpile;
 pub mod stockpile_view;
+pub mod month_totals;
 pub mod months;
 pub mod months_view;
 pub mod construction_log;
@@ -35,6 +36,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&stockpile::DATASET),
     dataset::Registration::Chain(&losses::DATASET),
     dataset::Registration::Stream(&months::DATASET),
+    dataset::Registration::Chain(&month_totals::DATASET),
     dataset::Registration::Stream(&construction_log::DATASET),
 ];
 

@@ -13,17 +13,17 @@ use widget_core::{Fixed, Text, TextValue, Value};
 
 use crate::losses_months::{AIR_COL, GROUND_COL, NAVY_COL};
 
-pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
-pub const MONTH: ColumnSpec = ColumnSpec::new("month", CellKind::Value, "The calendar month of the combat log rows, counted as year × 12 + month − 1 on the game's calendar").label("Month");
+pub const SLOT: ColumnSpec = ColumnSpec::new(views::months::SLOT, CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
+pub const MONTH: ColumnSpec = ColumnSpec::new(views::months::MONTH, CellKind::Value, "The calendar month of the combat log rows, counted as year × 12 + month − 1 on the game's calendar").label("Month");
 pub const PART: ColumnSpec = ColumnSpec::new(
-    "part",
+    views::months::PART,
     CellKind::Text,
     "The stack part: ground, air or navy by source; t:<equipment type> or unclassified by equipment type; g<handle>, independent or unresolved by army group; empty on a row that only says whether the whole month is recorded",
 )
 .label("Part");
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The part's name: the source, the equipment type or the army group through the recording's localisation, or the key when it has no entry").label("Name");
+pub const NAME: ColumnSpec = ColumnSpec::new(views::months::NAME, CellKind::Text, "The part's name: the source, the equipment type or the army group through the recording's localisation, or the key when it has no entry").label("Name");
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
-    "amount",
+    views::months::AMOUNT,
     CellKind::Value,
     "Manpower the part lost in the month across the country's surviving armies, as the game's combat log held it at the month's last hour, or at the last hour the log held the month when its last hour was not read in full; the month in progress reads at the hour (32-bit wrapping sum as the game computes it)",
 )
