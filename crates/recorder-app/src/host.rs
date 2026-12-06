@@ -1,4 +1,4 @@
-use crate::{compress::Jobs, model::Reply, panel::Area, recordings::Library, snapshot::Snapshot, tray, worker::Recorder};
+use crate::{model::Reply, panel::Area, recordings::Library, snapshot::Snapshot, tray, worker::Recorder};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 pub enum AppEvent {
@@ -29,15 +29,14 @@ pub struct Host(Arc<Shared>);
 struct Shared {
     send: Send,
     recorder: Arc<Recorder>,
-    jobs: Arc<Jobs>,
     library: Library,
     tray: Mutex<tray::Tray>,
     updates: OnceLock<Result<Arc<app_update::Updates>, String>>,
 }
 
 impl Host {
-    pub fn new(send: Send, recorder: Arc<Recorder>, jobs: Arc<Jobs>) -> Self {
-        Self(Arc::new(Shared { send, recorder, jobs, library: Library::default(), tray: Mutex::default(), updates: OnceLock::new() }))
+    pub fn new(send: Send, recorder: Arc<Recorder>) -> Self {
+        Self(Arc::new(Shared { send, recorder, library: Library::default(), tray: Mutex::default(), updates: OnceLock::new() }))
     }
 
     pub fn send(&self, event: AppEvent) {
@@ -46,10 +45,6 @@ impl Host {
 
     pub fn recorder(&self) -> &Arc<Recorder> {
         &self.0.recorder
-    }
-
-    pub fn jobs(&self) -> &Arc<Jobs> {
-        &self.0.jobs
     }
 
     pub fn library(&self) -> &Library {

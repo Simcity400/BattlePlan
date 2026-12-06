@@ -739,23 +739,6 @@ impl Raw {
     }
 }
 
-pub fn recompress(bytes: &[u8], level: i32) -> io::Result<Vec<u8>> {
-    let (directory, start) = Directory::read(bytes)?;
-    let piece = Piece {
-        directory,
-        keys: Vec::new(),
-        head: Vec::new(),
-        lives: Vec::new(),
-        frames: &bytes[start..],
-    };
-    let end = piece.directory.frames.iter().map(|&(offset, stored, _)| offset.saturating_add(stored)).max().unwrap_or(0);
-    if end != piece.frames.len() as u64 {
-        return Err(invalid("A summary piece holds bytes past its frames"));
-    }
-    let frames = (0..piece.directory.frames.len()).map(|at| piece.frame(at)).collect::<io::Result<Vec<_>>>()?;
-    Raw { directory: piece.directory, frames }.assemble(level)
-}
-
 fn place(reader: &mut Reader<'_>) -> io::Result<u32> {
     let at = u32::try_from(reader.at()).map_err(|_| invalid("A summary frame passes 2^32 bytes"))?;
     let length = reader.count()?;

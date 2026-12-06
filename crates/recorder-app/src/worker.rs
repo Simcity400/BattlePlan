@@ -61,7 +61,6 @@ struct Inner {
     flag_folders: Option<(PathBuf, PathBuf)>,
     last_flags: BTreeMap<String, FlagImage>,
     exit: Coordinator,
-    jobs: Arc<crate::compress::Jobs>,
     tray: u64,
 }
 
@@ -165,8 +164,7 @@ impl Inner {
             return;
         }
         self.record_requested = false;
-        let notices = self.jobs.close();
-        self.exit.0.seal_with(notices);
+        self.exit.0.seal();
     }
 
     fn finishing(&self) -> bool {
@@ -626,12 +624,6 @@ impl Recorder {
 
     pub fn exit_requested(&self, app: &Host) {
         self.update(app, Inner::exit);
-    }
-
-    pub fn with(jobs: Arc<crate::compress::Jobs>) -> Self {
-        let recorder = Self::default();
-        recorder.lock().jobs = jobs;
-        recorder
     }
 
     pub fn admit(&self, what: What) -> Result<Receipt<'static>, String> {
@@ -1293,12 +1285,6 @@ impl Recorder {
         if let Some(error) = &failure {
             eprintln!("Recording: {error}");
         }
-        let jobs = app.jobs();
-        for done in done {
-            if let SetAside::Saved(_, Some(path)) = done {
-                jobs.saved(path);
-            }
-        }
         self.update(app, |inner| {
             if let Some(waiting) = waiting {
                 inner.set_aside = waiting.to_vec();
@@ -1400,12 +1386,6 @@ impl Recorder {
                 snapshot.spool_bytes = None;
             });
             return ended;
-        }
-        let jobs = app.jobs();
-        for path in &outcome.replays {
-            if path.parent().and_then(Path::file_name).is_none_or(|folder| folder != ".unsaved") {
-                jobs.saved(path);
-            }
         }
         let campaign = self.lock().snapshot.campaign.clone();
         let campaign_of = |path: &Path| {

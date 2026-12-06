@@ -38,8 +38,6 @@ pub struct Saved {
     pub last_hour: Option<i32>,
     pub bytes: u64,
     pub flag: Option<FlagImage>,
-    pub level: Option<i32>,
-    pub job: Option<crate::compress::Job>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +90,7 @@ impl Default for Library {
 
 #[derive(Default)]
 struct Cache {
-    spans: HashMap<PathBuf, (u64, Option<SystemTime>, Span, Option<i32>)>,
+    spans: HashMap<PathBuf, (u64, Option<SystemTime>, Span)>,
     sessions: HashMap<PathBuf, (Option<(SystemTime, u64)>, Vec<WaitingCampaign>)>,
     folders: HashMap<PathBuf, (Listing, recording_files::Found)>,
 }
@@ -616,15 +614,14 @@ impl Library {
                 continue;
             };
             let version = (metadata.len(), metadata.modified().ok());
-            let (span, level) = match cache.spans.get(&path) {
-                Some((bytes, time, span, level)) if (*bytes, *time) == version => (*span, *level),
+            let span = match cache.spans.get(&path) {
+                Some((bytes, time, span)) if (*bytes, *time) == version => *span,
                 _ => {
                     let span = Recorded::open_path(&path).ok().and_then(|recorded| recorded.hour_span());
-                    let level = replay_files::recompress::level_of(&path).ok().flatten();
                     cache
                         .spans
-                        .insert(path.clone(), (version.0, version.1, span, level));
-                    (span, level)
+                        .insert(path.clone(), (version.0, version.1, span));
+                    span
                 }
             };
             let campaign = path.parent().and_then(|folder| {
@@ -644,8 +641,6 @@ impl Library {
                     last_hour: span.map(|(_, last)| last),
                     bytes: metadata.len(),
                     flag: campaign.as_deref().and_then(flag),
-                    level,
-                    job: None,
                 },
             ));
         }

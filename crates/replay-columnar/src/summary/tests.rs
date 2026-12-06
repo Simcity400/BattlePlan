@@ -277,14 +277,6 @@ fn a_blocks_piece_holds_what_its_hours_held() {
     assert_eq!(built.len(), 3);
     for piece in &built {
         check(piece, &hours, first);
-        let again = recompress(piece, 19).unwrap();
-        check(&again, &hours, first);
-        let (before, after) = (Piece::read(piece).unwrap(), Piece::read(&again).unwrap());
-        assert_eq!(after.keys, before.keys);
-        for at in 0..before.directory.frames.len() {
-            assert_eq!(after.frame(at).unwrap(), before.frame(at).unwrap(), "frame {at}");
-        }
-        assert!(recompress(&[piece.as_slice(), b"tail"].concat(), 19).is_err(), "bytes past its frames are refused");
     }
 }
 
