@@ -17,7 +17,9 @@ use content_reader_politics::decisions::Database as Decisions;
 use content_reader_politics::faction_templates::{Catalog as FactionTemplates, FactionTemplateProducts as _};
 use content_reader_politics::faction_upgrades::Catalog as FactionUpgrades;
 use content_reader_script::localization_binding::BoundLocalization;
+use content_reader_politics::idea_names::{self, CountryLook, IdeaCountry};
 use content_reader_politics::ideas::{Idea, IdeaCategory as AuthoredCategory, IdeaContent};
+use content_reader_politics::names::NameLists;
 use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
 use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, naming_operands};
 use content_reader_division_names::division_names::Database as DivisionNames;
@@ -53,6 +55,7 @@ fn text_of(bytes: &[u8], what: &str) -> Result<String, String> {
 pub struct Politics<'a> {
     pub ideas: &'a IdeaContent,
     pub characters: &'a Characters,
+    pub names: &'a NameLists,
 }
 
 pub trait Holder {
@@ -357,7 +360,16 @@ impl Decoded {
             return Ok(None);
         };
         let folder = resolve_folder(&entry.folders, &index.untriggered, |_| FOLDER_BY_TRIGGER.to_owned());
-        Ok(Some(TechnologyDetails { name_key: Err(NO_TECHNOLOGY_NAMES.to_owned()), folder, icon: self.technology_icon(from, token) }))
+        let name_key = entry.presentation.as_ref().map_err(Clone::clone).and_then(|presentation| {
+            presentation.name(
+                |_| Err(NAME_BY_TRIGGER.to_owned()),
+                |child| {
+                    let Some(equipment) = self.equipment(from)?.technology_child(child, Err(NAME_BY_DLC.to_owned()))? else { return Ok(None) };
+                    equipment.name_str().map(|name| Some(name.to_owned())).map_err(|why| why.to_string())
+                },
+            )
+        });
+        Ok(Some(TechnologyDetails { name_key, folder, icon: self.technology_icon(from, token) }))
     }
 
     pub fn defines(&self, from: &dyn Holder) -> Result<&Defines, String> {
@@ -495,6 +507,25 @@ impl Decoded {
     pub fn idea(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::Idea>, String> {
         let politics = from.politics()?;
         Ok(idea_of(from, &politics, token)?.map(|idea| dataset::definitions::Idea { name_key: idea.name.clone().filter(|name| !name.is_empty()), law: idea.law, slot: idea.group.clone() }))
+    }
+
+    pub fn idea_name(&self, from: &dyn Holder, query: dataset::definitions::IdeaNameQuery<'_>) -> Result<Option<dataset::definitions::IdeaName>, String> {
+        let politics = from.politics()?;
+        if idea_of(from, &politics, query.token)?.is_none() {
+            return Ok(None);
+        }
+        let localisation = from.localisation()?;
+        let look = CountryLook {
+            name_tag: query.name_tag,
+            original_or_own_tag: Ok(query.original_or_own_tag),
+            cosmetic_tag: query.cosmetic_tag,
+            civil_war: query.civil_war.ok_or("whether the country is in a civil war is not recorded"),
+        };
+        let country = IdeaCountry { tag: query.tag, slot: query.slot, look: Some(look) };
+        Ok(Some(match idea_names::idea_name(politics.ideas, politics.names, localisation, query.token, country)? {
+            idea_names::IdeaName::Key(key) => dataset::definitions::IdeaName::Key(key),
+            idea_names::IdeaName::Generated(name) => dataset::definitions::IdeaName::Generated(name),
+        }))
     }
 
     pub fn idea_category(&self, from: &dyn Holder, slot: &str) -> Result<Option<String>, String> {
@@ -800,9 +831,9 @@ impl Decoded {
 }
 
 pub const NO_DEFINITIONS: &str = "This content definition is not yet read from this recording format, so values that need it are not recorded";
-pub const NO_TECHNOLOGY_NAMES: &str = "A technology's name is not yet read from this recording format: it can depend on the game's triggers, which are not read here, so the name is not recorded";
+pub const NAME_BY_TRIGGER: &str = "This technology is named after the one equipment it unlocks, which the game's triggers choose, and the recorder does not read triggers, so the name is not recorded";
+pub const NAME_BY_DLC: &str = "This technology is named after an equipment its owner's DLC unlocks, and which DLC features were on is not read from this recording, so the name is not recorded";
 pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder with an availability trigger before any folder without one, and the recorder does not read triggers, so the folder is not recorded";
-pub const NO_IDEA_NAMES: &str = "A country's own name for an idea is not yet read from this recording format: it is chosen through idea naming, which is not read here, so the name is not recorded";
 
 pub(crate) struct Recorded {
     content: Arc<crate::content::Content>,
@@ -1340,7 +1371,7 @@ fn refused<T>() -> Result<T, String> {
 mod source {
     use dataset::definitions::*;
 
-    use super::{NO_IDEA_NAMES, Recorded, refused};
+    use super::{Recorded, refused};
 
     impl DefinitionSource for Recorded {
         fn recorded_stack(&self) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
@@ -1451,8 +1482,8 @@ mod source {
             self.decoded.gui_button_tooltip(&*self.content, window, button)
         }
 
-        fn idea_name(&self, _query: IdeaNameQuery<'_>) -> Result<Option<IdeaName>, String> {
-            Err(NO_IDEA_NAMES.to_owned())
+        fn idea_name(&self, query: IdeaNameQuery<'_>) -> Result<Option<IdeaName>, String> {
+            self.decoded.idea_name(&*self.content, query)
         }
 
         fn leader_trait_name_key(&self, token: &str, tag: &str) -> Result<Option<String>, String> {
