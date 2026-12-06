@@ -126,7 +126,13 @@ pub const CHAIN_SERIES: &[Decl] = &[
     decl("world.weather-modifiers", Shape::Series, Carry::Local, &[]),
 ];
 
-pub const CARRIED_FROM: &[(&str, u32)] = &[("wars.casualty-totals", 2), ("wars.casualty-pairs", 2), ("wars.casualty-breakdown", 2)];
+pub const CARRIED_FROM: &[(&str, u32)] = &[
+    ("wars.casualty-totals", 2),
+    ("wars.casualty-pairs", 2),
+    ("wars.casualty-breakdown", 2),
+    ("land.leader-choices", 2),
+    ("land.leader-career", 3),
+];
 
 pub const VERSION: &str = "#v";
 

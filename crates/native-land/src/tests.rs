@@ -36,42 +36,79 @@ fn names() -> Names {
 }
 
 fn leaders_campaign(hours: u32) -> Campaign {
-    let recording = recording(hours.div_ceil(720), |synthetic, h| {
-        let holders: Vec<_> = (0..4).map(|slot| holder(&tag(slot), slot, slot, COUNTRY + slot)).collect();
-        snapshot(synthetic, TableId::TagHolders, &holders);
-        let names: Vec<TagNameRow> = (0..4).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
-        snapshot(synthetic, TableId::TagNames, &names);
-        let mut one = leader(1, COUNTRY, ARMY, 0, 10);
-        if h >= 40 {
-            one.skill_level = 6;
-        }
-        let mut two = leader(2, if h >= 60 { COUNTRY + 3 } else { COUNTRY + 1 }, ARMY, 1, 12);
-        two.skill_valid = 0;
-        let mut captured = leader(4, COUNTRY + 2, ARMY, 1, 10);
-        captured.captured = 1;
-        let mut scripted = leader(5, COUNTRY + 2, ARMY, 1, 10);
-        scripted.visibility_choice = 1;
-        let rows = [one, two, leader(3, COUNTRY + 1, NAVY, 2, 13), captured, scripted, leader(6, 9999, ARMY, 1, 11), leader(8, 0, ARMY, 1, 11)];
-        snapshot(synthetic, TableId::UnitLeaders, &rows);
-        let characters = [(10, "KZ_char_one"), (11, ""), (13, "KZ_char_three")].map(|(id, token)| CharacterRow { id, token: token.as_bytes().to_vec(), ..Default::default() });
-        snapshot(synthetic, TableId::Characters, &characters);
-        let mut traits = vec![UnitLeaderTraitRow { leader_reference: handle(1), ordinal: 0, token: b"ztrait_alpha".to_vec(), ..Default::default() }, UnitLeaderTraitRow { leader_reference: handle(1), ordinal: 1, token: b"ztrait_beta".to_vec(), ..Default::default() }];
-        if h >= 50 {
-            traits.push(UnitLeaderTraitRow { leader_reference: handle(1), ordinal: 2, token: b"ztrait_gamma".to_vec(), ..Default::default() });
-        }
-        traits.push(UnitLeaderTraitRow { leader_reference: handle(3), ordinal: 0, token: b"ztrait_delta".to_vec(), ..Default::default() });
-        snapshot(synthetic, TableId::UnitLeaderTraits, &traits);
-        let mut dates = vec![LeaderTraitDateRow { leader: handle(1), token: 101, first_hour: 0, first_class: 0, gained_hour: None, spelling: b"ztrait_alpha".to_vec() }];
-        if h >= 30 {
-            dates.push(LeaderTraitDateRow { leader: handle(1), token: 102, first_hour: 30, first_class: 1, gained_hour: Some(30), spelling: b"ztrait_beta".to_vec() });
-        }
-        snapshot(synthetic, TableId::LeaderTraitDates, &dates);
-        let battles = [LeaderBattleTotalRow { leader: handle(1), fought: h / 5, won: h / 10, lost: h / 20 }];
-        snapshot(synthetic, TableId::LeaderBattleTotals, &battles);
-    });
+    let recording = recording(hours.div_ceil(720), |synthetic, h| write_leaders(synthetic, h, LeaderBattleTotalRow { leader: handle(1), fought: h / 5, won: h / 10, lost: h / 20 }));
     let last = i32::try_from(hours).unwrap() - 1;
     let facts = Facts { names: Arc::new(names()), ..Facts::default() };
     Campaign { facts, recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn write_leaders(synthetic: &mut replay_journal::synthetic::Synthetic, h: u32, battles: LeaderBattleTotalRow) {
+    let holders: Vec<_> = (0..4).map(|slot| holder(&tag(slot), slot, slot, COUNTRY + slot)).collect();
+    snapshot(synthetic, TableId::TagHolders, &holders);
+    let names: Vec<TagNameRow> = (0..4).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
+    snapshot(synthetic, TableId::TagNames, &names);
+    let mut one = leader(1, COUNTRY, ARMY, 0, 10);
+    if h >= 40 {
+        one.skill_level = 6;
+    }
+    let mut two = leader(2, if h >= 60 { COUNTRY + 3 } else { COUNTRY + 1 }, ARMY, 1, 12);
+    two.skill_valid = 0;
+    let mut captured = leader(4, COUNTRY + 2, ARMY, 1, 10);
+    captured.captured = 1;
+    let mut scripted = leader(5, COUNTRY + 2, ARMY, 1, 10);
+    scripted.visibility_choice = 1;
+    let rows = [one, two, leader(3, COUNTRY + 1, NAVY, 2, 13), captured, scripted, leader(6, 9999, ARMY, 1, 11), leader(8, 0, ARMY, 1, 11)];
+    snapshot(synthetic, TableId::UnitLeaders, &rows);
+    let characters = [(10, "KZ_char_one"), (11, ""), (13, "KZ_char_three")].map(|(id, token)| CharacterRow { id, token: token.as_bytes().to_vec(), ..Default::default() });
+    snapshot(synthetic, TableId::Characters, &characters);
+    let mut traits = vec![UnitLeaderTraitRow { leader_reference: handle(1), ordinal: 0, token: b"ztrait_alpha".to_vec(), ..Default::default() }, UnitLeaderTraitRow { leader_reference: handle(1), ordinal: 1, token: b"ztrait_beta".to_vec(), ..Default::default() }];
+    if h >= 50 {
+        traits.push(UnitLeaderTraitRow { leader_reference: handle(1), ordinal: 2, token: b"ztrait_gamma".to_vec(), ..Default::default() });
+    }
+    traits.push(UnitLeaderTraitRow { leader_reference: handle(3), ordinal: 0, token: b"ztrait_delta".to_vec(), ..Default::default() });
+    snapshot(synthetic, TableId::UnitLeaderTraits, &traits);
+    let mut dates = vec![LeaderTraitDateRow { leader: handle(1), token: 101, first_hour: 0, first_class: 0, gained_hour: None, spelling: b"ztrait_alpha".to_vec() }];
+    if h >= 30 {
+        dates.push(LeaderTraitDateRow { leader: handle(1), token: 102, first_hour: 30, first_class: 1, gained_hour: Some(30), spelling: b"ztrait_beta".to_vec() });
+    }
+    snapshot(synthetic, TableId::LeaderTraitDates, &dates);
+    snapshot(synthetic, TableId::LeaderBattleTotals, &[battles]);
+}
+
+fn loaded_leaders(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 10), (10, 10)], |synthetic, _, ordinal| {
+        let fought = ordinal + 1;
+        write_leaders(synthetic, 30 + ordinal, LeaderBattleTotalRow { leader: handle(1), fought, won: fought / 2, lost: fought / 5 });
+    });
+    let first_run_last = if missed { 8 } else { 9 };
+    let facts = Facts { names: Arc::new(names()), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, first_run_last), (1, 10, 19)], span: Span::new(0, 19).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn battle_counts_carry_across_a_load() {
+    let one = handle(1).to_string();
+    let carried = loaded_leaders(false);
+    let choices = dataset_fixtures::states(&carried, Registration::Chain(&crate::leader_choices::DATASET), &crate::leader_choices::LEADER_CHOICES.instance(crate::leader_choices::LEADER_CHOICES.defaults()));
+    assert_eq!([&choices[&9], &choices[&19]].map(|at| (number(cell(at, &one, "fought")), number(cell(at, &one, "won")))), [(whole(10), whole(5)), (whole(20), whole(10))], "the recorder counts again from zero after a load, and the branch's counts so far are carried on");
+    let career = dataset_fixtures::states(&carried, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
+    assert_eq!(["fought", "won", "lost"].map(|c| number(cell(&career[&19], &one, c))), [20, 10, 4].map(whole), "the career carries the same counts");
+    let army = dataset_fixtures::states(&carried, Registration::Chain(&leaders::DATASET), &force("army"));
+    let view = &crate::generals::LAND;
+    let reads = view.reads;
+    let sides = [views::Side::Read(Arc::new(army[&19].clone())), views::Side::Read(Arc::new(career[&19].clone()))];
+    let model = program(view)(&view.options(Vec::new()).unwrap(), &army[&19], &army[&19].population, &views::Beside::new(reads, &sides), 19).unwrap();
+    let first = model.rows().position(&RowKey::from(one.as_str())).unwrap();
+    let figure = |key: &str| match model.rows().cell(first, model.column(key).unwrap()) {
+        TableCell::Figure(f) => f.value.clone(),
+        other => panic!("{key} is a figure: {other:?}"),
+    };
+    assert_eq!(["won", "lost", "fought"].map(|c| figure(c).measured()), [10, 4, 20].map(whole), "the generals table shows the career's carried counts");
+
+    let missed = loaded_leaders(true);
+    let career = dataset_fixtures::states(&missed, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
+    let fought = cell(&career[&19], &one, "fought").value().cloned().unwrap();
+    assert!(matches!(&fought, Value::Partial { value, bound: widget_core::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == crate::leaders::MISSED_AT_LOAD), "hours missed at the load make the carried count a lower bound: {fought:?}");
 }
 
 fn force(name: &str) -> Instance {
@@ -120,8 +157,7 @@ fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_i
     assert_eq!(known(cell(at, &one, "country")).as_deref(), Some("K00"), "the commander serves the country whose slot holds its owner");
     assert_eq!(number(cell(at, &one, "skill")), whole(3));
     assert_eq!(["attack", "defense", "third", "fourth"].map(|c| number(cell(at, &one, c))), [4, 3, 2, 1].map(whole), "the four skills as recorded");
-    assert_eq!((number(cell(at, &one, "won")), number(cell(at, &one, "lost"))), (whole(3), whole(1)), "battles won and lost as the recording counts them");
-    assert_eq!(number(cell(at, &one, "fought")), whole(6), "and the battles it fought, results known or not");
+    assert!(["won", "lost", "fought"].iter().all(|c| at.table.column(c).is_none()), "battle counts run across loads, so the commander's career carries them, not this hour's table");
     let alpha = format!("{one}/0");
     assert_eq!(known(cell(at, &alpha, "parent")), Some(one.clone()), "a trait row names its commander");
     assert_eq!(known(cell(at, &alpha, "name")).as_deref(), Some("Alpha Knack"), "a trait is named from the recording's localisation");
@@ -130,7 +166,6 @@ fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_i
     assert!(matches!(beta, Cell::Text(TextValue::Known(t)) if t.as_str().starts_with("ztrait_")), "a trait the recording does not name shows its key: {beta:?}");
     assert_eq!(missing(cell(at, &two, "skill")).as_deref(), Some("The commander's skill was not recorded at this hour"), "a skill not recorded is missing, never zero");
     assert_eq!(missing(cell(at, &two, "name")).as_deref(), Some("The commander's character is not recorded at this hour"));
-    assert_eq!((number(cell(at, &two, "won")), number(cell(at, &two, "lost"))), (whole(0), whole(0)), "a commander without a battle row has fought none in this run");
     for hidden in [3, 4, 5, 6, 8] {
         assert!(row(at, &handle(hidden).to_string()).is_none(), "commander {hidden} is not shown in the army table");
     }
@@ -177,10 +212,14 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         ("Leaders", views::OptionKind::Choice { choices: &[("army", "Generals"), ("navy", "Admirals")], default: "army" }),
         "the old Leaders switch, Generals by default"
     );
-    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army")]);
+    let career_instance = crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults());
+    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army"), career_instance.clone()], "the commanders' table, and their careers for the battle counts");
     let admirals = view.options([("leaders".to_owned(), OptionValue::Choice(Arc::from("navy")))]).unwrap();
-    assert_eq!(view.sources(&admirals).unwrap(), [force("navy")], "Admirals reads the navy's commanders");
-    let model = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
+    assert_eq!(view.sources(&admirals).unwrap(), [force("navy"), career_instance.clone()], "Admirals reads the navy's commanders");
+    let career = dataset_fixtures::states(&campaign, Registration::Chain(&crate::leader_career::DATASET), &career_instance);
+    let sides = [views::Side::Read(Arc::new(state.clone())), views::Side::Read(Arc::new(career[&55].clone()))];
+    let beside = views::Beside::new(view.reads, &sides);
+    let model = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &beside, 55).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["commander", "country", "skill", "attack", "defense", "third", "fourth", "traits", "won", "lost", "win-rate", "fought", "unresolved"]);
     assert_eq!(model.len(), 2, "one row per commander; traits are not rows");
@@ -191,7 +230,10 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         TableCell::Figure(f) => f.value.measured(),
         other => panic!("{key} is a figure: {other:?}"),
     };
-    assert_eq!((figure("fought"), figure("unresolved")), (whole(11), whole(4)), "fought as recorded, and unresolved is fought less won and lost (11 - 5 - 2)");
+    assert_eq!((figure("fought"), figure("unresolved")), (whole(11), whole(4)), "fought as the career carries it, and unresolved is fought less won and lost (11 - 5 - 2)");
+    let unread = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
+    let first_unread = unread.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();
+    assert!(matches!(unread.rows().cell(first_unread, unread.column("won").unwrap()), TableCell::Figure(f) if matches!(&f.value, Value::NotRecorded(_))), "without the careers the battle counts are not recorded, never zero");
     let date = |prefix: &str, hour: i32| format!("{prefix} {}", widget_core::date::format_date_time(hour));
     let trait_tips: Vec<(String, Option<String>, bool, bool)> = model
         .rows()
@@ -223,7 +265,7 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
     }
     assert!(model.spec().warnings.iter().any(|w| w.contains("scripted condition")), "the table says why commanders are missing: {:?}", model.spec().warnings);
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K01")]))]).unwrap();
-    let model = program(view)(&only, state, &state.population, &views::Beside::NONE, 55).unwrap();
+    let model = program(view)(&only, state, &state.population, &beside, 55).unwrap();
     assert_eq!((model.len(), model.rows().key(0).as_str()), (1, handle(2).to_string().as_str()), "chosen countries keep only their commanders");
 }
 

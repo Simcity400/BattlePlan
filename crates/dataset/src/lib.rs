@@ -1,5 +1,6 @@
 pub mod army;
 pub mod art;
+pub mod banked;
 pub mod catalogue;
 pub mod chart_read;
 pub mod commands;
