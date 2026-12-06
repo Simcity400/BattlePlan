@@ -1117,7 +1117,7 @@ fn an_axis_fitted_to_the_largest_bar_grows_with_that_bar_so_the_others_never_shr
     for _ in 0..90 {
         pose.apply(&p, &tick, &k.tokens, &mut scene);
         let (o, l) = (drawn(&scene, other, 50.0), drawn(&scene, lead, 200.0));
-        assert!(l <= 200.0 + 0.01, "the leading bar never runs past the span: {l}");
+        assert!((l - 200.0).abs() < 0.01, "the leading bar fills the fitted axis every frame, never wobbling short of it: {l}");
         least = least.min(o);
     }
     let first = {
