@@ -1377,7 +1377,7 @@ pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<
     } else {
         by_war(tag, state, beside, &pairs)?
     };
-    let look = if dealt { Look::country(TITLE, "Dealt", CHOOSE, CHOOSE).unit(CASUALTIES) } else { Look::country(TITLE, "Taken", CHOOSE, CHOOSE).unit(CASUALTIES) };
+    let look = if dealt { Look::country(TITLE, "Dealt", CHOOSE, CHOOSE).noun(CASUALTIES) } else { Look::country(TITLE, "Taken", CHOOSE, CHOOSE).noun(CASUALTIES) };
     let basis = format!("{tag}:{}", options.choice(MEASURE.name));
     let hierarchy = if by_enemy_split { "enemy" } else { "war" };
     breakdown::build(&look, &Setup { form, basis: &basis, hierarchy }, options, parts, hour)

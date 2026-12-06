@@ -415,9 +415,7 @@ pub fn foot_plan(c: &Cx<'_, '_>) -> FootPlan {
     let whole = &spec.whole;
     let mut right = Vec::new();
     let dot = facts::lower(whole).filter(|_| facts::at_least(whole) || matches!(whole, Value::Partial { .. })).map(str::to_owned);
-    if c.size != Size::Tiny {
-        right.push(ink_words(facts::TOTAL));
-    }
+    right.push(ink_words(facts::TOTAL));
     let missing = whole.measured().is_none();
     if missing {
         right.push(ink_words(facts::NOT_RECORDED));
@@ -425,9 +423,8 @@ pub fn foot_plan(c: &Cx<'_, '_>) -> FootPlan {
         let f = facts::figure(whole, &spec.format, c.compact());
         let figure = if facts::at_least(whole) { format!("\u{2265} {}", f.drawn) } else { f.drawn };
         right.push((figure, true));
-        let words = facts::total_words(spec.unit.as_deref(), &spec.label, c.size == Size::Wide);
-        if !words.is_empty() {
-            right.push(ink_words(&words));
+        if let Some(unit) = spec.unit.as_deref() {
+            right.push(ink_words(unit));
         }
     }
     let mut crumbs = Vec::new();

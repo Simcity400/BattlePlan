@@ -55,20 +55,26 @@ pub struct Look {
     pub title: &'static str,
     pub label: &'static str,
     pub unit: Option<&'static str>,
+    pub noun: Option<&'static str>,
     pub scope: Scope,
 }
 
 impl Look {
     pub const fn country(title: &'static str, label: &'static str, choose: &'static str, none: &'static str) -> Self {
-        Self { title, label, unit: None, scope: Scope::Country { choose, none } }
+        Self { title, label, unit: None, noun: None, scope: Scope::Country { choose, none } }
     }
 
     pub const fn world(title: &'static str, label: &'static str, missing: &'static str) -> Self {
-        Self { title, label, unit: None, scope: Scope::Owner { owner: "world", missing } }
+        Self { title, label, unit: None, noun: None, scope: Scope::Owner { owner: "world", missing } }
     }
 
     pub const fn unit(mut self, unit: &'static str) -> Self {
         self.unit = Some(unit);
+        self
+    }
+
+    pub const fn noun(mut self, noun: &'static str) -> Self {
+        self.noun = Some(noun);
         self
     }
 
@@ -316,6 +322,9 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy).labels(options.toggle_or(LABELS, true));
     if let Some(unit) = look.unit {
         b.unit(unit);
+    }
+    if let Some(noun) = look.noun {
+        b.noun(noun);
     }
     if let Some((label, per)) = parts.count_label {
         b.count_label(label);

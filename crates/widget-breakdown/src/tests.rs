@@ -116,6 +116,58 @@ fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never
     assert_eq!(seen.len(), own.len(), "no colour repeats");
     assert_eq!(own.len(), usize::from(level::PALETTE) - 2, "as many parts as free colours");
     assert!(matches!(l.parts[0].own.last().map(|o| &o.piece), Some(Piece::Other { .. })), "the rest go into Other");
+
+    let crowded = |siblings: usize| {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+        b.whole(known(1000));
+        b.part("big", plain("Big"), known(900));
+        for i in 0..4 {
+            b.child("big", &format!("k{i}"), plain(&format!("Kid {i}")), known(100 - i));
+        }
+        for i in 0..siblings {
+            b.part(&format!("s{i}"), plain(&format!("Small {i}")), known(20));
+        }
+        b.build().unwrap()
+    };
+    let opened = |siblings: usize| {
+        let l = level_of(&crowded(siblings), &[], &[]);
+        let own = &l.parts[0].own;
+        (l.parts[0].open, own.iter().filter(|o| matches!(o.piece, Piece::Row(_)) && o.shade.is_none()).count(), matches!(own.last().map(|o| &o.piece), Some(Piece::Other { .. })))
+    };
+    assert_eq!(opened(4), (true, 2, true), "two free colours open it, and the parts beyond them go into Other");
+    assert_eq!(opened(5), (false, 0, false), "with one free colour it stays closed, its parts in shades of its colour");
+}
+
+#[test]
+fn a_part_appearing_mid_playback_takes_a_colour_no_open_part_is_showing() {
+    let model = |new: bool| {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+        b.whole(known(1000));
+        b.part("big", plain("Big"), known(900));
+        for i in 0..9 {
+            b.child("big", &format!("k{i}"), plain(&format!("Kid {i}")), known(100 - i));
+        }
+        b.part("small", plain("Small"), known(if new { 50 } else { 100 }));
+        if new {
+            b.part("new", plain("New"), known(50));
+        }
+        b.build().unwrap()
+    };
+    let before = model(false);
+    let tree = Tree::of(&before.rows);
+    let room = Room { sub_rows: 12, small: true };
+    let first = level::level(&before, &tree, &[], &Memory { colours: &[], opened: &[] }, &room);
+    let after = model(true);
+    let tree = Tree::of(&after.rows);
+    let next = level::level(&after, &tree, &[], &Memory { colours: &first.assigned, opened: &first.opened }, &room);
+    let colours = |l: &level::Level| -> Vec<(Piece, Colour)> { l.parts.iter().chain(l.parts.iter().flat_map(|p| &p.own)).filter(|s| matches!(s.piece, Piece::Row(_))).map(|s| (s.piece.clone(), s.colour)).collect() };
+    let was = colours(&first);
+    let now = colours(&next);
+    let new = now.iter().find(|(p, _)| *p == row("new")).map(|(_, c)| *c).unwrap();
+    assert!(!now.iter().any(|(p, c)| *p != row("new") && *c == new), "the new part's colour is shown nowhere else: {now:?}");
+    for (piece, colour) in now.iter().filter(|(p, _)| *p != row("new")) {
+        assert_eq!(was.iter().find(|(p, _)| p == piece).map(|(_, c)| c), Some(colour), "{piece:?} keeps its colour");
+    }
 }
 
 #[test]
@@ -311,9 +363,20 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     b.part("naval", plain("Naval"), known(147_649));
     let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     let said: Vec<String> = p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect();
-    assert_eq!(said, ["Total \u{2265} 1,882,135 IC Lost"]);
+    assert_eq!(said, ["Total \u{2265} 1,882,135 IC"]);
     let tip = crate::tooltip(p.model().unwrap(), p.layout().unwrap(), &Piece::Whole).unwrap();
     assert!(tip.rows.iter().any(|r| matches!(&r.value, widget_core::TipValue::Text(t) if t.contains("no recorded production cost"))));
+
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
+    b.title("Casualties").noun("Casualties").whole(known(1_390_517));
+    b.part("war", plain("Spanish Civil War"), known(1_390_517));
+    let model = b.build().unwrap();
+    let feet = |w: f32| -> Vec<String> {
+        let p = panel(&kit, model.clone(), (w, 320.0));
+        p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect()
+    };
+    assert_eq!(feet(640.0), ["Total 1,390,517"], "a measure noun is never in the foot, only a unit");
+    assert_eq!(feet(200.0), ["Total 1.39M"], "a tiny widget still says Total");
 }
 
 #[test]

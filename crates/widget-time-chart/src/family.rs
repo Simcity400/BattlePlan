@@ -678,7 +678,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
             Some(total) => Value::known(total),
             None => unread(MONTH_TOTAL_UNREAD),
         };
-        rows.insert(0, at_least(TipRow::of(TOTAL, &formatted(&value, model))).strong());
+        rows.insert(0, at_least(TipRow::of(TOTAL, &formatted(&value, model)).unit(model.spec().unit.as_deref())).strong());
     }
     let hint = (m.drills() && !s.folded()).then(|| months::DRILL_HINT.to_owned());
     Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).note(hint))
@@ -720,7 +720,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
             (None, Some(exact_read)) => read_sum(model, exact_read, &said, h),
             (None, None) => stack_sum(model, &said, h),
         };
-        rows.push(TipRow::of(TOTAL, &formatted(&total, model)).strong());
+        rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
     }
     let ordered: Vec<(&(&RowKey, Said<'_>), TipRow)> = if stacked { said.iter().zip(lines).rev().collect() } else { said.iter().zip(lines).collect() };
     for ((key, _), row) in ordered {
