@@ -9,6 +9,7 @@ use crate::session::Role;
 pub const COLUMNS: u16 = 12;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
+pub const FOLLOW_OPTION: &str = "follow";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundCountry {
@@ -55,6 +56,7 @@ pub enum OptionValue {
     Count(Option<u32>),
     Number(Option<i64>),
     Country(Option<String>),
+    NoCountry,
     Countries(Vec<String>),
     Row(Option<String>),
     Rows(Vec<String>),
@@ -371,11 +373,20 @@ impl OptionKind {
             (OptionKind::Count { min, max, .. }, OptionValue::Count(count)) => count.is_none_or(|n| (*min..=*max).contains(&n)),
             (OptionKind::Number { min, max }, OptionValue::Number(number)) => number.is_none_or(|n| (*min..=*max).contains(&n)),
             (OptionKind::Country, OptionValue::Country(country)) => country.as_ref().is_none_or(tag),
+            (OptionKind::Country, OptionValue::NoCountry) => true,
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
             (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
             (OptionKind::Rows { .. }, OptionValue::Rows(keys)) => keys.iter().all(tag),
             _ => false,
         }
+    }
+}
+
+fn following(header: crate::country::Followed<'_>, player: Option<&str>) -> BoundCountry {
+    match header {
+        crate::country::Followed::Country { tag, .. } => BoundCountry::Following(tag.to_owned()),
+        crate::country::Followed::Gone { tag } => BoundCountry::Gone(tag.to_owned()),
+        crate::country::Followed::Player => player.map_or(BoundCountry::Unset, |tag| BoundCountry::Following(tag.to_owned())),
     }
 }
 
@@ -557,14 +568,7 @@ impl Catalogue {
         };
         let bound = match pinned {
             Some(tag) => BoundCountry::Pinned(tag),
-            None => match header {
-                crate::country::Followed::Country { tag, .. } => BoundCountry::Following(tag.to_owned()),
-                crate::country::Followed::Gone { tag } => BoundCountry::Gone(tag.to_owned()),
-                crate::country::Followed::Player => match player {
-                    Some(tag) => BoundCountry::Following(tag.to_owned()),
-                    None => BoundCountry::Unset,
-                },
-            },
+            None => following(header, player),
         };
         Some(ResolvedCountry { option: option.name.clone(), bound })
     }
@@ -573,6 +577,19 @@ impl Catalogue {
         let mut options = placement.options.clone();
         if let Some(resolved) = self.resolve_country(placement, header, player) {
             options.insert(resolved.option, OptionValue::Country(resolved.bound.tag().map(str::to_owned)));
+        }
+        if let Some(entry) = self.view(&placement.view)
+            && entry.options.iter().any(|option| option.name == FOLLOW_OPTION && option.kind == OptionKind::Country)
+        {
+            let ranked = Self::countries_option(entry).is_none_or(|option| !matches!(placement.options.get(&option.name), Some(OptionValue::Countries(chosen)) if !chosen.is_empty()))
+                && matches!(placement.countries.group(), None | Some(Group::Top(_)));
+            let shown = match placement.options.get(FOLLOW_OPTION) {
+                Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
+                Some(OptionValue::NoCountry) => None,
+                _ if ranked => following(header, player).tag().map(str::to_owned),
+                _ => None,
+            };
+            options.insert(FOLLOW_OPTION.to_owned(), OptionValue::Country(shown));
         }
         options
     }
@@ -788,7 +805,7 @@ impl PagesDocument {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
     const OLDEST: u32 = 1;
 
     fn upgraded(mut self, from: u32) -> Self {

@@ -236,7 +236,7 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     let search_focused = ctx.memory(|memory| memory.has_focus(search_id));
     let search_entered = search.lost_focus() && ctx.input(|input| input.key_pressed(egui::Key::Enter));
     let mut picked = None;
-    let action_of = |entry: &PickerEntry<'_>| if entry.is_unset { PickerAction::Unset } else { PickerAction::Choose(entry.key.to_owned()) };
+    let action_of = |entry: &PickerEntry<'_>| if entry.key == UNSET { PickerAction::Unset } else { PickerAction::Choose(entry.key.to_owned()) };
     let reveal = |state: &mut PickerSession, at: usize| {
         if at >= lead {
             state.scroll_target = Some(reveal_scroll(at - lead, state.scroll_top, config.max_height, row_height));
@@ -392,9 +392,15 @@ pub fn country_entry<'a>(country: &'a crate::header::Country, selected: bool) ->
     }
 }
 
+const UNSET: &str = "__unset__";
+
 pub fn unset_entry<'a>(label: &'a str, icon: Icon, selected: bool) -> PickerEntry<'a> {
+    pinned_entry(UNSET, label, icon, selected)
+}
+
+pub fn pinned_entry<'a>(key: &'a str, label: &'a str, icon: Icon, selected: bool) -> PickerEntry<'a> {
     PickerEntry {
-        key: "__unset__",
+        key,
         name: Some(label),
         name_missing: None,
         tag: None,

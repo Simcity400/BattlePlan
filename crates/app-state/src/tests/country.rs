@@ -41,8 +41,8 @@ fn a_followed_country_that_no_longer_exists_is_named_never_swapped() {
 }
 
 #[test]
-fn a_single_country_view_follows_the_header_when_unset_keeps_a_pin_and_leaves_multi_country_options_alone() {
-    use crate::layout::{BoundCountry, Catalogue, OptionEntry, OptionKind, OptionValue, PlacementId, ResolvedCountry, Size, TimeKind, ViewEntry, ViewRef, COUNTRY_OPTION};
+fn a_single_country_view_and_a_top_list_follow_the_header_when_unset_keep_a_fixed_country_and_can_show_none() {
+    use crate::layout::{BoundCountry, Catalogue, Countries, Group, OptionEntry, OptionKind, OptionValue, PlacementId, ResolvedCountry, Size, TimeKind, ViewEntry, ViewRef, COUNTRY_OPTION};
 
     let card_view = ViewRef { kind: "card".into(), view: "summary".into() };
     let table_view = ViewRef { kind: "table".into(), view: "ranks".into() };
@@ -117,5 +117,29 @@ fn a_single_country_view_follows_the_header_when_unset_keeps_a_pin_and_leaves_mu
     assert_eq!(catalogue.resolve_country(&table, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")), None);
     let effective = catalogue.effective_options(&table, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED"));
     assert_eq!(effective.get("countries"), Some(&OptionValue::Countries(Vec::new())));
-    assert_eq!(effective.get("follow"), Some(&OptionValue::Country(None)));
+    assert_eq!(effective.get("follow"), Some(&OptionValue::Country(Some("ALP".into()))), "a top list always shows the followed country by default");
+    let shown = |table: &crate::layout::Placement, header: Followed<'_>, player: Option<&str>| catalogue.effective_options(table, header, player).remove("follow");
+    let tag = |tag: &str| Some(OptionValue::Country(Some(tag.into())));
+    assert_eq!(shown(&table, Followed::Country { tag: "BRV", slot: 3 }, Some("ZED")), tag("BRV"), "and moves with the header");
+    assert_eq!(shown(&table, Followed::Player, Some("ZED")), tag("ZED"));
+    assert_eq!(shown(&table, Followed::Player, None), Some(OptionValue::Country(None)), "with no country followed nothing is pinned");
+    assert_eq!(shown(&table, Followed::Gone { tag: "ALP" }, Some("ZED")), Some(OptionValue::Country(None)), "nor when the followed country is gone");
+
+    let mut fixed = table.clone();
+    fixed.options.insert("follow".into(), OptionValue::Country(Some("GER".into())));
+    assert_eq!(shown(&fixed, Followed::Country { tag: "ALP", slot: 2 }, None), tag("GER"), "a fixed country stays fixed");
+    let mut none = table.clone();
+    none.options.insert("follow".into(), OptionValue::NoCountry);
+    assert_eq!(shown(&none, Followed::Country { tag: "ALP", slot: 2 }, None), Some(OptionValue::Country(None)), "None shows no extra country");
+    assert_eq!(catalogue.unavailable(&none), None);
+
+    let mut chosen = table.clone();
+    chosen.options.insert("countries".into(), OptionValue::Countries(vec!["GER".into()]));
+    assert_eq!(shown(&chosen, Followed::Country { tag: "ALP", slot: 2 }, None), Some(OptionValue::Country(None)), "chosen countries are shown as chosen");
+    let mut faction = table.clone();
+    faction.countries = Countries::Group(Group::Faction("1".into()));
+    assert_eq!(shown(&faction, Followed::Country { tag: "ALP", slot: 2 }, None), Some(OptionValue::Country(None)));
+    let mut top = table;
+    top.countries = Countries::Group(Group::Top(5));
+    assert_eq!(shown(&top, Followed::Country { tag: "ALP", slot: 2 }, None), tag("ALP"));
 }
