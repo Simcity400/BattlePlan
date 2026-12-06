@@ -52,10 +52,10 @@ fn phase_declares_a_campaign_branch_without_recording_an_hour() {
         unreachable!()
     };
     packet.phase.as_mut().unwrap().campaign[0] = b'f';
-    let conflicting = Recorded::from_records(recorder_derive::writers(), campaign.to_vec(), &[vec![Record::SessionStart(session()), Record::Control(entry)]]).unwrap();
-    assert!(conflicting.controls.is_empty());
-    assert_eq!(conflicting.damaged_parts, 1);
-    assert!(conflicting.warnings.iter().any(|warning| warning.contains("player command phase conflicts")), "{:?}", conflicting.warnings);
+    let Err(refused) = Recorded::from_records(recorder_derive::writers(), campaign.to_vec(), &[vec![Record::SessionStart(session()), Record::Control(entry)]]) else {
+        panic!("a command phase naming another campaign is written")
+    };
+    assert!(refused.to_string().contains("command phase has conflicting campaign or branch context"), "{refused}");
 }
 
 #[test]
