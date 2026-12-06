@@ -11,6 +11,7 @@ pub const IN_POPOUT: &str = "In the pop-out window";
 pub const IN_BATTLE: &str = "In the battle window";
 pub const IN_TILE: &str = "In another tile";
 pub const BRING_BACK: &str = "Bring Map Back";
+pub const LOADING_MAP: &str = "Loading Map";
 pub const SHOW_HERE: &str = "Show Map Here";
 pub const POP_OUT: &str = "Pop Out Map";
 pub const CLOSE_POP_OUT: &str = "Close Pop-out Map";

@@ -2637,7 +2637,7 @@ impl Viewer {
     }
 
     pub(crate) fn map_loading(&self) -> bool {
-        self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+        self.early.has_ready() || self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
 
     pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
@@ -4571,7 +4571,6 @@ impl Viewer {
                 self.postfx,
                 &mut self.scene_target,
                 &mut self.placed,
-                &self.overlay_style,
             );
             if !painted_early {
                 ui.centered_and_justified(|ui| {
@@ -7777,7 +7776,6 @@ impl Viewer {
                             self.postfx,
                             &mut self.scene_target,
                             &mut self.placed,
-                            &self.overlay_style,
                         )
                     {
                         return true;
