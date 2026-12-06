@@ -7,7 +7,7 @@ use dataset::parts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_air::bombing::{
-    self, BOMBING, BUILDING_UNSPELLED, DIRECTION, GAP_BEFORE, UNATTRIBUTED_DEALT, UNSUPPORTED_CAUSE,
+    self, BOMBING, BUILDING_UNSPELLED, DIRECTION, MISSED_HOURS, UNATTRIBUTED_DEALT, UNSUPPORTED_CAUSE,
 };
 use native_air::bombing_view;
 use replay_data::rows::{BuildingBombingDamageCause, BuildingBombingDamageRow, CountryLinkRow, LexicalTokenRow, StateRow, TableId, TagNameRow};
@@ -174,18 +174,18 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     let t3 = &taken[&3];
     assert!(matches!(
         cell(t3, "KRR#0", parts::VALUE),
-        Cell::Value(Value::Partial { reason, bound: Bound::Partial, .. }) if reason.as_str().contains(UNSUPPORTED_CAUSE)
+        Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains(UNSUPPORTED_CAUSE)
     ));
     assert_eq!(cell(t3, "PQQ#2", parts::VALUE), &Cell::Value(Value::Zero));
 
     let d4 = &dealt[&4];
     assert!(matches!(
         cell(d4, "PQQ#2", parts::VALUE),
-        Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(UNATTRIBUTED_DEALT)
-    ));
+        Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from(0) && reason.as_str().contains(UNATTRIBUTED_DEALT)
+    ), "a country with no attributed damage may have done some of the unattributed: at least none");
     assert!(matches!(
         cell(d4, "MNN#1", parts::VALUE),
-        Cell::Value(Value::Partial { reason, .. }) if reason.as_str().contains(UNATTRIBUTED_DEALT)
+        Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains(UNATTRIBUTED_DEALT)
     ));
 
     let t5 = &taken[&5];
@@ -194,8 +194,12 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Building bombing damage")));
     assert!(matches!(
         cell(&taken[&7], "QRR#0", parts::VALUE),
-        Cell::Value(Value::Partial { reason, .. }) if reason.as_str().contains(GAP_BEFORE)
-    ));
+        Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().contains(MISSED_HOURS)
+    ), "after hours not read in full the damage is at least what was read, as in air.bombing-totals");
+    assert!(matches!(
+        cell(&taken[&7], "MNN#1", parts::VALUE),
+        Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from(0) && reason.as_str().contains(MISSED_HOURS)
+    ), "a country with no damage read is at least undamaged, never not recorded");
 
     assert!(taken[&8].missing.is_some());
     assert_eq!(cell(&taken[&9], "QRR#0", parts::VALUE), cell(&taken[&7], "QRR#0", parts::VALUE), "a new stretch, as after a gap or a load, goes on with the branch's damage, at least that much for the hours it did not read");
