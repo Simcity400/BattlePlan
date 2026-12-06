@@ -93,7 +93,7 @@ pub(crate) fn way(registration: Registration) -> Result<Way, Refusal> {
         },
         Route::Rows => {
             let served = match registration {
-                Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
+                Registration::Chain(dataset) => matches!(dataset.seed, Seed::Hour | Seed::HourBefore),
                 Registration::Stream(dataset) => dataset.seed == Seed::HourBefore && dataset.kind == Kind::Series,
             };
             if !served {

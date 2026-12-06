@@ -24,7 +24,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &COUNTRIES,
     inputs: &HOLDER_TABLES,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Countries::new(), facts, DATASET.inputs),
 };

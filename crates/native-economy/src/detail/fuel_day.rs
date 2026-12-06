@@ -153,7 +153,7 @@ pub static QUERY: Dataset = Dataset {
     descriptor: &FUEL_DAY,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(FuelDay::new(Arc::clone(&facts.names)), facts, QUERY.inputs),
 };

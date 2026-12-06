@@ -83,7 +83,7 @@ pub static QUERY: Dataset = Dataset {
     descriptor: &LINE_BREAKDOWN,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(LineBreakdownFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
 };

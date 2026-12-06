@@ -78,7 +78,7 @@ pub fn form_name(instance: &Instance) -> String {
 fn seed_of(registration: Registration) -> Seed {
     match registration.seed() {
         FoldSeed::BranchStart => Seed::Branch,
-        FoldSeed::RunStart | FoldSeed::HourBefore => Seed::Run,
+        FoldSeed::Hour | FoldSeed::RunStart | FoldSeed::HourBefore => Seed::Run,
     }
 }
 

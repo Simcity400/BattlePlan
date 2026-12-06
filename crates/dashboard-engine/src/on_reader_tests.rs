@@ -953,7 +953,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
 }
 
 #[test]
-fn a_dataset_asked_at_an_hour_never_visited_reads_two_hours_a_batch_each_and_folds_no_hour_it_did_not_read() {
+fn a_dataset_asked_at_an_hour_never_visited_reads_that_hour_alone_and_folds_no_hour_it_did_not_read() {
     let mut runner = TestRunner::deterministic();
     let strategy = plans().prop_map(recorded_whole).prop_filter("a stretch longer than two hours", |plan| plan.runs.iter().any(|run| run.hours.len() > 8));
     let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
@@ -966,8 +966,8 @@ fn a_dataset_asked_at_an_hour_never_visited_reads_two_hours_a_batch_each_and_fol
     let answers = live.answer(&[Ask { instance: factories, at: live.at(last), sort: None, rows: None }], &Generation::new(1));
     assert!(answers[0].is_ok(), "the last hour of the longest stretch reads: {:?}", answers[0].as_ref().err());
     let after = on.counts();
-    assert_eq!(after.batches - before.batches, 2, "the hour before is read in one batch and the hour in a second, as the dataset's seed asks");
-    assert_eq!(after.hours_read - before.hours_read, 2, "the batches read the hour and the hour before it");
+    assert_eq!(after.batches - before.batches, 1, "one batch answers the hour, as the dataset's seed asks");
+    assert_eq!(after.hours_read - before.hours_read, 1, "the batch reads only the asked hour: the dataset's reading depends on that hour alone");
     assert_eq!(after.hours_fed - before.hours_fed, after.hours_read - before.hours_read, "no hour is folded that the batch did not read");
     let distance = last - first;
     assert!(distance > 2, "today's fold reaches back {distance} hours to the stretch's start; through the reader it reaches back none");
@@ -1052,7 +1052,7 @@ const STOPS: &str = "the test's fold stops";
 
 static STOPPING: LazyLock<Dataset> = LazyLock::new(|| {
     let factories = &dataset::factories::DATASET;
-    Dataset { descriptor: factories.descriptor, inputs: factories.inputs, stored: factories.stored, seed: factories.seed, series: factories.series, open: |_, _| panic!("{STOPS}") }
+    Dataset { descriptor: factories.descriptor, inputs: factories.inputs, stored: factories.stored, seed: dataset::Seed::HourBefore, series: factories.series, open: |_, _| panic!("{STOPS}") }
 });
 
 fn stopping(name: &str) -> Option<Registration> {
