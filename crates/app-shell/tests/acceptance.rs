@@ -1566,7 +1566,7 @@ fn surface_timeout_preserves_scrub_release() {
     let (from, to, y) = (b[0] + (b[2] - b[0]) * 0.2, b[0] + (b[2] - b[0]) * 0.6, (b[1] + b[3]) / 2.0);
     let steps = script([opened(&recording), vec![
         json!({ "down": { "x": from, "y": y } }), frames(1),
-        json!({ "down": { "x": to, "y": y } }), frames(1),
+        json!({ "move": { "x": to, "y": y } }), frames(1),
         json!({ "snapshot": run.path("scrubbing.json") }),
         json!({ "timeout": 1 }), json!({ "up": { "x": to, "y": y } }), frames(1),
         frames(2),
