@@ -957,7 +957,7 @@ fn automatic(view: &ViewRef, option: &str) -> Option<&'static str> {
 
 fn unset_summary(unset: app_state::layout::Unset, label: &str) -> String {
     match unset {
-        app_state::layout::Unset::Follow => format!("{FOLLOW_HEADER}’s {}", label.to_lowercase()),
+        app_state::layout::Unset::Follow => format!("{FOLLOW_HEADER}’s {label}"),
         app_state::layout::Unset::Choose => "None".to_owned(),
         app_state::layout::Unset::Every => "All".to_owned(),
     }

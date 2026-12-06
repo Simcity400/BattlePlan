@@ -305,7 +305,7 @@ mod tests {
         choose: "Choose a leader",
         find: "Find a leader",
         every: None,
-    unset: Unset::Scoped(crate::Scoped { country: "country", follow: Some(best_among), automatic: "Top general" }),
+    unset: Unset::Scoped(crate::Scoped { country: "country", follow: Some(best_among), automatic: "Top General" }),
     };
 
     static ANY_LEADER: Choices = Choices {
