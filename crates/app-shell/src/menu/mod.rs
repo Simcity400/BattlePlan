@@ -1,7 +1,9 @@
 pub mod build;
 pub mod host;
 pub mod layout;
+pub mod modal;
 pub mod paint;
+pub mod toast;
 
 use std::sync::Arc;
 
@@ -14,7 +16,7 @@ use crate::components::Kind as ButtonKind;
 use crate::icons::Icon;
 
 pub use build::Menu;
-pub use host::{popover, sheets};
+pub use host::{Surface, popover, sheets, surface};
 pub use layout::{Laid, Placed, lay_out};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +32,7 @@ pub enum Look {
     Segment { selected: bool },
     Ghost { danger: bool },
     Field,
-    Cell { selected: bool, today: bool },
+    Cell { selected: bool, ring: bool, band: bool, gap: bool },
     Slider,
     Bare,
 }
@@ -85,6 +87,7 @@ pub struct Sheet {
     pub origin: (f32, f32),
     pub laid: Arc<Laid>,
     pub opacity: f32,
+    pub scrim: Option<Rect>,
 }
 
 impl Sheet {

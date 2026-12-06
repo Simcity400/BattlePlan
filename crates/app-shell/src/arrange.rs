@@ -628,7 +628,7 @@ pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid:
         crate::popovers::panel_overlays(ctx, kit, app, panel, unavailable, acts);
     }
     crate::popovers::page_task_overlay(ctx, kit, app, acts);
-    crate::popovers::frame_overlay(ctx, kit, app, spots, grid, chooser, icon_menu, pointer, acts);
+    crate::popovers::frame_overlay(ctx, kit, app, spots, chooser, icon_menu, pointer, acts);
 }
 
 #[cfg(test)]

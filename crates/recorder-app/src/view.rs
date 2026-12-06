@@ -439,7 +439,7 @@ impl Draw<'_> {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.button(ui, Kind::Quiet, "Show in Folder", true) {
+                if self.button(ui, Kind::Quiet, "Show In Folder", true) {
                     self.act(Act::Reveal(row.path.clone()));
                 }
                 if words::compress_offered(self.model.settings.as_ref().map(|view| &view.settings), row) {

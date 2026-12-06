@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use playback_clock::Extent;
 
 use crate::check::{token, Explore};
-use crate::export::{Crop, Export, ExportConfig, ExportEffect, ExportEvent, Exporting, Output, Preview, Progress, Target, BAD_CROP, BUSY, UHD_LEFT_OUT};
+use crate::export::{Crop, Export, ExportConfig, ExportEffect, ExportEvent, Exporting, Fps, Output, Preview, Progress, Target, BAD_CROP, BUSY, UHD_LEFT_OUT};
 use crate::layout::{PageId, PlacementId};
 use crate::machine::{Ignored, Machine, Outcome};
 use crate::session::RecordingId;
@@ -35,6 +35,8 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                 9 => ExportEvent::NotFinished { token: t, why: "The encoder stopped.".into(), partial: (pick % 2 == 0).then_some(40) },
                 10 => ExportEvent::Cancel,
                 11 => ExportEvent::Retry,
+                12 if pick % 4 == 1 => ExportEvent::Hide,
+                12 if pick % 4 == 2 => ExportEvent::Show,
                 12 => ExportEvent::Dismiss,
                 14 if pick % 4 == 3 => ExportEvent::Viewport([[0, 900], [1600, 900], [1280, 720]][pick as usize / 4 % 3]),
                 14 => ExportEvent::Destination(PathBuf::from(["out", "out.mp4", "out.png"][pick as usize % 3])),
@@ -54,6 +56,56 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
         },
     }
     .run();
+}
+
+#[test]
+fn the_dialog_offers_24_30_60_and_120_frames_a_second_and_starts_at_60() {
+    assert_eq!(Fps::ALL.map(Fps::per_second), [24, 30, 60, 120]);
+    for fps in Fps::ALL {
+        assert_eq!(Fps::of(fps.per_second()), Some(fps));
+    }
+    assert_eq!(Fps::of(25), None, "an unlisted rate is refused, never rounded to another");
+    assert_eq!(ExportConfig::new(EXTENT).fps, Fps::Sixty);
+}
+
+#[test]
+fn a_picture_starts_at_its_own_hour_not_at_the_start_of_the_range() {
+    let mut export = Export::default();
+    export.step(configure(0));
+    export.step(ExportEvent::Edit(ExportConfig { output: Output::Picture, at: 300.0, ..ExportConfig::new(EXTENT) }));
+    export.step(ExportEvent::Destination(PathBuf::from("army.png")));
+    export.step(ExportEvent::Start);
+    assert!(matches!(export.state(), Exporting::Running { progress: Progress { hour: 300, .. }, .. }), "{:?}", export.state());
+}
+
+#[test]
+fn a_closed_export_runs_behind_reopens_and_comes_back_when_it_fails() {
+    let mut export = Export::default();
+    export.step(configure(0));
+    export.step(ExportEvent::Destination(PathBuf::from("army.mp4")));
+    let [ExportEffect::Start { token, .. }] = export.step(ExportEvent::Start).effects()[..] else { panic!() };
+    assert_eq!(export.step(ExportEvent::Hide), Outcome::none());
+    assert!(export.behind() && export.running(), "closing the dialog keeps the export running");
+    assert_eq!(export.step(configure(1)), Outcome::refuse(BUSY), "a running export behind the dialog still holds the exporter");
+    export.step(ExportEvent::Progress { token, progress: Progress { frame: 3, frames: 9, hour: 40, ..Progress::default() } });
+    assert!(matches!(export.state(), Exporting::Running { progress: Progress { frame: 3, .. }, .. }) && export.behind());
+    assert_eq!(export.step(ExportEvent::Show), Outcome::none());
+    assert!(!export.behind(), "the chip reopens the dialog");
+    assert_eq!(export.step(ExportEvent::Show), Outcome::Ignored(Ignored::Unchanged));
+    export.step(ExportEvent::Hide);
+    export.step(ExportEvent::Finished { token, output: PathBuf::from("army.mp4"), warnings: Vec::new() });
+    assert!(matches!(export.state(), Exporting::Done { .. }) && export.behind(), "a finished export stays behind for its toast");
+    export.step(ExportEvent::Dismiss);
+    assert!(matches!(export.state(), Exporting::Idle) && !export.behind());
+
+    export.step(configure(0));
+    assert!(!export.behind());
+    export.step(ExportEvent::Destination(PathBuf::from("army.mp4")));
+    let [ExportEffect::Start { token, .. }] = export.step(ExportEvent::Start).effects()[..] else { panic!() };
+    export.step(ExportEvent::Hide);
+    export.step(ExportEvent::NotFinished { token, why: "The encoder stopped.".into(), partial: None });
+    assert!(matches!(export.state(), Exporting::Failed { .. }) && !export.behind(), "a failed export brings its dialog back with the reason");
+    assert_eq!(export.step(ExportEvent::Hide), Outcome::Ignored(Ignored::NotNow), "only a running export can go behind");
 }
 
 #[test]
