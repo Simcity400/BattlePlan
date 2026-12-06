@@ -467,7 +467,7 @@ fn window_edges(ui: &mut egui::Ui, model: &Model, laid: &Laid, c_edge: f32, acts
         (D::East, Rect::new(w - e, e, w, h - e), egui::CursorIcon::ResizeEast),
     ];
     for (direction, rect, cursor) in edges {
-        let response = ui.interact(egui_rect(rect), egui::Id::new(("window edge", format!("{direction:?}"))), egui::Sense::drag()).on_hover_cursor(cursor);
+        let response = ui.interact(egui_rect(rect), egui::Id::new(("window edge", format!("{direction:?}"))), egui::Sense::DRAG).on_hover_cursor(cursor);
         if response.drag_started() {
             acts.push(Act::Window(WindowAsk::Resize(direction)));
         }
@@ -477,7 +477,7 @@ fn window_edges(ui: &mut egui::Ui, model: &Model, laid: &Laid, c_edge: f32, acts
 fn caption_drag(ui: &mut egui::Ui, laid: &Laid, model: &Model, acts: &mut Vec<Act>) {
     let bar = laid.bar;
     let top = Rect::new(bar.x0, bar.y0, bar.x1, bar.y0 + laid.find(Ctl::Collapse).map_or(bar.height(), |p| p.rect.y1 + (p.rect.y0 - bar.y0)));
-    let response = ui.interact(egui_rect(top), egui::Id::new("window caption"), egui::Sense::click_and_drag());
+    let response = ui.interact(egui_rect(top), egui::Id::new("window caption"), egui::Sense::CLICK | egui::Sense::DRAG);
     if response.drag_started() {
         acts.push(Act::Window(WindowAsk::Drag));
     }
