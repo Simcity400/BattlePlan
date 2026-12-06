@@ -4,21 +4,22 @@ use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
 use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, OptionValue, PageId, PickerTarget, Placement, PlacementId, PresetEntry, Reads, TimeKind, TimeMode, ViewEntry, ViewRef};
 use app_state::session::{Campaign, Slot};
-use app_state::pages::{PageTask, PagesEvent, Panel, SaveAs, Shift};
+use app_state::pages::{PageTask, PagesEvent, Panel, Shift};
 use app_state::playback::{PlaybackEvent, Speed};
 use egui::{Color32, CornerRadius, Id, Order, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
 
 use crate::arrange::{
     ADD, ADD_BELOW, CANCEL, CHOICES, CLEAR_COUNTRIES, CLEAR_COUNTRY, CLOSE, CLOSE_PICKER, CONFIRM_DELETE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
-    DELETE_PAGE, EDIT, FIND_VIEW, FOLLOW_HEADER, LAYOUT_MENU, NAME, NOT_AVAILABLE, NOT_READ_YET, NOTHING_TO_CHOOSE, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, SAVE_NEW, Spot,
+    DELETE_PAGE, FIND_VIEW, FOLLOW_HEADER, NAME, NOT_AVAILABLE, NOT_READ_YET, NOTHING_TO_CHOOSE, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, Spot,
     TITLE, UNDO, ZOOM, editing, own_views, view_name,
 };
 use crate::components::{
-    self as kit_ui, AnchorRect, Confirmation, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, PopoverHeadingActions, PopoverScope, Size, SurfaceLevel,
+    self as kit_ui, AnchorRect, Confirmation, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, PopoverHeadingActions, Size, SurfaceLevel,
 };
 use crate::chrome::Act;
 use crate::icons::{self, Icon};
+use crate::menu::{Menu, build};
 
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
 pub const CAMPAIGN: &str = "Campaign";
@@ -208,16 +209,16 @@ fn picker_cards<'a>(catalogue: &'a app_state::layout::Catalogue, query: &str) ->
     groups
 }
 
-pub fn drafted(ui: &Ui, id: Id, saved: String) -> String {
-    if ui.memory(|memory| memory.has_focus(id)) {
-        ui.data(|data| data.get_temp::<String>(id)).unwrap_or(saved)
+pub fn drafted(ctx: &egui::Context, id: Id, saved: String) -> String {
+    if ctx.memory(|memory| memory.has_focus(id)) {
+        ctx.data(|data| data.get_temp::<String>(id)).unwrap_or(saved)
     } else {
         saved
     }
 }
 
-pub fn keep(ui: &Ui, id: Id, text: &str) {
-    ui.data_mut(|data| data.insert_temp(id, text.to_owned()));
+pub fn keep(ctx: &egui::Context, id: Id, text: &str) {
+    ctx.data_mut(|data| data.insert_temp(id, text.to_owned()));
 }
 
 #[derive(Clone, Copy)]
@@ -288,119 +289,6 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     }
 }
 
-pub fn layout_menu(ui: &mut Ui, kit: &Kit, app: &App, compact: bool, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    let id = Id::new("toolbar layout menu");
-    let current = app.pages().document().shown().layout().name.clone();
-    let name = format!("{LAYOUT_MENU}: {current}");
-    let icon = c.nav_action_glyph_size;
-    let chevron = c.nav_chevron_size;
-    let pad = c.button_small_pad_x;
-    let galley = ui.painter().layout_no_wrap(current.clone(), kit.font(c.button_font), kit.ink(c.button_ink));
-    let width = if compact { c.button_height } else { (pad + pad + icon + chevron + c.button_gap + c.button_gap + galley.size().x).clamp(c.layout_trigger_min_width, c.layout_trigger_max_width) };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.button_height), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name.as_str()));
-    let open = kit_ui::popover_is_open(ui.ctx(), id);
-    let fill = if response.is_pointer_button_down_on() || open {
-        c.button_press_band
-    } else if response.hovered() || response.has_focus() {
-        c.button_hover_band
-    } else {
-        c.button_band
-    };
-    let radius = kit.radius(c.chip_radius);
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, kit.ink(fill));
-    painter.rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.control_line)), StrokeKind::Inside);
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-    }
-    if compact {
-        icons::paint(painter, egui::Rect::from_center_size(rect.center(), Vec2::splat(icon)), Icon::Layers, kit.ink(c.button_ink));
-    } else {
-        let left = rect.left() + pad;
-        icons::paint(painter, egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(left, rect.center().y), Vec2::splat(icon)), Icon::Layers, kit.ink(c.quiet_ink));
-        let text_left = left + icon + c.button_gap;
-        let chevron_left = rect.right() - pad - chevron;
-        let text = egui::WidgetText::from(kit.text(current.as_str(), c.button_font, c.button_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), chevron_left - c.button_gap - text_left, egui::TextStyle::Button);
-        ui.painter().galley(egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(text_left, rect.center().y), text.size()).min, text, kit.ink(c.button_ink));
-        icons::paint(ui.painter(), egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(chevron_left, rect.center().y), Vec2::splat(chevron)), Icon::ChevronDown, kit.ink(c.quiet_ink));
-    }
-    let response = kit_ui::on_hover_tooltip(response, kit, &name, true);
-    if response.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), id, Some(response.id));
-    }
-    if kit_ui::popover_is_open(ui.ctx(), id) {
-        layout_popover(ui.ctx(), kit, app, id, AnchorRect::of(rect), acts);
-    }
-}
-
-fn layout_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    let page = app.pages().document().shown();
-    let edit = editing(app).is_some();
-    let config = PopoverConfig::new(id, anchor, "Saved Layouts")
-        .align(PopoverAlign::End)
-        .width(c.menu_width)
-        .padding(Vec2::splat(c.menu_pad))
-        .opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
-        ui.spacing_mut().item_spacing.y = c.menu_item_gap;
-        ui.horizontal(|ui| {
-            ui.add_space(c.menu_row_pad_x);
-            kit_ui::group(ui, kit, "Saved Layouts");
-        });
-        ui.add_space(c.menu_item_gap);
-        let mut enabled_ids = Vec::new();
-        let mut first_response = None;
-        for layout in &page.layouts {
-            let checked = layout.id == page.current;
-            let response = kit_ui::menu_row(ui, kit, &MenuItem::new(&layout.name).checked(checked));
-            enabled_ids.push(response.id);
-            if first_response.is_none() || checked {
-                first_response = Some(response.clone());
-            }
-            if response.clicked() {
-                if layout.id != page.current {
-                    acts.push(pages(PagesEvent::ChooseLayout(layout.id)));
-                }
-                scope.close();
-            }
-        }
-        if page.layouts.len() > 1 {
-            kit_ui::menu_separator(ui, kit);
-            for layout in &page.layouts {
-                let delete_label = format!("Delete “{}”", layout.name);
-                let response = kit_ui::menu_row(ui, kit, &MenuItem::new(&delete_label).icon(Icon::Trash).danger(true));
-                enabled_ids.push(response.id);
-                if response.clicked() {
-                    acts.push(pages(PagesEvent::DeleteLayout(layout.id)));
-                    scope.close();
-                }
-            }
-        }
-        kit_ui::menu_separator(ui, kit);
-        let action_item = if edit {
-            MenuItem::new("Save Layout…").icon(Icon::Check)
-        } else {
-            MenuItem::new(EDIT).icon(Icon::Edit)
-        };
-        let action_resp = kit_ui::menu_row(ui, kit, &action_item);
-        enabled_ids.push(action_resp.id);
-        if action_resp.clicked() {
-            acts.push(pages(if edit { PagesEvent::Done } else { PagesEvent::Edit }));
-            scope.close();
-        }
-        if let Some(first) = first_response {
-            scope.autofocus(&first);
-        }
-        kit_ui::menu_keys(ctx, &enabled_ids);
-    });
-    if out.closed {
-        kit_ui::popover_close(ctx, id, false);
-    }
-}
-
 fn speed_tooltip(speed: Speed) -> String {
     let hours = speed.hours_per_second();
     if hours == 1.0 {
@@ -410,141 +298,79 @@ fn speed_tooltip(speed: Speed) -> String {
     }
 }
 
-pub fn speed_menu(ui: &mut Ui, kit: &Kit, current: Speed, enabled: bool, narrow: bool, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    let id = Id::new("transport speed popover");
-    let label = current.label();
-    let enabled = enabled && ui.is_enabled();
-    let (value, unit) = match label.find(' ') {
-        Some(at) => (&label[..at], &label[at..]),
-        None => (label.as_str(), ""),
-    };
-    let text_ink = if enabled { kit.ink(c.button_ink) } else { kit.faded(c.button_ink, c.disabled_opacity) };
-    let unit_ink = if enabled { kit.ink(c.quiet_ink) } else { kit.faded(c.quiet_ink, c.disabled_opacity) };
-    let value_galley = ui.painter().layout_job(egui::text::LayoutJob::single_section(
-        value.to_owned(),
-        crate::style::text_format(&kit.tokens, c.speed_value_font, text_ink),
-    ));
-    let unit_galley = (!unit.is_empty()).then(|| {
-        ui.painter().layout_job(egui::text::LayoutJob::single_section(
-            unit.to_owned(),
-            crate::style::text_format(&kit.tokens, c.speed_unit_font, unit_ink),
-        ))
-    });
-    let text_width = value_galley.size().x + unit_galley.as_ref().map_or(0.0, |g| g.size().x);
-    let natural = c.speed_trigger_pad_left + text_width + c.popover_gap + c.nav_chevron_size + c.speed_trigger_pad_right;
-    let min_width = if narrow { 0.0 } else { c.speed_trigger_min_width };
-    let size = Vec2::new(natural.max(min_width), c.button_height);
-    let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
-    let open = kit_ui::popover_is_open(ui.ctx(), id);
-    let accessible = format!("Playback speed: {label}");
-    response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(WidgetType::Button, enabled, accessible.as_str());
-        info.selected = open.then_some(true);
-        info
-    });
-    let fill = if !enabled {
-        Color32::TRANSPARENT
-    } else if response.is_pointer_button_down_on() {
-        kit.ink(c.button_press_band)
-    } else if response.hovered() || response.has_focus() || open {
-        kit.ink(c.button_hover_band)
-    } else {
-        kit.ink(c.button_band)
-    };
-    let radius = kit.radius(c.chip_radius);
-    let border = if enabled { kit.ink(c.control_line) } else { kit.faded(c.control_line, c.disabled_opacity) };
-    ui.painter().rect_filled(rect, radius, fill);
-    ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, border), StrokeKind::Inside);
-    if enabled && response.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-    }
-    let text_x = rect.left() + c.speed_trigger_pad_left;
-    let value_w = value_galley.size().x;
-    ui.painter().galley(egui::pos2(text_x, rect.center().y - f32::midpoint(value_galley.size().y, 0.0)), value_galley, text_ink);
-    if let Some(unit_galley) = unit_galley {
-        ui.painter().galley(egui::pos2(text_x + value_w, rect.center().y - f32::midpoint(unit_galley.size().y, 0.0)), unit_galley, unit_ink);
-    }
-    let chevron_center = egui::pos2(rect.right() - c.speed_trigger_pad_right - f32::midpoint(c.nav_chevron_size, 0.0), rect.center().y);
-    let chevron_rect = egui::Rect::from_center_size(chevron_center, Vec2::splat(c.nav_chevron_size));
-    icons::paint(ui.painter(), chevron_rect, Icon::ChevronDown, unit_ink);
-    let tip = speed_tooltip(current);
-    let response = if enabled && !open { kit_ui::on_hover_tooltip(response, kit, &tip, false) } else { response };
-    if enabled && response.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), id, Some(response.id));
-    }
-    if !enabled && open {
-        kit_ui::popover_close(ui.ctx(), id, false);
-    }
-    if enabled && kit_ui::popover_is_open(ui.ctx(), id) {
-        speed_popover(ui.ctx(), kit, current, id, AnchorRect::of(rect), acts);
-    }
-}
+pub const PLAYBACK_SPEED: &str = "Playback Speed";
 
 pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
     let c = &kit.c;
-    let config = PopoverConfig::new(id, anchor, "Playback Speed")
-        .align(PopoverAlign::End)
-        .width(c.speed_popover_width)
-        .opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
-        kit_ui::group(ui, kit, "Playback Speed");
-        ui.add_space(c.popover_gap);
-        let gap = c.popover_gap;
-        let columns = (c.speed_column_count as usize).max(1);
-        let cell_w = ((ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32).floor().max(c.speed_button_min_width);
-        let speeds: Vec<Speed> = Speed::all().collect();
-        let mut first_selected = None;
-        for row in speeds.chunks(columns) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for &speed in row {
-                    let selected = speed == current;
-                    let response = speed_preset_button(ui, kit, &speed.label(), selected, Vec2::new(cell_w, c.speed_button_height));
-                    if selected {
-                        first_selected = Some(response.clone());
-                    }
-                    if response.clicked() {
-                        if speed != current {
-                            acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
-                        }
-                        scope.close();
-                    }
+    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(PopoverAlign::End).min_width(c.widget_menu_min_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let speeds: Vec<(Speed, String)> = Speed::all().map(|speed| (speed, speed.label())).collect();
+    let out = crate::menu::popover(ctx, kit, config, |m| {
+        let c = m.kit.c;
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(PLAYBACK_SPEED));
+        let mut rows = Vec::new();
+        let mut chosen = None;
+        for (speed, label) in &speeds {
+            let selected = *speed == current;
+            let response = m.item_as(id.with(("speed", label.as_str())), &MenuItem::new(label).checked(selected).reserve_icon_slot(false));
+            let response = kit_ui::on_hover_tooltip(response, &m.kit, &speed_tooltip(*speed), true);
+            rows.push(response.id);
+            if selected {
+                chosen = Some(response.clone());
+            }
+            if response.clicked() {
+                if *speed != current {
+                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(*speed))));
                 }
-            });
-            ui.add_space(gap);
-        }
-        let custom_id = id.with("custom");
-        let (mut shown, mut text) = if scope.just_opened {
-            (false, custom_text(current))
-        } else {
-            ui.data(|data| data.get_temp::<(bool, String)>(custom_id)).unwrap_or_else(|| (false, custom_text(current)))
-        };
-        let pressed = speed_preset_button(ui, kit, CUSTOM_SPEED, !current.is_preset(), Vec2::new(cell_w, c.speed_button_height));
-        let focus_field = pressed.clicked();
-        if focus_field {
-            shown = true;
-        }
-        if shown || !current.is_preset() {
-            ui.add_space(gap);
-            if let Some(speed) = custom_speed_form(ui, kit, custom_id.with("field"), &mut text, focus_field) {
-                if speed != current {
-                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
-                }
-                scope.close();
+                m.scope.close();
             }
         }
-        ui.data_mut(|data| data.insert_temp(custom_id, (shown, text)));
-        if let Some(selected) = first_selected.or(Some(pressed)) {
-            scope.autofocus(&selected);
+        m.separator();
+        let custom_id = id.with("custom");
+        let (mut shown, mut text) = if m.scope.just_opened { (false, custom_text(current)) } else { m.ctx().data(|data| data.get_temp::<(bool, String)>(custom_id)).unwrap_or_else(|| (false, custom_text(current))) };
+        let pressed = m.item_as(custom_id.with("row"), &MenuItem::new(CUSTOM_SPEED).checked(!current.is_preset()).reserve_icon_slot(false));
+        rows.push(pressed.id);
+        let focus_field = pressed.clicked();
+        shown |= focus_field;
+        if (shown || !current.is_preset())
+            && let Some(speed) = custom_speed_row(m, custom_id.with("field"), &mut text, focus_field)
+        {
+            if speed != current {
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
+            }
+            m.scope.close();
         }
+        m.ctx().data_mut(|data| data.insert_temp(custom_id, (shown, text)));
+        m.scope.autofocus(&chosen.unwrap_or(pressed));
+        kit_ui::menu_keys(&m.ctx(), &rows);
     });
     if out.closed {
         kit_ui::popover_close(ctx, id, false);
     }
 }
 
+fn custom_speed_row(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, focus: bool) -> Option<Speed> {
+    let c = m.kit.c;
+    let valid = custom_speed(text).is_some();
+    let mut applied = None;
+    m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::column(c.menu_item_gap) }, |m| {
+        m.row(c.popover_gap, |m| {
+            let field = m.field(id, text, CUSTOM_SPEED_FIELD, "", None);
+            if focus {
+                field.request_focus();
+            }
+            m.text(SPEED_UNIT, c.speed_unit_font, c.quiet_ink);
+            let apply = m.button_as(id.with("apply"), Kind::Primary, Size::Small, None, APPLY, valid);
+            let entered = field.lost_focus() && m.ctx().input(|input| input.key_pressed(egui::Key::Enter));
+            if apply.clicked() || entered {
+                applied = custom_speed(text);
+            }
+        });
+        m.note(&app_state::playback::custom_range());
+    });
+    applied
+}
+
+pub const SPEED_UNIT: &str = "h/s";
 pub const CUSTOM_SPEED: &str = "Custom…";
 pub const CUSTOM_SPEED_FIELD: &str = "Custom speed in game hours per second";
 pub const APPLY: &str = "Apply";
@@ -557,61 +383,10 @@ fn custom_speed(text: &str) -> Option<Speed> {
     text.trim().parse::<f64>().ok().and_then(|hours| Speed::custom(hours).ok())
 }
 
-fn custom_speed_form(ui: &mut Ui, kit: &Kit, id: Id, text: &mut String, focus: bool) -> Option<Speed> {
-    let c = &kit.c;
-    let valid = custom_speed(text);
-    let mut applied = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = c.popover_gap;
-        let apply_width = c.speed_button_min_width.max(c.button_height);
-        let unit = ui.painter().layout_no_wrap("h/s".to_owned(), kit.font(c.speed_unit_font), kit.ink(c.quiet_ink));
-        let field_width = (ui.available_width() - unit.size().x - apply_width - c.popover_gap - c.popover_gap).max(c.speed_button_min_width);
-        let field = ui.allocate_ui(Vec2::new(field_width, c.field_height), |ui| kit_ui::field(ui, kit, text, CUSTOM_SPEED_FIELD, id)).inner;
-        if focus {
-            field.request_focus();
-        }
-        ui.label(kit.text("h/s", c.speed_unit_font, c.quiet_ink));
-        let apply = ui.add_enabled_ui(valid.is_some(), |ui| kit_ui::button(ui, kit, Kind::Primary, Size::Small, APPLY)).inner;
-        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if apply.clicked() || entered {
-            applied = custom_speed(text);
-        }
-    });
-    ui.label(kit.text(app_state::playback::custom_range(), TypeRole::Label, c.overlay_quiet_ink));
-    applied
-}
-
-fn speed_preset_button(ui: &mut Ui, kit: &Kit, label: &str, selected: bool, size: Vec2) -> egui::Response {
-    let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(WidgetType::Button, true, label);
-        info.selected = selected.then_some(true);
-        info
-    });
-    let radius = kit.radius(c.chip_radius);
-    let fill = if selected {
-        kit.ink(c.primary_band)
-    } else if response.is_pointer_button_down_on() || response.hovered() || response.has_focus() {
-        kit.ink(c.button_press_band)
-    } else {
-        kit.ink(c.button_hover_band)
-    };
-    ui.painter().rect_filled(rect, radius, fill);
-    if response.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-    }
-    let ink = if selected { kit.ink(c.primary_ink) } else { kit.ink(c.button_ink) };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), kit.font(c.button_font), ink);
-    ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, ink);
-    response
-}
-
 pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
     match panel {
         Panel::Closed => {}
         Panel::Picker { query, chosen } => catalogue_modal(ctx, kit, app, query, chosen.as_ref(), unavailable, acts),
-        Panel::Naming { name } => naming_modal(ctx, kit, app, name, acts),
         Panel::ConfirmDiscard => confirm_modal(ctx, kit, "Discard your changes?", "The layout returns to how it was saved.", CONFIRM_DISCARD, acts),
         Panel::ConfirmReset => confirm_modal(ctx, kit, "Reset this layout?", "The page returns to its default widgets. Nothing is saved until you choose Done.", CONFIRM_RESET, acts),
     }
@@ -702,35 +477,6 @@ fn confirm_modal(ctx: &egui::Context, kit: &Kit, title: &str, detail: &str, act:
                 acts.push(pages(PagesEvent::Confirm));
             }
             if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL).clicked() {
-                acts.push(pages(PagesEvent::Back));
-            }
-        });
-    });
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-        acts.push(pages(PagesEvent::Back));
-    }
-}
-
-fn naming_modal(ctx: &egui::Context, kit: &Kit, app: &App, name: &str, acts: &mut Vec<Act>) {
-    let current = app.pages().document().shown().layout().name.clone();
-    kit_ui::modal(ctx, kit, "save layout", |ui, kit| {
-        kit_ui::heading(ui, kit, "Save Layout");
-        let mut text = name.to_owned();
-        let response = kit_ui::field(ui, kit, &mut text, NAME, Id::new("layout name"));
-        if response.changed() {
-            acts.push(pages(PagesEvent::Name(text)));
-        }
-        ui.horizontal_wrapped(|ui| {
-            if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE_NEW).clicked() {
-                acts.push(pages(PagesEvent::Save(SaveAs::New)));
-            }
-            if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, &format!("Update “{current}”")).clicked() {
-                acts.push(pages(PagesEvent::Save(SaveAs::Update)));
-            }
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Regular, CONFIRM_DISCARD).clicked() {
-                acts.push(pages(PagesEvent::Discard));
-            }
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Regular, CANCEL).clicked() {
                 acts.push(pages(PagesEvent::Back));
             }
         });
@@ -1192,45 +938,35 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     let base = PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).padding(Vec2::splat(c.widget_menu_pad));
     let config = match popover {
         Popover::Settings => base.width(c.widget_settings_width),
-        Popover::View => {
-            let views = own_views(&placement.view.kind);
-            base.width(kit.menu_width(ctx, views.iter().map(|(_, label, _)| label.as_str()).chain([popover_name(popover)]), true))
-        }
+        Popover::View => base.min_width(c.widget_menu_min_width),
         Popover::Countries => base.width(c.widget_countries_width),
         Popover::Time => match (placement.time, shown) {
             (TimeMode::Range { .. }, Some(entry)) if entry.times.contains(&TimeKind::Range) => base.width(c.time_popover_width),
-            (_, Some(entry)) => {
-                let windowed = crate::catalogue::live_window(&placement.view, &placement.options).is_some();
-                base.width(kit.menu_width(ctx, time_labels(&entry.times, windowed).chain([popover_name(popover), LIVE, FIXED]), false))
-            }
-            (_, None) => base.min_width(c.widget_menu_min_width),
+            _ => base.min_width(c.widget_menu_min_width),
         },
         Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).width(c.widget_countries_width),
-        Popover::Measure => {
-            let measures = crate::catalogue::measure(&placement.view).map(|spec| crate::catalogue::labelled(&placement.view, spec.name)).unwrap_or_default();
-            base.align(PopoverAlign::Start).width(kit.menu_width(ctx, measures.iter().map(|(_, label)| *label).chain([popover_name(popover)]), false))
-        }
+        Popover::Measure => base.align(PopoverAlign::Start).min_width(c.widget_menu_min_width),
     };
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
+    let out = crate::menu::popover(ctx, kit, config, |m| {
         let Some(entry) = shown else {
-            let head = kit_ui::popover_heading(ui, kit, popover_name(popover), PopoverHeadingActions { reset: None, delete: editing(app).is_some().then_some(REMOVE), close: CLOSE });
+            let head = m.heading(popover_name(popover), PopoverHeadingActions { reset: None, delete: editing(app).is_some().then_some(REMOVE), close: CLOSE });
             if head.delete {
                 acts.push(pages(PagesEvent::Remove(id)));
-                scope.close();
+                m.scope.close();
             } else if head.close {
-                scope.close();
+                m.scope.close();
             }
-            ui.label(kit.text(app_state::layout::not_installed(&placement.view.kind), TypeRole::Body, kit.c.overlay_quiet_ink));
+            m.note(&app_state::layout::not_installed(&placement.view.kind));
             return;
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(ui, kit, app, placement, entry, chooser, spot.table.as_ref(), scope, acts, &set),
-            Popover::View => view_menu(ui, kit, placement, scope, acts, &set),
-            Popover::Countries => countries(ui, kit, placement, entry, chooser, scope, acts, &set),
-            Popover::Time => time(ui, kit, app, placement, entry, scope, acts, &set),
-            Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(ui, kit, placement, chooser, scope, acts, &set),
-            Popover::Measure => measure_menu(ui, kit, placement, scope, acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), acts, &set),
+            Popover::View => view_menu(m, placement, acts, &set),
+            Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
+            Popover::Time => time(m, app, placement, entry, acts, &set),
+            Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(m, placement, chooser, acts, &set),
+            Popover::Measure => measure_menu(m, placement, acts, &set),
         }
     });
     if popover != Popover::Settings && ctx.input(|input| input.key_pressed(egui::Key::F10) && input.modifiers.shift) {
@@ -1346,10 +1082,9 @@ fn time_tooltip_text(app: &App, spot: &Spot) -> String {
     }
 }
 
-fn measure_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn measure_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let Some(spec) = crate::catalogue::measure(&placement.view) else { return };
-    kit_ui::group(ui, kit, views::MEASURE);
-    ui.spacing_mut().item_spacing.y = kit.c.menu_item_gap;
+    m.caption(views::MEASURE);
     let current = match (placement.options.get(spec.name), spec.kind.plain()) {
         (Some(OptionValue::Choice(chosen)), _) => chosen.clone(),
         (_, views::OptionKind::Choice { default, .. }) => default.to_owned(),
@@ -1360,7 +1095,7 @@ fn measure_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut Popov
     let (offered, unoffered): (Vec<(&str, &str)>, Vec<(&str, &str)>) = crate::catalogue::labelled(&placement.view, spec.name).into_iter().partition(|(name, _)| crate::catalogue::unoffered(&placement.view, name).is_none());
     for (name, label) in offered {
         let checked = name == current;
-        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(checked).reserve_icon_slot(false));
+        let response = m.item(&MenuItem::new(label).checked(checked).reserve_icon_slot(false));
         enabled_ids.push(response.id);
         if focus_target.is_none() || checked {
             focus_target = Some(response.clone());
@@ -1369,23 +1104,23 @@ fn measure_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut Popov
             if !checked {
                 acts.push(set(Change::Option(spec.name.to_owned(), OptionValue::Choice(name.to_owned()))));
             }
-            scope.close();
+            m.scope.close();
         }
     }
     if !unoffered.is_empty() {
-        kit_ui::menu_separator(ui, kit);
+        m.separator();
     }
     for (name, label) in unoffered {
         let hint = crate::catalogue::unoffered(&placement.view, name).unwrap_or_default();
-        kit_ui::menu_row(ui, kit, &MenuItem::new(label).hint(hint).disabled(true).checked(name == current).reserve_icon_slot(false));
+        m.item(&MenuItem::new(label).hint(hint).disabled(true).checked(name == current).reserve_icon_slot(false));
     }
     if let Some(target) = focus_target {
-        scope.autofocus(&target);
+        m.scope.autofocus(&target);
     }
-    kit_ui::menu_keys(ui.ctx(), &enabled_ids);
+    kit_ui::menu_keys(&m.ctx(), &enabled_ids);
 }
 
-fn header_rows_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, PickerAction, PickerConfig, PickerEntry};
     let Some((spec, many)) = crate::catalogue::header_rows(&placement.view) else { return };
     let Some(choices) = spec.kind.choices() else { return };
@@ -1404,30 +1139,18 @@ fn header_rows_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &Cou
     let mut entries: Vec<PickerEntry<'_>> = Vec::with_capacity(rows.len() + 1);
     entries.push(picker::unset_entry(every, Icon::Layers, chosen.is_empty()));
     for (row, label) in chosen_first(&rows, &chosen, |(row, _)| row.key.as_str()) {
-        entries.push(PickerEntry {
-            key: row.key.as_str(),
-            name: Some(label),
-            name_missing: None,
-            tag: None,
-            accessible: std::borrow::Cow::Borrowed(label),
-            search: format!("{} {}", label.to_lowercase(), row.key.to_lowercase()),
-            art: row.art.as_ref().map(|art| &art.handle),
-            leading_icon: None,
-            selected: chosen.contains(&row.key.as_str()),
-            is_unset: false,
-        });
+        entries.push(row_entry(row, label, chosen.contains(&row.key.as_str())));
     }
     let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
     let head = chosen_head(many, chosen.len());
+    let c = m.kit.c;
     let action = picker::picker(
-        ui,
-        kit,
-        scope,
+        m,
         PickerConfig {
             id: Id::new(("header rows", placement.id.0, spec.name)),
             search_label: choices.find,
             search_placeholder: choices.find,
-            max_height: kit.c.picker_row_height * kit.c.picker_shown_rows_count as f32,
+            max_height: c.picker_row_height * c.picker_shown_rows_count as f32,
             multi: true,
             loading: false,
             error,
@@ -1439,21 +1162,34 @@ fn header_rows_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &Cou
             head: Some(&head),
         },
         &entries,
-        chooser.flags,
     );
     if let Some(action) = action.filter(|action| !matches!(action, PickerAction::Retry)) {
         acts.push(set(Change::Option(spec.name.to_owned(), apply_picker_action(action, true, &chosen, OptionValue::Row, OptionValue::Rows))));
     }
 }
 
-fn view_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    kit_ui::group(ui, kit, popover_name(Popover::View));
-    ui.spacing_mut().item_spacing.y = kit.c.menu_item_gap;
+fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool) -> crate::components::picker::PickerEntry<'a> {
+    crate::components::picker::PickerEntry {
+        key: row.key.as_str(),
+        name: Some(label),
+        name_missing: None,
+        tag: None,
+        accessible: std::borrow::Cow::Borrowed(label),
+        search: format!("{} {}", label.to_lowercase(), row.key.to_lowercase()),
+        art: row.art.as_ref().map(|art| &art.handle),
+        leading_icon: None,
+        selected,
+        is_unset: false,
+    }
+}
+
+fn view_menu(m: &mut Menu<'_>, placement: &Placement, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    m.caption(popover_name(Popover::View));
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
     for (other, label, icon) in own_views(&placement.view.kind) {
         let checked = other == placement.view;
-        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(&label).icon(icon).checked(checked));
+        let response = m.item(&MenuItem::new(&label).icon(icon).checked(checked));
         enabled_ids.push(response.id);
         if focus_target.is_none() || checked {
             focus_target = Some(response.clone());
@@ -1462,13 +1198,13 @@ fn view_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut PopoverS
             if other != placement.view {
                 acts.push(set(Change::View(other)));
             }
-            scope.close();
+            m.scope.close();
         }
     }
     if let Some(target) = focus_target {
-        scope.autofocus(&target);
+        m.scope.autofocus(&target);
     }
-    kit_ui::menu_keys(ui.ctx(), &enabled_ids);
+    kit_ui::menu_keys(&m.ctx(), &enabled_ids);
 }
 
 pub const DATA: &str = "Data";
@@ -1486,74 +1222,76 @@ fn in_chart(option: &OptionEntry) -> bool {
     views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 
-fn setting_row<R>(ui: &mut Ui, kit: &Kit, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let c = &kit.c;
-    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), c.row_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.label(kit.text(label, TypeRole::Body, c.overlay_ink));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
+pub(crate) fn setting_row<R>(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
+    let c = m.kit.c;
+    let style = taffy::Style { min_size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.row_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_row_gap) };
+    m.boxed(style, |m| {
+        m.label(label, TypeRole::Body, c.overlay_ink, false);
+        add(m)
     })
-    .inner
+}
+
+fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> Option<R> {
+    let (ctx, kit) = (m.ctx(), m.kit.clone());
+    let id = config.id;
+    let sub = crate::menu::popover(&ctx, &kit, config, add);
+    if ctx.input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
+        m.scope.keep_open();
+    }
+    if sub.closed {
+        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
+            m.scope.consume_escape();
+        }
+        kit_ui::popover_close(&ctx, id, false);
+    }
+    Some(sub.inner)
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    let c = &kit.c;
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
-    let head = kit_ui::popover_heading(
-        ui,
-        kit,
-        &title,
-        PopoverHeadingActions {
-            reset: Some(RESET_WIDGET),
-            delete: editing(app).is_some().then_some(REMOVE),
-            close: CLOSE,
-        },
-    );
+    let head = m.heading(&title, PopoverHeadingActions { reset: Some(RESET_WIDGET), delete: editing(app).is_some().then_some(REMOVE), close: CLOSE });
     if head.reset {
         acts.push(Act::app(AppEvent::ResetWidget(id)));
     }
     if head.delete {
         acts.push(pages(PagesEvent::Remove(id)));
-        scope.close();
+        m.scope.close();
     }
     if head.close {
-        scope.close();
+        m.scope.close();
     }
-    kit_ui::menu_separator(ui, kit);
+    m.separator();
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(option));
     let (show, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::SHOW.contains(&option.name.as_str()));
     if !show.is_empty() {
-        kit_ui::group(ui, kit, SHOW);
+        m.caption(SHOW);
     }
     for option in show {
-        if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
+        if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name)) {
             acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
     if !data.is_empty() {
-        kit_ui::group(ui, kit, DATA);
+        m.caption(DATA);
     }
     for option in data {
-        match option.kind {
-            OptionKind::Row { unset } | OptionKind::Rows { unset } => {
-                if let Some(next) = rows_option(ui, kit, placement, option, unset, chooser, scope) {
-                    acts.push(set(Change::Option(option.name.clone(), next)));
-                }
-            }
-            _ => {
-                if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
-                    acts.push(set(Change::Option(option.name.clone(), value)));
-                }
-            }
+        let next = match option.kind {
+            OptionKind::Row { unset } | OptionKind::Rows { unset } => rows_option(m, placement, option, unset, chooser),
+            _ => option_control(m, &placement.view, option, placement.options.get(&option.name)),
+        };
+        if let Some(value) = next {
+            acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
     match table {
         Some(menu) => {
-            crate::table_menu::columns(ui, kit, menu, acts, set);
-            crate::table_menu::table(ui, kit, menu, acts, set, |ui, acts| {
+            crate::table_menu::columns(m, menu, acts, set);
+            crate::table_menu::table(m, menu, acts, set, |m, acts| {
                 for option in &chart {
-                    if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
+                    if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name)) {
                         acts.push(set(Change::Option(option.name.clone(), value)));
                     }
                 }
@@ -1561,87 +1299,70 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         }
         None => {
             if !chart.is_empty() {
-                kit_ui::menu_separator(ui, kit);
-                kit_ui::group(ui, kit, CHART);
+                m.separator();
+                m.caption(CHART);
             }
             for option in chart {
-                if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
+                if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name)) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
                 }
             }
         }
     }
-    kit_ui::menu_separator(ui, kit);
-    kit_ui::group(ui, kit, WIDGET);
+    m.separator();
+    m.caption(WIDGET);
+    let ctx = m.ctx();
     let field_id = Id::new(("title", id.0));
-    let mut named = drafted(ui, field_id, placement.title.clone().unwrap_or_default());
-    let field = setting_row(ui, kit, TITLE, |ui| kit_ui::field(ui, kit, &mut named, TITLE, field_id));
-    keep(ui, field_id, &named);
+    let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
+    let field = setting_row(m, TITLE, |m| m.field(field_id, &mut named, TITLE, "", None));
+    keep(&ctx, field_id, &named);
     let given = (!named.trim().is_empty()).then(|| named.trim().to_owned());
     if field.lost_focus() && given != placement.title {
         acts.push(set(Change::Title(given)));
     }
-    campaign_field(ui, kit, app, placement, scope, acts, set);
-    if let Some(zoom) = zoom_row(ui, kit, placement.zoom) {
+    campaign_field(m, app, placement, acts, set);
+    if let Some(zoom) = zoom_row(m, placement) {
         acts.push(set(Change::Zoom(zoom)));
     }
-    kit_ui::menu_separator(ui, kit);
-    let (export, add_below_btn) = ui
-        .horizontal(|ui| {
-            let export = editing(app).is_none().then(|| kit_ui::button_with_icon(ui, kit, Kind::Secondary, Size::Small, Icon::Upload, crate::export::dialog::EXPORT_WIDGET));
-            (export, kit_ui::button_with_icon(ui, kit, Kind::Quiet, Size::Small, Icon::Plus, ADD_BELOW))
-        })
-        .inner;
+    m.separator();
+    let buttons = Id::new(("widget buttons", id.0));
+    let (export, add_below_btn) = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.popover_gap) }, |m| {
+        let export = editing(app).is_none().then(|| m.button_as(buttons.with("export"), Kind::Secondary, Size::Small, Some(Icon::Upload), crate::export::dialog::EXPORT_WIDGET, true));
+        (export, m.button_as(buttons.with("below"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_BELOW, true))
+    });
     if export.is_some_and(|button| button.clicked()) {
         acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
-        scope.close();
+        m.scope.close();
     }
     let add_below_id = Id::new(("add below menu", id.0));
     if add_below_btn.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), add_below_id, Some(add_below_btn.id));
+        kit_ui::popover_toggle(&ctx, add_below_id, Some(add_below_btn.id));
     }
-    if kit_ui::popover_is_open(ui.ctx(), add_below_id) {
-        let sub_config = PopoverConfig::new(add_below_id, AnchorRect::of(add_below_btn.rect), ADD_BELOW)
-            .align(PopoverAlign::Start)
-            .width(c.menu_width)
-            .max_height(c.sub_popover_max_height)
-            .padding(Vec2::splat(c.menu_pad))
-            .opener(Some(add_below_btn.id));
-        let sub = kit_ui::popover(ui.ctx(), kit, sub_config, |ui, sub_scope, kit| {
-            egui::ScrollArea::vertical().max_height(c.sub_popover_scroll_height).show(ui, |ui| {
+    if kit_ui::popover_is_open(&ctx, add_below_id) {
+        let sub_config = PopoverConfig::new(add_below_id, AnchorRect::of(add_below_btn.rect), ADD_BELOW).align(PopoverAlign::Start).min_width(c.widget_menu_min_width).max_height(c.sub_popover_max_height).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(add_below_btn.id));
+        sub_popover(m, sub_config, |s| {
+            s.scroll(add_below_id.with("scroll"), c.sub_popover_scroll_height, |s| {
                 for other in &app.pages().catalogue().views {
-                    let row = kit_ui::menu_row(ui, kit, &MenuItem::new(&view_name(other)).icon(crate::catalogue::icon(&other.view)));
-                    if row.clicked() {
+                    if s.item(&MenuItem::new(&view_name(other)).icon(crate::catalogue::icon(&other.view))).clicked() {
                         acts.push(pages(PagesEvent::AddBelow { source: id, view: other.view.clone() }));
-                        sub_scope.close();
+                        s.scope.close();
                     }
                 }
             });
         });
-        if ui.ctx().input(|i| i.pointer.interact_pos().is_some_and(|p| sub.rect.contains(p))) {
-            scope.keep_open();
-        }
-        if sub.closed {
-            if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
-                scope.consume_escape();
-            }
-            kit_ui::popover_close(ui.ctx(), add_below_id, false);
-        }
     }
 }
 
-fn zoom_row(ui: &mut Ui, kit: &Kit, zoom: u16) -> Option<u16> {
-    let c = &kit.c;
+fn zoom_row(m: &mut Menu<'_>, placement: &Placement) -> Option<u16> {
+    let c = m.kit.c;
+    let zoom = placement.zoom;
     let range = app_state::layout::ZOOMS;
-    let mut value = f32::from(zoom);
-    let slider = setting_row(ui, kit, ZOOM, |ui| {
-        ui.allocate_ui_with_layout(Vec2::new(c.widget_readout_width, c.row_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(kit.text(format!("{zoom}{PERCENT}"), TypeRole::Ui, c.overlay_quiet_ink));
-        });
-        ui.spacing_mut().slider_width = c.widget_slider_width;
-        ui.add(egui::Slider::new(&mut value, f32::from(*range.start())..=f32::from(*range.end())).integer().show_value(false))
+    let mut value = f64::from(zoom);
+    let slider = setting_row(m, ZOOM, |m| {
+        let slider = m.slider(Id::new(("zoom", placement.id.0)), &mut value, f64::from(*range.start())..=f64::from(*range.end()), 1.0, c.widget_slider_width, ZOOM);
+        m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(c.widget_readout_width), height: taffy::prelude::auto() }, justify_content: taffy::JustifyContent::FLEX_END, ..build::row(0.0) }, |m| m.text(&format!("{zoom}{PERCENT}"), TypeRole::Ui, c.overlay_quiet_ink));
+        slider
     });
-    slider.widget_info(|| WidgetInfo::slider(true, f64::from(value), ZOOM));
     let next = value.round() as u16;
     (slider.changed() && next != zoom).then_some(next)
 }
@@ -1658,9 +1379,9 @@ pub fn chosen_first<'a, T>(rows: &'a [T], chosen: &[&str], key: impl Fn(&T) -> &
     ordered
 }
 
-fn rows_option(ui: &mut Ui, kit: &Kit, placement: &Placement, option: &OptionEntry, unset: app_state::layout::Unset, chooser: &CountryChooser<'_>, scope: &mut PopoverScope) -> Option<OptionValue> {
+fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, unset: app_state::layout::Unset, chooser: &CountryChooser<'_>) -> Option<OptionValue> {
     use crate::components::picker::{self, PickerConfig, PickerEntry};
-    let c = &kit.c;
+    let c = m.kit.c;
     let (spec, choices) = crate::catalogue::choices(&placement.view, &option.name)?;
     let multi = matches!(option.kind, OptionKind::Rows { .. });
     let chosen: Vec<&str> = match placement.options.get(&option.name) {
@@ -1685,13 +1406,14 @@ fn rows_option(ui: &mut Ui, kit: &Kit, placement: &Placement, option: &OptionEnt
         [one] => label_of(one),
         many => format!("{} {CHOSEN}", many.len()),
     };
-    let menu_id = ui.make_persistent_id(("rows menu", placement.id.0, option.name.as_str()));
-    let button = setting_row(ui, kit, &option.label, |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &summary));
+    let menu_id = Id::new(("rows menu", placement.id.0, option.name.as_str()));
+    let button = setting_row(m, &option.label, |m| m.button_as(menu_id.with("button"), Kind::Secondary, Size::Small, None, &summary, true));
     button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{}: {summary}", option.label)));
+    let ctx = m.ctx();
     if button.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), menu_id, Some(button.id));
+        kit_ui::popover_toggle(&ctx, menu_id, Some(button.id));
     }
-    if !kit_ui::popover_is_open(ui.ctx(), menu_id) {
+    if !kit_ui::popover_is_open(&ctx, menu_id) {
         return None;
     }
     let labels: Vec<std::borrow::Cow<'_, str>> = listed.iter().map(named).collect();
@@ -1700,40 +1422,21 @@ fn rows_option(ui: &mut Ui, kit: &Kit, placement: &Placement, option: &OptionEnt
     entries.push(picker::unset_entry(&unset_label, Icon::Globe, chosen.is_empty()));
     for (row, label) in chosen_first(&rows, &chosen, |(row, _)| row.key.as_str()) {
         let selected = chosen.contains(&row.key.as_str());
-        if !chooser.offered(placement.id, &option.name, row, selected) {
-            continue;
+        if chooser.offered(placement.id, &option.name, row, selected) {
+            entries.push(row_entry(row, label, selected));
         }
-        entries.push(PickerEntry {
-            key: row.key.as_str(),
-            name: Some(label),
-            name_missing: None,
-            tag: None,
-            accessible: std::borrow::Cow::Borrowed(label),
-            search: format!("{} {}", label.to_lowercase(), row.key.to_lowercase()),
-            art: row.art.as_ref().map(|art| &art.handle),
-            leading_icon: None,
-            selected,
-            is_unset: false,
-        });
     }
-    let gone: Vec<String> = if listed.is_empty() {
-        Vec::new()
-    } else {
-        chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect()
-    };
+    let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
     let head = chosen_head(&option.label, chosen.len());
-    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).width(c.widget_countries_width).padding(Vec2::splat(c.menu_pad)).opener(Some(button.id));
-    let mut out = None;
-    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope, kit| {
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+    sub_popover(m, config, |s| {
         let action = picker::picker(
-            ui,
-            kit,
-            sub_scope,
+            s,
             PickerConfig {
                 id: menu_id.with("picker"),
                 search_label: choices.find,
                 search_placeholder: choices.find,
-                max_height: kit.c.picker_row_height * kit.c.picker_shown_rows_count as f32,
+                max_height: c.picker_row_height * c.picker_shown_rows_count as f32,
                 multi,
                 loading: false,
                 error,
@@ -1745,42 +1448,31 @@ fn rows_option(ui: &mut Ui, kit: &Kit, placement: &Placement, option: &OptionEnt
                 head: Some(&head),
             },
             &entries,
-            chooser.flags,
         );
-        if let Some(action) = action.filter(|action| !matches!(action, crate::components::picker::PickerAction::Retry)) {
-            out = Some(apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows));
-            if !multi {
-                sub_scope.close();
-            }
+        let action = action.filter(|action| !matches!(action, crate::components::picker::PickerAction::Retry))?;
+        if !multi {
+            s.scope.close();
         }
-    });
-    if ui.ctx().input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
-        scope.keep_open();
-    }
-    if sub.closed {
-        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
-            scope.consume_escape();
-        }
-        kit_ui::popover_close(ui.ctx(), menu_id, false);
-    }
-    out
+        Some(apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows))
+    })
+    .flatten()
 }
 
-pub fn option_control(ui: &mut Ui, kit: &Kit, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, scope: &mut PopoverScope) -> Option<OptionValue> {
+pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>) -> Option<OptionValue> {
     match &option.kind {
         OptionKind::Choice { choices, default } => {
             let labelled = crate::catalogue::labelled(view, &option.name);
             let shown: Vec<(&str, &str)> = choices.iter().map(|name| (name.as_str(), labelled.iter().find(|(known, _)| known == name).map_or(name.as_str(), |(_, label)| *label))).collect();
-            choice_option(ui, kit, &option.label, &shown, default, value, scope)
+            choice_option(m, &option.label, &shown, default, value)
         }
-        OptionKind::Toggle { default } => toggle_option(ui, kit, &option.label, *default, value),
+        OptionKind::Toggle { default } => toggle_option(m, &option.label, *default, value),
         OptionKind::Count { min, max, default } => {
-            kit_ui::group(ui, kit, &option.label);
-            count_option(ui, &option.label, *min, *max, *default, value)
+            m.caption(&option.label);
+            count_option(m, &option.label, *min, *max, *default, value)
         }
         OptionKind::Number { min, max } => {
-            kit_ui::group(ui, kit, &option.label);
-            number_option(ui, kit, &option.label, *min..=*max, value)
+            m.caption(&option.label);
+            number_option(m, &option.label, *min..=*max, value)
         }
         OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } => None,
     }
@@ -1801,142 +1493,111 @@ fn unset_summary(unset: app_state::layout::Unset, label: &str) -> String {
     }
 }
 
-fn choice_option(ui: &mut Ui, kit: &Kit, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>, scope: &mut PopoverScope) -> Option<OptionValue> {
+fn padded<R>(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
+    let c = m.kit.c;
+    m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(c.menu_item_gap) }, add)
+}
+
+fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>) -> Option<OptionValue> {
     let current = match value {
         Some(OptionValue::Choice(choice)) => choice.as_str(),
         _ => default,
     };
     let labels: Vec<&str> = choices.iter().map(|(_, shown)| *shown).collect();
-    if choices.len() <= kit.c.popover_inline_view_count as usize && seg_fits(ui, kit, &labels) {
-        kit_ui::group(ui, kit, label);
+    let menu_id = Id::new(("choice menu", label));
+    if choices.len() <= m.kit.c.popover_inline_view_count as usize && seg_fits(m, &labels) {
+        m.caption(label);
         let at = choices.iter().position(|(name, _)| *name == current);
-        return seg_full(ui, kit, label, &labels, at).and_then(|chosen| choices.get(chosen)).filter(|(name, _)| *name != current).map(|(name, _)| OptionValue::Choice((*name).to_owned()));
+        let picked = padded(m, |m| m.named(menu_id, egui::accesskit::Role::Group, label, |m| m.segments(menu_id, &labels, &[], at, true)));
+        return picked.and_then(|chosen| choices.get(chosen)).filter(|(name, _)| *name != current).map(|(name, _)| OptionValue::Choice((*name).to_owned()));
     }
     let shown = choices.iter().find(|(name, _)| *name == current).map_or(current, |(_, shown)| *shown);
-    let menu_id = ui.make_persistent_id(("choice menu", label));
-    let button = setting_row(ui, kit, label, |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, shown));
+    let button = setting_row(m, label, |m| m.button_as(menu_id.with("button"), Kind::Secondary, Size::Small, None, shown, true));
     button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{label}: {shown}")));
+    let ctx = m.ctx();
     if button.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), menu_id, Some(button.id));
+        kit_ui::popover_toggle(&ctx, menu_id, Some(button.id));
     }
-    if !kit_ui::popover_is_open(ui.ctx(), menu_id) {
+    if !kit_ui::popover_is_open(&ctx, menu_id) {
         return None;
     }
-    let c = &kit.c;
-    let width = kit.menu_width(ui.ctx(), choices.iter().map(|(_, shown)| *shown), false);
-    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), label).align(PopoverAlign::End).width(width).padding(Vec2::splat(c.menu_pad)).opener(Some(button.id));
-    let mut out = None;
-    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope, kit| {
-        ui.spacing_mut().item_spacing.y = c.menu_item_gap;
+    let c = m.kit.c;
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), label).align(PopoverAlign::End).min_width(c.widget_menu_min_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+    sub_popover(m, config, |s| {
+        let mut out = None;
+        let mut rows = Vec::new();
         for (name, shown) in choices {
             let checked = *name == current;
-            if kit_ui::menu_row(ui, kit, &MenuItem::new(shown).checked(checked)).clicked() {
+            let response = s.item(&MenuItem::new(shown).checked(checked).reserve_icon_slot(false));
+            rows.push(response.id);
+            if checked {
+                s.scope.autofocus(&response);
+            }
+            if response.clicked() {
                 if !checked {
                     out = Some(OptionValue::Choice((*name).to_owned()));
                 }
-                sub_scope.close();
+                s.scope.close();
             }
         }
-    });
-    if ui.ctx().input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
-        scope.keep_open();
-    }
-    if sub.closed {
-        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
-            scope.consume_escape();
-        }
-        kit_ui::popover_close(ui.ctx(), menu_id, false);
-    }
-    out
+        kit_ui::menu_keys(&s.ctx(), &rows);
+        out
+    })
+    .flatten()
 }
 
-fn seg_fits(ui: &Ui, kit: &Kit, labels: &[&str]) -> bool {
-    let c = &kit.c;
+fn seg_fits(m: &Menu<'_>, labels: &[&str]) -> bool {
+    let c = m.kit.c;
     let count = labels.len().max(1) as f32;
-    let room = (ui.available_width() - c.tab_track_pad - c.tab_track_pad - c.tab_gap * (count - 1.0)) / count;
-    let font = kit.font(c.tab_font);
-    labels.iter().all(|text| ui.ctx().fonts_mut(|fonts| fonts.layout_no_wrap((*text).to_owned(), font.clone(), Color32::PLACEHOLDER).size().x) + c.tab_pad_x + c.tab_pad_x <= room)
+    let inner = c.widget_settings_width - c.widget_menu_pad - c.widget_menu_pad - c.menu_row_pad_x - c.menu_row_pad_x;
+    let room = (inner - c.tab_track_pad - c.tab_track_pad - c.tab_gap * (count - 1.0)) / count;
+    labels.iter().all(|text| m.width(text, c.tab_font) + c.tab_pad_x + c.tab_pad_x <= room)
 }
 
-fn seg_full(ui: &mut Ui, kit: &Kit, label: &str, labels: &[&str], selected: Option<usize>) -> Option<usize> {
-    let c = &kit.c;
-    let count = labels.len().max(1) as f32;
-    let mut chosen = None;
-    kit.track().show(ui, |ui| {
-        ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-            node.set_role(egui::accesskit::Role::Group);
-            node.set_label(label);
-        });
-        ui.spacing_mut().item_spacing.x = c.tab_gap;
-        let width = ((ui.available_width() - c.tab_gap * (count - 1.0)) / count).floor().max(c.tab_height);
-        ui.horizontal(|ui| {
-            for (at, text) in labels.iter().enumerate() {
-                let on = selected == Some(at);
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.tab_height), Sense::click());
-                response.widget_info(|| {
-                    let mut info = WidgetInfo::labeled(WidgetType::Button, true, *text);
-                    info.selected = on.then_some(true);
-                    info
-                });
-                let radius = kit.radius(c.chip_radius);
-                if on {
-                    ui.painter().rect_filled(rect, radius, kit.ink(c.tab_selected_band));
-                } else if response.hovered() || response.has_focus() {
-                    ui.painter().rect_filled(rect, radius, kit.ink(c.row_hover_band));
-                }
-                if response.has_focus() {
-                    ui.painter().rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-                }
-                let ink = if on || response.hovered() { kit.ink(c.tab_selected_ink) } else { kit.ink(c.tab_ink) };
-                let galley = ui.painter().layout((*text).to_owned(), kit.font(c.tab_font), ink, rect.width());
-                ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, ink);
-                if response.clicked() {
-                    chosen = Some(at);
-                }
-            }
-        });
-    });
-    chosen
-}
-
-fn toggle_option(ui: &mut Ui, kit: &Kit, label: &str, default: bool, value: Option<&OptionValue>) -> Option<OptionValue> {
+fn toggle_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>) -> Option<OptionValue> {
     let mut on = match value {
         Some(OptionValue::Toggle(on)) => *on,
         _ => default,
     };
-    setting_row(ui, kit, label, |ui| kit_ui::switch(ui, kit, &mut on, label)).changed().then_some(OptionValue::Toggle(on))
+    let id = Id::new(("toggle option", label));
+    setting_row(m, label, |m| m.switch(id, &mut on, label)).changed().then_some(OptionValue::Toggle(on))
 }
 
-fn count_option(ui: &mut Ui, label: &str, min: u32, max: u32, default: Option<u32>, value: Option<&OptionValue>) -> Option<OptionValue> {
+fn count_option(m: &mut Menu<'_>, label: &str, min: u32, max: u32, default: Option<u32>, value: Option<&OptionValue>) -> Option<OptionValue> {
+    let c = m.kit.c;
     let current = match value {
         Some(OptionValue::Count(count)) => *count,
         _ => default,
     };
-    let mut shown = current.unwrap_or(min) as f64;
-    let response = ui.add(egui::Slider::new(&mut shown, f64::from(min)..=f64::from(max)).integer());
-    response.widget_info(|| WidgetInfo::slider(true, shown, label));
-    let changed = response.changed();
+    let mut shown = f64::from(current.unwrap_or(min));
+    let response = padded(m, |m| {
+        m.row(c.menu_row_gap, |m| {
+            let slider = m.slider(Id::new(("count option", label)), &mut shown, f64::from(min)..=f64::from(max), 1.0, c.widget_slider_width, label);
+            m.text(&(shown.round() as u32).to_string(), TypeRole::Ui, c.overlay_quiet_ink);
+            slider
+        })
+    });
     let next = Some(shown.round() as u32);
-    (changed && next != current).then_some(OptionValue::Count(next))
+    (response.changed() && next != current).then_some(OptionValue::Count(next))
 }
 
 pub const NUMBER_UNSET: &str = "Empty fits the data";
 
-fn number_option(ui: &mut Ui, kit: &Kit, label: &str, range: std::ops::RangeInclusive<i64>, value: Option<&OptionValue>) -> Option<OptionValue> {
+fn number_option(m: &mut Menu<'_>, label: &str, range: std::ops::RangeInclusive<i64>, value: Option<&OptionValue>) -> Option<OptionValue> {
     let current = match value {
         Some(OptionValue::Number(number)) => *number,
         _ => None,
     };
-    let id = ui.make_persistent_id(("number option", label));
+    let ctx = m.ctx();
+    let id = Id::new(("number option", label));
     let saved = || current.map(|n| n.to_string()).unwrap_or_default();
-    let mut text = ui.ctx().data(|data| data.get_temp::<String>(id)).unwrap_or_else(saved);
-    let field = crate::components::field(ui, kit, &mut text, NUMBER_UNSET, id);
-    field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, label));
+    let mut text = ctx.data(|data| data.get_temp::<String>(id)).unwrap_or_else(saved);
+    let field = padded(m, |m| m.field(id, &mut text, label, NUMBER_UNSET, None));
     let next = if field.lost_focus() { number_entered(&text, &range) } else { None };
     if field.has_focus() {
-        ui.ctx().data_mut(|data| data.insert_temp(id, text));
+        ctx.data_mut(|data| data.insert_temp(id, text));
     } else {
-        ui.ctx().data_mut(|data| data.remove::<String>(id));
+        ctx.data_mut(|data| data.remove::<String>(id));
     }
     next.filter(|n| *n != current).map(OptionValue::Number)
 }
@@ -1962,6 +1623,8 @@ pub const ADD_COUNTRY: &str = "Add Country…";
 pub const GROUPS: &str = "Groups";
 pub const ALL_COUNTRIES: &str = "All";
 pub const EVERY_COUNTRY: &str = "Showing every country in this recording.";
+pub const CHOOSE_BY: &str = "Choose Countries By";
+pub const MEMBERS: &str = "Members";
 const MULTI_MODES: &[(MultiMode, &str)] = &[(MultiMode::Top, TOP_COUNTRIES), (MultiMode::Choose, CHOOSE_COUNTRIES), (MultiMode::Groups, GROUPS)];
 
 fn country_options<'e>(entry: &'e ViewEntry, placement: &Placement) -> impl Iterator<Item = &'e OptionEntry> {
@@ -2005,18 +1668,38 @@ fn apply_picker_action(action: crate::components::picker::PickerAction, multi: b
     }
 }
 
-fn multi_mode_bar(ui: &mut Ui, kit: &Kit, mode: MultiMode) -> Option<MultiMode> {
+fn multi_mode_bar(m: &mut Menu<'_>, placement: &Placement, mode: MultiMode) -> Option<MultiMode> {
     let labels: Vec<&str> = MULTI_MODES.iter().map(|(_, label)| *label).collect();
     let at = MULTI_MODES.iter().position(|(each, _)| *each == mode);
-    seg_full(ui, kit, "Choose Countries By", &labels, at).map(|chosen| MULTI_MODES[chosen].0).filter(|chosen| *chosen != mode)
+    let id = Id::new(("multi mode", placement.id.0));
+    padded(m, |m| m.named(id, egui::accesskit::Role::Group, CHOOSE_BY, |m| m.segments(id, &labels, &[], at, true))).map(|chosen| MULTI_MODES[chosen].0).filter(|chosen| *chosen != mode)
 }
 
-#[expect(clippy::too_many_arguments, reason = "the top countries tab writes the count shown and the country always shown")]
-fn top_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    let c = &kit.c;
+fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool, error: Option<&'a str>, gone: &'a [String], autofocus: bool, retry: bool) -> crate::components::picker::PickerConfig<'a> {
+    crate::components::picker::PickerConfig {
+        id,
+        search_label: crate::header::FIND_COUNTRY,
+        search_placeholder: crate::header::SEARCH_COUNTRIES,
+        max_height,
+        multi,
+        loading,
+        error,
+        empty_message: NO_COUNTRIES_HERE,
+        no_match: &|query| format!("{query} isn’t in this recording at this date."),
+        gone,
+        autofocus_search: autofocus,
+        head: None,
+        retry,
+    }
+}
+
+pub const NO_COUNTRIES_HERE: &str = "No countries at this date.";
+
+fn top_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let c = m.kit.c;
     match entry.options.iter().find(|option| option.name == views::common::TOP.name) {
         Some(option) => {
-            kit_ui::group(ui, kit, &option.label);
+            m.caption(&option.label);
             let current = match (placement.options.get(&option.name), &option.kind) {
                 (Some(OptionValue::Count(count)), _) => *count,
                 (_, OptionKind::Count { default, .. }) => *default,
@@ -2029,96 +1712,76 @@ fn top_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntr
                 Some(count) => counts.iter().position(|each| *each == count),
                 None => Some(counts.len()),
             };
-            if let Some(chosen) = seg_full(ui, kit, &option.label, &shown, at) {
+            let id = Id::new(("top countries", placement.id.0));
+            if let Some(chosen) = padded(m, |m| m.named(id, egui::accesskit::Role::Group, &option.label, |m| m.segments(id, &shown, &[], at, true))) {
                 let next = counts.get(chosen).copied();
                 if next != current {
                     acts.push(set(Change::Option(option.name.clone(), OptionValue::Count(next))));
                 }
             }
         }
-        None => {
-            ui.label(kit.text(EVERY_COUNTRY, TypeRole::Body, c.overlay_quiet_ink));
-        }
+        None => padded(m, |m| m.note(EVERY_COUNTRY)),
     }
     if let Some(follow) = entry.options.iter().find(|option| option.kind == OptionKind::Country && option.name == views::common::FOLLOW.name) {
-        always_show(ui, kit, placement, follow, chooser, scope, acts, set);
+        always_show(m, placement, follow, chooser, acts, set);
     }
     let ranked = crate::catalogue::measure_label(&placement.view, &placement.options).map_or_else(|| RANKED.to_owned(), |measure| format!("{RANKED_BY} {} {ON_THE_DATE}", measure.to_lowercase()));
-    egui::Frame::new().inner_margin(Kit::margin(c.popover_compact_pad, c.popover_compact_pad)).show(ui, |ui| {
-        ui.add(egui::Label::new(kit.text(ranked, TypeRole::Label, c.overlay_quiet_ink)).wrap());
-    });
+    m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.popover_compact_pad), ..build::column(0.0) }, |m| m.note(&ranked));
 }
 
 pub const RANKED: &str = "Ranked on the playback date.";
 pub const RANKED_BY: &str = "Ranked By";
 pub const ON_THE_DATE: &str = "on the playback date.";
 
-#[expect(clippy::too_many_arguments, reason = "the always-shown country row draws its summary and its own country picker")]
-fn always_show(ui: &mut Ui, kit: &Kit, placement: &Placement, follow: &OptionEntry, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    use crate::components::picker::{self, PickerConfig};
-    let c = &kit.c;
+fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    use crate::components::picker;
+    let c = m.kit.c;
+    let ctx = m.ctx();
     let expanded_key = Id::new(("follow expanded", placement.id.0));
-    let mut expanded = ui.ctx().data(|data| data.get_temp::<bool>(expanded_key)).unwrap_or(false);
+    let mut expanded = ctx.data(|data| data.get_temp::<bool>(expanded_key)).unwrap_or(false);
     let current_tag = match placement.options.get(&follow.name) {
         Some(OptionValue::Country(Some(tag))) => Some(tag.as_str()),
         _ => None,
     };
     let current_label = current_tag.map(|tag| chooser.list.iter().find(|country| country.tag == tag).map(crate::header::Country::label).unwrap_or_else(|| tag.to_owned())).unwrap_or_else(|| NONE.to_owned());
-    let pick = setting_row(ui, kit, &follow.label, |ui| {
-        let clear = current_tag.is_some() && kit_ui::button(ui, kit, Kind::Quiet, Size::Small, CLEAR_COUNTRY).clicked();
-        (kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &current_label).clicked(), clear)
+    let ids = Id::new(("always show", placement.id.0));
+    let (picked, clear) = setting_row(m, &follow.label, |m| {
+        let picked = m.button_as(ids.with("pick"), Kind::Secondary, Size::Small, None, &current_label, true).clicked();
+        let clear = current_tag.is_some() && m.button_as(ids.with("clear"), Kind::Quiet, Size::Small, None, CLEAR_COUNTRY, true).clicked();
+        (picked, clear)
     });
-    if pick.1 {
+    if clear {
         acts.push(set(Change::Option(follow.name.clone(), OptionValue::Country(None))));
         expanded = false;
-    } else if pick.0 {
+    } else if picked {
         expanded = !expanded;
     }
     if expanded {
         let chosen: Vec<&str> = current_tag.into_iter().collect();
-        let (pending, error) = picker::countries_status(ui.ctx());
+        let (pending, error) = picker::countries_status(&ctx);
         let mut entries = Vec::with_capacity(chooser.list.len() + 1);
         entries.push(picker::unset_entry(CLEAR_COUNTRY, Icon::Globe, chosen.is_empty()));
         for country in chooser.list {
             entries.push(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
         }
-        let action = picker::picker(
-            ui,
-            kit,
-            scope,
-            PickerConfig {
-                id: Id::new(("widget follow picker", placement.id.0)),
-                search_label: crate::header::FIND_COUNTRY,
-                search_placeholder: crate::header::SEARCH_COUNTRIES,
-                max_height: c.picker_follow_list_max_height,
-                multi: false,
-                loading: pending && chooser.list.is_empty(),
-                error: error.as_deref(),
-                empty_message: "No countries at this date.",
-                no_match: &|query| format!("{query} isn’t in this recording at this date."),
-                gone: &[],
-                autofocus_search: false,
-                head: None,
-                retry: true,
-            },
-            &entries,
-            chooser.flags,
-        );
+        let config = country_picker_config(Id::new(("widget follow picker", placement.id.0)), c.picker_follow_list_max_height, false, pending && chooser.list.is_empty(), error.as_deref(), &[], false, true);
+        let action = picker::picker(m, config, &entries);
         if let Some(action) = action.filter(|action| !retried(action, acts)) {
             let next = apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries);
             acts.push(set(Change::Option(follow.name.clone(), next)));
             expanded = false;
         }
     }
-    ui.ctx().data_mut(|data| data.insert_temp(expanded_key, expanded));
+    ctx.data_mut(|data| data.insert_temp(expanded_key, expanded));
 }
 
 pub const NONE: &str = "None";
 
 #[expect(clippy::too_many_arguments, reason = "multi-country picker draws mode tabs, chosen chips and inline country list")]
-fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    use crate::components::picker::{self, ChosenCountry, PickerConfig};
-    let c = &kit.c;
+fn multi_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    use crate::components::picker::{self, ChosenCountry};
+    let c = m.kit.c;
+    let ctx = m.ctx();
     let mode_key = Id::new(("multi country mode", placement.id.0, option.name.as_str()));
     let grouped = placement.countries.group().is_some();
     let chosen: Vec<&str> = match placement.options.get(&option.name) {
@@ -2133,8 +1796,8 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
     } else {
         MultiMode::Choose
     };
-    let mut mode = if grouped || scope.just_opened { opening } else { ui.ctx().data(|data| data.get_temp::<MultiMode>(mode_key)).unwrap_or(opening) };
-    if let Some(switched) = multi_mode_bar(ui, kit, mode) {
+    let mut mode = if grouped || m.scope.just_opened { opening } else { ctx.data(|data| data.get_temp::<MultiMode>(mode_key)).unwrap_or(opening) };
+    if let Some(switched) = multi_mode_bar(m, placement, mode) {
         mode = switched;
         if switched == MultiMode::Top && !chosen.is_empty() {
             acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(Vec::new()))));
@@ -2143,89 +1806,48 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
             acts.push(set(Change::Countries(Countries::Follow)));
         }
     }
-    ui.ctx().data_mut(|data| data.insert_temp(mode_key, mode));
-    ui.add_space(c.popover_gap);
+    ctx.data_mut(|data| data.insert_temp(mode_key, mode));
     match mode {
-        MultiMode::Groups => return group_choice(ui, kit, placement, chooser, scope, max_height, acts, set),
-        MultiMode::Top => return top_countries(ui, kit, placement, entry, chooser, scope, acts, set),
+        MultiMode::Groups => return group_choice(m, placement, chooser, max_height, acts, set),
+        MultiMode::Top => return top_countries(m, placement, entry, chooser, acts, set),
         MultiMode::Choose => {}
     }
-
     let adding_key = Id::new(("adding a country", placement.id.0, option.name.as_str()));
-    if scope.just_opened {
-        ui.ctx().data_mut(|data| data.insert_temp(adding_key, false));
+    if m.scope.just_opened {
+        ctx.data_mut(|data| data.insert_temp(adding_key, false));
     }
-    let adding = chosen.is_empty() || ui.ctx().data(|data| data.get_temp::<bool>(adding_key)).unwrap_or(false);
+    let adding = chosen.is_empty() || ctx.data(|data| data.get_temp::<bool>(adding_key)).unwrap_or(false);
     if !chosen.is_empty() {
         let chosen_rows: Vec<ChosenCountry<'_>> = chosen
             .iter()
             .map(|&tag| match chooser.list.iter().find(|country| country.tag == tag) {
-                Some(country) => ChosenCountry {
-                    tag,
-                    name: country.display_name(),
-                    subtitle: None,
-                    art: country.art.as_ref(),
-                    present: true,
-                },
-                None => ChosenCountry {
-                    tag,
-                    name: None,
-                    subtitle: Some("Not at this date"),
-                    art: None,
-                    present: false,
-                },
+                Some(country) => ChosenCountry { tag, name: country.display_name(), subtitle: None, art: country.art.as_ref(), present: true },
+                None => ChosenCountry { tag, name: None, subtitle: Some(crate::chrome::NOT_AT_THIS_DATE), art: None, present: false },
             })
             .collect();
-        if let Some(removed) = picker::chosen_list(ui, kit, Id::new(("chosen countries", placement.id.0, option.name.as_str())), &chosen_rows, chooser.flags) {
+        if let Some(removed) = picker::chosen_list(m, Id::new(("chosen countries", placement.id.0, option.name.as_str())), &chosen_rows) {
             let next: Vec<String> = chosen.iter().filter(|&&tag| tag != removed).map(|&tag| tag.to_owned()).collect();
             acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(next))));
         }
         if !adding {
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, ADD_COUNTRY).clicked() {
-                ui.ctx().data_mut(|data| data.insert_temp(adding_key, true));
+            let add = padded(m, |m| m.button_as(adding_key.with("button"), Kind::Quiet, Size::Small, None, ADD_COUNTRY, true));
+            if add.clicked() {
+                ctx.data_mut(|data| data.insert_temp(adding_key, true));
             }
             return;
         }
-        kit_ui::menu_separator(ui, kit);
+        m.separator();
     }
-
-    let (pending, error) = picker::countries_status(ui.ctx());
+    let (pending, error) = picker::countries_status(&ctx);
     let entries: Vec<picker::PickerEntry<'_>> = chooser.list.iter().map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))).collect();
-    let gone: Vec<String> = if chooser.list.is_empty() {
-        Vec::new()
-    } else {
-        chosen
-            .iter()
-            .filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag))
-            .map(|tag| format!("{tag} isn’t in this recording at this date."))
-            .collect()
-    };
-    let action = picker::picker(
-        ui,
-        kit,
-        scope,
-        PickerConfig {
-            id: Id::new(("widget country picker", placement.id.0, option.name.as_str())),
-            search_label: crate::header::FIND_COUNTRY,
-            search_placeholder: crate::header::SEARCH_COUNTRIES,
-            max_height,
-            multi: true,
-            loading: pending && chooser.list.is_empty(),
-            error: error.as_deref(),
-            empty_message: "No countries at this date.",
-            no_match: &|query| format!("{query} isn’t in this recording at this date."),
-            gone: &gone,
-            autofocus_search: true,
-            head: None,
-            retry: true,
-        },
-        &entries,
-        chooser.flags,
-    );
+    let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| format!("{tag} isn’t in this recording at this date.")).collect() };
+    let config = country_picker_config(Id::new(("widget country picker", placement.id.0, option.name.as_str())), max_height, true, pending && chooser.list.is_empty(), error.as_deref(), &gone, true, true);
+    let action = picker::picker(m, config, &entries);
     if let Some(action) = action.filter(|action| !retried(action, acts)) {
         let next = apply_picker_action(action, true, &chosen, OptionValue::Country, OptionValue::Countries);
         acts.push(set(Change::Option(option.name.clone(), next)));
     }
+    let _ = c;
 }
 
 fn group_rows(held: Option<&crate::groups::Held>, hour: i32) -> Vec<(Group, String)> {
@@ -2241,43 +1863,44 @@ fn grouped(ever: bool, group: Group) -> Countries {
     if ever { Countries::Ever(group) } else { Countries::Group(group) }
 }
 
-#[expect(clippy::too_many_arguments, reason = "the group choice draws the membership tabs, the group list and the war's country picker")]
-fn group_choice(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    use crate::components::picker::{self, PickerConfig};
-    let c = &kit.c;
+fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChooser<'_>, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    use crate::components::picker;
+    let c = m.kit.c;
     let held = chooser.rows.and_then(|rows| rows.groups.as_ref());
     let hour = chooser.rows.map_or(0, |rows| rows.hour);
     let current = placement.countries.group();
     let ever = matches!(placement.countries, Countries::Ever(_));
     if let Some(group) = current.filter(|group| !matches!(group, Group::Top(_))) {
-        ui.horizontal(|ui| {
-            kit_ui::group(ui, kit, "Members");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                kit_ui::tabs(ui, kit, |ui| {
-                    for (counts_ever, label, hint) in [(false, crate::groups::AT_HOUR, crate::groups::AT_HOUR_HINT), (true, crate::groups::EVER, crate::groups::EVER_HINT)] {
-                        let tab = kit_ui::tab(ui, kit, ever == counts_ever, label);
-                        let tab = kit_ui::on_hover_tooltip(tab, kit, hint, false);
-                        if tab.clicked() && ever != counts_ever {
-                            acts.push(set(Change::Countries(grouped(counts_ever, group.clone()))));
-                        }
-                    }
-                });
-            });
+        let id = Id::new(("group members", placement.id.0));
+        let tabs = [(false, crate::groups::AT_HOUR, crate::groups::AT_HOUR_HINT), (true, crate::groups::EVER, crate::groups::EVER_HINT)];
+        let labels: Vec<&str> = tabs.iter().map(|(_, label, _)| *label).collect();
+        let tips: Vec<&str> = tabs.iter().map(|(_, _, tip)| *tip).collect();
+        let picked = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.menu_row_gap) }, |m| {
+            m.label(MEMBERS, c.group_font, c.group_ink, false);
+            m.named(id, egui::accesskit::Role::Group, MEMBERS, |m| m.segments(id, &labels, &tips, Some(usize::from(ever)), false))
         });
-        ui.add_space(c.popover_gap);
+        if let Some(at) = picked {
+            let counts_ever = tabs[at].0;
+            if counts_ever != ever {
+                acts.push(set(Change::Countries(grouped(counts_ever, group.clone()))));
+            }
+        }
     }
-    if let Some(Err(why)) = held {
-        ui.add(egui::Label::new(kit.text(why, TypeRole::Label, c.overlay_quiet_ink)).wrap());
-    } else if held.is_none() {
-        ui.label(kit.text(NOT_READ_YET, TypeRole::Body, c.overlay_quiet_ink));
+    match held {
+        Some(Err(why)) => padded(m, |m| m.note(why)),
+        None => padded(m, |m| m.note(NOT_READ_YET)),
+        Some(Ok(_)) => {}
     }
+    let mut rows = Vec::new();
     for (group, label) in group_rows(held, hour) {
         let chosen = match (&group, current) {
             (Group::War(_), Some(Group::War(_))) => true,
             (_, Some(current)) => *current == group,
             (_, None) => false,
         };
-        if kit_ui::menu_row(ui, kit, &MenuItem::new(&label).checked(chosen)).clicked() && !chosen {
+        let response = m.item(&MenuItem::new(&label).checked(chosen));
+        rows.push(response.id);
+        if response.clicked() && !chosen {
             match group {
                 Group::War(_) => {
                     if let Some(tag) = chooser.shown {
@@ -2288,32 +1911,13 @@ fn group_choice(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &Country
             }
         }
     }
+    kit_ui::menu_keys(&m.ctx(), &rows);
     let Some(Group::War(tag)) = current else { return };
-    kit_ui::menu_separator(ui, kit);
-    let (pending, error) = picker::countries_status(ui.ctx());
+    m.separator();
+    let (pending, error) = picker::countries_status(&m.ctx());
     let entries: Vec<picker::PickerEntry<'_>> = chooser.list.iter().map(|country| picker::country_entry(country, country.tag == *tag)).collect();
-    let action = picker::picker(
-        ui,
-        kit,
-        scope,
-        PickerConfig {
-            id: Id::new(("widget war picker", placement.id.0)),
-            search_label: crate::header::FIND_COUNTRY,
-            search_placeholder: crate::header::SEARCH_COUNTRIES,
-            max_height,
-            multi: false,
-            loading: pending && chooser.list.is_empty(),
-            error: error.as_deref(),
-            empty_message: "No countries at this date.",
-            no_match: &|query| format!("{query} isn’t in this recording at this date."),
-            gone: &[],
-            autofocus_search: false,
-            head: None,
-            retry: error.is_some(),
-        },
-        &entries,
-        chooser.flags,
-    );
+    let config = country_picker_config(Id::new(("widget war picker", placement.id.0)), max_height, false, pending && chooser.list.is_empty(), error.as_deref(), &[], false, error.is_some());
+    let action = picker::picker(m, config, &entries);
     if let Some(action) = action.filter(|action| !retried(action, acts))
         && let picker::PickerAction::Choose(chosen) = action
         && chosen != *tag
@@ -2322,82 +1926,47 @@ fn group_choice(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &Country
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "countries popover reads choices for one placement and writes changes")]
-fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry, PickerConfig, PickerEntry};
-    let c = &kit.c;
+    let c = m.kit.c;
+    let ctx = m.ctx();
     let options: Vec<&OptionEntry> = country_options(entry, placement).collect();
     if options.is_empty() {
-        ui.label(kit.text(NO_COUNTRY_CHOICE, TypeRole::Body, c.overlay_quiet_ink));
+        padded(m, |m| m.note(NO_COUNTRY_CHOICE));
         return;
     }
     let has_multi_countries = options.iter().any(|opt| opt.kind == OptionKind::Countries);
-    let primary: Vec<&OptionEntry> = options
-        .iter()
-        .copied()
-        .filter(|opt| !(has_multi_countries && opt.kind == OptionKind::Country && opt.name == views::common::FOLLOW.name))
-        .collect();
+    let primary: Vec<&OptionEntry> = options.iter().copied().filter(|opt| !(has_multi_countries && opt.kind == OptionKind::Country && opt.name == views::common::FOLLOW.name)).collect();
     let per_height = if primary.len() > 1 { c.picker_split_list_max_height } else if has_multi_countries { c.picker_multi_list_max_height } else { c.picker_list_max_height };
-
     for (index, option) in primary.iter().enumerate() {
         if index > 0 {
-            kit_ui::menu_separator(ui, kit);
+            m.separator();
         }
         if primary.len() > 1 {
-            kit_ui::group(ui, kit, &option.label);
-            ui.add_space(c.popover_compact_pad);
+            m.caption(&option.label);
         }
         match option.kind {
-            OptionKind::Countries => {
-                multi_countries(ui, kit, placement, entry, option, chooser, scope, per_height, acts, set);
-            }
+            OptionKind::Countries => multi_countries(m, placement, entry, option, chooser, per_height, acts, set),
             OptionKind::Country => {
                 let chosen: Vec<&str> = match placement.options.get(&option.name) {
                     Some(OptionValue::Country(Some(tag))) => vec![tag.as_str()],
                     _ => Vec::new(),
                 };
                 let unset = if option.name == app_state::layout::COUNTRY_OPTION { FOLLOW_HEADER } else { CLEAR_COUNTRY };
-                let (pending, error) = picker::countries_status(ui.ctx());
+                let (pending, error) = picker::countries_status(&ctx);
                 let mut entries = Vec::with_capacity(chooser.list.len() + 1);
                 entries.push(picker::unset_entry(unset, Icon::Globe, chosen.is_empty()));
                 for country in chooser.list {
                     entries.push(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
                 }
-                let gone: Vec<String> = if chooser.list.is_empty() {
-                    Vec::new()
-                } else {
-                    chosen
-                        .iter()
-                        .filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag))
-                        .map(|tag| format!("{tag} isn’t in this recording at this date."))
-                        .collect()
-                };
-                let action = picker::picker(
-                    ui,
-                    kit,
-                    scope,
-                    PickerConfig {
-                        id: Id::new(("widget country picker", placement.id.0, option.name.as_str())),
-                        search_label: crate::header::FIND_COUNTRY,
-                        search_placeholder: crate::header::FIND_A_COUNTRY,
-                        max_height: per_height,
-                        multi: false,
-                        loading: pending && chooser.list.is_empty(),
-                        error: error.as_deref(),
-                        empty_message: "No countries at this date.",
-                        no_match: &|query| format!("{query} isn’t in this recording at this date."),
-                        gone: &gone,
-                        autofocus_search: index == 0,
-                        head: None,
-                        retry: error.is_some(),
-                    },
-                    &entries,
-                    chooser.flags,
-                );
+                let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| format!("{tag} isn’t in this recording at this date.")).collect() };
+                let mut config = country_picker_config(Id::new(("widget country picker", placement.id.0, option.name.as_str())), per_height, false, pending && chooser.list.is_empty(), error.as_deref(), &gone, index == 0, error.is_some());
+                config.search_placeholder = crate::header::FIND_A_COUNTRY;
+                let action = picker::picker(m, config, &entries);
                 if let Some(action) = action.filter(|action| !retried(action, acts)) {
                     let next = apply_picker_action(action, false, &chosen, OptionValue::Country, OptionValue::Countries);
                     acts.push(set(Change::Option(option.name.clone(), next)));
-                    scope.close();
+                    m.scope.close();
                 }
             }
             OptionKind::Row { unset } | OptionKind::Rows { unset } => {
@@ -2423,27 +1992,15 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                     let chips: Vec<ChosenCountry<'_>> = chosen
                         .iter()
                         .map(|&key| match listed_rows.iter().find(|row| row.key == key) {
-                            Some(row) => ChosenCountry {
-                                tag: key,
-                                name: Some(row.label.as_str()),
-                                subtitle: row.group.as_deref(),
-                                art: row.art.as_ref().map(|art| &art.handle),
-                                present: true,
-                            },
-                            None => ChosenCountry {
-                                tag: key,
-                                name: None,
-                                subtitle: Some("Not at this hour"),
-                                art: None,
-                                present: false,
-                            },
+                            Some(row) => ChosenCountry { tag: key, name: Some(row.label.as_str()), subtitle: row.group.as_deref(), art: row.art.as_ref().map(|art| &art.handle), present: true },
+                            None => ChosenCountry { tag: key, name: None, subtitle: Some(NOT_AT_THIS_HOUR), art: None, present: false },
                         })
                         .collect();
-                    if let Some(removed) = picker::chosen_list(ui, kit, Id::new(("chosen rows", placement.id.0, option.name.as_str())), &chips, chooser.flags) {
+                    if let Some(removed) = picker::chosen_list(m, Id::new(("chosen rows", placement.id.0, option.name.as_str())), &chips) {
                         let next: Vec<String> = chosen.iter().filter(|&&key| key != removed).map(|&key| key.to_owned()).collect();
                         acts.push(set(Change::Option(option.name.clone(), OptionValue::Rows(next))));
                     }
-                    kit_ui::menu_separator(ui, kit);
+                    m.separator();
                 }
                 let labels: Vec<std::borrow::Cow<'_, str>> = listed_rows.iter().map(named).collect();
                 let mut entries: Vec<PickerEntry<'_>> = Vec::with_capacity(listed_rows.len() + usize::from(!multi));
@@ -2452,36 +2009,13 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                 }
                 for (row, label) in listed_rows.iter().zip(&labels) {
                     let selected = chosen.contains(&row.key.as_str());
-                    if !chooser.offered(placement.id, &option.name, row, selected) {
-                        continue;
+                    if chooser.offered(placement.id, &option.name, row, selected) {
+                        entries.push(row_entry(row, label.as_ref(), selected));
                     }
-                    let search = format!("{} {}", label.to_lowercase(), row.key.to_lowercase());
-                    entries.push(PickerEntry {
-                        key: row.key.as_str(),
-                        name: Some(label.as_ref()),
-                        name_missing: None,
-                        tag: None,
-                        accessible: std::borrow::Cow::Borrowed(label.as_ref()),
-                        search,
-                        art: row.art.as_ref().map(|art| &art.handle),
-                        leading_icon: None,
-                        selected,
-                        is_unset: false,
-                    });
                 }
-                let gone: Vec<String> = if listed_rows.is_empty() {
-                    Vec::new()
-                } else {
-                    chosen
-                        .iter()
-                        .filter(|&&key| !listed_rows.iter().any(|row| row.key == key))
-                        .map(|key| format!("{}.", views::choices::absent(spec, &[key])))
-                        .collect()
-                };
+                let gone: Vec<String> = if listed_rows.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed_rows.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
                 let action = picker::picker(
-                    ui,
-                    kit,
-                    scope,
+                    m,
                     PickerConfig {
                         id: Id::new(("widget row picker", placement.id.0, option.name.as_str())),
                         search_label: choices.find,
@@ -2498,13 +2032,12 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                         retry: false,
                     },
                     &entries,
-                    chooser.flags,
                 );
                 if let Some(action) = action.filter(|action| !retried(action, acts)) {
                     let next = apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows);
                     acts.push(set(Change::Option(option.name.clone(), next)));
                     if !multi {
-                        scope.close();
+                        m.scope.close();
                     }
                 }
             }
@@ -2513,6 +2046,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
     }
 }
 
+pub const NOT_AT_THIS_HOUR: &str = "Not at this hour";
 pub const LIVE: &str = "Live";
 pub const FIXED: &str = "Fixed";
 pub const WHOLE_CAMPAIGN: &str = "Whole Campaign";
@@ -2536,10 +2070,6 @@ fn fixed_modes(supported: &[TimeKind], windowed: bool) -> impl Iterator<Item = (
     time_modes(supported).filter(move |(kind, ..)| !windowed || *kind != TimeKind::Follow).map(move |(kind, label, tooltip)| (kind, if windowed && kind == TimeKind::Pin { UP_TO_A_DATE } else { label }, tooltip))
 }
 
-fn time_labels(supported: &[TimeKind], windowed: bool) -> impl Iterator<Item = &'static str> + '_ {
-    views::chart::WINDOWS.iter().filter(move |_| windowed).map(|(_, label)| *label).chain(fixed_modes(supported, windowed).map(|(_, label, _)| label))
-}
-
 fn time_mode_disabled_reason(kind: TimeKind, supported: bool, has_campaign: bool) -> Option<&'static str> {
     if !supported {
         return Some(match kind {
@@ -2559,22 +2089,16 @@ fn time_mode_disabled_reason(kind: TimeKind, supported: bool, has_campaign: bool
     None
 }
 
-#[expect(clippy::too_many_arguments, reason = "time popover renders the four-mode segmented control, pin row, and date range pickers")]
-fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEntry, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn time(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::calendar::{CalendarBounds, DatePickerConfig, date_time_picker, validate_hour};
 
-    let c = &kit.c;
+    let c = m.kit.c;
+    let ctx = m.ctx();
     let read = app.read_by(placement.reads);
     let bounds = read.map(|(branch, _)| CalendarBounds::from_branch(branch));
     let sample_hour = read.and_then(|(_, now)| now);
     let refused_key = Id::new(("time popover refused", placement.id.0));
-    let mut refused = if scope.just_opened {
-        None
-    } else {
-        ui.ctx().data(|data| data.get_temp::<String>(refused_key))
-    };
-
-    ui.spacing_mut().item_spacing.y = c.menu_item_gap;
+    let mut refused = if m.scope.just_opened { None } else { ctx.data(|data| data.get_temp::<String>(refused_key)) };
 
     let mut chosen_kind = None;
     let mut chosen_window = None;
@@ -2582,9 +2106,9 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
     let has_campaign = bounds.is_some();
     let window = crate::catalogue::live_window(&placement.view, &placement.options);
     if window.is_none() {
-        kit_ui::group(ui, kit, popover_name(Popover::Time));
+        m.caption(popover_name(Popover::Time));
     }
-    time_menu(ui, kit, current_kind, &entry.times, has_campaign, window, scope, &mut chosen_kind, &mut chosen_window);
+    time_menu(m, current_kind, &entry.times, has_campaign, window, &mut chosen_kind, &mut chosen_window);
 
     if let Some(chosen) = chosen_window {
         refused = None;
@@ -2595,7 +2119,7 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
             acts.push(set(Change::Time(TimeMode::Follow)));
         }
         if window == Some(chosen) && placement.time == TimeMode::Follow {
-            scope.close();
+            m.scope.close();
         }
     }
 
@@ -2606,14 +2130,14 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
                 if placement.time != TimeMode::Follow {
                     acts.push(set(Change::Time(TimeMode::Follow)));
                 } else {
-                    scope.close();
+                    m.scope.close();
                 }
             }
             TimeKind::Campaign => {
                 if placement.time != TimeMode::Campaign {
                     acts.push(set(Change::Time(TimeMode::Campaign)));
                 } else {
-                    scope.close();
+                    m.scope.close();
                 }
             }
             TimeKind::Pin => {
@@ -2649,12 +2173,15 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
         (false, true) => Some("Load a campaign to choose a date range."),
         (false, false) => None,
     };
-    if let Some(note) = campaign_note {
-        ui.add(egui::Label::new(kit.text(note, TypeRole::Label, c.overlay_quiet_ink)).wrap());
-    }
-
-    if let Some(err) = &refused {
-        ui.add(egui::Label::new(kit.text(err, TypeRole::Label, c.negative_ink)).wrap());
+    if campaign_note.is_some() || refused.is_some() {
+        padded(m, |m| {
+            if let Some(note) = campaign_note {
+                m.note(note);
+            }
+            if let Some(err) = &refused {
+                m.wrapped(err, TypeRole::Label, c.negative_ink);
+            }
+        });
     }
 
     match placement.time {
@@ -2669,13 +2196,15 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
                 }
                 _ => dashboard_engine::PINNED_OUTSIDE.to_owned(),
             };
-            kit_ui::menu_separator(ui, kit);
-            ui.add(egui::Label::new(kit.text(pin_text, TypeRole::Label, c.overlay_ink)).wrap());
-            let pin_btn = ui.add_enabled_ui(bounds.is_some() && sample_hour.is_some(), |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, PIN_TO_NOW)).inner;
+            m.separator();
+            let pin = padded(m, |m| {
+                m.wrapped(&pin_text, TypeRole::Label, c.overlay_ink);
+                m.boxed(build::row(0.0), |m| m.button_as(Id::new(("pin to now", placement.id.0)), Kind::Secondary, Size::Small, None, PIN_TO_NOW, bounds.is_some() && sample_hour.is_some()))
+            });
             if bounds.is_none() {
-                kit_ui::on_hover_tooltip(pin_btn.clone(), kit, "Load this campaign to pin a new moment", false);
+                kit_ui::on_hover_tooltip(pin.clone(), &m.kit, "Load this campaign to pin a new moment", false);
             }
-            if pin_btn.clicked()
+            if pin.clicked()
                 && let (Some(b), Some(now_hour)) = (&bounds, sample_hour)
             {
                 match validate_hour(b, now_hour) {
@@ -2689,69 +2218,51 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
         }
         TimeMode::Range { from, to } if entry.times.contains(&TimeKind::Range) => {
             if let Some(b) = &bounds {
-                let gap = kit.space(scene_style::SpaceRole::Md);
-                let field_w = f32::midpoint(ui.available_width() - gap, 0.0).floor().max(c.popover_min_inner_width);
-                let mut next_range = None;
-                let mut child_escape = false;
-                let mut child_hit = false;
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    ui.allocate_ui_with_layout(Vec2::new(field_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        let out = date_time_picker(
-                            ui,
-                            kit,
-                            DatePickerConfig {
-                                id: Id::new(("time range from", placement.id.0)),
-                                label: "From",
-                                hide_label: false,
-                                value: Some(from),
-                                other_value: Some(to),
-                                bounds: Some(b),
-                                commit_label: "Done",
-                                require_armed: false,
-                                muted_icon: false,
-                                width: field_w,
-                                align: PopoverAlign::Start,
-                            },
-                            None,
-                        );
-                        child_escape |= out.consumed_escape;
-                        child_hit |= out.pointer_inside_popup;
-                        if let Some(hour) = out.changed {
-                            next_range = Some((hour, hour.max(to)));
+                let kit = m.kit.clone();
+                let (next_range, child_escape, child_hit) = m.slot(Id::new(("time range", placement.id.0)), |ui| {
+                    let gap = kit.space(scene_style::SpaceRole::Md);
+                    let field_w = f32::midpoint(ui.available_width() - gap, 0.0).floor().max(c.popover_min_inner_width);
+                    let mut next_range = None;
+                    let mut child_escape = false;
+                    let mut child_hit = false;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (end, label, align) in [(false, "From", PopoverAlign::Start), (true, "To", PopoverAlign::End)] {
+                            ui.allocate_ui_with_layout(Vec2::new(field_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                let (value, other) = if end { (to, from) } else { (from, to) };
+                                let out = date_time_picker(
+                                    ui,
+                                    &kit,
+                                    DatePickerConfig {
+                                        id: Id::new((if end { "time range to" } else { "time range from" }, placement.id.0)),
+                                        label,
+                                        hide_label: false,
+                                        value: Some(value),
+                                        other_value: Some(other),
+                                        bounds: Some(b),
+                                        commit_label: "Done",
+                                        require_armed: false,
+                                        muted_icon: false,
+                                        width: field_w,
+                                        align,
+                                    },
+                                    None,
+                                );
+                                child_escape |= out.consumed_escape;
+                                child_hit |= out.pointer_inside_popup;
+                                if let Some(hour) = out.changed {
+                                    next_range = Some(if end { (hour.min(from), hour) } else { (hour, hour.max(to)) });
+                                }
+                            });
                         }
                     });
-                    ui.allocate_ui_with_layout(Vec2::new(field_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        let out = date_time_picker(
-                            ui,
-                            kit,
-                            DatePickerConfig {
-                                id: Id::new(("time range to", placement.id.0)),
-                                label: "To",
-                                hide_label: false,
-                                value: Some(to),
-                                other_value: Some(from),
-                                bounds: Some(b),
-                                commit_label: "Done",
-                                require_armed: false,
-                                muted_icon: false,
-                                width: field_w,
-                                align: PopoverAlign::End,
-                            },
-                            None,
-                        );
-                        child_escape |= out.consumed_escape;
-                        child_hit |= out.pointer_inside_popup;
-                        if let Some(hour) = out.changed {
-                            next_range = Some((hour.min(from), hour));
-                        }
-                    });
+                    (next_range, child_escape, child_hit)
                 });
                 if child_hit {
-                    scope.keep_open();
+                    m.scope.keep_open();
                 }
                 if child_escape {
-                    scope.consume_escape();
+                    m.scope.consume_escape();
                 }
                 if let Some((next_from, next_to)) = next_range
                     && (next_from != from || next_to != to)
@@ -2762,7 +2273,7 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
                 if !spanned.is_empty() {
                     let list: Vec<String> = spanned.iter().map(|&(a, z)| widget_core::date::format_date_range(a, z)).collect();
                     let label = format!("{} · {}", crate::missing::RECORDING_GAP, list.join(", "));
-                    ui.add(egui::Label::new(kit.text(label, TypeRole::Label, c.overlay_quiet_ink)).wrap());
+                    padded(m, |m| m.note(&label));
                 }
             }
         }
@@ -2770,8 +2281,10 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
     }
 
     match refused {
-        Some(err) => ui.ctx().data_mut(|data| { data.insert_temp(refused_key, err); }),
-        None => ui.ctx().data_mut(|data| data.remove::<String>(refused_key)),
+        Some(err) => ctx.data_mut(|data| {
+            data.insert_temp(refused_key, err);
+        }),
+        None => ctx.data_mut(|data| data.remove::<String>(refused_key)),
     }
 }
 
@@ -2783,15 +2296,14 @@ fn carried_range(time: TimeMode, first: i32, last: i32) -> TimeMode {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "the time menu lists a line view's Live windows, then the fixed modes its view offers, and reports the one chosen")]
-fn time_menu(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], has_campaign: bool, windowed: Option<&str>, scope: &mut PopoverScope, chosen: &mut Option<TimeKind>, window: &mut Option<&'static str>) {
+fn time_menu(m: &mut Menu<'_>, current: TimeKind, supported: &[TimeKind], has_campaign: bool, windowed: Option<&str>, chosen: &mut Option<TimeKind>, window: &mut Option<&'static str>) {
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
     if let Some(current_window) = windowed {
-        kit_ui::group(ui, kit, LIVE);
+        m.caption(LIVE);
         for (key, label) in views::chart::WINDOWS {
             let selected = current == TimeKind::Follow && current_window == *key;
-            let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(selected).reserve_icon_slot(false));
+            let response = m.item(&MenuItem::new(label).checked(selected).reserve_icon_slot(false));
             enabled_ids.push(response.id);
             if focus_target.is_none() || selected {
                 focus_target = Some(response.clone());
@@ -2800,16 +2312,16 @@ fn time_menu(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], 
                 *window = Some(*key);
             }
         }
-        kit_ui::group(ui, kit, FIXED);
+        m.caption(FIXED);
     }
     for (kind, label, tooltip) in fixed_modes(supported, windowed.is_some()) {
         let reason = time_mode_disabled_reason(kind, true, has_campaign);
         let selected = kind == current;
-        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(selected).disabled(reason.is_some()).reserve_icon_slot(false));
+        let response = m.item(&MenuItem::new(label).checked(selected).disabled(reason.is_some()).reserve_icon_slot(false));
         if let Some(why) = reason {
-            ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
+            m.ctx().accesskit_node_builder(response.id, |node| node.set_description(why));
         }
-        let response = kit_ui::on_hover_tooltip(response, kit, reason.unwrap_or(tooltip), false);
+        let response = kit_ui::on_hover_tooltip(response, &m.kit, reason.unwrap_or(tooltip), false);
         if reason.is_none() {
             enabled_ids.push(response.id);
             if focus_target.is_none() || selected {
@@ -2821,9 +2333,9 @@ fn time_menu(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], 
         }
     }
     if let Some(target) = focus_target {
-        scope.autofocus(&target);
+        m.scope.autofocus(&target);
     }
-    kit_ui::menu_keys(ui.ctx(), &enabled_ids);
+    kit_ui::menu_keys(&m.ctx(), &enabled_ids);
 }
 
 #[cfg(test)]
@@ -2892,7 +2404,8 @@ pub(crate) mod tests {
         let typed = |text: &mut String, events: Vec<egui::Event>, focus: bool| {
             let mut applied = None;
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
-                applied = custom_speed_form(ui, &kit, id, text, focus);
+                let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(10.0, 10.0)));
+                crate::menu::popover(ui.ctx(), &kit, PopoverConfig::new(id.with("menu"), anchor, PLAYBACK_SPEED), |m| applied = custom_speed_row(m, id, text, focus));
             });
             out.textures_delta.clear();
             (applied, out)
@@ -2959,93 +2472,85 @@ pub(crate) mod tests {
     }
 }
 
-fn campaign_field(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    let c = &kit.c;
+fn campaign_field(m: &mut Menu<'_>, app: &App, placement: &Placement, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let c = m.kit.c;
     let id = placement.id;
     let label = campaign_label(app, placement.reads);
     let menu_id = Id::new(("campaign menu", id.0));
-    let button = setting_row(ui, kit, CAMPAIGN, |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &label));
+    let button = setting_row(m, CAMPAIGN, |m| m.button_as(menu_id.with("button"), Kind::Secondary, Size::Small, None, &label, true));
     let named = campaign_control(&label);
     button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &named));
+    let ctx = m.ctx();
     if button.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), menu_id, Some(button.id));
+        kit_ui::popover_toggle(&ctx, menu_id, Some(button.id));
     }
-    if !kit_ui::popover_is_open(ui.ctx(), menu_id) {
+    if !kit_ui::popover_is_open(&ctx, menu_id) {
         return;
     }
-    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), CHOOSE_CAMPAIGN)
-        .align(PopoverAlign::Start)
-        .width(c.menu_width)
-        .max_height(c.sub_popover_max_height)
-        .padding(Vec2::splat(c.menu_pad))
-        .opener(Some(button.id));
-    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope, kit| {
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), CHOOSE_CAMPAIGN).align(PopoverAlign::Start).min_width(c.widget_menu_min_width).max_height(c.sub_popover_max_height).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+    sub_popover(m, config, |s| {
         let name = |recording: &app_state::session::Recording| app.notes().value().name(recording).to_owned();
         let hint = app.campaigns().shown().map_or_else(|| CURRENT_CAMPAIGN.to_owned(), |(recording, _)| format!("Now {}", name(recording)));
         let shown = placement.reads == Reads::Shown;
-        if kit_ui::menu_row(ui, kit, &MenuItem::new(DEFAULT_CAMPAIGN).icon(Icon::Star).hint(&hint).checked(shown)).clicked() {
+        if s.item(&MenuItem::new(DEFAULT_CAMPAIGN).icon(Icon::Star).hint(&hint).checked(shown)).clicked() {
             if !shown {
                 acts.push(set(Change::Reads(Reads::Shown)));
             }
-            sub_scope.close();
+            s.scope.close();
         }
-        let open: Vec<(app_state::session::Role, String)> = app.campaigns().roles().filter_map(|(role, slot)| match slot.state() {
-            Campaign::Open { recording, .. } => Some((role, name(recording))),
-            _ => None,
-        }).collect();
+        let open: Vec<(app_state::session::Role, String)> = app
+            .campaigns()
+            .roles()
+            .filter_map(|(role, slot)| match slot.state() {
+                Campaign::Open { recording, .. } => Some((role, name(recording))),
+                _ => None,
+            })
+            .collect();
         if !open.is_empty() {
-            kit_ui::group(ui, kit, OPEN_CAMPAIGNS);
+            s.caption(OPEN_CAMPAIGNS);
         }
         for (role, title) in &open {
             let on = placement.reads == Reads::Role(*role);
-            if kit_ui::menu_row(ui, kit, &MenuItem::new(title).icon(Icon::Flag).checked(on)).clicked() {
+            if s.item(&MenuItem::new(title).icon(Icon::Flag).checked(on)).clicked() {
                 if !on {
                     acts.push(set(Change::Reads(Reads::Role(*role))));
                 }
-                sub_scope.close();
+                s.scope.close();
             }
         }
         for (_, slot) in app.campaigns().roles().filter(|(_, slot)| matches!(slot.state(), Campaign::Opening { .. })) {
             let stem = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-            ui.label(kit.text(format!("Loading {stem}…"), TypeRole::Body, c.overlay_quiet_ink));
+            padded(s, |s| s.note(&format!("Loading {stem}…")));
         }
         let entries = app.library().entries();
         let reading = matches!(app.library().state(), app_state::library::Listing::Reading { .. });
         if reading && entries.is_empty() {
-            ui.label(kit.text(READING_FOLDER, TypeRole::Body, c.overlay_quiet_ink));
+            padded(s, |s| s.note(READING_FOLDER));
         }
         if entries.is_empty() {
             return;
         }
-        kit_ui::group(ui, kit, OPEN_ANOTHER);
+        s.caption(OPEN_ANOTHER);
         let query_id = Id::new(("campaign query", id.0));
-        let mut query: String = ui.data(|data| data.get_temp(query_id)).unwrap_or_default();
+        let ctx = s.ctx();
+        let mut query: String = ctx.data(|data| data.get_temp(query_id)).unwrap_or_default();
         if entries.len() > c.campaign_search_from_count as usize {
-            kit_ui::field(ui, kit, &mut query, FIND_RECORDING, query_id.with("field"));
-            ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
+            padded(s, |s| s.field(query_id.with("field"), &mut query, FIND_RECORDING, FIND_RECORDING, Some(Icon::Search)));
+            ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
         }
         let words = query.trim().to_lowercase();
         let folder = |entry: &app_state::library::Entry| entry.path.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
         let library: Vec<&app_state::library::Entry> = entries.iter().filter(|entry| app.campaigns().holding(&entry.path).is_none()).filter(|entry| words.is_empty() || entry.name.to_lowercase().contains(&words) || folder(entry).contains(&words)).collect();
-        egui::ScrollArea::vertical().max_height(c.sub_popover_scroll_height).show(ui, |ui| {
+        s.scroll(query_id.with("scroll"), c.sub_popover_scroll_height, |s| {
             for entry in &library {
-                if kit_ui::menu_row(ui, kit, &MenuItem::new(&entry.name).icon(Icon::Folder)).clicked() {
+                if s.item(&MenuItem::new(&entry.name).icon(Icon::Folder)).clicked() {
                     acts.push(Act::app(AppEvent::Assign(id, entry.path.clone())));
-                    sub_scope.close();
+                    s.scope.close();
                 }
             }
             if library.is_empty() && !reading {
-                ui.label(kit.text(if words.is_empty() { ALL_OPEN } else { NO_MATCHING_RECORDINGS }, TypeRole::Body, c.overlay_quiet_ink));
+                padded(s, |s| s.note(if words.is_empty() { ALL_OPEN } else { NO_MATCHING_RECORDINGS }));
             }
         });
     });
-    if ui.ctx().input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
-        scope.keep_open();
-    }
-    if sub.closed {
-        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
-            scope.consume_escape();
-        }
-        kit_ui::popover_close(ui.ctx(), menu_id, false);
-    }
 }

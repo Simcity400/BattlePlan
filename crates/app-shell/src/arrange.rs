@@ -8,7 +8,6 @@ use egui::{Id, Order, Ui, Vec2};
 
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kit};
-use crate::icons::Icon;
 
 pub use crate::popovers::{NO_COUNTRY_CHOICE, drafted, keep, matches, option_control, picker_groups, popover_name};
 
@@ -24,7 +23,7 @@ pub const LAYOUT_MENU: &str = "Layout";
 pub const RENAME: &str = "Rename Page…";
 pub const DELETE_PAGE: &str = "Delete Page…";
 pub const RESET_PAGES: &str = "Reset All Pages…";
-pub const SAVE_NEW: &str = "Save as a New Layout";
+pub const SAVE_AS_PAGE: &str = "Save As A New Page…";
 pub const CANCEL: &str = "Cancel";
 pub const CONFIRM_DELETE: &str = "Delete Page";
 pub const UNDO: &str = "Undo";
@@ -121,105 +120,6 @@ pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {
 
 fn pages(event: PagesEvent) -> Act {
     Act::app(AppEvent::Pages(event))
-}
-
-pub fn toolbar(ui: &mut Ui, kit: &Kit, app: &App, medium: bool, narrow: bool, acts: &mut Vec<Act>) {
-    if editing(app).is_none() {
-        crate::popovers::layout_menu(ui, kit, app, medium, acts);
-    }
-    edit_buttons(ui, kit, app, narrow, acts);
-}
-
-pub fn edit_buttons(ui: &mut Ui, kit: &Kit, app: &App, narrow: bool, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = c.toolbar_gap;
-        let Some((draft, _)) = editing(app) else {
-            if !narrow && labelled_tool(ui, kit, Icon::Edit, EDIT_SHORT, EDIT, false).clicked() {
-                acts.push(pages(PagesEvent::Edit));
-            }
-            return;
-        };
-        let page = app.pages().shown();
-        let dirty = app.pages().dirty(page);
-        if tool(ui, kit, Icon::Plus, ADD_WIDGET, true, false).clicked() {
-            acts.push(pages(PagesEvent::Picker));
-        }
-        if draft != app.pages().catalogue().defaults(page).as_slice() && tool(ui, kit, Icon::Refresh, RESET, true, false).clicked() {
-            acts.push(pages(PagesEvent::Reset));
-        }
-        if tool(ui, kit, Icon::Close, DISCARD, true, false).clicked() {
-            acts.push(pages(PagesEvent::Discard));
-        }
-        if tool(ui, kit, Icon::Save, SAVE_LAYOUT, dirty, dirty).clicked() {
-            acts.push(pages(PagesEvent::Done));
-        }
-        if labelled_tool(ui, kit, Icon::Check, DONE, DONE, true).clicked() {
-            acts.push(pages(PagesEvent::Done));
-        }
-    });
-}
-
-pub fn arranging_extras(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
-    let Some((draft, _)) = editing(app) else { return };
-    let page = app.pages().shown();
-    if draft != app.pages().catalogue().defaults(page).as_slice() && tool(ui, kit, Icon::Refresh, RESET, true, false).clicked() {
-        acts.push(pages(PagesEvent::Reset));
-    }
-    if tool(ui, kit, Icon::Close, DISCARD, true, false).clicked() {
-        acts.push(pages(PagesEvent::Discard));
-    }
-}
-
-fn tool_band(kit: &Kit, response: &egui::Response, enabled: bool) -> egui::Color32 {
-    let c = &kit.c;
-    if enabled && response.is_pointer_button_down_on() {
-        kit.ink(c.button_press_band)
-    } else if enabled && (response.hovered() || response.has_focus()) {
-        kit.ink(c.button_hover_band)
-    } else {
-        kit.ink(c.button_band)
-    }
-}
-
-fn tool(ui: &mut Ui, kit: &Kit, icon: Icon, name: &str, enabled: bool, dirty: bool) -> egui::Response {
-    let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(c.button_height), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
-    let radius = kit.radius(c.control_radius);
-    let painter = ui.painter();
-    painter.rect(rect, radius, tool_band(kit, &response, enabled), egui::Stroke::new(c.control_stroke, kit.ink(c.control_line)), egui::StrokeKind::Inside);
-    let ink = if dirty { kit.ink(c.guide_line) } else { kit.ink(c.button_ink) };
-    let ink = if enabled { ink } else { ink.gamma_multiply(c.disabled_opacity) };
-    crate::icons::paint(painter, egui::Rect::from_center_size(rect.center(), Vec2::splat(c.toolbar_icon_size)), icon, ink);
-    if dirty {
-        let dot = egui::Rect::from_min_size(egui::pos2(rect.right() - c.dirty_dot_inset - c.dirty_dot_size, rect.top() + c.dirty_dot_inset), Vec2::splat(c.dirty_dot_size));
-        painter.rect_filled(dot, kit.radius(c.round_radius), kit.ink(c.guide_line));
-    }
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside);
-    }
-    response.on_hover_text(name)
-}
-
-fn labelled_tool(ui: &mut Ui, kit: &Kit, icon: Icon, text: &str, name: &str, primary: bool) -> egui::Response {
-    let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(c.edit_button_width, c.button_height), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-    let radius = kit.radius(c.control_radius);
-    let (band, ink) = if primary { (kit.ink(c.primary_band), kit.ink(c.primary_ink)) } else { (tool_band(kit, &response, true), kit.ink(c.button_ink)) };
-    let line = if primary { egui::Stroke::NONE } else { egui::Stroke::new(c.control_stroke, kit.ink(c.control_line)) };
-    let painter = ui.painter();
-    painter.rect(rect, radius, band, line, egui::StrokeKind::Inside);
-    let galley = painter.layout_no_wrap(text.to_owned(), kit.font(c.button_font), ink);
-    let content = Vec2::new(c.toolbar_icon_size + c.edit_button_gap + galley.size().x, c.toolbar_icon_size.max(galley.size().y));
-    let inner = egui::Align2::CENTER_CENTER.align_size_within_rect(content, rect);
-    crate::icons::paint(painter, egui::Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(c.toolbar_icon_size), inner), icon, ink);
-    painter.galley(egui::Align2::RIGHT_CENTER.align_size_within_rect(galley.size(), inner).min, galley, ink);
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside);
-    }
-    response.on_hover_text(name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -38,7 +38,12 @@ pub enum Ctl {
     Edit,
     ExportPage,
     AddWidget,
+    ResetLayout,
+    Discard,
     Done,
+    DoneMenu,
+    Aircraft,
+    More,
     ZoomOut,
     Zoom,
     ZoomIn,
@@ -151,6 +156,21 @@ pub struct Transport {
     pub speed_open: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dot {
+    Busy,
+    Refused,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AircraftChip {
+    pub title: String,
+    pub spoken: String,
+    pub tip: String,
+    pub open: bool,
+    pub dot: Option<Dot>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bar {
     pub sidebar_shown: bool,
@@ -159,14 +179,21 @@ pub struct Bar {
     pub transport: Option<Transport>,
     pub history: Option<String>,
     pub page_actions: PageActions,
-    pub stub: f32,
+    pub aircraft: Option<AircraftChip>,
+    pub tools: Option<Tools>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageActions {
     None,
     View,
-    Arranging,
+    Arranging { reset: bool },
+}
+
+impl PageActions {
+    pub fn arranging(self) -> bool {
+        matches!(self, PageActions::Arranging { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,7 +215,49 @@ pub struct Tools {
     pub overlays: bool,
     pub export: bool,
     pub muted: Option<bool>,
-    pub top: f32,
+}
+
+impl Tools {
+    pub fn list(&self) -> Vec<Tool> {
+        let mut list = vec![Tool::Settings];
+        list.extend(self.popout.iter().copied());
+        if let Some((_, overlays)) = self.camera {
+            list.extend((0..crate::map_controls::MODES.len()).map(Tool::Camera));
+            if overlays {
+                list.push(Tool::Overlays);
+            }
+        }
+        if self.export {
+            list.push(Tool::Export);
+        }
+        if self.muted.is_some() {
+            list.push(Tool::Mute);
+        }
+        list
+    }
+
+    pub fn selected(&self, tool: Tool) -> bool {
+        match tool {
+            Tool::Camera(at) => self.camera.is_some_and(|(mode, _)| mode == at),
+            Tool::Overlays => self.overlays,
+            Tool::Mute => self.muted == Some(true),
+            _ => false,
+        }
+    }
+}
+
+pub fn tool_icon(tool: Tool) -> Icon {
+    match tool {
+        Tool::Settings => Icon::Settings,
+        Tool::PopOut => Icon::External,
+        Tool::NextMonitor => Icon::Monitor,
+        Tool::ClosePopOut => Icon::Close,
+        Tool::Restart => Icon::Refresh,
+        Tool::Camera(at) => crate::map_controls::MODES.get(at).map_or(Icon::Eye, |mode| mode.icon),
+        Tool::Overlays => Icon::Eye,
+        Tool::Export => Icon::Download,
+        Tool::Mute => Icon::Volume,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -197,7 +266,6 @@ pub struct Model {
     pub side: Option<Side>,
     pub bar: Bar,
     pub timeline: Option<Timeline>,
-    pub tools: Option<Tools>,
     pub maximised: bool,
     pub brand: Option<scene_marks::ArtId>,
 }
@@ -248,7 +316,6 @@ pub struct Frame {
     pub look: Look,
     pub scroll: Scroll,
     pub view: Option<(u64, line::View, line::View)>,
-    pub stub: f32,
     pub least: f64,
 }
 

@@ -47,6 +47,7 @@ pub enum Ink {
     Quiet,
     Faint,
     Tint,
+    Danger,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,14 +55,12 @@ pub enum Zone {
     Side,
     Bar,
     Caption,
-    Tools,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Slot {
     Search,
     SettingsNav,
-    Stub,
     Update,
     Rename(usize),
 }
@@ -73,6 +72,9 @@ pub enum Region {
     Main,
     Pages,
     Library,
+    BarRow,
+    BarLeft,
+    BarRight,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +89,8 @@ pub enum Kind {
     Pill { text: String },
     Control(Ctl, Skin),
     Joined,
+    Split,
+    Dot(super::Dot),
     Slot(Slot),
     Hidden(Ctl),
     Slider,
@@ -114,7 +118,7 @@ pub struct Laid {
     pub rule: Option<Rect>,
     pub pages: Option<(Rect, f32)>,
     pub library: Option<(Rect, f32)>,
-    pub tools: Option<Rect>,
+    pub folded: Vec<Tool>,
     pub peeking: bool,
 }
 
@@ -435,7 +439,7 @@ impl Builder<'_> {
         (zoned(side_el, Zone::Side), pages_content, library_content)
     }
 
-    fn bar(&self, model: &Model, stub: f32) -> El {
+    fn bar(&self, model: &Model, fold: usize) -> El {
         let c = self.c;
         let bar = &model.bar;
         let collapse = self.ghost(Ctl::Collapse, c.bar_ghost_size, false, Icon::Sidebar, c.bar_ghost_glyph_size);
@@ -460,7 +464,7 @@ impl Builder<'_> {
         if let Some(history) = &bar.history {
             left.push(self.chip(Ctl::History, vec![self.icon(Icon::History, c.bar_zoom_glyph_size, Ink::Quiet), self.fill_text(history, c.bar_chip_font, Ink::Text), self.chevron(false)]));
         }
-        let left = el(Style { ..row(c.bar_left_gap) }.grown(), Kind::Box, left);
+        let left = el(Style { ..row(c.bar_left_gap) }.grown(), Kind::Region(Region::BarLeft), left);
         let mut kids = vec![left];
         if let Some(transport) = &bar.transport {
             let play_icon = if transport.playing { Icon::Pause } else { Icon::Play };
@@ -479,8 +483,24 @@ impl Builder<'_> {
             kids.push(el(Style { size: tall(c.bar_joined_height), padding: pad(c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad), ..row(c.bar_joined_gap) }, Kind::Joined, vec![play, sep, speed]));
         }
         let mut right = Vec::new();
-        if stub > 0.0 {
-            right.push(el(Style { size: sq(stub, c.bar_row_height), flex_shrink: 0.0, ..Default::default() }, Kind::Slot(Slot::Stub), vec![]));
+        if let Some(chip) = &bar.aircraft {
+            let mut kids = vec![self.icon(Icon::Plane, c.bar_zoom_glyph_size, Ink::Quiet), self.fill_text(&chip.title, c.bar_chip_font, Ink::Text)];
+            if let Some(dot) = chip.dot {
+                kids.push(el(Style { size: sq(c.aircraft_status_dot_radius + c.aircraft_status_dot_radius, c.aircraft_status_dot_radius + c.aircraft_status_dot_radius), flex_shrink: 0.0, ..Default::default() }, Kind::Dot(dot), vec![]));
+            }
+            kids.push(self.chevron(false));
+            right.push(self.chip(Ctl::Aircraft, kids));
+        }
+        if let Some(tools) = &bar.tools {
+            let list = tools.list();
+            let keep = list.len() - fold.min(list.len());
+            for &tool in &list[..keep] {
+                let icon = if tool == Tool::Mute && tools.muted == Some(true) { Icon::VolumeOff } else { super::tool_icon(tool) };
+                right.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_zoom_glyph_size));
+            }
+            if keep < list.len() {
+                right.push(self.ghost(Ctl::More, c.bar_ghost_size, false, Icon::More, c.bar_zoom_glyph_size));
+            }
         }
         match bar.page_actions {
             super::PageActions::None => {}
@@ -488,16 +508,25 @@ impl Builder<'_> {
                 right.push(self.ghost(Ctl::Edit, c.bar_ghost_size, false, Icon::Edit, c.bar_zoom_glyph_size));
                 right.push(self.ghost(Ctl::ExportPage, c.bar_ghost_size, false, Icon::Upload, c.bar_zoom_glyph_size));
             }
-            super::PageActions::Arranging => {
-                right.push(self.chip(Ctl::AddWidget, vec![self.icon(Icon::Plus, c.bar_zoom_glyph_size, Ink::Quiet), self.text(crate::arrange::ADD_WIDGET, c.bar_chip_font, Ink::Text)]));
+            super::PageActions::Arranging { .. } => {
+                right.push(self.ghost(Ctl::AddWidget, c.bar_ghost_size, false, Icon::Plus, c.bar_zoom_glyph_size));
+                right.push(self.ghost(Ctl::ResetLayout, c.bar_ghost_size, false, Icon::Undo, c.bar_zoom_glyph_size));
                 right.push(el(
                     Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) },
-                    Kind::Control(Ctl::Done, Skin::glass(Face::Tint, Hover::Lift { raise: true, shadow: false }, c.bar_chip_radius)),
-                    vec![self.icon(Icon::Check, c.bar_zoom_glyph_size, Ink::Tint), self.text(crate::arrange::DONE, c.bar_chip_font, Ink::Tint)],
+                    Kind::Control(Ctl::Discard, Skin::plain(Hover::Fill, c.bar_chip_radius)),
+                    vec![self.text(crate::arrange::DISCARD, c.bar_chip_font, Ink::Danger)],
                 ));
+                let done = el(
+                    Style { size: tall(c.bar_chip_height), padding: pad(c.bar_chip_pad_left, c.bar_chip_pad_right, 0.0, 0.0), ..row(c.bar_chip_gap) },
+                    Kind::Control(Ctl::Done, Skin::plain(Hover::Fill, c.bar_chip_radius)),
+                    vec![self.icon(Icon::Check, c.bar_zoom_glyph_size, Ink::Tint), self.text(crate::arrange::DONE, c.bar_chip_font, Ink::Tint)],
+                );
+                let sep = el(Style { size: sq(c.bar_sep_width, c.bar_sep_height), flex_shrink: 0.0, ..Default::default() }, Kind::Rule, vec![]);
+                let menu = el(centred(c.bar_chip_height, c.bar_chip_height), Kind::Control(Ctl::DoneMenu, Skin::plain(Hover::Fill, c.bar_chip_radius)), vec![self.icon(Icon::ChevronDown, c.side_chev_size, Ink::Tint, )]);
+                right.push(el(Style { size: tall(c.bar_chip_height), ..row(0.0) }, Kind::Split, vec![done, sep, menu]));
             }
         }
-        if model.timeline.is_some() {
+        if model.timeline.is_some() && !bar.page_actions.arranging() {
             let slider = el(
                 Style { size: sq(c.bar_zoom_slider_width, c.bar_zoom_slider_height), margin: edge(c.bar_zoom_slider_margin, c.bar_zoom_slider_margin, 0.0, 0.0), flex_shrink: 0.0, ..Default::default() },
                 Kind::Control(Ctl::Zoom, Skin::plain(Hover::None, 0.0)),
@@ -511,8 +540,8 @@ impl Builder<'_> {
             ));
         }
         let clear = c.caption_width * CAPTIONS as f32 - c.bar_pad_right;
-        kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), ..row(c.bar_stub_gap) }, Kind::Box, right));
-        let bar_row = el(Style { size: tall(c.bar_row_height), ..row(0.0) }, Kind::Box, kids);
+        kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), ..row(c.bar_stub_gap) }, Kind::Region(Region::BarRight), right));
+        let bar_row = el(Style { size: tall(c.bar_row_height), ..row(0.0) }, Kind::Region(Region::BarRow), kids);
         let mut column_kids = vec![bar_row];
         if model.timeline.is_some() {
             column_kids.push(el(Style { size: tall(c.line_height), margin: edge(0.0, 0.0, c.line_margin_top, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Control(Ctl::Timeline, Skin::plain(Hover::None, 0.0)), vec![]));
@@ -545,34 +574,6 @@ impl Builder<'_> {
         )
     }
 
-    fn tools(&self, tools: &super::Tools) -> El {
-        let c = self.c;
-        let mut kids = vec![self.ghost(Ctl::Tool(Tool::Settings), c.bar_ghost_size, false, Icon::Settings, c.bar_ghost_glyph_size)];
-        for &tool in &tools.popout {
-            let icon = match tool {
-                Tool::NextMonitor => Icon::Monitor,
-                Tool::ClosePopOut => Icon::Close,
-                Tool::Restart => Icon::Refresh,
-                _ => Icon::External,
-            };
-            kids.push(self.ghost(Ctl::Tool(tool), c.bar_ghost_size, false, icon, c.bar_ghost_glyph_size));
-        }
-        if let Some((_, overlays)) = tools.camera {
-            for (at, option) in crate::map_controls::MODES.iter().enumerate() {
-                kids.push(self.ghost(Ctl::Tool(Tool::Camera(at)), c.bar_ghost_size, false, option.icon, c.bar_ghost_glyph_size));
-            }
-            if overlays {
-                kids.push(self.ghost(Ctl::Tool(Tool::Overlays), c.bar_ghost_size, false, Icon::Eye, c.bar_ghost_glyph_size));
-            }
-        }
-        if tools.export {
-            kids.push(self.ghost(Ctl::Tool(Tool::Export), c.bar_ghost_size, false, Icon::Download, c.bar_ghost_glyph_size));
-        }
-        if let Some(muted) = tools.muted {
-            kids.push(self.ghost(Ctl::Tool(Tool::Mute), c.bar_ghost_size, false, if muted { Icon::VolumeOff } else { Icon::Volume }, c.bar_ghost_glyph_size));
-        }
-        zoned(el(Style { padding: pad(c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad, c.bar_joined_pad), ..column(c.bar_joined_gap) }, Kind::Joined, kids), Zone::Tools)
-    }
 }
 
 trait Grown {
@@ -625,23 +626,51 @@ fn place(mut e: El, origin: (f32, f32), size: (f32, f32), zone: Zone, clip: Opti
     placed
 }
 
-#[expect(clippy::too_many_arguments, reason = "one layout pass reads the model, the chrome sizes, text measure, scroll and the egui-measured stub")]
-pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, stub: f32, analytics_rule: bool) -> Laid {
-    let b = Builder { tokens, c, text };
+fn shell(b: &Builder<'_>, model: &Model, size: (f32, f32), fold: usize) -> (Vec<Placed>, (f32, f32)) {
     let mut root_kids = Vec::new();
     let mut contents = (0.0, 0.0);
-    let docked = model.side.as_ref().filter(|side| !side.peeking);
-    if let Some(side) = docked {
+    if let Some(side) = model.side.as_ref().filter(|side| !side.peeking) {
         let (el, pages, library) = b.sidebar(side, model.location, model.brand);
         contents = (pages, library);
         root_kids.push(el);
     }
-    root_kids.push(b.bar(model, stub));
+    root_kids.push(b.bar(model, fold));
     root_kids.push(b.captions(model.maximised));
     let root = el(Style { display: Display::Flex, flex_direction: FlexDirection::Row, size: sq(size.0, size.1), ..Default::default() }, Kind::Box, root_kids);
     let mut items = Vec::new();
     place(root, (0.0, 0.0), size, Zone::Bar, None, &mut items);
-    let mut laid = Laid { size, ..Laid::default() };
+    (items, contents)
+}
+
+fn content_width(items: &[Placed], group: usize) -> f32 {
+    let kids: Vec<Rect> = items.iter().filter(|p| p.parent == Some(group)).map(|p| p.rect).collect();
+    let (x0, x1) = kids.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, z), r| (a.min(r.x0), z.max(r.x1)));
+    if kids.is_empty() { 0.0 } else { x1 - x0 }
+}
+
+fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
+    let (Some(row), Some(left), Some(right)) = (region(items, 0, Region::BarRow), region(items, 0, Region::BarLeft), region(items, 0, Region::BarRight)) else { return 0.0 };
+    let joined = items.iter().find(|p| p.kind == Kind::Joined && p.parent == Some(row)).map_or(0.0, |p| p.rect.width() + c.bar_left_gap + c.bar_left_gap);
+    let clear = c.caption_width * CAPTIONS as f32 - c.bar_pad_right;
+    content_width(items, left) + joined + content_width(items, right) + clear.max(0.0) + c.bar_left_gap - items[row].rect.width()
+}
+
+pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
+    let b = Builder { tokens, c, text };
+    let docked = model.side.as_ref().filter(|side| !side.peeking);
+    let (mut items, mut contents) = shell(&b, model, size, 0);
+    let mut folded = Vec::new();
+    let over = deficit(&items, c);
+    if over >= 1.0
+        && let Some(tools) = &model.bar.tools
+    {
+        let list = tools.list();
+        let step = c.bar_ghost_size + c.bar_stub_gap;
+        let fold = (((over + step) / step).ceil() as usize).min(list.len());
+        (items, contents) = shell(&b, model, size, fold);
+        folded = list[list.len() - fold..].to_vec();
+    }
+    let mut laid = Laid { size, folded, ..Laid::default() };
     let side_box = docked.and_then(|_| region(&items, 0, Region::Side));
     laid.side = side_box.map(|at| items[at].rect);
     laid.bar = region(&items, 0, Region::Bar).map_or_else(|| Rect::new(0.0, 0.0, size.0, 0.0), |at| items[at].rect);
@@ -662,18 +691,6 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         laid.side = region(&items, start, Region::Side).map(|at| items[at].rect);
         laid.peeking = true;
         lay_lists(&b, side, &mut items, start, (pages, library), scroll, &mut laid);
-    }
-    if let Some(tools) = &model.tools {
-        let start = items.len();
-        place(b.tools(tools), (0.0, 0.0), (c.bar_ghost_size + c.bar_ghost_size, laid.main.height().max(0.0)), Zone::Tools, None, &mut items);
-        if let Some(column) = items.get(start).map(|p| p.rect) {
-            let dx = laid.main.x1 - c.bar_pad_right - column.width() - column.x0;
-            let dy = laid.main.y0 + tools.top + c.bar_pad_right - column.y0;
-            for placed in &mut items[start..] {
-                placed.rect = placed.rect.translate(dx, dy);
-            }
-            laid.tools = items.get(start).map(|p| p.rect);
-        }
     }
     laid.items = items;
     laid
@@ -807,10 +824,10 @@ mod tests {
                 transport: Some(Transport { playing: false, can_play: true, open: true, speed: "1 day/s".into(), speed_open: false }),
                 history: None,
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
-                stub: 0.0,
+                aircraft: None,
+                tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, gaps: Vec::new(), marks: Vec::new(), prepared: None, enabled: true, playing: false, key: 1 }),
-            tools: None,
             maximised: false,
             brand: None,
         }
@@ -820,7 +837,7 @@ mod tests {
         let scale = Scale::new(1.0).expect("a unit scale");
         let tokens = Tokens::resolve(Theme::built_in(Mode::Light), scale);
         let styles = FamilyStyles::at(scale);
-        lay_out(model, size, &tokens, &styles.chrome, &Mono, scroll, 0.0, true)
+        lay_out(model, size, &tokens, &styles.chrome, &Mono, scroll, true)
     }
 
     #[test]
@@ -884,18 +901,47 @@ mod tests {
         for (_, ctl, _, rect, _) in l.controls() {
             assert!(rect.x0 >= -0.5 && rect.x1 <= 900.5, "{ctl:?} at {rect:?} leaves a 900 pt window");
         }
-        let scale = Scale::new(1.0).expect("a unit scale");
-        let tokens = Tokens::resolve(Theme::built_in(Mode::Light), scale);
-        let styles = FamilyStyles::at(scale);
-        let crowded = lay_out(&m, (1100.0, 760.0), &tokens, &styles.chrome, &Mono, &Scroll::default(), 150.0, true);
-        let (speed, stub) = (crowded.rect_of(Ctl::Speed).expect("speed"), crowded.slot(Slot::Stub).expect("a stub slot"));
-        assert!(speed.x1 <= stub.x0 + 0.5, "the controls kept in the stub never slide under play and speed: {speed:?} {stub:?}");
-        assert!((stub.width() - 150.0).abs() < 0.5, "the stub keeps the width its egui controls measured");
         let mut hidden = model(Location::Map, 3, 3, false);
         hidden.side = None;
         let l = laid(&hidden, (900.0, 700.0), &Scroll::default());
         assert_eq!(l.bar.x0, 0.0);
         assert!(l.side.is_none());
         assert_eq!(l.main.x0, 0.0);
+    }
+
+    #[test]
+    fn map_tools_sit_in_the_bar_before_zoom_and_fold_into_more_only_when_the_bar_runs_out_of_room() {
+        let m = model(Location::Map, 3, 3, false);
+        let all = m.bar.tools.as_ref().expect("map tools").list();
+        let wide = laid(&m, (2400.0, 900.0), &Scroll::default());
+        assert!(wide.folded.is_empty() && wide.find(Ctl::More).is_none(), "a wide bar shows every tool");
+        let rects: Vec<Rect> = all.iter().map(|tool| wide.rect_of(Ctl::Tool(*tool)).expect("each tool is in the bar")).collect();
+        assert!(rects.windows(2).all(|pair| pair[0].x1 <= pair[1].x0), "tools run left to right in their order");
+        let zoom = wide.rect_of(Ctl::ZoomOut).expect("zoom");
+        assert!(rects.iter().all(|rect| rect.x1 <= zoom.x0 && rect.y1 <= wide.line.expect("timeline").y0), "every tool sits in the bar row before zoom, never on the map");
+        assert!(rects.iter().all(|rect| rect.y0 < wide.main.y0), "nothing rests on the map");
+        let narrow = laid(&m, (1000.0, 700.0), &Scroll::default());
+        assert!(!narrow.folded.is_empty(), "a narrow bar folds tools into More");
+        let more = narrow.rect_of(Ctl::More).expect("a More button");
+        let speed = narrow.rect_of(Ctl::Speed).expect("speed");
+        assert!(speed.x1 <= more.x0 && speed.x1 <= narrow.rect_of(Ctl::Tool(all[0])).map_or(f32::INFINITY, |rect| rect.x0), "the tools left in the bar never slide under play and speed");
+        for tool in &narrow.folded {
+            assert!(narrow.find(Ctl::Tool(*tool)).is_none(), "{tool:?} lives in More, not the bar");
+        }
+        assert_eq!(&all[all.len() - narrow.folded.len()..], narrow.folded.as_slice(), "tools fold from the end");
+    }
+
+    #[test]
+    fn editing_shows_add_reset_discard_and_done_with_its_menu_and_hides_edit_export_and_zoom() {
+        let mut m = model(Location::Analytics, 3, 3, false);
+        m.bar.page_actions = crate::frame::PageActions::Arranging { reset: false };
+        let l = laid(&m, (1600.0, 900.0), &Scroll::default());
+        let order: Vec<Rect> = [Ctl::AddWidget, Ctl::ResetLayout, Ctl::Discard, Ctl::Done, Ctl::DoneMenu].iter().map(|ctl| l.rect_of(*ctl).unwrap_or_else(|| panic!("{ctl:?} is shown while editing"))).collect();
+        assert!(order.windows(2).all(|pair| pair[0].x1 <= pair[1].x0 + 0.5), "add, reset, discard, done and its menu run left to right");
+        for gone in [Ctl::Edit, Ctl::ExportPage, Ctl::ZoomIn, Ctl::ZoomOut, Ctl::Zoom] {
+            assert!(l.find(gone).is_none(), "{gone:?} gives way while editing");
+        }
+        let centre = l.rect_of(Ctl::DoneMenu).expect("menu").centre();
+        assert_eq!(l.hit(centre.x, centre.y), Some(Ctl::DoneMenu), "the menu half of Done is its own target");
     }
 }

@@ -453,6 +453,7 @@ pub struct Shell {
     renderer_size: Pixels,
     maximised: bool,
     frame_scenes: Vec<(crate::frame::paint::Plane, scene_render::WidgetId, scene_marks::Scene, bool)>,
+    menu_scene: Option<(scene_render::WidgetId, scene_marks::Scene)>,
     frame_wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
     brand_art: Option<scene_marks::ArtId>,
     pub popout_drawn: u64,
@@ -641,6 +642,7 @@ impl Shell {
             text.choose(look.families.clone());
         }
         let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| unstarted(&error))?;
+        chrome.measure_with(Arc::clone(&text) as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
         let map_wake = Arc::clone(&wake);
         let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
         map.restyle(&styled.logical, &styled.logical_styles);
@@ -771,6 +773,7 @@ impl Shell {
             renderer_size: [0, 0],
             maximised: false,
             frame_scenes: Vec::new(),
+            menu_scene: None,
             frame_wants: Vec::new(),
             brand_art: None,
             popout_drawn: 0,
@@ -1345,6 +1348,7 @@ impl Shell {
         self.details_pass(location);
         self.passes.end(Pass::Details);
         self.paint_frame(dt);
+        self.paint_menus();
         if let Some(target) = target {
             let map_clip = self.map_clip();
             self.draw(target, map_clip, analytics);
@@ -2671,6 +2675,35 @@ impl Shell {
         }
         self.renderer_size = self.size;
         self.frame_wants = wants;
+    }
+
+    fn paint_menus(&mut self) {
+        let sheets = self.chrome.menus();
+        if sheets.is_empty() && self.menu_scene.is_none() {
+            return;
+        }
+        let c = self.chrome.kit().c;
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let painter = crate::menu::paint::Painter { cx: &cx, c: &c, s: self.pixels_per_point };
+        let (build, wants) = painter.build(sheets);
+        let full = scene_marks::Rect::new(0.0, 0.0, self.size[0] as f32, self.size[1] as f32);
+        let placement = scene_render::Placement { rect: full, layer: scene_render::Layer::Overlay };
+        if self.menu_scene.is_none()
+            && let Ok(id) = self.renderer.add_widget(placement)
+        {
+            self.menu_scene = Some((id, scene_marks::Scene::new()));
+        }
+        let Some((id, scene)) = self.menu_scene.as_mut() else { return };
+        let _ = self.renderer.set_placement(*id, placement);
+        let _ = self.renderer.raise(*id);
+        scene.reconcile(build, scene_marks::Fades::NONE);
+        let patch = scene.patch();
+        if !patch.is_empty()
+            && let Err(why) = self.renderer.apply(*id, &patch)
+        {
+            self.post(About::Fact(FRAME.into()), why.to_string(), Dismissal::ByUser);
+        }
+        self.frame_wants.extend(wants);
     }
 
     pub fn popout_reply(&mut self, event: app_state::map::PopOutEvent) {

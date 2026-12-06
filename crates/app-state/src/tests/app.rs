@@ -1039,8 +1039,7 @@ fn failed_layout_retry_writes_the_current_draft() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::Update))).effects());
+    let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Done)).effects());
     assert_eq!(app.pages().kind(), "viewing", "the save is in the document at once");
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
     let snapshot = app.snapshot();
@@ -1191,16 +1190,16 @@ fn a_retried_layout_write_that_lands_leaves_the_saved_layout_on_disk() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let draft = app.pages().placements().to_vec();
     let first = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The disk is full.".into())));
     let second = layout_write(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(second)));
-    assert_eq!((app.pages().kind(), app.layouts().kind()), ("viewing", "saved"));
-    assert_eq!(app.pages().document().shown().layout().name, "X");
+    assert_eq!((app.pages().kind(), app.layouts().kind()), ("renaming-page", "saved"));
+    assert_eq!(app.pages().document().shown().layout().placements, draft, "the new page holds the draft");
     assert_eq!(app.layouts().value(), app.pages().document());
-    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Name("Y".into()))), Outcome::Ignored(Ignored::NotNow), "there is no panel left to type into");
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert_eq!(app.step(AppEvent::Pages(PagesEvent::Done)), Outcome::Ignored(Ignored::NotNow), "there is no draft left to save");
 }
 
 #[test]
@@ -1336,11 +1335,10 @@ fn an_undo_made_on_one_layout_cannot_write_into_the_layout_saved_from_it() {
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::ResetWidget(id));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    app.step(AppEvent::Pages(PagesEvent::Name("Copy".into())));
     let token = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
-    assert_eq!(app.pages().document().shown().layout().name, "Copy");
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert_eq!(app.pages().document().shown().label, crate::layout::NEW_PAGE);
     assert_eq!(app.frames().kind(), "resting", "the undo belonged to the first layout");
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
     assert_eq!(app.pages().placements()[0].zoom, 100, "the new layout keeps its own settings");
@@ -1439,8 +1437,7 @@ fn leave_save_preserves_both_pages() {
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let land = app.pages().placements().to_vec();
     let mut effects = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects();
     app.step(AppEvent::Leave(Leave::Close));
     effects.extend(app.step(AppEvent::Leaving(LeavingEvent::Save)).effects());
@@ -1448,7 +1445,7 @@ fn leave_save_preserves_both_pages() {
     assert!(after.contains(&AppEffect::Exit), "{after:?}");
     let document = app.pages().document();
     assert_eq!(document.page(&crate::layout::PageId("overview".into())).unwrap().layout().placements, overview, "the Overview draft is saved");
-    assert_eq!(document.page(&crate::layout::PageId("land".into())).unwrap().layout().name, "X", "and so is X");
+    assert_eq!(document.shown().layout().placements, land, "and so is the page saved from Land's draft");
     assert_eq!(disk.as_ref(), Some(document), "the last write that landed holds both");
 }
 
@@ -1457,15 +1454,14 @@ fn discard_requires_confirmation_to_revoke_a_save() {
     let mut app = start();
     app.step(AppEvent::Pages(PagesEvent::Edit));
     app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
-    app.step(AppEvent::Pages(PagesEvent::Done));
-    app.step(AppEvent::Pages(PagesEvent::Name("X".into())));
+    let draft = app.pages().placements().to_vec();
     let mut effects = app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects();
     effects.extend(app.step(AppEvent::Pages(PagesEvent::Discard)).effects());
     let (after, disk) = landed(&mut app, effects, None);
     let (_, disk) = landed(&mut app, after, disk);
     app.step(AppEvent::Pages(PagesEvent::Back));
-    assert_eq!(app.pages().document().shown().layout().name, "X", "nothing revoked the save before the user confirmed");
-    assert_eq!(disk.as_ref().map(|doc| doc.shown().layout().name.as_str()), Some("X"));
+    assert_eq!(app.pages().document().shown().layout().placements, draft, "nothing revoked the save before the user confirmed");
+    assert_eq!(disk.as_ref().map(|doc| doc.shown().layout().placements.clone()), Some(draft));
 }
 
 #[test]

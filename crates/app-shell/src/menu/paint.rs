@@ -1,0 +1,281 @@
+use std::sync::Arc;
+
+use scene_marks::{ArtSize, Build, ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, Shadow};
+use scene_style::{ChromeStyle, ColourRole, GlassSurface, RadiusRole, TypeRole};
+use widget_core::Ctx;
+use widget_core::out::Out;
+
+use super::{Kind, Lines, Live, Look, Sheet};
+use crate::components::Kind as ButtonKind;
+
+pub struct Painter<'a> {
+    pub cx: &'a Ctx<'a>,
+    pub c: &'a ChromeStyle,
+    pub s: f32,
+}
+
+fn faded(color: Color, opacity: f32) -> Color {
+    color.with_alpha(f32::from(color.a()) / f32::from(u8::MAX) * opacity)
+}
+
+struct Sheeted<'p> {
+    p: &'p Painter<'p>,
+    opacity: f32,
+    origin: (f32, f32),
+}
+
+impl Sheeted<'_> {
+    fn r(&self, r: Rect) -> Rect {
+        let s = self.p.s;
+        Rect::new((r.x0 + self.origin.0) * s, (r.y0 + self.origin.1) * s, (r.x1 + self.origin.0) * s, (r.y1 + self.origin.1) * s)
+    }
+
+    fn ink(&self, role: ColourRole) -> Color {
+        faded(self.p.cx.ink(role), self.opacity)
+    }
+
+    fn radius(&self, role: RadiusRole) -> f32 {
+        self.p.cx.radius(role)
+    }
+
+    fn ring(&self, b: &mut SceneBuilder, key: Key, rect: Rect, radius: f32, inset: bool) {
+        let c = self.p.c;
+        let w = c.focus_stroke * self.p.s;
+        let (rect, radius) = if inset { (rect, radius) } else { (Rect::new(rect.x0 - w, rect.y0 - w, rect.x1 + w, rect.y1 + w), radius + w) };
+        b.rect(key.child("focus"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(w, self.ink(c.focus_line)));
+    }
+
+    fn plate(&self, b: &mut SceneBuilder, key: Key, rect: Rect) {
+        let c = self.p.c;
+        let tokens = self.p.cx.tokens;
+        let mut material = tokens.material(GlassSurface::Overlay);
+        let fade = |colour: scene_style::Colour| scene_style::Colour { alpha: colour.alpha * self.opacity, ..colour };
+        material.tint = fade(tokens.colour(c.overlay_plate));
+        material.flat_tint = material.tint;
+        material.edge = fade(tokens.colour(c.overlay_edge));
+        material.highlight = fade(tokens.colour(c.overlay_highlight));
+        material.radius = self.radius(c.overlay_radius);
+        for layer in &mut material.shadow {
+            layer.colour = fade(layer.colour);
+        }
+        b.glass_surface(key, rect, &material);
+    }
+
+    fn hit(&self, b: &mut SceneBuilder, key: Key, rect: Rect, look: Look, live: Live) {
+        let c = self.p.c;
+        let chip = self.radius(c.chip_radius);
+        let active = !live.dim && (live.hovered || live.focused || live.lit);
+        let danger = |b: &mut SceneBuilder| b.rect(key, rect, &RectStyle::fill(faded(self.ink(c.danger_band), c.danger_opacity)).radius(chip));
+        match look {
+            Look::Row { checked, danger: red } => {
+                let fill = match (active, red, checked) {
+                    (true, true, _) => Some(faded(self.ink(c.danger_band), c.danger_opacity)),
+                    (true, false, _) => Some(self.ink(c.row_hover_band)),
+                    (false, _, true) => Some(self.ink(c.row_selected_band)),
+                    _ => None,
+                };
+                if let Some(fill) = fill {
+                    b.rect(key, rect, &RectStyle::fill(fill).radius(chip));
+                }
+                if live.focused && !live.dim {
+                    self.ring(b, key, rect, chip, true);
+                }
+            }
+            Look::Button(kind) => {
+                let fill = match kind {
+                    ButtonKind::Primary => Some(self.ink(c.primary_band)),
+                    ButtonKind::Danger => {
+                        danger(b);
+                        None
+                    }
+                    _ if live.pressed => Some(self.ink(c.button_press_band)),
+                    _ if live.hovered || live.focused => Some(self.ink(c.button_hover_band)),
+                    ButtonKind::Quiet => None,
+                    ButtonKind::Secondary => Some(self.ink(c.button_band)),
+                };
+                if let Some(fill) = fill {
+                    let style = RectStyle::fill(fill).radius(chip);
+                    let style = if kind == ButtonKind::Secondary { style.stroke(c.control_stroke * self.p.s, self.ink(c.control_line)) } else { style };
+                    b.rect(key, rect, &style);
+                }
+                if live.focused {
+                    self.ring(b, key, rect, chip, false);
+                }
+            }
+            Look::Segment { selected } => {
+                let fill = if selected {
+                    Some(self.ink(c.tab_selected_band))
+                } else if live.hovered {
+                    Some(self.ink(c.row_hover_band))
+                } else {
+                    None
+                };
+                if let Some(fill) = fill {
+                    b.rect(key, rect, &RectStyle::fill(fill).radius(chip));
+                }
+                if live.focused {
+                    self.ring(b, key, rect, chip, false);
+                }
+            }
+            Look::Ghost { danger: red } => {
+                if active || live.pressed {
+                    if red {
+                        danger(b);
+                    } else {
+                        let fill = if live.pressed { c.button_press_band } else { c.row_hover_band };
+                        b.rect(key, rect, &RectStyle::fill(self.ink(fill)).radius(chip));
+                    }
+                }
+                if live.focused {
+                    self.ring(b, key, rect, chip, false);
+                }
+            }
+            Look::Field => {
+                let (width, line) = if live.focused { (c.focus_stroke, c.focus_line) } else { (c.control_stroke, c.control_line) };
+                b.rect(key, rect, &RectStyle::fill(self.ink(c.button_band)).radius(chip).stroke(width * self.p.s, self.ink(line)));
+            }
+            Look::Cell { selected, today } => {
+                let fill = if selected {
+                    Some(self.ink(c.primary_band))
+                } else if active {
+                    Some(self.ink(c.row_hover_band))
+                } else {
+                    None
+                };
+                if let Some(fill) = fill {
+                    b.rect(key, rect, &RectStyle::fill(fill).radius(chip));
+                }
+                if today && !selected {
+                    b.rect(key.child("today"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(chip).stroke(c.control_stroke * self.p.s, self.ink(c.guide_line)));
+                }
+                if live.focused {
+                    self.ring(b, key, rect, chip, true);
+                }
+            }
+            Look::Slider => {
+                if live.focused {
+                    self.ring(b, key, rect, f32::midpoint(rect.height(), 0.0), false);
+                }
+            }
+            Look::Bare => {}
+        }
+    }
+
+    fn switch(&self, b: &mut SceneBuilder, key: Key, rect: Rect, on: bool, live: Live) {
+        let c = self.p.c;
+        let s = self.p.s;
+        let round = f32::midpoint(rect.height(), 0.0);
+        let style = if on {
+            RectStyle::fill(self.ink(c.switch_on_band))
+        } else {
+            let band = if live.hovered || live.focused { c.button_hover_band } else { c.switch_band };
+            RectStyle::fill(self.ink(band)).stroke(c.control_stroke * s, self.ink(c.switch_line))
+        };
+        b.rect(key, rect, &style.radius(round));
+        let knob = f32::midpoint(c.switch_knob_size, 0.0) * s;
+        let inset = c.switch_knob_inset * s;
+        let x = if on { rect.x1 - inset - knob } else { rect.x0 + inset + knob };
+        let y = f32::midpoint(rect.y0, rect.y1);
+        b.rect(key.child("knob"), Rect::new(x - knob, y - knob, x + knob, y + knob), &RectStyle::fill(self.ink(c.switch_knob_tint)).radius(knob));
+        if live.focused {
+            self.ring(b, key, rect, round, false);
+        }
+    }
+
+    fn line(&self, b: &mut SceneBuilder, key: Key, text: &str, role: TypeRole, rect: Rect, colour: Color) {
+        let shaped = self.p.cx.shape(text, role, Some(rect.width() + self.p.s));
+        let baseline = f32::midpoint(rect.y0, rect.y1) + f32::midpoint(shaped.ascent - shaped.descent, 0.0);
+        b.text(key, Point::new(rect.x0.round(), baseline.round()), &shaped, colour);
+    }
+
+    fn text(&self, b: &mut SceneBuilder, key: Key, text: &str, role: TypeRole, lines: Lines, rect: Rect, colour: Color) {
+        match lines {
+            Lines::One => self.line(b, key, text, role, rect, colour),
+            Lines::Wrap(most) => {
+                let height = self.p.cx.tokens.type_scale.get(role).line_height;
+                let wrapped = if most == 1 { vec![self.p.cx.fit_label(text, role, rect.width() + self.p.s)] } else { self.p.cx.wrap_clamped(text, role, rect.width() + self.p.s, most) };
+                for (at, shaped) in wrapped.iter().enumerate() {
+                    let top = rect.y0 + at as f32 * height;
+                    let baseline = f32::midpoint(top, top + height) + f32::midpoint(shaped.ascent - shaped.descent, 0.0);
+                    b.text(key.child(("line", at)), Point::new(rect.x0.round(), baseline.round()), shaped, colour);
+                }
+            }
+        }
+    }
+}
+
+impl Painter<'_> {
+    pub fn build(&self, sheets: &[Sheet]) -> (Build, Vec<(Arc<str>, ArtSize)>) {
+        let mut out: Out<()> = Out::new();
+        for (n, sheet) in sheets.iter().enumerate() {
+            let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin };
+            self.sheet(&mut out, n, &at, sheet);
+        }
+        let (build, picture) = out.finish();
+        (build, picture.wants.art)
+    }
+
+    fn sheet(&self, out: &mut Out<()>, n: usize, at: &Sheeted<'_>, sheet: &Sheet) {
+        let c = self.c;
+        for (k, placed) in sheet.laid.items.iter().enumerate() {
+            let key = Key::of(("menu", n, k));
+            let rect = at.r(placed.rect);
+            if k == 0 {
+                at.plate(&mut out.b, key, rect);
+                continue;
+            }
+            let clip = placed.clip.map(|clip| out.b.clip(at.r(clip)));
+            if let Some(clip) = clip {
+                out.b.set_clip(clip);
+            }
+            match &placed.kind {
+                Kind::Box | Kind::Scroll { .. } => {}
+                Kind::Hit { look, live, .. } => at.hit(&mut out.b, key, rect, *look, *live),
+                Kind::Text { text, role, ink, lines, dim } => {
+                    let colour = if *dim { faded(at.ink(*ink), c.disabled_opacity) } else { at.ink(*ink) };
+                    at.text(&mut out.b, key, text, *role, *lines, rect, colour);
+                }
+                Kind::Icon { icon, ink, dim } => {
+                    let colour = if *dim { faded(at.ink(*ink), c.disabled_opacity) } else { at.ink(*ink) };
+                    widget_core::icons::draw(out, key, rect, *icon, colour);
+                }
+                Kind::Art { art, radius } => widget_core::art::art(out, key, rect, art, radius * self.s, self.cx),
+                Kind::Fill { role, radius, opacity } => out.b.rect(key, rect, &RectStyle::fill(faded(at.ink(*role), *opacity)).radius(radius * self.s)),
+                Kind::Hatch { radius } => {
+                    let hatch = scene_marks::Hatch { pitch: c.picker_hatch_pitch * self.s, width: c.picker_hatch_stroke * self.s, radius: radius * self.s, line: at.ink(ColourRole::MissingHatch), ground: at.ink(ColourRole::MissingFill) };
+                    out.b.hatch(key, rect, &hatch);
+                }
+                Kind::Rule => out.b.rect(key, rect, &RectStyle::fill(at.ink(c.divider_line))),
+                Kind::Switch { on, live } => at.switch(&mut out.b, key, rect, *on, *live),
+                Kind::Field { placeholder, empty } => {
+                    if *empty && !placeholder.is_empty() {
+                        at.line(&mut out.b, key, placeholder, c.field_font, rect, at.ink(c.quiet_ink));
+                    }
+                }
+                Kind::Swatch { colour, radius } => out.b.rect(key, rect, &RectStyle::fill(faded(*colour, at.opacity)).radius(radius * self.s)),
+                Kind::Span { from, to, height, role, round } => {
+                    let (x0, x1) = (rect.x0 + rect.width() * from.clamp(0.0, 1.0), rect.x0 + rect.width() * to.clamp(0.0, 1.0));
+                    let half = f32::midpoint(height * self.s, 0.0);
+                    let y = f32::midpoint(rect.y0, rect.y1);
+                    let radius = if *round { half } else { 0.0 };
+                    out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
+                }
+                Kind::Thumb { at: position } => {
+                    let thumb = f32::midpoint(c.bar_zoom_thumb_size * self.s, 0.0);
+                    let x = rect.x0 + thumb + (rect.width() - thumb - thumb) * position.clamp(0.0, 1.0);
+                    let y = f32::midpoint(rect.y0, rect.y1);
+                    let track = f32::midpoint(c.bar_zoom_track_height * self.s, 0.0);
+                    out.b.rect(key.child("track"), Rect::new(rect.x0, y - track, rect.x1, y + track), &RectStyle::fill(at.ink(c.tab_track_band)).radius(track));
+                    out.b.rect(key.child("fill"), Rect::new(rect.x0, y - track, x, y + track), &RectStyle::fill(at.ink(c.primary_band)).radius(track));
+                    for (i, layer) in at.p.cx.tokens.lens.face(scene_style::LensFaceRole::Plain).shadow.iter().enumerate() {
+                        out.b.shadow(key.child(("thumb shadow", i)), Rect::new(x - thumb, y - thumb, x + thumb, y + thumb), thumb, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: faded(layer.colour.into(), at.opacity) });
+                    }
+                    out.b.rect(key.child("thumb"), Rect::new(x - thumb, y - thumb, x + thumb, y + thumb), &RectStyle::fill(at.ink(c.switch_knob_tint)).radius(thumb));
+                }
+            }
+            if clip.is_some() {
+                out.b.set_clip(ClipId::WIDGET);
+            }
+        }
+    }
+}

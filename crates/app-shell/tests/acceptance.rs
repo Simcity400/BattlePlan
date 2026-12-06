@@ -1478,7 +1478,7 @@ fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
 }
 
 #[test]
-fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switches_back() {
+fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches_back() {
     use app_shell::arrange::*;
     let run = Run::new("edit");
     let recording = run.recording("campaign");
@@ -1498,8 +1498,8 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "snapshot": run.path("editing.json") }), json!({ "shot": run.path("editing.png") })],
         vec![json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowLeft" } }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "snapshot": run.path("moved.json") })],
-        vec![json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
-        vec![json!({ "press": "Layout: Tall" }), frames(2), json!({ "press": "Default" }), frames(2), json!("settle"), frames(1)],
+        vec![json!({ "press": app_shell::frame::input::SAVE_OPTIONS }), frames(2), json!({ "press": SAVE_AS_PAGE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
+        vec![json!({ "press": probe["app"]["page"]["label"].as_str().unwrap() }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
     let editing = run.snapshot("editing.json");
@@ -1510,11 +1510,13 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
     assert_eq!(cell(&moved)["h"].as_u64().unwrap(), cell(&probe)["h"].as_u64().unwrap() + 1, "one cell taller");
     let saved = run.snapshot("saved.json");
     assert_eq!(saved["app"]["page"]["state"], "viewing");
-    assert_eq!(saved["app"]["page"]["layout"], "Tall");
-    let layouts: Vec<String> = written_pages(&run)["pages"][0]["layouts"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(layouts, ["Default", "Tall"], "the new layout is saved beside the old one");
-    assert_eq!(end["app"]["page"]["layout"], "Default", "the layout menu switches back");
-    assert_eq!(cell(&end), cell(&probe));
+    assert_eq!(saved["app"]["page"]["label"], "Tall");
+    assert_eq!(cell(&saved), cell(&moved), "the new page holds the moved widget");
+    let written = written_pages(&run);
+    let labels: Vec<&str> = written["pages"].as_array().unwrap().iter().map(|page| page["label"].as_str().unwrap()).collect();
+    assert_eq!(&labels[..2], [probe["app"]["page"]["label"].as_str().unwrap(), "Tall"], "the new page is saved right after the page it came from");
+    assert_eq!(end["app"]["page"]["label"], probe["app"]["page"]["label"], "the sidebar switches back");
+    assert_eq!(cell(&end), cell(&probe), "the page it came from keeps its saved layout");
 }
 
 #[test]
@@ -1528,8 +1530,8 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset-clean.json") }), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "snapshot": run.path("reset-clean.json") }), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
     assert_eq!(run.snapshot("asking.json")["app"]["page"]["state"], "confirming-discard");
@@ -1682,7 +1684,7 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
         vec![json!({ "resize": [1920, 1080] }), frames(2), json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2)],
         add(segmented),
         add(single),
-        vec![json!({ "press": CLOSE_PICKER }), frames(2), json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all.clone(), json!({ "text": "Switched" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
+        vec![json!({ "press": CLOSE_PICKER }), frames(2), json!({ "press": DONE }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
     ];
     let added = run.play(script(steps(&recording)), &[]);
     assert_eq!(added["app"]["page"]["state"], "viewing", "the layout was saved: {:?}", notices(&added));
@@ -3559,16 +3561,10 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "setup_note", CHROME, &[]),
     ("chrome.rs", "search_row", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
-    ("chrome.rs", "recording_details", CHROME, &["button_ink"]),
-    ("chrome.rs", "recording_details", CHROME_MENU, &["row_ink", "quiet_ink"]),
     ("chrome.rs", "library", CHROME, &[]),
     ("library_controls.rs", "edit_line", CHROME, &[]),
     ("library_controls.rs", "rename_field", CHROME, &[]),
-    ("library_controls.rs", "menus", PLATE, &[]),
-    ("library_controls.rs", "flag_picker", PLATE, &[]),
     ("chrome.rs", "breadcrumb", CHROME, &[]),
-    ("chrome.rs", "history", CHROME, &["button_ink", "quiet_ink"]),
-    ("chrome.rs", "history", CHROME_MENU, &[]),
     ("chrome.rs", "step_button", CHROME, &[]),
     ("chrome.rs", "play_button", CHROME, &[]),
     ("chrome.rs", "timeline", CHROME, &[]),
@@ -3584,7 +3580,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "map_plate", PANEL, &[]),
     ("chrome.rs", "run_popout", PANEL, &[]),
     ("update_entry.rs", "draw", CHROME, &["warning_mark"]),
-    ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink", "primary_ink"]),
+    ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink"]),
     ("recording_diagnostics.rs", "rows", PANEL, &[]),
     ("recording_diagnostics.rs", "list", PANEL, &[]),
     ("chrome.rs", "mute", CHROME, &[]),
@@ -3609,54 +3605,26 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("map_mods.rs", "section", PLATE, &[]),
     ("map_mods.rs", "inherit", PANEL, &[]),
     ("map_mods.rs", "inherit", PLATE, &[]),
-    ("arrange.rs", "tool", CHROME, &[]),
-    ("arrange.rs", "labelled_tool", CHROME, &[]),
     ("icons.rs", "button", CHROME, &[]),
-    ("popovers.rs", "page_actions", PLATE, &[]),
-    ("popovers.rs", "layout_menu", CHROME, &[]),
-    ("popovers.rs", "layout_popover", PLATE, &[]),
-    ("popovers.rs", "speed_menu", CHROME, &[]),
     ("popovers.rs", "speed_popover", PLATE, &[]),
-    ("popovers.rs", "custom_speed_form", PLATE, &[]),
-    ("popovers.rs", "speed_preset_button", PLATE, &[]),
     ("popovers.rs", "undo_toast", PLATE, &[]),
     ("popovers.rs", "rename_page_modal", PLATE, &[]),
     ("popovers.rs", "confirm_modal", PLATE, &[]),
-    ("popovers.rs", "naming_modal", PLATE, &[]),
     ("popovers.rs", "catalogue_modal", PLATE, &[]),
     ("popovers.rs", "catalogue_search_bar", PLATE, &[]),
     ("popovers.rs", "catalogue_rail_row", PLATE, &[]),
     ("popovers.rs", "catalogue_card", PLATE, &[]),
     ("popovers.rs", "catalogue_details", PLATE, &[]),
     ("popovers.rs", "detail_tag", PLATE, &[]),
-    ("popovers.rs", "widget_popover", PLATE, &[]),
-    ("popovers.rs", "icon_context_menu", PLATE, &[]),
     ("popovers.rs", "header_tooltips", PLATE, &[]),
-    ("popovers.rs", "view_menu", PLATE, &[]),
-    ("popovers.rs", "settings", PLATE, &[]),
-    ("table_menu.rs", "options", PLATE, &[]),
     ("table_menu.rs", "line", PLATE, &[]),
-    ("table_menu.rs", "step", PLATE, &[]),
-    ("popovers.rs", "option_control", PLATE, &[]),
-    ("popovers.rs", "choice_option", PLATE, &[]),
     ("popovers.rs", "count_option", PLATE, &[]),
-    ("popovers.rs", "number_option", PLATE, &[]),
     ("popovers.rs", "group_choice", PLATE, &[]),
-    ("popovers.rs", "countries", PLATE, &[]),
     ("popovers.rs", "time", PLATE, &[]),
-    ("components/picker.rs", "flag_tile", CHROME, &[]),
-    ("components/picker.rs", "flag_tile", PLATE, &[]),
-    ("components/picker.rs", "header_trigger", CHROME, &[]),
-    ("components/picker.rs", "search_field", PLATE, &[]),
     ("components/picker.rs", "picker_row", PLATE, &[]),
     ("components/picker.rs", "picker", PLATE, &[]),
-    ("components/picker.rs", "chosen_row", PLATE, &[]),
     ("popovers.rs", "time_menu", PLATE, &[]),
-    ("popovers.rs", "measure_menu", PLATE, &[]),
     ("popovers.rs", "setting_row", PLATE, &[]),
-    ("popovers.rs", "seg_full", PLATE, &[]),
-    ("popovers.rs", "top_countries", PLATE, &[]),
-    ("popovers.rs", "always_show", PLATE, &[]),
     ("components/calendar.rs", "date_time_picker", PLATE, &[]),
     ("components/calendar.rs", "date_time_trigger", CHROME, &[]),
     ("components/calendar.rs", "date_time_trigger", PLATE, &[]),
@@ -3694,15 +3662,35 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("settings_page.rs", "updates", PANEL, &[]),
     ("settings_page.rs", "diagnostics_page", PANEL, &[]),
     ("settings_page.rs", "prompt", PLATE, &[]),
-    ("details/aircraft.rs", "trigger", CHROME, &[]),
-    ("details/aircraft.rs", "popover", PLATE, &[]),
-    ("details/aircraft.rs", "icon_button", PLATE, &[]),
     ("details/aircraft.rs", "header_bar", PLATE, &[]),
-    ("details/aircraft.rs", "origin_tab", PLATE, &[]),
+    ("details/aircraft.rs", "origin_tabs", PLATE, &[]),
     ("details/aircraft.rs", "status_strip", PLATE, &[]),
     ("details/aircraft.rs", "failure_banner", PLATE, &[]),
-    ("details/aircraft.rs", "catalogue_list", PLATE, &[]),
     ("details/aircraft.rs", "aircraft_row", PLATE, &[]),
+    ("chrome.rs", "history_popover", PLATE, &[]),
+    ("chrome.rs", "history_years", PLATE, &[]),
+    ("chrome.rs", "recording_details_body", PLATE, &[]),
+    ("components/picker.rs", "chosen_list", PLATE, &[]),
+    ("frame/paint.rs", "item", CHROME, &[]),
+    ("frame/paint.rs", "ink", CHROME, &["negative_ink"]),
+    ("menu/build.rs", "button_as", PLATE, &[]),
+    ("menu/build.rs", "confirm", PLATE, &[]),
+    ("menu/build.rs", "field", PLATE, &[]),
+    ("menu/build.rs", "ghost", PLATE, &[]),
+    ("menu/build.rs", "group", PLATE, &[]),
+    ("menu/build.rs", "heading", PLATE, &[]),
+    ("menu/build.rs", "heading_text", PLATE, &[]),
+    ("menu/build.rs", "item_as", PLATE, &[]),
+    ("menu/build.rs", "note", PLATE, &[]),
+    ("menu/build.rs", "row_choice", PLATE, &[]),
+    ("menu/build.rs", "segments", PLATE, &[]),
+    ("menu/build.rs", "switch_row", PLATE, &[]),
+    ("menu/paint.rs", "sheet", PLATE, &[]),
+    ("popovers.rs", "custom_speed_row", PLATE, &[]),
+    ("popovers.rs", "zoom_row", PLATE, &[]),
+    ("table_menu.rs", "columns", PLATE, &[]),
+    ("table_menu.rs", "table", PLATE, &[]),
+    ("table_menu.rs", "under", PLATE, &[]),
 ];
 
 fn functions(source: &str) -> Vec<(String, String)> {
