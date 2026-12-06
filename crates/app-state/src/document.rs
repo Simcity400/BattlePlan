@@ -15,10 +15,6 @@ pub trait Document: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debu
     fn check(&self) -> Result<(), Refusal> {
         Ok(())
     }
-
-    fn upgraded(self, _from: u32) -> Self {
-        self
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +73,7 @@ impl<'de, T: Document> Visitor<'de> for Read<T> {
         if map.next_key::<de::IgnoredAny>()?.is_some() {
             return Err(de::Error::custom(format!("The {} file holds more than its document", T::NAME)));
         }
-        Ok(Stored(if version < T::VERSION { document.upgraded(version) } else { document }))
+        Ok(Stored(document))
     }
 }
 

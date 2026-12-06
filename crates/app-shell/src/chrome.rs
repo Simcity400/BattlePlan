@@ -26,7 +26,6 @@ pub const NOTICES_MORE: &str = "more notices";
 pub const NO_LIBRARY: &str = "No recordings folder yet.";
 pub const CHOOSE_LIBRARY: &str = "Choose Recordings Folder";
 pub const CHOOSE_FOLDER: &str = "Choose Folder";
-pub const PREPARING: &str = "Preparing this campaign’s data in the background";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
 pub const FAILURE_DETAILS: &str = "Failure Details";
@@ -228,25 +227,9 @@ pub struct A11y {
     pub actions: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChromeLayout {
-    pub header_height: f32,
-    pub sidebar_width: f32,
-    pub content_width: f32,
-    pub slider_min_width: f32,
-}
-
 pub fn sidebar_widths() -> (f32, f32) {
     let widths = app_state::settings::SIDEBAR_WIDTHS;
     (f32::from(*widths.start()), f32::from(*widths.end()))
-}
-
-pub fn chrome_layout(c: &scene_style::ChromeStyle, screen_width: f32, sidebar_shown: bool, preferred_sidebar: f32) -> ChromeLayout {
-    let (least, most) = sidebar_widths();
-    let target = preferred_sidebar.clamp(least, most);
-    let sidebar_width = if sidebar_shown { target.min((screen_width - c.min_content_width).max(0.0)).max(0.0) } else { 0.0 };
-    let content_width = (screen_width - sidebar_width).max(0.0);
-    ChromeLayout { header_height: c.header_height, sidebar_width, content_width, slider_min_width: c.transport_slider_min_width.min(content_width) }
 }
 
 pub struct Out {
@@ -914,10 +897,6 @@ pub const MODS_COUNT: &str = "Mods";
 pub const ONE_MOD: &str = "Mod";
 pub const NO_MODS: &str = "No Mods";
 pub const HISTORY_NOTE: &str = "A load, a new session or a jump in time starts a new history. Main History is the one the recording goes on with.";
-
-pub fn chrome_fill(kit: &Kit) -> egui::Color32 {
-    crate::style::chrome_fill(&kit.tokens)
-}
 
 fn from_left(x: f32, middle: f32, size: egui::Vec2) -> egui::Rect {
     egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(x, middle), size)
@@ -1965,10 +1944,6 @@ fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail,
     if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
         acts.push(Act::CloseDetail);
     }
-}
-
-pub fn role_name(role: Role) -> String {
-    format!("campaign {}", role.0)
 }
 
 #[cfg(test)]

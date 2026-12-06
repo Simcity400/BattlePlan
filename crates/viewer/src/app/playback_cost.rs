@@ -1640,7 +1640,7 @@ fn layer_costs(layers: &Value) -> std::collections::BTreeMap<String, Value> {
     layers["layers"].as_array().into_iter().flatten().filter_map(|layer| Some((layer["name"].as_str()?.to_owned(), layer.clone()))).collect()
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "standalone Package 3 frame comparison entry point wired into Package 1 runner later"))]
+#[cfg(test)]
 pub(crate) fn compare_frame_publication(
     frame: &crate::playhead_host::Frame,
     layer_names: &[&str],

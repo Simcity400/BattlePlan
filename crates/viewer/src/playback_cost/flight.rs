@@ -12,6 +12,7 @@ pub(crate) const LEGS: [(&str, f32); 5] = [
 
 pub(crate) const CLIMB_TO: f32 = 600.0;
 
+#[cfg(test)]
 pub(crate) const SHORT_FLIGHT_TURNS: u32 = 48;
 
 const LOW: f32 = 100.0;
@@ -74,6 +75,7 @@ impl Flight {
         (leg, Placement { center: [x, z], height, pose: Pose::Free(pose) })
     }
 
+    #[cfg(test)]
     pub(crate) fn at_turn(&self, turn: u32, total_turns: u32, map_width: f32) -> (&'static str, Placement) {
         let total: f64 = LEGS.iter().map(|(_, seconds)| f64::from(*seconds)).sum();
         let seconds = if total_turns == 0 {
