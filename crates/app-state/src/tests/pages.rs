@@ -400,6 +400,32 @@ fn a_paired_bars_air_kills_and_losses_widget_saved_before_version_4_reads_as_its
 }
 
 #[test]
+fn an_idea_timeline_saved_before_version_5_keeps_its_one_category_as_a_choice_of_many() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, options: &[(&str, OptionValue)], id: u32| Placement {
+        view: ViewRef { kind: kind.into(), view: "default".into() },
+        options: options.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("idea-timeline", &[("category", OptionValue::Row(Some("military_staff".into()))), ("country", OptionValue::Country(Some("GER".into())))], 1),
+        at("idea-timeline", &[("category", OptionValue::Row(None))], 2),
+        at("factions", &[("category", OptionValue::Row(Some("kept".into())))], 3),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":4", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let options = |at: usize| read.pages[0].layouts[0].placements[at].options.clone();
+    assert_eq!(options(0), BTreeMap::from([("categories".to_owned(), OptionValue::Rows(vec!["military_staff".into()])), ("country".to_owned(), OptionValue::Country(Some("GER".into())))]), "a chosen category is kept as the one chosen of many");
+    assert_eq!(options(1), BTreeMap::new(), "a widget that followed the first category reads every category");
+    assert_eq!(options(2).get("category"), Some(&OptionValue::Row(Some("kept".into()))), "only the Idea Timeline's option moves");
+    let current = serde_json::to_string(&Stored(read)).unwrap();
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&current).unwrap().0;
+    assert_eq!(again.pages[0].layouts[0].placements[0].options.get("categories"), Some(&OptionValue::Rows(vec!["military_staff".into()])), "and the move runs once");
+}
+
+#[test]
 fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
     let catalogue = catalogue();
     let mut placement = catalogue.placement(&view("bars"), PlacementId(1), None).unwrap();

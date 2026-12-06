@@ -79,6 +79,8 @@ pub struct Read {
 
 pub use dataset::rows::Population;
 
+pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories")];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Side {
     Read(Arc<State>),
@@ -293,6 +295,10 @@ impl View {
 
     pub fn measure(&self) -> Option<&'static OptionSpec> {
         self.options.iter().find(|spec| spec.label == MEASURE && matches!(spec.kind, OptionKind::Choice { .. }))
+    }
+
+    pub fn header_rows(&self) -> Option<(&'static OptionSpec, &'static str)> {
+        self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_))).map(|(_, many)| (spec, *many)))
     }
 
     pub fn ranked(&self) -> bool {
