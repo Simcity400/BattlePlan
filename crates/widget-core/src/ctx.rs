@@ -75,6 +75,23 @@ impl<'a> Ctx<'a> {
         self.fit_label_or(text, alt, role, max_width)
     }
 
+    pub fn fit_words(&self, text: &str, alt: Option<&str>, use_alt: bool, role: TypeRole, max_width: f32) -> Option<ShapedText> {
+        let style = self.ty(role);
+        let whole = |s: &str| Some(self.text.shape(s, &style, None)).filter(|t| !s.is_empty() && t.width <= max_width);
+        let alt = alt.filter(|t| !t.is_empty());
+        if use_alt && let Some(tag) = alt {
+            return whole(tag);
+        }
+        if let Some(t) = whole(text) {
+            return Some(t);
+        }
+        let words = |end: usize| text[..end].trim_end_matches(|c: char| !c.is_alphanumeric());
+        let ends: Vec<usize> = text.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| i).filter(|&i| !words(i).is_empty()).collect();
+        let cut = |n: usize| whole(&format!("{}\u{2026}", words(ends[n])));
+        let fits = ends.partition_point(|&end| self.text.width(&format!("{}\u{2026}", words(end)), &style) <= max_width);
+        fits.checked_sub(1).and_then(cut).or_else(|| alt.and_then(whole))
+    }
+
     pub fn wrap_clamped(&self, text: &str, role: TypeRole, max_width: f32, max_lines: usize) -> Vec<ShapedText> {
         if text.is_empty() || max_width <= 0.0 || max_lines == 0 {
             return Vec::new();
