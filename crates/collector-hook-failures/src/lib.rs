@@ -189,7 +189,7 @@ impl Family {
                 WarNameRules,
             ],
             Self::Construction => &[ConstructionLineOutput],
-            Self::LineOutput => &[ProductionLineOutput, RocketProductionOutput],
+            Self::LineOutput => &[ProductionLineOutput, RocketProductionOutput, ProductionLineConversions],
             Self::CombatLogPrune => &[
                 CombatLogEquipment,
                 CombatLogState,

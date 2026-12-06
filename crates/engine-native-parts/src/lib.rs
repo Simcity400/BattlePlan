@@ -55,6 +55,7 @@ pub mod cdiplomacy_status_layout;
 pub mod ccurrent_autonomy_status_layout;
 pub mod ccountry_manpower_layout;
 pub mod equipment_variant_identity;
+pub mod sequipment_conversion_source;
 pub mod chuman_layout;
 pub mod allocation_equipment_row;
 pub mod cair_base_access_relation;

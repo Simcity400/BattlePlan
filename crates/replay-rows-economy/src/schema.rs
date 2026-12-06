@@ -104,6 +104,35 @@ typed_codec!(ProductionLineOutputRow, 96, |row| (row.line as u128) << 32 | row.o
     _ => Ok(()),
 });
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
+pub struct ProductionLineConversionRow {
+    pub line: u64,
+    pub ordinal: u32,
+    pub source: u64,
+    pub state: u8,
+    pub latest_hour: i32,
+}
+typed_codec!(ProductionLineConversionRow, 96, |row| (row.line as u128) << 32 | row.ordinal as u128, |key| Self { line: (key >> 32) as u64, ordinal: key as u32, ..Default::default() },
+{ 0 => (source): U64, 1 => (state): U8, 2 => (latest_hour): I32 },
+|row| match ConversionSource::from_raw(row.state) {
+    None => Err(invalid("production conversion source state invalid")),
+    Some(ConversionSource::Design) if row.source == 0 => Err(invalid("production conversion source design missing")),
+    Some(ConversionSource::Design) => Ok(()),
+    Some(_) if row.source != 0 => Err(invalid("production conversion source design without a design state")),
+    Some(_) => Ok(()),
+});
+
+impl ProductionLineConversionRow {
+    pub fn source(&self) -> Result<Option<u64>, &'static str> {
+        match ConversionSource::from_raw(self.state).unwrap_or(ConversionSource::Unreadable) {
+            ConversionSource::Design => Ok(Some(self.source)),
+            ConversionSource::NoStock => Ok(None),
+            state => Err(state.refusal().unwrap_or(ConversionSource::UNREADABLE)),
+        }
+    }
+}
+
 impl ProductionLineOutputRow {
     pub fn purpose(&self) -> OutputPurpose {
         match self.purpose {

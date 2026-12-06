@@ -506,6 +506,7 @@ pub struct Equipment {
     pub module_slot_rules: Vec<ModuleSlot>,
     pub module_count_limits: Vec<ModuleCountLimit>,
     pub upgrades: Vec<Vec<u8>>,
+    pub can_convert_from: Vec<Vec<u8>>,
     pub sprite: Vec<u8>,
     pub model: Vec<u8>,
     pub variant_name: Vec<u8>,
@@ -563,6 +564,7 @@ impl Equipment {
             module_slot_rules: Vec::new(),
             module_count_limits: Vec::new(),
             upgrades: Vec::new(),
+            can_convert_from: Vec::new(),
             sprite: Vec::new(),
             model: Vec::new(),
             variant_name: Vec::new(),
@@ -911,6 +913,7 @@ impl Database {
                 equipment.module_slot_rules.clear();
                 equipment.module_count_limits.clear();
                 equipment.upgrades.clear();
+                equipment.can_convert_from.clear();
                 equipment.sprite.clear();
                 equipment.air_map_icon_frame = 0;
                 equipment.carrier_capable = false;
@@ -1078,6 +1081,11 @@ impl Database {
                     equipment.unread_terms.extend(unread);
                 }
                 b"module_slots" => notes.extend(self.module_slots(at, field)),
+                b"can_convert_from" => {
+                    let types = field.value.items().unwrap_or_default();
+                    let types = types.iter().filter_map(|item| item.value.scalar());
+                    self.equipment[at].can_convert_from.extend(types.map(|name| c_string(name).to_vec()));
+                }
                 b"upgrades" => {
                     for upgrade in field.value.items().unwrap_or_default() {
                         let Some(value) = upgrade.value.scalar() else {

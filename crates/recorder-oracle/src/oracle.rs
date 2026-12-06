@@ -971,6 +971,14 @@ fn compare_extended(
             report,
         )
     });
+    report.attempt("production ProductionLineConversions", |report| {
+        production::compare_conversions(
+            frame,
+            &save.production,
+            required_context("verified equipment", &equipment)?,
+            report,
+        )
+    });
     report.attempt("production VariantDefinitions.archetype_token", |report| {
         production::compare_variant_archetypes(
             frame,
