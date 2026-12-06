@@ -672,7 +672,8 @@ mod tests {
         let lined = ["air-force-size", "army-size", "factories", "territory"];
         let areas = ["ruling-party", "supply-health", "world-tension"];
         let timelines = ["factions", "idea-timeline", "research", "spirit-history", "wars"];
-        assert_eq!(kinds, lined.into_iter().chain(areas).chain(timelines).collect(), "the line views, the area charts and the signed-off timelines offer the Live windows");
+        let months = ["army-losses-by-month", "dockyard-spending", "military-factory-spending"];
+        assert_eq!(kinds, lined.into_iter().chain(areas).chain(timelines).chain(months).collect(), "the line views, the area charts and the signed-off timelines offer the Live windows");
         for entry in &lines {
             assert_eq!(entry.times, [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range], "{:?}: Live windows, then Whole Campaign, Up To A Date and Date Range", entry.view);
             let window = entry.options.iter().find(|option| option.name == views::chart::WINDOW.name).unwrap();

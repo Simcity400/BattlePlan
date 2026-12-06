@@ -815,8 +815,8 @@ mod tests {
         assert!(all.iter().any(|card| card.kind == "map"), "the campaign map is a card too");
         let army = all.iter().find(|card| card.kind == "army-size").expect("army size is a widget");
         let order: Vec<&str> = army.views.iter().map(|entry| entry.view.view.as_str()).collect();
-        assert_eq!(order, ["race", "lines", "mix", "breakdown"], "views follow the catalogue's view order");
-        assert!(army.views_line().ends_with(" · 1 More"), "{}", army.views_line());
+        assert_eq!(order, ["race", "lines", "mix", "breakdown", "table"], "views follow the catalogue's view order");
+        assert!(army.views_line().ends_with(" · 2 More"), "{}", army.views_line());
         let mut seen = BTreeSet::new();
         for card in &all {
             assert!(seen.insert(card.kind), "{} has one card", card.kind);

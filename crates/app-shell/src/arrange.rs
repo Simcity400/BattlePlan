@@ -633,13 +633,13 @@ fn revealing(ui: &Ui, kit: &Kit, drawn: &[(PlacementId, egui::Rect)]) -> Option<
         }
         held.since = Some(now);
     }
-    if held.since.is_some_and(|since| now - since >= f64::from(c.catalogue_reveal_ms) / 1000.0) {
+    if held.since.is_some_and(|since| now - since >= std::time::Duration::from_millis(u64::from(c.catalogue_reveal_ms)).as_secs_f64()) {
         ui.data_mut(|data| data.remove::<Reveal>(Id::new(REVEAL)));
         ui.ctx().request_repaint();
         return None;
     }
     ui.data_mut(|data| data.insert_temp(Id::new(REVEAL), held));
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(c.catalogue_reveal_ms as f32 / 4000.0));
+    ui.ctx().request_repaint();
     Some(held.placement)
 }
 

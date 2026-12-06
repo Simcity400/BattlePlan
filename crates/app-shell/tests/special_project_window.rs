@@ -256,7 +256,7 @@ fn a_factory_parts_window_reads_once_shows_the_bars_counts_and_every_recorded_pa
     assert_eq!(jobs.len(), 1);
     let (handle, facts, _) = reader::run(&jobs[0], || Ok(Arc::clone(&shared)));
     let handle = handle.expect("its own handle");
-    assert_eq!((handle.counts().batches, handle.row_batches()), (2, 1), "the counts are the hour before and the hour, a batch each, and the recorded parts one batch");
+    assert_eq!((handle.counts().batches, handle.row_batches()), (1, 1), "the counts are one batch at the hour, a stateless chain form needing no hour before, and the recorded parts one batch");
     assert!(reader.interest_held().len() > before.len());
     assert!(readers.loaded(id, jobs[0].ticket, Some(Arc::clone(&handle)), Vec::new()));
     assert!(readers.follow(&details).is_empty(), "the same hour asks nothing again");
