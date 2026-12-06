@@ -952,7 +952,7 @@ fn a_share_paints_a_contributor_only_from_its_first_reading() {
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936 + 12, known(10));
     let m = b.build().unwrap().into_model();
-    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    let d = draw(&kit, &m, None, &ChartState::default(), 900.0, 300.0);
     assert_eq!(d.layout.shift, 3, "hours 8 to 15 share one bucket");
     let first = fills_of(&d, 1, &kit.cx()).iter().map(|f| f.0).fold(f64::INFINITY, f64::min);
     assert!(first >= 12.0 - 1e-3, "B is painted from hour {first}, before its first reading at 12");
@@ -2106,7 +2106,7 @@ fn a_share_column_splits_where_a_contributor_turns_exact_or_changes_sign() {
     let mut b = TimeChartBuilder::share(H1936, H1936 + 5000, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).readings([(H1936, partial), (H1936 + 4, known(10))]);
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 700.0, 300.0);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 900.0, 300.0);
     assert_eq!(d.layout.shift, 3);
     let hatched = hatches_in_data_hours(&d);
     assert!(!hatched.is_empty() && hatched.iter().all(|h| h.1 <= 4.0 + 1e-3), "only the partial hours are unknown: {hatched:?}");
