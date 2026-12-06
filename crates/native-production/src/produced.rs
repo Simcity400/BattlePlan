@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use dataset::banked::Banked;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
@@ -12,6 +13,8 @@ use widget_core::model::{CodecError, Reader, Writer};
 pub const ABSENT: &str = "ProducedValues holds no total of this equipment for this country at this hour";
 pub const INCOMPLETE: &str = "The recording does not hold this whole period for this country";
 pub const RESTARTED: &str = "The recording began counting production again inside this period";
+pub const MISSED_AT_LOAD: &str = "Production in hours the recording missed at a load is not counted";
+const BANKED_UNKNOWN: &str = "Production before a load was not recorded";
 
 pub const WHOLE: u32 = ProducedValueRow::WHOLE;
 pub const UNIT_SCALE: i64 = 100_000;
@@ -34,7 +37,7 @@ pub const MEASURE: ParamSpec = ParamSpec {
     name: "measure",
     choices: &["day", "week", "month", "total"],
     default: "day",
-    meaning: "The period each reading covers, ending at the latest production read: the day, the week or the month before it (the same day of the month before, or that month's last day), or everything since the recording began counting",
+    meaning: "The period each reading covers, ending at the latest production read: the day, the week or the month before it (the same day of the month before, or that month's last day), or everything since the branch began, across loads",
 };
 
 pub const AMOUNT: ColumnSpec = ColumnSpec::new(
@@ -47,7 +50,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 2,
+    version: 3,
     title: "Equipment produced by country",
     shape: Shape::Series,
     key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together; a country whose id no slot holds is not shown",
@@ -55,7 +58,7 @@ pub static PRODUCED: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[COUNT, REFITS, MEASURE],
-    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete or who holds each tag is not known",
+    missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least when a join missed hours; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete or who holds each tag is not known",
 };
 
 const FIELDS: [&str; 10] = [
@@ -81,7 +84,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &PRODUCED,
     inputs: &INPUTS,
     kind: Kind::Series,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open: |instance, _| Box::new(Produced::new(instance)),
 };
 
@@ -165,6 +168,15 @@ type Points = Vec<(i32, Point)>;
 const READS: u8 = handover::OWN;
 const POINTS: u8 = handover::OWN + 1;
 const HOLDERS: u8 = handover::OWN + 2;
+const BANK: u8 = handover::OWN + 3;
+
+fn counts(reading: &Reading) -> [i64; 2] {
+    match reading {
+        Reading::Value(value) => [*value, 0],
+        Reading::AtLeast(value, _) => [*value, 1],
+        Reading::Missing(_) => [0, 1],
+    }
+}
 
 fn put_unit(_: &(), _: &mut Writer) {}
 
@@ -236,6 +248,7 @@ pub struct Produced {
     reads: Kept<i32, ()>,
     points: Kept<u64, Points>,
     holders: Kept<u32, (i32, Vec<u32>)>,
+    bank: Banked<(u32, u32), 2>,
 }
 
 impl Produced {
@@ -261,6 +274,7 @@ impl Produced {
             reads: Kept::new(),
             points: Kept::new(),
             holders: Kept::new(),
+            bank: Banked::default(),
         }
     }
 
@@ -288,12 +302,21 @@ impl Produced {
     }
 
     fn tokens_of(&self, slot: u32) -> BTreeSet<u32> {
-        self.holding.ids_of_slot(slot).flat_map(|id| self.readings.range((id, 0)..=(id, u32::MAX)).map(|(&(_, token), _)| token)).collect()
+        self.holding
+            .ids_of_slot(slot)
+            .flat_map(|id| self.readings.range((id, 0)..=(id, u32::MAX)).map(|(&(_, token), _)| token).chain(self.bank.banked_keys().filter(move |&&(held, _)| held == id).map(|&(_, token)| token)))
+            .collect()
     }
 
     fn held(&self, slot: u32, token: u32) -> Point {
         let mut sum: Option<i128> = None;
         for id in self.holding.ids_of_slot(slot) {
+            if let Some(&[before, unknown]) = self.bank.banked(&(id, token)) {
+                if unknown > 0 {
+                    return Point::Held(Reading::Missing(Arc::from(BANKED_UNKNOWN)));
+                }
+                sum = Some(sum.unwrap_or(0) + i128::from(before));
+            }
             match self.readings.get(&(id, token)) {
                 Some(Reading::Value(v)) => sum = Some(sum.unwrap_or(0) + i128::from(*v)),
                 Some(missing @ (Reading::Missing(_) | Reading::AtLeast(..))) => return Point::Held(missing.clone()),
@@ -390,6 +413,7 @@ impl Stream for Produced {
         let rekeyed = self.holding.update(&at.input(0), &at.input(1));
         let rows = at.input(2);
         if !rows.complete() {
+            self.bank.stale();
             self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::ProducedValues))));
             self.settle();
             return;
@@ -401,28 +425,35 @@ impl Stream for Produced {
         }
         let listing = self.out.lit() || rows.whole;
         let mut ids: BTreeSet<u32> = BTreeSet::new();
+        self.bank.fresh();
         if listing {
             self.readings.clear();
+            self.bank.clear_held();
             for (slot, key) in rows.rows() {
                 if let Some(part) = Self::country_part(key) {
-                    self.readings.insert(part, self.read_row(&rows, slot));
+                    let reading = self.read_row(&rows, slot);
+                    self.bank.hold(part, counts(&reading));
+                    self.readings.insert(part, reading);
                 }
             }
         } else {
             for &(_, key) in rows.deleted() {
                 if let Some(part) = Self::country_part(key) {
                     self.readings.remove(&part);
+                    self.bank.release(&part);
                     ids.insert(part.0);
                 }
             }
             for (slot, key) in rows.touched() {
                 if let Some(part) = Self::country_part(key) {
-                    self.readings.insert(part, self.read_row(&rows, slot));
+                    let reading = self.read_row(&rows, slot);
+                    self.bank.hold(part, counts(&reading));
+                    self.readings.insert(part, reading);
                     ids.insert(part.0);
                 }
             }
         }
-        let held_slots: BTreeSet<u32> = self.readings.keys().flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
+        let held_slots: BTreeSet<u32> = self.readings.keys().chain(self.bank.banked_keys()).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
         let changed: BTreeSet<u32> = if listing { held_slots.clone() } else { ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed.iter().copied()).collect() };
         let rekeyed: BTreeSet<u32> = if listing { held_slots.iter().copied().chain(self.holders.keys().copied()).collect() } else { rekeyed };
         if self.measure != Measure::Total {
@@ -444,6 +475,7 @@ impl Stream for Produced {
         if self.measure == Measure::Total {
             for (key, point) in current {
                 match point {
+                    Point::Held(Reading::Value(value)) if self.bank.missed() => self.out.set(key, Reading::AtLeast(value, Arc::from(MISSED_AT_LOAD))),
                     Point::Held(reading) => self.out.set(key, reading),
                     Point::Absent => self.out.gone(key),
                 }
@@ -503,15 +535,24 @@ impl Stream for Produced {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.out.export(handover::SERIES, out) && self.reads.export(READS, out, put_unit) && self.points.export(POINTS, out, put_points) && self.holders.export(HOLDERS, out, put_holder)
+        self.out.export(handover::SERIES, out)
+            && self.reads.export(READS, out, put_unit)
+            && self.points.export(POINTS, out, put_points)
+            && self.holders.export(HOLDERS, out, put_holder)
+            && self.bank.export(BANK, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SERIES, READS, POINTS, HOLDERS])?;
+        handover::claimed(records, &[handover::SERIES, READS, POINTS, HOLDERS, BANK, BANK + 1, BANK + 2])?;
         self.out.import(handover::SERIES, records)?;
         self.reads.import(READS, records, unit_of)?;
         self.points.import(POINTS, records, points_of)?;
-        self.holders.import(HOLDERS, records, holder_of)
+        self.holders.import(HOLDERS, records, holder_of)?;
+        self.bank.import(BANK, records)
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.bank.joined(missed);
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -519,7 +560,8 @@ impl Stream for Produced {
         let reads = self.reads.changed(READS, out, put_unit);
         let points = self.points.changed(POINTS, out, put_points);
         let holders = self.holders.changed(HOLDERS, out, put_holder);
-        series && reads && points && holders
+        let bank = self.bank.changed(BANK, out);
+        series && reads && points && holders && bank
     }
 }
 
@@ -528,5 +570,6 @@ impl Produced {
         self.reads.settle();
         self.points.settle();
         self.holders.settle();
+        self.bank.settle();
     }
 }
