@@ -2666,7 +2666,7 @@ fn hovering_an_hour_a_held_window_keeps_as_one_summary_says_that_summary_and_its
     assert!(matches!(&row(at(mixed)).value, TipValue::Partial { figure, reason } if figure.contains('–') && reason == crate::family::PART_UNRECORDED), "a bucket with a missing hour says its range and that part is not recorded: {:?} for {sum:?}", row(at(mixed)).value);
     assert!(matches!(&row(at(plain)).value, TipValue::Figure(range) if range.contains('–')), "a bucket of readings says its lowest and highest: {:?}", row(at(plain)).value);
     assert!(full.series().value_at(&line.key, at(plain)).is_some() && held.series().value_at(&line.key, at(plain)).is_none(), "the held window has no reading at that hour, and invents none");
-    assert_eq!(tip(at(plain)).note, None, "the tooltip carries no note about the summary");
+    assert_eq!(tip(at(plain)).note.as_deref(), Some(crate::RANGES), "the summary is marked as a range");
     let edge = held.hour() - 10;
     assert!(matches!(&row(edge).value, TipValue::Figure(v) if !v.contains('–')), "past the window's edge an hour shows its own reading");
     assert_eq!(tip(edge).note, None);
@@ -2789,7 +2789,7 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
 }
 
 #[test]
-fn a_stacked_hover_waiting_for_its_hour_says_so_instead_of_dashes_and_stray_dates() {
+fn a_stacked_hover_over_a_summarised_column_says_its_summary_and_a_layer_with_none_is_not_recorded() {
     use widget_core::model::series::{Exact, Summary, flag};
     let held = Summary { first: 20.0, last: 20.0, min: 20.0, max: 20.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
     let unread = Summary { flags: flag::MISSING, ..Summary::EMPTY };
@@ -2804,8 +2804,9 @@ fn a_stacked_hover_waiting_for_its_hour_says_so_instead_of_dashes_and_stray_date
     let d = draw(&kit, &m, None, &hovered, 800.0, 320.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
     let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
-    assert!(matches!(row("Mobile Battalions").value, TipValue::Pending(_)) && row("Mobile Battalions").hour.is_none(), "a layer this column cannot sum waits for the hour, with no date of its own: {tip:?}");
-    assert!(matches!(row(crate::family::TOTAL).value, TipValue::Pending(_)), "and so does the total: {tip:?}");
+    assert_eq!(row("Infantry Battalions").value, TipValue::Figure("20".into()), "a layer the column holds says its summary: {tip:?}");
+    assert!(matches!(row("Mobile Battalions").value, TipValue::NotRecorded(_)), "a layer whose summary holds no reading is not recorded, never being read: {tip:?}");
+    assert!(matches!(row(crate::family::TOTAL).value, TipValue::NotRecorded(_)), "and the total it cannot sum is not known: {tip:?}");
 
     let mut r = TimeChartBuilder::stacked(at, at, "Line Battalions", Format::Integer);
     r.line("inf", who("Infantry Battalions", 0)).reading(at, known(20));

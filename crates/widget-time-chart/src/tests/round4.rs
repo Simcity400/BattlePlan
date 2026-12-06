@@ -83,7 +83,7 @@ fn a_held_ranges_series_node_keeps_both_dates_and_its_legend_tip_has_no_note() {
 }
 
 #[test]
-fn held_share_tooltips_carry_no_column_notes_and_only_a_zero_total_is_withheld() {
+fn held_share_tooltips_mark_their_ranges_and_only_a_zero_total_is_withheld() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::share(H1936, H1936 + 31, "Factories", Format::Integer);
     b.line("A", who("A", 0)).window(4, H1936, vec![held(0, 1, 0, 1), held(0, 1, 1, 0)], Some(Exact::new(0, vec![(0, 1), (0, 1)])), None);
@@ -91,7 +91,7 @@ fn held_share_tooltips_carry_no_column_notes_and_only_a_zero_total_is_withheld()
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     let note = |hour: i32| crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(hour)).unwrap().note;
-    assert_eq!((note(H1936 + 5), note(H1936 + 20)), (None, None), "no column explains itself");
+    assert_eq!((note(H1936 + 5), note(H1936 + 20)), (Some(crate::RANGES.to_owned()), Some(crate::RANGES.to_owned())), "a column of ranges is marked as a range and carries no other note");
     let shown: Vec<_> = TimeChart::drawn(&m, &d.layout).into_iter().filter(|x| x.fact == "column").map(|x| x.shown).collect();
     assert_eq!(shown, vec![widget_core::Shown::Exact, widget_core::Shown::Withheld], "a varying column draws its end hour's shares, and a zero total is withheld");
 }
