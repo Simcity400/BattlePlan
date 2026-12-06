@@ -583,6 +583,7 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
 }
 
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
+pub const OUTSIDE: &str = "Not a country in this time.";
 pub const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
 
 fn unread(why: &'static str) -> Value {
@@ -594,6 +595,7 @@ fn year_rows(model: &TimeChartModel, col: &months::MonthCol) -> Vec<TipRow> {
         .keys()
         .filter_map(|key| {
             let value = match col.parts.iter().find(|p| &p.key == key) {
+                Some(p) if col.unread.contains(key) => Value::partial(p.value, widget_core::value::Reason::new(YEAR_PART_UNREAD).expect("fixed reason"), widget_core::Bound::AtLeast),
                 Some(p) => Value::known(p.value),
                 None if col.missing.contains(key) => unread(YEAR_PART_UNREAD),
                 None => return None,
@@ -611,6 +613,11 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     let title = if s.folded() { months::span_title(first, last, m.columns) } else { months::title(last, m.columns) };
     let mut rows = Vec::new();
     let mut total = Some(Fixed::ZERO);
+    let cols = &m.cols[s.cols.0..=s.cols.1];
+    if cols.iter().all(|c| c.outside) {
+        let rows = model.keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable(widget_core::value::Reason::from(OUTSIDE))).swatch(model.paint(key)).art(model.art(key).cloned())).collect();
+        return Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)));
+    }
     if m.columns == months::Columns::Years && !s.folded() {
         rows = year_rows(model, last);
         total = last.total();
@@ -634,7 +641,11 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
         rows.extend(fact_rows(model, "", at, false));
     }
     if model.keys().len() > 1 {
-        let value = total.map_or_else(|| unread(MONTH_TOTAL_UNREAD), Value::known);
+        let value = match total {
+            Some(total) if m.columns == months::Columns::Years && !s.folded() && !last.whole() => Value::partial(total, widget_core::value::Reason::new(YEAR_PART_UNREAD).expect("fixed reason"), widget_core::Bound::AtLeast),
+            Some(total) => Value::known(total),
+            None => unread(MONTH_TOTAL_UNREAD),
+        };
         rows.insert(0, TipRow::of(TOTAL, &formatted(&value, model)).strong());
     }
     let hint = (m.drills() && !s.folded()).then(|| months::DRILL_HINT.to_owned());
