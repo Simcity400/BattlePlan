@@ -3194,9 +3194,7 @@ fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
     let theme = app_shell::style::theme(&settings, Mode::Dark).unwrap();
     let styled = app_shell::style::styled(&theme, 1.0).unwrap();
     let (tokens, c) = (&styled.tokens, &styled.styles.chrome);
-    let plate = tokens.colour(c.overlay_plate);
-    assert_eq!(plate.alpha, 1.0, "at glass 100 the theme editor's plate is opaque");
-    let on_plate = f64::from(scene_style::contrast_ratio(tokens.colour(c.group_ink).srgb, plate.srgb));
+    let on_plate = worst_over_backdrop(tokens, &[tokens.colour(c.overlay_ground), tokens.colour(c.overlay_plate)], tokens.colour(c.group_ink));
     assert!(reported(&theme, "chrome.groupInk") <= on_plate + 0.005, "the group heading measures {on_plate} on the editor's plate; the gate reports {}", reported(&theme, "chrome.groupInk"));
     let ground = composite(tokens.colour(c.overlay_ground), [0.0; 3]);
     let band = tokens.colour(c.notice_band);
