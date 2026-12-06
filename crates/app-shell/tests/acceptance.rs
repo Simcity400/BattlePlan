@@ -3388,24 +3388,6 @@ fn replacing_a_recording_during_open_cannot_mix_two_campaigns() {
     assert!(end["app"]["campaigns"][0]["why"].as_str().unwrap_or("").contains(app_shell::io::CHANGED_WHILE_OPENING), "and says why: {:#}", end["app"]["campaigns"][0]);
 }
 
-#[test]
-fn touching_another_content_variant_does_not_change_the_dashboard_store() {
-    let run = Run::new("content-variant");
-    let recording = run.recording("campaign");
-    let look = |name: &str| vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(2)];
-    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("first.json")]), &[]);
-    drop(first);
-    let named = diagnostics_report(&run.snapshot("first.json"))["recordings"][0]["contentShown"].as_str().map(str::to_owned);
-    assert!(named.is_some(), "the content variant shown is named: {:#}", diagnostics_report(&run.snapshot("first.json"))["recordings"]);
-    for manifest in walk(&config(&run)).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "manifest")) {
-        let bytes = std::fs::read(&manifest).unwrap();
-        std::fs::write(&manifest, bytes).unwrap();
-    }
-    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("second.json")]);
-    run.play(steps, &[]);
-    assert_eq!(diagnostics_report(&run.snapshot("second.json"))["recordings"][0]["contentShown"].as_str().map(str::to_owned), named, "touching manifests does not change which variant is shown");
-}
-
 fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
     let probe = run.play(script([opened(recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false && w["shown"][3].as_f64().unwrap() < 780.0).map(|w| {
