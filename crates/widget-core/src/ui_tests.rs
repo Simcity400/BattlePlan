@@ -41,6 +41,7 @@ fn content() -> FrameContent {
         busy: false,
         window: None,
         back: None,
+        exported: None,
     }
 }
 
@@ -2847,4 +2848,19 @@ fn a_drilled_header_puts_back_in_the_icon_slot_takes_the_drilled_title_and_keeps
     let narrow = frame::layout(&c, 600.0, 300.0, true, &cx);
     let country = narrow.controls.iter().find(|p| p.control == FrameControl::Country).expect("country");
     assert!(matches!(&country.look, frame::Look::Chip { text: None, flag: Some(_), .. }), "below 680 px a drilled header shows the country by its flag");
+}
+
+#[test]
+fn an_exported_header_draws_no_controls_and_only_the_parts_the_export_keeps() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let shown = |title: bool, country: bool| frame::layout(&FrameContent { exported: Some(crate::Exported { title, country }), ..content() }, 900.0, 300.0, true, &cx);
+    let both = shown(true, true);
+    assert_eq!(both.controls.iter().map(|p| p.control).collect::<Vec<_>>(), [FrameControl::Country], "no back, chips or gear: the country alone, right-aligned");
+    assert!(both.icon.is_some() && both.title.is_some() && both.measure.is_none());
+    assert!(matches!(&both.controls[0].look, frame::Look::Chip { chevron: false, .. }), "the country is named, not a menu");
+    let none = shown(false, false);
+    assert!(none.title.is_none() && none.controls.is_empty() && none.icon.is_none(), "with Title and Country off there is no header");
+    assert!(none.body.y0 < both.body.y0, "and the body takes its room");
+    assert!(shown(true, false).controls.is_empty());
 }

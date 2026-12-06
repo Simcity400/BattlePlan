@@ -406,3 +406,24 @@ fn reduced_motion_leaves_nothing_moving_after_a_drill_and_a_new_reading() {
     assert!(p.scene().is_settled(), "every change is instant under reduced motion");
     let _ = BreakdownState::default();
 }
+
+#[test]
+fn an_export_keeps_the_foots_path_and_total_only_when_asked() {
+    let kit = Kit::new();
+    let mut p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    click(&mut p, &kit, &row("land"));
+    let said = |withheld: &[&str]| {
+        let cx = kit.cx().withholding(withheld);
+        let state = p.state().clone();
+        let mut q = Panel::<Breakdown>::new(FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "parts".into(), loading_label: None, pinned: false }, (640.0, 320.0));
+        q.set_body(widget_core::Body::Picture);
+        q.set_state(state);
+        q.set_model(spending(10, 500, 300, 500), None);
+        q.rebuild(&cx, Fades::NONE);
+        let names: Vec<String> = q.semantics().into_iter().map(|n| n.name).collect();
+        (names.iter().any(|n| n == "Total"), names.iter().any(|n| n.starts_with("Military Factory Spending \u{203a}")))
+    };
+    assert_eq!(said(&[]), (true, true), "the app shows the path and the total");
+    assert_eq!(said(&[widget_core::frame::FOOT_PATH]), (true, false), "an export leaves the path out by default");
+    assert_eq!(said(&[widget_core::frame::FOOT_PATH, widget_core::frame::FOOT_TOTAL]), (false, false));
+}

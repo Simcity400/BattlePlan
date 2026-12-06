@@ -298,6 +298,7 @@ pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
         busy: false,
         window: None,
         back: None,
+        exported: None,
     }
 }
 

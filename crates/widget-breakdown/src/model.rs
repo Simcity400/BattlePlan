@@ -91,8 +91,12 @@ pub struct BreakdownSpec {
 
 impl BreakdownSpec {
     pub fn detail(&self, at: Option<&RowKey>) -> Option<&Detail> {
+        self.details_at(at).into_iter().next()
+    }
+
+    pub fn details_at(&self, at: Option<&RowKey>) -> Vec<&Detail> {
         let want = at.map_or("", |k| k.as_str());
-        self.details.iter().find(|(k, _)| k.as_str() == want).map(|(_, d)| d)
+        self.details.iter().filter(|(k, _)| k.as_str() == want).map(|(_, d)| d).collect()
     }
 }
 

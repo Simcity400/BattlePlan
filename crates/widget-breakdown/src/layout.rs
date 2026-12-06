@@ -446,7 +446,14 @@ pub fn foot(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
-    let plan = foot_plan(c);
+    let mut plan = foot_plan(c);
+    if !cx.offers(widget_core::frame::FOOT_TOTAL) {
+        plan.right.clear();
+        plan.dot = None;
+    }
+    if !cx.offers(widget_core::frame::FOOT_PATH) {
+        plan.left = None;
+    }
     let (top, h) = (rect.y0, rect.height());
     let k = |s: &'static str| Key::of(("breakdown", "foot", s));
     let mut x = rect.x1;
@@ -472,14 +479,18 @@ pub fn foot(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>) {
     }
     marks.push(Mark::Own(None));
     let total_rect = Rect::new(start, top, rect.x1, top + h);
-    marks.push(Mark::Area { piece: Piece::Whole, rect: total_rect });
+    if !plan.right.is_empty() {
+        marks.push(Mark::Area { piece: Piece::Whole, rect: total_rect });
+    }
     if plan.dot.is_some() {
         let d = st.dot_size;
         let r = Rect::from_size((rect.x1 - d).round(), (top + f32::midpoint(h, 0.0) - f32::midpoint(d, 0.0)).round(), d, d);
         marks.push(Mark::Fill { key: k("dot"), rect: r, colour: ink.warn, radius: d, corners: Corners::ROUND });
     }
-    let said_total = plan.right.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
-    marks.push(Mark::Said { key: k("said total"), rect: total_rect, name: facts::TOTAL.to_owned(), value: said_total });
+    if !plan.right.is_empty() {
+        let said_total = plan.right.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
+        marks.push(Mark::Said { key: k("said total"), rect: total_rect, name: facts::TOTAL.to_owned(), value: said_total });
+    }
     if let Some((text, why)) = plan.left {
         let room = (start - rect.x0 - st.foot_gap).max(0.0);
         if room > st.name_min {
@@ -751,9 +762,12 @@ pub fn says_nothing(model: &BreakdownModel) -> bool {
     zero && (0..model.rows.len()).all(|i| level::value_of(&model.rows, i).measured().is_some_and(widget_core::Fixed::is_zero))
 }
 
-pub fn detail_of<'a>(c: &'a Cx<'_, '_>) -> Option<&'a Detail> {
+pub fn details_of<'a>(c: &'a Cx<'_, '_>) -> Vec<&'a Detail> {
+    if c.level.other.is_some() {
+        return Vec::new();
+    }
     let at = c.level.parent.map(|p| c.model.rows.rows()[p].key.clone());
-    c.model.spec.0.detail(at.as_ref())
+    c.model.spec.0.details_at(at.as_ref())
 }
 
 pub fn segments<'a>(c: &'a Cx<'_, '_>) -> Vec<&'a Shown> {

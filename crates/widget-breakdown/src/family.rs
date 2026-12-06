@@ -277,7 +277,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 }
             }
             rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)));
-            let within = parent_of(layout, target).map(|p| (p.name.clone(), s.share));
+            let within = parent_of(layout, target).map(|p| (p.name.clone(), s.within));
             let level_parent = layout.level.parent.map(|p| level::plain_name(&model.rows, p));
             match within {
                 Some((name, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share)),

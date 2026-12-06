@@ -59,6 +59,11 @@ pub const CUSTOM: &str = "Custom";
 pub const WIDTH: &str = "Width";
 pub const HEIGHT: &str = "Height";
 pub const DATE_STAMP: &str = "Corner Date Stamp";
+pub const HEADER: &str = "Header";
+pub const HEADER_TITLE: &str = "Title";
+pub const HEADER_COUNTRY: &str = "Country";
+pub const HEADER_PATH: &str = "Path";
+pub const HEADER_TOTAL: &str = "Total";
 pub const MAP_AUDIO: &str = "Include Map Audio";
 pub const FOLLOW_PINNED: &str = "Follow Time For This Export";
 pub const PINNED_WIDGET: &str = "This widget is pinned to a fixed hour and won’t advance unless it follows time.";
@@ -517,6 +522,37 @@ fn form(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
             let mut stamp = config.date_stamp;
             if row(m, DATE_STAMP, None, |m| m.switch(Id::new("export date stamp"), &mut stamp, DATE_STAMP)).changed() {
                 edit(ExportConfig { date_stamp: stamp, ..config });
+            }
+            if !map {
+                next(m);
+                let h = config.header;
+                let toggles = [(HEADER_TITLE, h.title), (HEADER_COUNTRY, h.country), (HEADER_PATH, h.path), (HEADER_TOTAL, h.total)];
+                let flipped = row(m, HEADER, None, |m| {
+                    let mut flipped = None;
+                    for (at, (label, on)) in toggles.iter().enumerate() {
+                        let kind = if *on { crate::components::Kind::Secondary } else { crate::components::Kind::Quiet };
+                        let button = m.button_as(Id::new(("export header", at)), kind, crate::components::Size::Small, None, label, true);
+                        button.widget_info(|| {
+                            let mut info = WidgetInfo::labeled(WidgetType::Checkbox, true, *label);
+                            info.selected = Some(*on);
+                            info
+                        });
+                        if button.clicked() {
+                            flipped = Some(at);
+                        }
+                    }
+                    flipped
+                });
+                if let Some(at) = flipped {
+                    let mut header = h;
+                    match at {
+                        0 => header.title = !header.title,
+                        1 => header.country = !header.country,
+                        2 => header.path = !header.path,
+                        _ => header.total = !header.total,
+                    }
+                    edit(ExportConfig { header, ..config });
+                }
             }
             if map && video {
                 next(m);

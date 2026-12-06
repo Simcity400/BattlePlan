@@ -132,12 +132,12 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         return l;
     }
     let mut anchors = HashMap::new();
-    let detail = layout::detail_of(c);
+    let details = layout::details_of(c);
     let has_parts = !c.level.parts.is_empty();
-    let detail_h = detail.map_or(0.0, |d| crate::detail::height(c, d, content.width(), content.height(), !has_parts));
+    let detail_h = crate::detail::heights(c, &details, content.width(), content.height(), !has_parts);
     let upper = Rect::new(content.x0, content.y0, content.x1, (content.y1 - detail_h).max(content.y0));
-    if let Some(d) = detail {
-        crate::detail::draw(c, d, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
+    if !details.is_empty() {
+        crate::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
     }
     if has_parts {
         let cols = layout::columns(c.size, c.model.spec.0.form);

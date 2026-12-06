@@ -56,6 +56,7 @@ pub struct Shown {
     pub value: Value,
     pub amount: Option<f64>,
     pub share: Option<f64>,
+    pub within: Option<f64>,
     pub colour: Colour,
     pub shade: Option<Shade>,
     pub drills: bool,
@@ -357,6 +358,7 @@ fn row_shown(m: &BreakdownModel, tree: &Tree, i: usize, base: Option<f64>, colou
         name,
         row: Some(i),
         share: share(a, base),
+        within: None,
         amount: positive(&value),
         value,
         colour,
@@ -386,6 +388,7 @@ fn other_shown(t: &Table, members: &[usize], base: Option<f64>, parent: Option<R
         full: format!("{OTHER} ({})", members.len()),
         row: None,
         share: share(a, base),
+        within: None,
         amount: positive(&value),
         value,
         colour: Colour::Other,
@@ -411,6 +414,7 @@ fn unaccounted(whole: &Value, parts: &[Value], base: Option<f64>, parent: Option
         full: UNACCOUNTED.to_owned(),
         row: None,
         share: share(Some(a), base),
+        within: None,
         amount: Some(a),
         value: rest,
         colour: Colour::Hatch,
@@ -423,14 +427,15 @@ fn unaccounted(whole: &Value, parts: &[Value], base: Option<f64>, parent: Option
     })
 }
 
-fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, limit: usize, colours: Option<&mut Palette>, memory: &Memory<'_>, assigned: &mut Vec<(RowKey, u8)>) -> Vec<Shown> {
+fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, limit: usize, colours: Option<&mut Palette>, memory: &Memory<'_>, assigned: &mut Vec<(RowKey, u8)>) -> Vec<Shown> {
     let t = &m.rows;
     let Some(i) = of.row else { return Vec::new() };
     let kids = &tree.kids[i];
     if kids.is_empty() {
         return Vec::new();
     }
-    let base = amount(&of.value).filter(|v| *v > 0.0);
+    let parent = amount(&of.value).filter(|v| *v > 0.0);
+    let base = level_base.or(parent);
     let (keep, strict) = match &colours {
         Some(p) => (limit.min(p.left()).max(1), true),
         None => (limit.max(1).min(TOP), false),
@@ -444,16 +449,20 @@ fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, limit: usize, colours:
             None => of.colour,
         };
         let mut s = row_shown(m, tree, k, base, colour);
+        s.within = share(amount(&s.value), parent);
         if palette.is_none() {
             s.shade = Some(Shade { base: of.colour, step: u8::try_from(n % 7).unwrap_or(0) });
         }
         out.push(s);
     }
     if !cut.other.is_empty() {
-        out.push(other_shown(t, &cut.other, base, Some(t.rows()[i].key.clone()), cut.shown.len()));
+        let mut o = other_shown(t, &cut.other, base, Some(t.rows()[i].key.clone()), cut.shown.len());
+        o.within = share(amount(&o.value), parent);
+        out.push(o);
     }
     for &k in &cut.rest {
         let mut s = row_shown(m, tree, k, base, Colour::Other);
+        s.within = share(amount(&s.value), parent);
         s.shade = None;
         out.push(s);
     }
@@ -520,7 +529,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             }
             let limit = room.sub_rows.saturating_sub(level_parts).max(2);
             let snapshot = parts[at].clone();
-            let own = own_parts(m, tree, &snapshot, limit, Some(&mut free), memory, &mut assigned);
+            let own = own_parts(m, tree, &snapshot, base, limit, Some(&mut free), memory, &mut assigned);
             parts[at].own = own;
             parts[at].open = true;
             parts[at].listed = true;
@@ -529,7 +538,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             }
         } else {
             let snapshot = parts[at].clone();
-            parts[at].own = own_parts(m, tree, &snapshot, TOP, None, memory, &mut Vec::new());
+            parts[at].own = own_parts(m, tree, &snapshot, base, TOP, None, memory, &mut Vec::new());
             parts[at].listed = room.small && level_parts <= SMALL && !parts[at].own.is_empty();
         }
     }
