@@ -213,7 +213,17 @@ pub struct FrameContent {
     pub busy: bool,
     pub window: Option<String>,
     pub back: Option<Drill>,
+    pub exported: Option<Exported>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Exported {
+    pub title: bool,
+    pub country: bool,
+}
+
+pub const FOOT_PATH: &str = "foot path";
+pub const FOOT_TOTAL: &str = "foot total";
 
 fn time_date(t: &TimeChip, form: Form) -> Option<(String, i32)> {
     match (form, t.unwrapped()) {
@@ -398,6 +408,9 @@ struct Stage {
 }
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
+    if let Some(shown) = content.exported {
+        return exported_layout(content, shown, width, height, cx);
+    }
     let f = &cx.styles.frame;
     let m = Measure { cx };
     let header = Rect::new(0.0, 0.0, width, f.header_height);
@@ -556,6 +569,41 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     }
 }
 
+fn exported_layout(content: &FrameContent, shown: Exported, width: f32, height: f32, cx: &Ctx<'_>) -> FrameLayout {
+    let f = &cx.styles.frame;
+    let header = shown.title || shown.country;
+    let top = if header { f.header_height + f.body_pad_top } else { f.body_pad_top };
+    let body = Rect::new(f.body_pad_x, top, width - f.body_pad_x, height - f.body_pad_bottom);
+    let mut out = FrameLayout { width, height, stage: 0, body, grip: None, icon: None, back: None, title: None, measure: None, summary: None, controls: Vec::new(), folded: Vec::new() };
+    if !header {
+        return out;
+    }
+    let mid = f32::midpoint(f.header_height, 0.0);
+    let mut left = f.header_pad_left;
+    if content.icon.is_some() {
+        let r = Rect::from_size(left, (mid - f32::midpoint(f.icon_size, 0.0)).round(), f.icon_size, f.icon_size).round();
+        left = r.x1 + f.title_gap;
+        out.icon = Some(r);
+    }
+    let mut right = width - f.header_pad_right;
+    if shown.country
+        && let Some(c) = &content.country
+    {
+        let text = cx.shape(&c.label, TypeRole::Ui, None);
+        let flag = country_art_size(c, Form::Full, cx);
+        let w = text.width + flag.map_or(0.0, |(fw, _)| fw + f.country_gap);
+        let rect = Rect::new((right - w).round(), (mid - f32::midpoint(f.control_height, 0.0)).round(), right, (mid + f32::midpoint(f.control_height, 0.0)).round());
+        let flag = flag.map(|(fw, fh)| Rect::from_size(rect.x0, (rect.centre().y - f32::midpoint(fh, 0.0)).round(), fw, fh));
+        right = rect.x0 - f.title_gap;
+        out.controls.push(Placed { control: FrameControl::Country, rect, hit: rect, name: c.label.clone(), look: Look::Chip { text: Some(text), flag, chevron: false, mark: None, glyph: None, date: None } });
+    }
+    if shown.title {
+        let t = cx.shape(&shown_title(content), f.title_font, Some((right - left).max(0.0)));
+        out.title = Some((left, t));
+    }
+    out
+}
+
 fn hit_of(rect: Rect, min: f32, header: f32) -> Rect {
     let w = rect.width().max(min);
     let h = rect.height().max(min).min(header);
@@ -685,7 +733,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     let root = Key::of(("frame", "region"));
     out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
     out.set_root(root);
-    out.b.rect(Key::of(("frame", "header", "rule")), Rect::new(0.0, f.header_height - cx.hairline(), l.width, f.header_height), &RectStyle::fill(cx.ink(f.header_rule)));
+    let bare = content.exported.is_some();
+    if content.exported.is_none_or(|e| e.title || e.country) {
+        out.b.rect(Key::of(("frame", "header", "rule")), Rect::new(0.0, f.header_height - cx.hairline(), l.width, f.header_height), &RectStyle::fill(cx.ink(f.header_rule)));
+    }
     let header = (0.0, f.header_height);
     let chip_radius = cx.radius(RadiusRole::Chip);
     let node_of = |control: FrameControl| Key::of(("hit", crate::out::Target::<T>::Frame(control)));
@@ -767,11 +818,12 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             Look::Chip { text, flag, chevron, mark, glyph, date } => {
                 let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
                 let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));
-                if !is_static_time {
+                if !is_static_time && !bare {
                     let pill_radius = cx.radius(f.chip_radius).min(f32::midpoint(p.rect.height(), 0.0));
                     chip(out, key, p.rect, pill_radius, hovered || held, cx);
                 }
                 let (pad_left, part_gap, chevron_gap) = match p.control {
+                    FrameControl::Country if bare => (0.0, f.country_gap, 0.0),
                     FrameControl::Country => (
                         if flag.is_some() || glyph.is_some() { f.country_pad_left } else { f.view_menu_pad_left },
                         f.country_gap,

@@ -655,8 +655,9 @@ fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
 }
 
-fn in_chart(option: &OptionEntry) -> bool {
-    views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
+fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
+    let breakdown = crate::catalogue::find(view).is_some_and(|found| found.family == views::Family::Breakdown) && views::breakdown::CHART.contains(&option.name.as_str());
+    breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 
 pub(crate) fn setting_row<R>(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
@@ -733,13 +734,13 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     m.separator();
     folded_rows(m, placement, folded, acts);
-    let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(option));
+    let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
     let (show, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::SHOW.contains(&option.name.as_str()));
     if !show.is_empty() {
         m.caption(SHOW);
     }
     for option in show {
-        if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name)) {
+        if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options) {
             acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
@@ -749,7 +750,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     for option in data {
         let next = match option.kind {
             OptionKind::Row { unset } | OptionKind::Rows { unset } => rows_option(m, placement, option, unset, chooser),
-            _ => option_control(m, &placement.view, option, placement.options.get(&option.name)),
+            _ => option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options),
         };
         if let Some(value) = next {
             acts.push(set(Change::Option(option.name.clone(), value)));
@@ -760,7 +761,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             crate::table_menu::columns(m, menu, acts, set);
             crate::table_menu::table(m, menu, acts, set, |m, acts| {
                 for option in &chart {
-                    if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name)) {
+                    if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options) {
                         acts.push(set(Change::Option(option.name.clone(), value)));
                     }
                 }
@@ -772,7 +773,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
                 m.caption(CHART);
             }
             for option in chart {
-                if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name)) {
+                if let Some(value) = option_control(m, &placement.view, option, placement.options.get(&option.name), &placement.options) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
                 }
             }
@@ -927,12 +928,17 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
     .flatten()
 }
 
-pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>) -> Option<OptionValue> {
+pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, chosen: &std::collections::BTreeMap<String, OptionValue>) -> Option<OptionValue> {
     match &option.kind {
         OptionKind::Choice { choices, default } => {
             let labelled = crate::catalogue::labelled(view, &option.name);
             let shown: Vec<(&str, &str)> = choices.iter().map(|name| (name.as_str(), labelled.iter().find(|(known, _)| known == name).map_or(name.as_str(), |(_, label)| *label))).collect();
-            choice_option(m, &option.label, &shown, default, value)
+            let lookup = |name: &str| match chosen.get(name) {
+                Some(OptionValue::Choice(c)) => Some(c.clone()),
+                _ => None,
+            };
+            let greyed: Vec<Option<&'static str>> = shown.iter().map(|(name, _)| views::greyed(&view.kind, &option.name, Some(name), &lookup)).collect();
+            choice_option(m, &option.label, &shown, default, value, &greyed)
         }
         OptionKind::Toggle { default } => toggle_option(m, &option.label, *default, value),
         OptionKind::Count { min, max, default } => {
@@ -967,17 +973,25 @@ fn padded<R>(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(c.menu_item_gap) }, add)
 }
 
-fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>) -> Option<OptionValue> {
-    let current = match value {
+fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], default: &str, value: Option<&OptionValue>, greyed: &[Option<&str>]) -> Option<OptionValue> {
+    let saved = match value {
         Some(OptionValue::Choice(choice)) => choice.as_str(),
         _ => default,
     };
+    let open = |name: &str| choices.iter().position(|(n, _)| *n == name).is_none_or(|at| greyed.get(at).copied().flatten().is_none());
+    let current = if open(saved) { saved } else { choices.iter().map(|(n, _)| *n).find(|n| open(n)).unwrap_or(saved) };
     let labels: Vec<&str> = choices.iter().map(|(_, shown)| *shown).collect();
     let menu_id = Id::new(("choice menu", label));
     if choices.len() <= m.kit.c.popover_inline_view_count as usize && seg_fits(m, &labels) {
         m.caption(label);
         let at = choices.iter().position(|(name, _)| *name == current);
-        let picked = padded(m, |m| m.named(menu_id, egui::accesskit::Role::Group, label, |m| m.segments(menu_id, &labels, &[], at, true)));
+        let held: Vec<usize> = (0..choices.len()).filter(|&i| greyed.get(i).copied().flatten().is_some()).collect();
+        let tips: Vec<&str> = (0..choices.len()).map(|i| greyed.get(i).copied().flatten().unwrap_or("")).collect();
+        let picked = padded(m, |m| m.named(menu_id, egui::accesskit::Role::Group, label, |m| m.segments_held(menu_id, &labels, &tips, at, true, &held)));
+        if let Some(why) = held.len().eq(&choices.len()).then(|| tips.first().copied()).flatten().filter(|t| !t.is_empty()) {
+            let c = m.kit.c;
+            padded(m, |m| m.text(why, TypeRole::Label, c.overlay_quiet_ink));
+        }
         return picked.and_then(|chosen| choices.get(chosen)).filter(|(name, _)| *name != current).map(|(name, _)| OptionValue::Choice((*name).to_owned()));
     }
     let shown = choices.iter().find(|(name, _)| *name == current).map_or(current, |(_, shown)| *shown);
@@ -995,9 +1009,15 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
     sub_popover(m, config, |s| {
         let mut out = None;
         let mut rows = Vec::new();
-        for (name, shown) in choices {
+        for (at, (name, shown)) in choices.iter().enumerate() {
             let checked = *name == current;
-            let response = s.item(&MenuItem::new(shown).checked(checked).reserve_icon_slot(false));
+            let why = greyed.get(at).copied().flatten();
+            let item = MenuItem::new(shown).checked(checked).reserve_icon_slot(false);
+            let item = match why {
+                Some(why) => item.hint(why).disabled(true),
+                None => item,
+            };
+            let response = s.item(&item);
             rows.push(response.id);
             if checked {
                 s.scope.autofocus(&response);

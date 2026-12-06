@@ -193,12 +193,32 @@ fn pair(c: &Cx<'_, '_>, p: &Pair, rect: Rect, marks: &mut Vec<Mark>) {
     marks.push(text_mark(k("ratio"), rect.x1 - rt.width, y, row, rt, colour));
 }
 
-pub fn draw(c: &Cx<'_, '_>, d: &Detail, rect: Rect, marks: &mut Vec<Mark>) {
+fn draw_one(c: &Cx<'_, '_>, d: &Detail, rect: Rect, marks: &mut Vec<Mark>) {
     if !shown(c, d) || rect.height() <= 0.0 {
         return;
     }
     match d {
         Detail::Table(t) => table(c, t, rect, marks),
         Detail::Pair(p) => pair(c, p, rect, marks),
+    }
+}
+
+pub fn heights(c: &Cx<'_, '_>, ds: &[&Detail], width: f32, room: f32, alone: bool) -> f32 {
+    if ds.is_empty() {
+        return 0.0;
+    }
+    let want: f32 = ds.iter().map(|d| height(c, d, width, f32::INFINITY, false)).sum();
+    if alone { room } else { want.min(room * 0.5) }
+}
+
+pub fn draw(c: &Cx<'_, '_>, ds: &[&Detail], rect: Rect, marks: &mut Vec<Mark>) {
+    let mut top = rect.y0;
+    for (n, d) in ds.iter().enumerate() {
+        let want = height(c, d, rect.width(), f32::INFINITY, false);
+        let bottom = if n + 1 == ds.len() { rect.y1 } else { (top + want).min(rect.y1) };
+        let sub = Rect::new(rect.x0, top, rect.x1, bottom);
+        let _ = c.cx;
+        draw_one(c, d, sub, marks);
+        top = bottom;
     }
 }

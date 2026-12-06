@@ -174,6 +174,22 @@ pub struct ExportConfig {
     pub crop: Crop,
     #[serde(default)]
     pub follow_pinned: bool,
+    #[serde(default)]
+    pub header: Header,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Header {
+    pub title: bool,
+    pub country: bool,
+    pub path: bool,
+    pub total: bool,
+}
+
+impl Default for Header {
+    fn default() -> Self {
+        Header { title: true, country: true, path: false, total: true }
+    }
 }
 
 fn video() -> Output {
@@ -199,6 +215,7 @@ impl ExportConfig {
             at: f64::from(extent.first),
             crop: Crop::FULL,
             follow_pinned: false,
+            header: Header::default(),
         }
     }
 

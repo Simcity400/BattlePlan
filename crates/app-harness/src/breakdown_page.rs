@@ -201,16 +201,16 @@ pub fn model(shape: Shape, hour: i32) -> Valid<BreakdownModel> {
 }
 
 pub fn frame(shape: Shape, playing: bool) -> FrameContent {
-    let (title, summary, icon) = match shape {
-        Shape::SpendingRing | Shape::NarrowRing => ("Political power spending", "By purpose", widget_core::Icon::Sunburst),
-        Shape::TerritoryRing | Shape::TerritoryMosaic | Shape::TerritoryMissing => ("Territory breakdown", "States", widget_core::Icon::Sunburst),
+    let (title, _summary, icon) = match shape {
+        Shape::SpendingRing | Shape::NarrowRing => ("Political Power Spending", "By purpose", widget_core::Icon::Sunburst),
+        Shape::TerritoryRing | Shape::TerritoryMosaic | Shape::TerritoryMissing => ("Territory", "States", widget_core::Icon::Sunburst),
         Shape::CasualtyParts | Shape::DrilledParts | Shape::TinyParts => ("Casualties Breakdown", "By war", widget_core::Icon::Sunburst),
-        Shape::DockyardLowerBound => ("Dockyard spending", "By purpose", widget_core::Icon::Sunburst),
+        Shape::DockyardLowerBound => ("Dockyard Spending", "By purpose", widget_core::Icon::Sunburst),
     };
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
-        summary: Some(summary.into()),
+        summary: None,
         country: None,
         views: None,
         time: Some(TimeChip::Live { playing }),
@@ -219,6 +219,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         busy: false,
         window: None,
         back: None,
+        exported: None,
     }
 }
 

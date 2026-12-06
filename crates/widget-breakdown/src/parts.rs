@@ -84,7 +84,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         l.picture = marks;
         return l;
     }
-    let detail = layout::detail_of(c);
+    let details = layout::details_of(c);
     let mut top = content.y0;
     let has_bar = !c.level.parts.is_empty();
     if has_bar {
@@ -95,11 +95,11 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
             top += st.bracket_height + st.bracket_gap;
         }
     }
-    let detail_h = detail.map_or(0.0, |d| crate::detail::height(c, d, content.width(), (content.y1 - top).max(0.0), !has_bar));
+    let detail_h = crate::detail::heights(c, &details, content.width(), (content.y1 - top).max(0.0), !has_bar);
     let list_rect = Rect::new(content.x0, top, content.x1, (content.y1 - detail_h).max(top));
-    if let Some(d) = detail {
+    if !details.is_empty() {
         let r = Rect::new(content.x0, list_rect.y1, content.x1, content.y1);
-        crate::detail::draw(c, d, r, &mut marks);
+        crate::detail::draw(c, &details, r, &mut marks);
     }
     if has_bar {
         let (list, entries) = layout::list(c, list_rect, &layout::columns(c.size, c.model.spec.0.form));
