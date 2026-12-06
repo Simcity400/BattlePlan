@@ -1913,3 +1913,17 @@ fn an_event_is_a_diamond_the_axis_starts_at_the_quarter_of_the_first_bar_and_a_t
     let ticks: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, false, &kit.cx()).into_iter().map(|t| t.text).collect();
     assert!(ticks.iter().any(|t| t == "Apr" || t == "Jul" || t == "Oct"), "under three years the axis marks quarters: {ticks:?}");
 }
+
+#[test]
+fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 5 * YEAR, FIRST);
+    b.lane("law", text("Conscription"));
+    b.run("law", "volunteer", FIRST, None).label(text("Volunteer Only")).paint(Paint::Series(0));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 340.0, 220.0);
+    assert!(d.layout.geo.compact, "a 340 px timeline lays out compact");
+    let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
+    let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, true, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
+    assert!(labelled.len() >= 3, "a five-year span keeps enough short year labels to read the span at 340 px, not one: step {step}, {labelled:?}");
+}
