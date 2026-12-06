@@ -182,6 +182,7 @@ pub fn rows(m: &mut Menu<'_>, (role, recording, shown): (Role, &Recording, u64),
     row(m, "diagnostics.recording", &mut |m| {
         m.row(c.menu_row_gap, |m| {
             crate::settings_page::row_label(m, &title, Some(&format!("{} · {folder}", span(recording))));
+            m.filler();
             m.text(&status, TypeRole::Data, c.quiet_ink);
         });
     });
@@ -200,6 +201,7 @@ pub fn rows(m: &mut Menu<'_>, (role, recording, shown): (Role, &Recording, u64),
         row(m, "diagnostics.coverage", &mut |m| {
             m.row(c.menu_row_gap, |m| {
                 crate::settings_page::row_label(m, &history.title, Some(&history.summary));
+                m.filler();
                 if recording.branches.len() > 1 {
                     if history.shown {
                         m.text(SHOWING, TypeRole::Label, c.quiet_ink);

@@ -32,20 +32,6 @@ fn wires(ctx: &egui::Context, theme: &Theme) -> Wires {
     made
 }
 
-fn plate(m: &mut Menu<'_>, selected: bool, hovered: bool, chosen_fill: bool) {
-    let c = m.kit.c;
-    let fill = if chosen_fill && selected {
-        c.row_selected_band
-    } else if hovered {
-        c.row_hover_band
-    } else {
-        c.button_band
-    };
-    let (line, width) = if selected { (c.focus_line, c.settings_selected_stroke) } else { (c.divider_line, c.control_stroke) };
-    let radius = m.kit.tokens.radius.get(c.overlay_radius);
-    m.overlay(|m| m.add(Style { size: Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() }, Kind::Plate { fill: Some((fill, 1.0)), line: Some((line, 1.0)), width, radius }));
-}
-
 pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {
     let c = m.kit.c;
     let theme = app_state::look::chosen(settings);
@@ -55,8 +41,11 @@ pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Setting
         for (scheme, label) in [(Scheme::System, "System"), (Scheme::Light, "Light"), (Scheme::Dark, "Dark")] {
             let chosen = settings.appearance.scheme == scheme;
             let style = Style { padding: build::pad(c.settings_tile_pad, c.settings_tile_pad), ..build::grow(build::column(gap)) };
-            let (response, ()) = m.hit(egui::Id::new(("colour scheme", label)), Look::Bare, Sense::click(), style, |m, response| {
-                plate(m, chosen, response.hovered(), true);
+            let (response, ()) = m.hit(egui::Id::new(("colour scheme", label)), Look::Tile { selected: chosen, filled: true }, Sense::click(), style, |m, _| {
+                let radius = m.kit.tokens.radius.get(c.control_radius);
+                let edge = Style { padding: build::pad(c.control_stroke, c.control_stroke), ..build::column(0.0) };
+                let at = m.add(edge, Kind::Plate { fill: None, line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius });
+                m.inside(at, |m| {
                 let preview = Style { size: Size { width: auto(), height: length(c.settings_tile_height) }, align_items: AlignItems::STRETCH, ..build::row(0.0) };
                 m.boxed(preview, |m| {
                     let shown: &[Option<Wire>] = match scheme {
@@ -67,8 +56,7 @@ pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Setting
                     for one in shown.iter().flatten() {
                         m.add(build::grow(Style::default()), Kind::Wire(*one));
                     }
-                    let radius = m.kit.tokens.radius.get(c.control_radius);
-                    m.overlay(|m| m.add(Style { size: Size { width: percent(1.0), height: percent(1.0) }, ..Default::default() }, Kind::Plate { fill: None, line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius }));
+                });
                 });
                 m.text(label, TypeRole::Body, if chosen { c.overlay_ink } else { c.quiet_ink });
             });
@@ -102,10 +90,9 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     let chosen = settings.appearance.theme == theme.id;
     let id = menu_id(theme);
     let gap = m.kit.tokens.space.get(SpaceRole::Sm);
-    let style = Style { size: Size { width: auto(), height: length(c.settings_theme_card_height) }, padding: taffy::Rect { left: length(c.settings_tile_pad + c.settings_tile_pad), right: length(c.settings_tile_pad), top: length(0.0), bottom: length(0.0) }, ..build::grow(build::row(gap)) };
+    let style = Style { size: Size { width: auto(), height: length(c.settings_theme_card_height) }, padding: taffy::Rect { left: length(c.settings_tile_pad + c.settings_tile_pad), right: length(c.settings_tile_pad), top: length(0.0), bottom: length(0.0) }, ..build::row(gap) };
     let mut more = None;
-    let (response, ()) = m.hit(id.with("card"), Look::Bare, Sense::click(), style, |m, response| {
-        plate(m, chosen, response.hovered(), false);
+    let (response, ()) = m.hit(id.with("card"), Look::Tile { selected: chosen, filled: false }, Sense::click(), style, |m, _| {
         let dot = c.settings_theme_dot_size;
         m.boxed(build::fixed(dot + c.settings_theme_dot_step, dot), |m| {
             for (at, half) in [&theme.light, &theme.dark].into_iter().enumerate() {
@@ -177,7 +164,7 @@ fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, 
         for chunk in cards.chunks(columns) {
             m.row(gap, |m| {
                 for one in chunk {
-                    card(m, one, settings, out, acts);
+                    m.boxed(build::grow(build::column(0.0)), |m| card(m, one, settings, out, acts));
                 }
                 for _ in chunk.len()..columns {
                     m.add(build::grow(Style::default()), Kind::Box);

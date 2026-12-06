@@ -182,6 +182,22 @@ impl Sheeted<'_> {
                     self.ring(b, key, rect, radius, false);
                 }
             }
+            Look::Tile { selected, filled } => {
+                let radius = self.radius(c.overlay_radius);
+                let s = self.p.s;
+                let fill = if selected && filled {
+                    c.row_selected_band
+                } else if active || live.pressed {
+                    c.row_hover_band
+                } else {
+                    c.button_band
+                };
+                let (line, width) = if selected { (c.focus_line, c.settings_selected_stroke) } else { (c.divider_line, c.control_stroke) };
+                b.rect(key, rect, &RectStyle::fill(self.ink(fill)).radius(radius).stroke(width * s, self.ink(line)));
+                if live.focused {
+                    self.ring(b, key, rect, radius, false);
+                }
+            }
             Look::Search { holding } => {
                 let radius = self.radius(c.control_radius);
                 let s = self.p.s;
