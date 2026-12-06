@@ -1491,7 +1491,7 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
     let bound = n("directory") + n("cacheCap") + n("materialisedCap") + n("lexicons") + n("facts") + n("marks");
     assert!(bound <= 132_000_000, "a second campaign holds at most about 132 MB: {bound} ({memory:#})");
     let page = run.snapshot("page.json");
-    assert_eq!(page["resources"]["dashboardParts"], json!([{ "role": 1, "sources": 1 }]), "the second page's widget reads the second campaign through its own part");
+    assert_eq!(page["resources"]["dashboardParts"], json!([{ "role": 1, "sources": 2 }]), "the second page's widget reads the second campaign through its own part: the race and the holders beside it");
     assert_eq!(widget(&page, 1)["campaign"], 1);
     let closed = run.snapshot("closed.json");
     let gone = widget(&closed, COMPARED);
