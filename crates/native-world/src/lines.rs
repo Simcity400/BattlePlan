@@ -73,7 +73,7 @@ pub static AIR_FORCE_LINES: View = View {
     program: Program::TimeChart(Stepping { project: air_force, step: air_force_step, trailing: chart::trailing }),
 };
 
-pub const NAVY: Look = Look { measure: "Number of Ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
+pub const NAVY: Look = Look { measure: "Number Of Ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
 pub const NAVY_STRENGTH: Look = Look { measure: "Current Hull Strength (HP)", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
 const NAVY_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::follow(true), chart::days(14), chart::END_LABELS, chart::FROM, chart::TO, chart::LOG];
 

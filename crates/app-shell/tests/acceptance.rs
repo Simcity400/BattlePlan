@@ -5067,7 +5067,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     let (roads, ports) = ("40%", "65%");
     let shows = |snapshot: &Value, progress: &str| {
         let nodes = rows(snapshot);
-        nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::DATA_MISSING) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
+        nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::NOT_RECORDED) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
     };
     let spoken = |snapshot: &Value, text: &str| labels(snapshot).iter().any(|label| label.contains(text));
 
@@ -5078,7 +5078,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("following.json") })],
         vec![app(json!({ "Header": [0, "Follow"] })), frames(2), json!("settle"), frames(2)],
         vec![json!({ "a11y-click": "Choose Country" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
-        vec![json!({ "press": "Find a faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
+        vec![json!({ "press": "Find A Faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
         vec![json!({ "press": "Bexmark Compact" }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("chosen.json") })],
         at(40),
     ]);
@@ -5091,7 +5091,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
 
     let opened_snap = run.snapshot("opened.json");
     assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the tile's Choose country opens its chooser: {:#}", opened_snap["intents"]);
-    assert!(find(&opened_snap, "Find a faction").is_some(), "the one chooser offers the faction search beside the country's");
+    assert!(find(&opened_snap, "Find A Faction").is_some(), "the one chooser offers the faction search beside the country's");
     assert!(find(&opened_snap, "Zenith Accord").is_some() && find(&opened_snap, "Bexmark Compact").is_some(), "every faction of the hour is listed by its recorded name: {:?}", labels(&opened_snap));
     let follow = find(&opened_snap, "Follow header country’s faction").expect("unset, the faction row that follows the header is offered");
     assert!(follow["actions"].as_array().unwrap().iter().any(|action| action == "Click"), "and is a control the accessibility tree can press: {follow:#}");

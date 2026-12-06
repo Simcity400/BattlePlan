@@ -21,7 +21,7 @@ use widget_core::art::ArtAtlas;
 use widget_core::ctx::baseline;
 use widget_core::date::{format_date_time, format_day};
 use widget_core::format::format_shown;
-use crate::missing::{BUSY, DASH, DATA_MISSING};
+use crate::missing::{BUSY, DASH, NOT_RECORDED};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
@@ -1255,14 +1255,14 @@ fn lay(
         }
         Some(Read::Missing(why) | Read::Unsupported(why)) => {
             crate::missing::met("Commander Dossier", why, None);
-            let shaped = text.shape(DATA_MISSING, &body_style, Some(inner_w));
+            let shaped = text.shape(NOT_RECORDED, &body_style, Some(inner_w));
             b.text(Key::of("leader dossier missing"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
             nodes.push(crate::access::Node {
                 key: Key::of("leader dossier missing"),
                 parent: None,
                 role: egui::accesskit::Role::Label,
                 actionable: false,
-                name: DATA_MISSING.to_owned(),
+                name: NOT_RECORDED.to_owned(),
                 value: None,
                 bounds: Rect::new(inner_x, y, inner_x + inner_w, y + row_h),
             });

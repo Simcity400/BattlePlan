@@ -508,7 +508,7 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
 }
 
 pub const SHARES_WITHHELD: &str = "Share unavailable";
-pub const NOT_SPLIT: &str = widget_core::missing::DATA_MISSING;
+pub const NOT_SPLIT: &str = widget_core::missing::NOT_RECORDED;
 
 pub fn composition_note<'a>(c: &Ctx2<'_, '_>) -> Option<&'a str> {
     if c.whole.unsplit.is_some() {

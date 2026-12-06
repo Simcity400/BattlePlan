@@ -35,7 +35,7 @@ const NOT_SERIES_STATE: &str = "This race reads a series at the playhead, and it
 const NO_COUNTRY_READING: &str = "The recording holds no world tension contribution for this country at this hour.";
 
 pub const CONTRIBUTION: ColumnSpec = ColumnSpec::new("contribution", CellKind::Value, "Signed threat contribution of the country in this holder slot, in percentage points (hundred-thousandths)")
-    .label("Contribution to World Tension")
+    .label("Contribution To World Tension")
     .unit("%")
     .decimals(FIXED5);
 
@@ -45,7 +45,7 @@ pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "World t
     .decimals(FIXED5);
 
 pub const SHARE: ColumnSpec = ColumnSpec::new("share", CellKind::Value, "The country's share of the world tension the game shows: its signed contribution times world tension over the sum of every contribution (ThreatTotals.sum), in percentage points (hundred-thousandths)")
-    .label("Share of World Tension")
+    .label("Share Of World Tension")
     .unit("%")
     .decimals(FIXED5);
 
@@ -261,13 +261,13 @@ impl Stream for WorldTensionStream {
 
 const SIGNED_PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: true, percent: Percent::Points, unit: None });
 
-pub const LINES_LOOK: Look = Look { measure: "Contribution to World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+pub const LINES_LOOK: Look = Look { measure: "Contribution To World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
-pub const STACK_LOOK: Look = Look { measure: "Contribution to World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+pub const STACK_LOOK: Look = Look { measure: "Contribution To World Tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
 const PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: false, percent: Percent::Points, unit: None });
 
-pub const SHARE_LOOK: Look = Look { measure: "Share of World Tension", format: PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+pub const SHARE_LOOK: Look = Look { measure: "Share Of World Tension", format: PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
 
 pub const UNIT: &str = "World Tension";
 
@@ -525,7 +525,7 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     } else {
         kept_slots.into_iter().collect()
     };
-    let mut b = BarsBuilder::net(hour, "Contribution to World Tension", SIGNED_PERCENT, ("In", "Out"), Format::Integer);
+    let mut b = BarsBuilder::net(hour, "Contribution To World Tension", SIGNED_PERCENT, ("In", "Out"), Format::Integer);
     b.sorted(Direction::Descending).ranked();
     if chosen.is_empty()
         && let Some(top) = options.count(TOP.name)

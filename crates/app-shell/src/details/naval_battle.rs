@@ -9,7 +9,7 @@ use game_model::naval_battle::{
 use scene_marks::{ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole, TypeStyle};
 use super::land_battle::{countries_summary, figure_display};
-use crate::missing::{BUSY, DASH, DATA_MISSING};
+use crate::missing::{BUSY, DASH, NOT_RECORDED};
 use widget_core::tooltip::{TipRow, TipValue, Tone};
 use widget_core::{Fixed, Format};
 
@@ -594,7 +594,7 @@ pub fn lay_details(
         }
         DetailState::Missing(why) | DetailState::Failed(why) => {
             let retryable = matches!(detail, DetailState::Failed(_));
-            let msg = if retryable { format!("{DETAIL_UNREAD} {why}") } else { DATA_MISSING.to_owned() };
+            let msg = if retryable { format!("{DETAIL_UNREAD} {why}") } else { NOT_RECORDED.to_owned() };
             let shaped = text.shape(&msg, &body_style, Some(inner_w));
             let msg_y = body.y0 + pad + pad;
             b.text(
@@ -613,7 +613,7 @@ pub fn lay_details(
                 parent: None,
                 role: egui::accesskit::Role::Status,
                 actionable: false,
-                name: if retryable { DETAIL_UNREAD } else { DATA_MISSING }.to_owned(),
+                name: if retryable { DETAIL_UNREAD } else { NOT_RECORDED }.to_owned(),
                 value: retryable.then(|| why.clone()),
                 bounds: body,
             });
@@ -959,7 +959,7 @@ pub fn hover_tooltip_rows(read: &Read<NavalBattleDetail>, as_of: i32) -> Vec<Tip
     match read {
         Read::Loading => vec![divider_row(BUSY, TipValue::Text(String::new()), false, Tone::Muted)],
         Read::Failed(_) => vec![divider_row("Couldn’t load battle details.", TipValue::Text(String::new()), false, Tone::Muted)],
-        Read::Missing(_) | Read::Unsupported(_) | Read::Empty => vec![divider_row(DATA_MISSING, TipValue::Text(String::new()), false, Tone::Muted)],
+        Read::Missing(_) | Read::Unsupported(_) | Read::Empty => vec![divider_row(NOT_RECORDED, TipValue::Text(String::new()), false, Tone::Muted)],
         Read::Ready(detail) => {
             let mut rows = Vec::new();
             let (_, fleets) = detail.fleets_at(as_of, true, as_of);

@@ -25,8 +25,8 @@ pub const GARRISON: ColumnSpec = ColumnSpec::new("garrison", CellKind::Value, "T
 pub const STRENGTH: ColumnSpec = ColumnSpec::new("garrison-strength", CellKind::Value, "The garrison's strength in percent, from the derived GarrisonStrengths figure (hundred-thousandths of the whole); not recorded naming why the derivation could not give it").label("Garrison Strength").unit("%").decimals(5);
 pub const REQUIRED: ColumnSpec = ColumnSpec::new("required-manpower", CellKind::Value, "The manpower the garrison requires, from StateGarrisons.required_manpower").label("Required Manpower");
 pub const ASSIGNED: ColumnSpec = ColumnSpec::new("assigned-manpower", CellKind::Value, "The manpower assigned to the garrison: the sum of the state's StateAssignedManpower amounts, zero where it has none").label("Assigned Manpower");
-pub const RESISTANCE_SPEED: ColumnSpec = ColumnSpec::new("resistance-speed", CellKind::Value, "The daily change of the state's resistance in percentage points; the recording holds hundred-thousandths").label("Resistance Speed").unit("pp per Day").decimals(5);
-pub const COMPLIANCE_SPEED: ColumnSpec = ColumnSpec::new("compliance-speed", CellKind::Value, "The daily change of the state's compliance in percentage points; the recording holds hundred-thousandths").label("Compliance Speed").unit("pp per Day").decimals(5);
+pub const RESISTANCE_SPEED: ColumnSpec = ColumnSpec::new("resistance-speed", CellKind::Value, "The daily change of the state's resistance in percentage points; the recording holds hundred-thousandths").label("Resistance Speed").unit("pp Per Day").decimals(5);
+pub const COMPLIANCE_SPEED: ColumnSpec = ColumnSpec::new("compliance-speed", CellKind::Value, "The daily change of the state's compliance in percentage points; the recording holds hundred-thousandths").label("Compliance Speed").unit("pp Per Day").decimals(5);
 pub const OCCUPIED: ColumnSpec = ColumnSpec::new("occupied", CellKind::Text, "The name of the occupied country the state's resistance acts for, from StateResistance.country, which can differ from the owner").label("Occupied Country");
 pub const OCCUPIER_KEY: ColumnSpec = ColumnSpec::new("occupier-key", CellKind::Text, "The occupier's tag#slot at the hour, the key a country filter matches");
 pub const OCCUPIED_KEY: ColumnSpec = ColumnSpec::new("occupied-key", CellKind::Text, "The occupied country's tag#slot at the hour, the key a country filter matches");
@@ -312,7 +312,7 @@ impl Default for OccupiedStates {
 
 impl OccupiedStates {
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
-        let speed = Format::Number(NumberFormat::new(RESISTANCE_SPEED.decimals).signed().unit("pp per Day"));
+        let speed = Format::Number(NumberFormat::new(RESISTANCE_SPEED.decimals).signed().unit("pp Per Day"));
         let columns = OCCUPIED_STATES.columns.iter().map(|c| {
             let format = match c.key {
                 _ if c.kind != CellKind::Value => None,

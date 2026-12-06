@@ -24,7 +24,7 @@ pub static KIND_CHOICES: Choices = Choices {
     art: None,
     group: None,
     choose: "Choose kinds",
-    find: "Find an agreement kind",
+    find: "Find An Agreement Kind",
     every: None,
     unset: Unset::Every,
 };

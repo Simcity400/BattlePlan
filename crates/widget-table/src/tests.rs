@@ -1313,7 +1313,7 @@ fn copy_carries_every_component_of_each_figure_without_a_qualification() {
     let m = t.build().unwrap().into_model();
     assert_eq!(exact_text(&m, 0, of.index()), "3 / 20");
     assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
-    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Data missing");
+    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Not recorded");
 }
 
 #[test]
@@ -1332,8 +1332,8 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
     assert!(!cell_of(p, army.index()).printed.contains("42"), "a column declared not recorded never draws a supplied figure");
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
-    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Data missing"));
-    assert_eq!(exact_text(&m, 0, army.index()), "Data missing");
+    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Not recorded"));
+    assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
@@ -1379,9 +1379,9 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let p = &d.layout.placed[0];
-    assert_eq!(cell_of(p, allies.index()).spoken, "Data missing");
+    assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
-    assert_eq!(exact_text(&m, 0, allies.index()), "Data missing");
+    assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
     let mut t = TableBuilder::new(1);

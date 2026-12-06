@@ -109,8 +109,7 @@ pub fn construction_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i
             r.muted();
         }
     }
-    let shown = format!("{} construction projects", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Construction Project", "Construction Projects");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);

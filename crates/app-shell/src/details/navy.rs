@@ -22,7 +22,7 @@ pub const HOME_LABEL: &str = "Home Base";
 pub const AUTOMATIC_LABEL: &str = "Automatic Home Base";
 pub const SHIPS_LABEL: &str = "Current Strength";
 pub const PRIORITY_LABEL: &str = "Repair Priority";
-pub const SPLIT_LABEL: &str = "Split for Repair";
+pub const SPLIT_LABEL: &str = "Split For Repair";
 pub const REINFORCE_LABEL: &str = "Automatic Reinforcement";
 pub const REFIT_LABEL: &str = "Refit Design";
 pub const AFTER_LABEL: &str = "Refit Design After Repair";
@@ -366,7 +366,7 @@ mod tests {
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
             assert_eq!(handle.counts().batches, 2, "{}: the hour before and the hour, a batch each, for the first picture", job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::DATA_MISSING, "{}: the window reads its country: {:?}", job.subject, values(&facts));
+            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{}: the window reads its country: {:?}", job.subject, values(&facts));
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }

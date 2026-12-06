@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use app_shell::details::production::{self, Hit, ProducedRead, ProductionDetails, Wanted};
 use app_shell::details::reading::Missing;
-use app_shell::missing::{DASH, DATA_MISSING};
+use app_shell::missing::{DASH, NOT_RECORDED};
 use app_state::Machine;
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
@@ -241,7 +241,7 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
     bench.sync();
     let err_access = bench.host.access(&bench.details, 1.0);
     let err_win = err_access.iter().find(|w| w.id == err_id).unwrap();
-    assert_eq!(err_win.nodes.iter().filter(|n| n.name == DATA_MISSING).count(), 1, "a refused read says Data missing once");
+    assert_eq!(err_win.nodes.iter().filter(|n| n.name == NOT_RECORDED).count(), 1, "a refused read says not recorded once");
     assert!(!err_win.nodes.iter().any(|n| n.name.contains("temporarily unavailable")), "the refusal's reason is not shown");
     assert!(bench.host.follow(&bench.details, &mut Vec::new(), &|_| None).is_empty(), "a refused window does not ask again for the same hour");
 }

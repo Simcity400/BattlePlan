@@ -16,7 +16,7 @@ use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_cho
 
 pub const TOP_REGIONS: OptionSpec = OptionSpec {
     name: "top",
-    label: "Number of Regions",
+    label: "Number Of Regions",
     kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) },
 };
 

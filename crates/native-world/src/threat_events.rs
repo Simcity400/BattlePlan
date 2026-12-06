@@ -517,9 +517,7 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
             .figure(added, Figure::of(value(&cells[ADDED])))
             .text(until, until_text(&cells[UNTIL]));
     }
-    let noun = if page.total == 1 { "threat event" } else { "threat events" };
-    let shown = format!("{} {noun}", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Threat Event", "Threat Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -694,7 +692,7 @@ mod tests {
         assert_eq!(widget_table::exact_text(&model, second, added), "\u{2212}2.5%");
         assert_eq!(widget_table::exact_text(&model, late, until), STILL_LISTED);
         assert_eq!(model.spec().gaps.len(), 1);
-        assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "5 threat events"));
+        assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "5 Threat Events"));
 
         let opt = EVENTS.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("K01#1"))))]).unwrap();
         assert_eq!(filter(&opt), Some(Filter::one(SLOT as u8, 1)));

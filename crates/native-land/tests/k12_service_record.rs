@@ -10,7 +10,7 @@ use game_model::battle_link::LandBattleKey;
 use game_model::division_career::HISTORY_OPERATION;
 use native_land::division_choices::{self, DIVISION_CHOICES_DESC, DIVISION_OPTION};
 use native_land::service_record::{self, KIND_AWARD, KIND_BATTLE, KIND_CAREER, KIND_CREATED, KIND_REMOVED, SERVICE_RECORD};
-use native_land::service_record_view::{self, CHOOSE, EMPTY, SHOW_OPTION};
+use native_land::service_record_view::{self, CHOOSE, SHOW_OPTION};
 use replay_data::rows::{
     CountryLinkRow, DivisionEventRow, DivisionHistoryRow, DivisionKillsRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow,
     DivisionTemplateRow, EquipmentDestructionCause as Cause, LandBattleRow, LandCombatRow, LandCombatSideRow, LexicalTokenRow, NameOperands, ProvinceNameRow, ProvinceRow, Recorded, StateRow,
@@ -406,7 +406,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     let page_702 = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_702) });
     let model_702 = (program.project)(&opt_702, &page_702, &beside, 24).unwrap();
     assert_eq!(model_702.len(), 1, "summary row stays even with zero log entries");
-    assert_eq!(model_702.spec().end_note.as_deref(), Some(EMPTY));
+    assert_eq!(model_702.spec().end_note.as_deref(), Some("0 Service Record Entries"));
 
     let opt_gone = view.options([(DIVISION_OPTION.name.to_owned(), OptionValue::Row(Some(Arc::from("9999"))))]).unwrap();
     let page_gone = baked.page(24, Ask { offset: 0, limit: 20, filter: (program.filter)(&opt_gone) });

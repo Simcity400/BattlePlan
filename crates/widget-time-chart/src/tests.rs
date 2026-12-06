@@ -1073,7 +1073,7 @@ fn an_inspected_missing_reading_stays_in_the_accessibility_tree() {
     let m = gappy();
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 45), line: Some(RowKey::from("A")), ..ChartState::default() }, 600.0, 240.0);
     let point = d.scene.semantics().into_iter().find(|n| n.role == Role::Point).expect("a point node for the missing reading");
-    assert!(point.value.as_ref().is_some_and(|v| v.spoken.contains(widget_core::missing::DATA_MISSING)), "{point:?}");
+    assert!(point.value.as_ref().is_some_and(|v| v.spoken.contains(widget_core::missing::NOT_RECORDED)), "{point:?}");
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936, known(5));
@@ -1875,7 +1875,7 @@ fn a_reason_changed_in_place_is_still_said_as_data_missing_and_never_by_its_word
     };
     let l = relaid(&kit, &with("old reason"), &with("new reason"), &ChartState::default(), 600.0, 240.0);
     let said = &l.lines[0].spoken.spoken;
-    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("new reason") && !said.contains("old reason"), "{:?}", l.lines[0].spoken);
+    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("new reason") && !said.contains("old reason"), "{:?}", l.lines[0].spoken);
 }
 
 #[test]
@@ -2963,7 +2963,7 @@ fn keyboard_inspection_announces_held_ranges_and_distinguishes_dark_kinds() {
     let gap = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(H1936 + 10, H1936 + 19));
     assert!(spoken(H1936 + 12).ends_with(&gap) && !spoken(H1936 + 12).contains(WHY), "a gap is said as Recording gap with its hours: {}", spoken(H1936 + 12));
     assert_eq!(row(H1936 + 12), TipValue::Text(gap), "and its hour row says the same");
-    assert!(spoken(H1936 + 22).ends_with(widget_core::missing::DATA_MISSING) && !spoken(H1936 + 22).contains(WHY), "a blindness is missing data: {}", spoken(H1936 + 22));
+    assert!(spoken(H1936 + 22).ends_with(widget_core::missing::NOT_RECORDED) && !spoken(H1936 + 22).contains(WHY), "a blindness is missing data: {}", spoken(H1936 + 22));
 }
 
 #[test]
@@ -3175,7 +3175,7 @@ fn marker_gaps_and_unrecorded_markers_draw_in_lane_without_blocking_series() {
     assert!(d.layout.marker_lane.height() > 0.0);
     let gkey = d.layout.marker_gaps[0].key.clone();
     let gtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::MarkerGap(gkey.clone()), None).unwrap();
-    assert!(gtip.title.starts_with(widget_core::missing::DATA_MISSING));
+    assert!(gtip.title.starts_with(widget_core::missing::NOT_RECORDED));
     assert!(gtip.note.is_none() && gtip.rows.is_empty());
     let mtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::Marker(RowKey::from("m1")), None).unwrap();
     assert_eq!(mtip.title, widget_core::missing::DASH);

@@ -1704,7 +1704,7 @@ fn an_option_shown_by_another_leaves_the_menu_while_its_rule_fails_and_keeps_its
     use crate::layout::{Catalogue, Cell, Is, OptionEntry, OptionKind, OptionValue, PagesDocument, Size, TimeKind, ViewEntry, ViewRef, When, COUNTRY_OPTION};
     let losses = ViewRef { kind: "losses".into(), view: "race".into() };
     let kind = OptionEntry { name: "kind".into(), label: "Count".into(), kind: OptionKind::Choice { choices: vec!["ships".into(), "convoys".into(), "both".into()], default: "both".into() }, single_country: false, when: None };
-    let split = OptionEntry { name: "split".into(), label: "Split Bars by Kind".into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["both".into()]) }) };
+    let split = OptionEntry { name: "split".into(), label: "Split Bars By Kind".into(), kind: OptionKind::Toggle { default: false }, single_country: false, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["both".into()]) }) };
     let names = OptionEntry { name: "names".into(), label: "Names in bars".into(), kind: OptionKind::Toggle { default: true }, single_country: false, when: Some(When { option: "split".into(), is: Is::Toggle(true) }) };
     let country = OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true, when: Some(When { option: "kind".into(), is: Is::Choices(vec!["ships".into(), "convoys".into()]) }) };
     let entry = ViewEntry { view: losses.clone(), title: "Naval Losses".into(), category: "Navy".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options: vec![kind, split, names, country], times: vec![TimeKind::Follow], map: false };

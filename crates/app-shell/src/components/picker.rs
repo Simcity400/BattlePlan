@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn a_failed_country_read_offers_try_again_and_reports_it() {
         let (kit, ctx) = harness();
-        let entries = [unset_entry("Follow the Player", Icon::Globe, true)];
+        let entries = [unset_entry("Follow The Player", Icon::Globe, true)];
         let why = "Couldn’t read the recording’s countries: the file is busy";
         let pop = Id::new("failed picker");
         let run = |events: Vec<egui::Event>, retry: bool| {
@@ -518,7 +518,7 @@ mod tests {
             crate::header::Country { tag: "ZZB".into(), slot: 1, name: Some("Bexmark".into()), name_missing: None, art: None },
             crate::header::Country { tag: "ZZA".into(), slot: 2, name: Some("Zedland".into()), name_missing: None, art: None },
         ];
-        let entries: Vec<PickerEntry<'_>> = std::iter::once(unset_entry("Follow the Player", Icon::Globe, true)).chain(countries.iter().map(|c| country_entry(c, false))).collect();
+        let entries: Vec<PickerEntry<'_>> = std::iter::once(unset_entry("Follow The Player", Icon::Globe, true)).chain(countries.iter().map(|c| country_entry(c, false))).collect();
         let pop = Id::new("test_picker_pop");
         let run_in = |pop: Id, events: Vec<egui::Event>| shown(&ctx, &kit, pop, events, |m| picker(m, config(pop.with("body"), None, false, kit.c.picker_list_max_height), &entries)).0;
         let run = |events: Vec<egui::Event>| run_in(pop, events);

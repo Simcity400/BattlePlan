@@ -232,7 +232,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         span: None,
     }
     .text(&pinned);
-    assert_eq!(bare.title.as_deref(), Some("Data missing"));
+    assert_eq!(bare.title.as_deref(), Some("Not recorded"));
     assert_eq!((bare.detail, bare.actions), (None, vec![Action::ChangeTime]), "no reason and no Details button");
 
     let refusal = |cause: Option<Cause>, reason: &str| Body::Refused {
@@ -245,7 +245,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     };
     for refused in [refusal(Some(Cause::Dlc { dlc_name: "No Step Back".into() }), ""), refusal(None, "Routes were not read."), refusal(None, "")] {
         let said = refused.text(&plain);
-        assert_eq!(said.title.as_deref(), Some("Data missing"));
+        assert_eq!(said.title.as_deref(), Some("Not recorded"));
         assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
     let recording = std::sync::Arc::new(unheld::Unheld::default());

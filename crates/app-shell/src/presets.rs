@@ -14,7 +14,7 @@ struct StaticPreset {
 const STATIC_PRESETS: &[StaticPreset] = &[
     StaticPreset { id: "game-score:view=race", kind: "game-score", view: "race", title: "Game Score Race", category: "Overview", choices: &[] },
     StaticPreset { id: "game-score:view=lines", kind: "game-score", view: "lines", title: "Game Score: Lines Over Time", category: "Overview", choices: &[] },
-    StaticPreset { id: "wars:view=countries", kind: "wars", view: "countries", title: "Wars by Country", category: "Diplomacy", choices: &[] },
+    StaticPreset { id: "wars:view=countries", kind: "wars", view: "countries", title: "Wars By Country", category: "Diplomacy", choices: &[] },
     StaticPreset {
         id: "world-tension:values=recorded",
         kind: "world-tension",
@@ -48,7 +48,7 @@ const STATIC_PRESETS: &[StaticPreset] = &[
     },
     StaticPreset { id: "equipment-stockpile:view=time", kind: "equipment-stockpile", view: "time", title: "Stockpile Over Time", category: "Economy", choices: &[] },
     StaticPreset { id: "resource-balance:view=time", kind: "resource-balance", view: "time", title: "Resources Over Time", category: "Economy", choices: &[] },
-    StaticPreset { id: "fuel-branches:view=time", kind: "fuel-branches", view: "time", title: "Fuel by Branch Over Time", category: "Economy", choices: &[] },
+    StaticPreset { id: "fuel-branches:view=time", kind: "fuel-branches", view: "time", title: "Fuel By Branch Over Time", category: "Economy", choices: &[] },
     StaticPreset { id: "international-market:view=requests", kind: "international-market", view: "requests", title: "Market Requests", category: "Economy", choices: &[] },
     StaticPreset { id: "international-market:view=inventory", kind: "international-market", view: "inventory", title: "Market Inventory", category: "Economy", choices: &[] },
     StaticPreset { id: "dockyard-spending:view=months", kind: "dockyard-spending", view: "months", title: "Dockyard Spending Over Time", category: "Economy", choices: &[] },
@@ -83,7 +83,7 @@ const STATIC_PRESETS: &[StaticPreset] = &[
     StaticPreset { id: "army-size:view=mix", kind: "army-size", view: "mix", title: "Army Composition", category: "Army", choices: &[] },
     StaticPreset { id: "army-size:view=breakdown", kind: "army-size", view: "breakdown", title: "Army Breakdown", category: "Army", choices: &[] },
     StaticPreset { id: "general-career:view=dossier", kind: "general-career", view: "dossier", title: "General Career: Dossier", category: "Army", choices: &[] },
-    StaticPreset { id: "division-equipment:view=template", kind: "division-equipment", view: "template", title: "Division Equipment by Template", category: "Army", choices: &[] },
+    StaticPreset { id: "division-equipment:view=template", kind: "division-equipment", view: "template", title: "Division Equipment By Template", category: "Army", choices: &[] },
     StaticPreset { id: "air-force-size:view=lines", kind: "air-force-size", view: "lines", title: "Air Force Size Over Time", category: "Air", choices: &[] },
     StaticPreset { id: "air-force-size:view=mix", kind: "air-force-size", view: "mix", title: "Air Force Size: By Type", category: "Air", choices: &[] },
     StaticPreset { id: "air-kills-losses:view=lines", kind: "air-kills-losses", view: "lines", title: "Air Kills & Losses Over Time", category: "Air", choices: &[] },
@@ -98,7 +98,7 @@ const STATIC_PRESETS: &[StaticPreset] = &[
     StaticPreset { id: "territory:rule=occupied", kind: "territory", view: "race", title: "Occupied Territory", category: "Occupation", choices: &[("rule", "occupied")] },
     StaticPreset { id: "territory:rule=occupied,view=lines", kind: "territory", view: "lines", title: "Occupied Territory Over Time", category: "Occupation", choices: &[("rule", "occupied")] },
     StaticPreset { id: "occupation-trend:view=race", kind: "occupation-trend", view: "race", title: "Occupation Trend Race", category: "Occupation", choices: &[] },
-    StaticPreset { id: "occupation-trend:view=mix", kind: "occupation-trend", view: "mix", title: "Occupation Trend of One Country", category: "Occupation", choices: &[] },
+    StaticPreset { id: "occupation-trend:view=mix", kind: "occupation-trend", view: "mix", title: "Occupation Trend Of One Country", category: "Occupation", choices: &[] },
     StaticPreset {
         id: "occupation-reserve-manpower:show=breakdown",
         kind: "occupation-reserve-manpower",

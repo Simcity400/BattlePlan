@@ -5,7 +5,7 @@ use crate::value::Reason;
 
 pub const DASH: &str = "\u{2014}";
 pub const BUSY: &str = "\u{2026}";
-pub const DATA_MISSING: &str = "Data missing";
+pub const NOT_RECORDED: &str = "Not recorded";
 pub const RECORDING_GAP: &str = "Recording gap";
 
 thread_local! {

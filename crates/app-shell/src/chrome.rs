@@ -63,7 +63,7 @@ pub const OPEN_FOLDER_SETTINGS: &str = "Open Folder Settings";
 pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
 pub const CLEAR_SEARCH: &str = "Clear Search";
 pub const SHOW_MORE: &str = "Show More";
-pub const OPEN_RECORDING: &str = "Open a Recording…";
+pub const OPEN_RECORDING: &str = "Open A Recording…";
 
 pub fn no_match(query: &str) -> String {
     format!("No recordings match “{query}”.")
@@ -1655,7 +1655,7 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, notices: &[N
         }
         let unheld = reader.map(|reader| reader.unheld.groups()).unwrap_or_default();
         if !unheld.is_empty() {
-            m.wrapped(&format!("{} · {}", crate::missing::DATA_MISSING, unheld.len()), TypeRole::BodyStrong, c.row_ink);
+            m.wrapped(&format!("{} · {}", crate::missing::NOT_RECORDED, unheld.len()), TypeRole::BodyStrong, c.row_ink);
             for group in &unheld {
                 m.wrapped(&unheld_title(group), TypeRole::Body, c.quiet_ink);
                 let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {

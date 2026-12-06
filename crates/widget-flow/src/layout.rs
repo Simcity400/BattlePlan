@@ -742,7 +742,7 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
     if shown(&["bar", "amount", "unaccounted"], &[Shown::Missing]) {
-        entries.push(LegendEntry { label: widget_core::missing::DATA_MISSING.into(), colour: ground, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid });
+        entries.push(LegendEntry { label: widget_core::missing::NOT_RECORDED.into(), colour: ground, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid });
     }
     if shown(&["unaccounted", "rest"], &[Shown::Exact]) {
         entries.push(LegendEntry { label: crate::facts::UNACCOUNTED.into(), colour: ground, hatched: false, dash: None, pattern: widget_core::paint::Pattern::Solid });

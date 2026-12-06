@@ -150,7 +150,7 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
             b.build()
         }
         Kind::Net => {
-            let mut b = BarsBuilder::net(hour, "Net a day", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer);
+            let mut b = BarsBuilder::net(hour, "Net A Day", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer);
             for (i, res) in ["Oil", "Steel", "Rubber", "Chromium", "Tungsten"].into_iter().enumerate() {
                 if i == 4 {
                     b.row(res, Who::named(res, Paint::Series(9)), Value::NotApplicable(reason("This mod has no tungsten")));
@@ -183,7 +183,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         Kind::Stacked => ("Supply", "Share of divisions", widget_core::Icon::Shield),
         Kind::Butterfly => ("Lend-lease balance", "Industry", widget_core::Icon::ChartBars),
         Kind::Opponents => ("Casualties between countries", "Both sides", widget_core::Icon::Target),
-        Kind::Net => ("Resource balance", "Net a day", widget_core::Icon::Layers),
+        Kind::Net => ("Resource balance", "Net A Day", widget_core::Icon::Layers),
         Kind::Pair => ("Air kills & losses", "Planes", widget_core::Icon::Target),
         Kind::Gap => ("Naval losses", "Ships", widget_core::Icon::Shield),
         Kind::Waiting => ("Army size", "Reading", widget_core::Icon::Shield),
