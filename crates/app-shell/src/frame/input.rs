@@ -24,13 +24,14 @@ pub const CLOSE_WINDOW: &str = "Close";
 pub const MAP_TOOLS: &str = "Map Tools";
 pub const SIDEBAR: &str = "Sidebar";
 pub const TOP_BAR: &str = "Top Bar";
-pub const SHOW_PLAYHEAD: &str = "Go to Date";
+pub const SHOW_PLAYHEAD: &str = "Go To Date";
 pub const SWITCH_CAMPAIGN: &str = "Recording Details";
 pub const SPEED: &str = "Playback Speed";
 pub const EXPORT_PAGE: &str = "Export Page";
 pub const EXPORT_MAP: &str = "Export Map";
 pub const SAVE_OPTIONS: &str = "Save Options";
 pub const MORE_TOOLS: &str = "More Map Tools";
+pub const SHOW_EXPORT: &str = "Show The Export";
 
 pub fn egui_rect(r: Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(r.x0, r.y0), egui::pos2(r.x1, r.y1))
@@ -176,6 +177,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Done => Named::button(crate::arrange::DONE),
         Ctl::DoneMenu => Named::button(SAVE_OPTIONS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, done_menu_id()))),
         Ctl::More => Named::button(MORE_TOOLS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, more_id()))),
+        Ctl::Exporting => Named::button(bar.exporting.as_ref().map_or_else(|| SHOW_EXPORT.to_owned(), |chip| chip.spoken.clone())),
         Ctl::Aircraft => match &bar.aircraft {
             Some(chip) => Named::button(chip.spoken.clone()).with(|n| n.selected = Some(chip.open)),
             None => Named::button(String::new()),
@@ -574,6 +576,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             }
         }
         Ctl::Edit if clicked => app(acts, AppEvent::Pages(PagesEvent::Edit)),
+        Ctl::Exporting if clicked => app(acts, AppEvent::Export(app_state::export::ExportEvent::Show)),
         Ctl::ExportPage if clicked => app(acts, AppEvent::ExportOf(app_state::export::Target::Page(app_ref.pages().shown().clone()))),
         Ctl::AddWidget if clicked => app(acts, AppEvent::Pages(PagesEvent::Picker)),
         Ctl::ResetLayout if clicked => app(acts, AppEvent::Pages(PagesEvent::Reset)),
@@ -1020,7 +1023,7 @@ fn date_chip(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, k
         timeline_from_chip(ui, frame, laid, model, kit, response, acts, look);
         return;
     }
-    let bounds = Some(crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: timeline.extent.first as i32, last: timeline.extent.last as i32 }, &timeline.gaps.iter().map(|&(a, z)| (a as i32, z as i32)).collect::<Vec<_>>()));
+    let bounds = Some(crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: timeline.extent.first as i32, last: timeline.extent.last as i32 }, &timeline.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32)).collect::<Vec<_>>()).with_loads(timeline.marks.iter().map(|&(at, ..)| at as i32)));
     if let Some(hour) = crate::components::calendar::chip_picker(ui, kit, response, Some(timeline.position.floor() as i32), bounds.as_ref()) {
         app(acts, AppEvent::Playback(PlaybackEvent::Seek(hour)));
     }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use app_shell::export::{Chosen, Control, Device, Drawing, Finished, Follow, Inputs, Recipe, Run, Setup, Stage, Stopped, Watch};
 use app_shell::publish::{Overwrite, Protection, Published};
-use app_state::export::{Crop, ExportConfig, Fps, Framed, Job, Output, Target, UHD_LEFT_OUT};
+use app_state::export::{Crop, ExportConfig, Fps, Framed, Job, Output, Quality, Target, UHD_LEFT_OUT};
 use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, TimeMode, ViewRef};
 use app_state::map::Place;
 use app_state::session::{Recording, Role};
@@ -366,6 +366,27 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
     assert_eq!((cli_done.frames, cli_done.samples), (30, Some(30)), "both encodings hold 30 verified samples");
     assert_eq!((gui_done.path, cli_done.path), (gui_out, cli_out));
     assert_eq!((lab.devices, lab.workers), (1, 1));
+
+    for (fps, rate) in [(Fps::TwentyFour, "24"), (Fps::OneTwenty, "120")] {
+        let per_second = f64::from(fps.per_second());
+        let args = command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "39", "--fps", rate, "--speed", rate, "--linear", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
+        assert_eq!(app_shell::export::job_of(&args, &recording).map(|job| job.config.fps), Ok(fps), "--fps {rate} exports at {rate}, never another rate");
+        for quality in [Quality::Standard, Quality::High, Quality::Max] {
+            let out = dir.0.join(format!("rate-{rate}-{quality:?}.mp4"));
+            let config = ExportConfig { fps, quality, hours_per_second: per_second, ..video(10, 39) };
+            let recipe = gui(&job(&recording, alpha(), config, &out), &document, &recording, &reader).unwrap();
+            let mut frames = Hashes::default();
+            let control = Control::default();
+            works += 1;
+            let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker()), control: &control, work: Work { job: works, generation: 1 } };
+            let done = app_shell::export::run(&run, &mut frames).unwrap_or_else(|stopped| panic!("{rate} fps {quality:?}: {}", stopped.why()));
+            assert_eq!(frames.hours(), (10..=39).map(Some).collect::<Vec<_>>(), "{rate} fps {quality:?}: one frame an hour, each dated with its own hour");
+            assert_eq!((done.frames, done.samples), (30, Some(30)), "{rate} fps {quality:?}: the encoder takes the rate and the file holds 30 timed samples");
+        }
+    }
+    let unlisted = ["--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "39", "--fps", "25", "--out", &out_text];
+    let refused = app_shell::args::parse_export("export-video", unlisted.iter().map(OsString::from)).err().unwrap_or_default();
+    assert!(refused.contains(app_state::export::FPS_CHOICES), "an unlisted rate is refused by name: {refused}");
 }
 
 fn held_cancel(target: Target, stage: Stage, frame: u64, config: ExportConfig, name: &str) {
