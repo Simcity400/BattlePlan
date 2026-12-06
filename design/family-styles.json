@@ -135,11 +135,6 @@
    "on": ["stateInfoBand"]
   },
   "busyMark": "text-secondary",
-  "artBand": "fill-control-hover",
-  "artLabelInk": {
-   "role": "text-secondary",
-   "on": ["artBand"]
-  },
   "artEdge": "glass-edge",
   "tightPadLeft": 8,
   "tightPadRight": 4,

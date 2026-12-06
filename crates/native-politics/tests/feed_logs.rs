@@ -312,7 +312,7 @@ fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
     assert_eq!(words(&bridge.cells[decision::STATUS]).as_deref(), Some(feed_logs::ACTIVE), "a decision with a timer is active");
     assert_eq!(bridge.cells[decision::PP_COST], Cell::Value(Value::known(Fixed::new(5_000_000, 5).unwrap())), "50 PP spent");
     assert_eq!(bridge.cells[decision::CP_COST], Cell::Value(Value::known(Fixed::new(2_500_000, 5).unwrap())), "25 CP spent");
-    assert!(matches!(&bridge.cells[decision::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_decision_synth_dec_bridge"));
+    assert!(matches!(&bridge.cells[decision::ART], Cell::Art(art) if art.handle.as_ref() == "stand-in/1/GFX_decision_unknown/sprite/1/0/GFX_decision_synth_dec_bridge"));
 
     let border = find(&early, "Menn Border Decree");
     assert_eq!(border.cells[decision::TARGET], Cell::Int(0), "the target by holder slot");

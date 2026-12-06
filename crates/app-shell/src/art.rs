@@ -49,8 +49,9 @@ pub trait Loader: Send + Sync {
 }
 
 pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
-    let icon = match dataset::art::parse(handle).map_err(unavailable)? {
-        dataset::art::Handle::Flag(_) => return loader.flag(handle, size),
+    let (_, inner) = dataset::art::stand_in(handle);
+    let drawn = match dataset::art::parse(inner).map_err(unavailable)? {
+        dataset::art::Handle::Flag(_) => return loader.flag(inner, size),
         dataset::art::Handle::Equipment(icon) => loader.equipment(icon, ICON_EDGE),
         dataset::art::Handle::Unit(unit) => loader.unit(unit, ICON_EDGE),
         dataset::art::Handle::Sprite { name, frame } => loader.sprite(name, frame, ICON_EDGE),
@@ -58,7 +59,13 @@ pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Imag
         dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
         dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
         dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
-    }?;
+    };
+    let icon = drawn.or_else(|missing| {
+        dataset::art::placeholders(handle)
+            .into_iter()
+            .find_map(|sprite| loader.sprite(sprite, 0, ICON_EDGE).ok().map(|image| Image { fallback: Some(format!("{sprite} stands in: {}", missing.reason)), ..image }))
+            .ok_or(missing)
+    })?;
     let natural = [icon.width, icon.height];
     Ok(if icon.width > size[0] || icon.height > size[1] { icon.sized(contained(natural, size)) } else { icon })
 }
@@ -650,7 +657,8 @@ mod tests {
         assert_eq!(dispatch(&Stub, &eq_path.handle, SIZE).unwrap().name, format!("eq-path:gfx/interface/zz_carbine.png:{ICON_EDGE}"));
 
         let eq_unresolved = dataset::art::equipment(EquipmentIcon::Unresolved("no zz carbine picture"), "carbine");
-        assert_eq!(dispatch(&Stub, &eq_unresolved.handle, SIZE).unwrap_err().reason, "no zz carbine picture");
+        let stood_in = dispatch(&Stub, &eq_unresolved.handle, SIZE).unwrap();
+        assert_eq!((stood_in.name, stood_in.fallback.as_deref()), (format!("sprite:{}:0:{ICON_EDGE}", dataset::art::FALLBACK), Some("GFX_default_fallback_texture stands in: no zz carbine picture")), "an equipment picture that is not resolved stands in with the game's generic placeholder");
 
         let template = dataset::art::template(121, Some("zz_troopers"), "TR");
         assert_eq!(dispatch(&Stub, &template.handle, SIZE).unwrap().name, format!("template:121:zz_troopers:{ICON_EDGE}"));
@@ -672,6 +680,63 @@ mod tests {
 
         let bad = dispatch(&Stub, "bogus/1/nope", SIZE).expect_err("unknown handle must become a named placeholder");
         assert!(bad.reason.contains("bogus/1/nope"), "{}", bad.reason);
+    }
+
+    struct Sparse(&'static [&'static str]);
+
+    impl Loader for Sparse {
+        fn flag(&self, handle: &str, _: ArtSize) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{handle} is not drawn")))
+        }
+
+        fn equipment(&self, _: EquipmentIcon<'_>, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable("the equipment picture is not drawn"))
+        }
+
+        fn unit(&self, unit: &str, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{unit} is not drawn")))
+        }
+
+        fn sprite(&self, name: &str, frame: u32, edge: u32) -> Result<Image, Unavailable> {
+            if self.0.contains(&name) { ok(format!("sprite:{name}:{frame}:{edge}"), [5, 0, 0, 255]) } else { Err(unavailable(format!("{name} is not declared"))) }
+        }
+
+        fn portrait(&self, _: u32, identity: &str, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{identity} is not drawn")))
+        }
+
+        fn resource(&self, token: &str, _: u32, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{token} is not drawn")))
+        }
+
+        fn text_icon(&self, name: &str, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{name} is not drawn")))
+        }
+
+        fn template(&self, custom: u16, _: Option<&str>, _: u32) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("template {custom} is not drawn")))
+        }
+
+        fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
+            Err(unavailable(format!("{handle} is not drawn")))
+        }
+    }
+
+    #[test]
+    fn a_missing_picture_draws_the_games_placeholder_for_its_kind_then_the_generic_one_and_a_flag_none() {
+        use dataset::art::{FALLBACK, IDEA_UNKNOWN, PORTRAIT_UNKNOWN, UNIT_UNKNOWN};
+        let held = Sparse(&[IDEA_UNKNOWN, PORTRAIT_UNKNOWN, UNIT_UNKNOWN, FALLBACK, "GFX_zz_drawn"]);
+        let drawn = |loader: &dyn Loader, art: &widget_core::Art| dispatch(loader, &art.handle, SIZE).map(|image| (image.name, image.fallback));
+        let sprite = |name: &str| format!("sprite:{name}:0:{ICON_EDGE}");
+        let idea = dataset::art::standing_in(IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_zz_rain", "Rain"));
+        assert_eq!(drawn(&held, &dataset::art::standing_in(IDEA_UNKNOWN, dataset::art::sprite("GFX_zz_drawn", "D"))), Ok((sprite("GFX_zz_drawn"), None)), "a picture that is drawn needs no placeholder");
+        assert!(matches!(drawn(&held, &idea), Ok((name, Some(why))) if name == sprite(IDEA_UNKNOWN) && why.contains("GFX_idea_zz_rain")), "an idea without its picture draws the idea placeholder, noting why");
+        assert!(matches!(drawn(&held, &dataset::art::portrait(1, "gfx/leaders/zz_gone.dds", "LD")), Ok((name, Some(_))) if name == sprite(PORTRAIT_UNKNOWN)));
+        assert!(matches!(drawn(&held, &dataset::art::unit("zz_troopers", "TR")), Ok((name, Some(_))) if name == sprite(UNIT_UNKNOWN)));
+        assert!(matches!(drawn(&held, &dataset::art::equipment(EquipmentIcon::Sprite("GFX_zz_gone"), "eq")), Ok((name, Some(_))) if name == sprite(FALLBACK)), "art the game has no placeholder of its own for draws the generic one");
+        assert!(matches!(drawn(&Sparse(&[FALLBACK]), &idea), Ok((name, Some(_))) if name == sprite(FALLBACK)), "a recording without the idea placeholder falls to the generic one");
+        assert!(matches!(drawn(&Sparse(&[]), &idea), Err(why) if why.reason.contains("GFX_idea_zz_rain")), "without either placeholder the picture is not recorded, naming why");
+        assert!(drawn(&held, &dataset::art::flag(["ZZA"], "ZZA")).is_err(), "the game draws no placeholder for a flag");
     }
 
     #[test]
@@ -747,6 +812,7 @@ mod tests {
             "  spriteType = { name = \"GFX_zz_resources\" texturefile = \"gfx/interface/zz_resources.png\" noOfFrames = 2 }\n",
             "  spriteType = { name = \"GFX_zz_quill_icon\" texturefile = \"gfx/interface/zz_sprite.png\" }\n",
             "  spriteType = { name = \"GFX_div_templ_7_large\" texturefile = \"gfx/interface/zz_equip.png\" }\n",
+            "  spriteType = { name = \"GFX_idea_unknown\" texturefile = \"gfx/interface/zz_replaced.png\" }\n",
             "}\n",
         );
         let gui = concat!(
@@ -868,6 +934,11 @@ mod tests {
         check_shader_sprite(&dataset::art::text_icon("zz_quill_icon", "q").handle, [11, 22, 33, 255], "GFX_zz_quill_icon");
         let missing_text_icon = at(&*loader, &dataset::art::text_icon("zz_absent_icon", "abs").handle).expect_err("an undeclared text icon becomes a named placeholder");
         assert!(missing_text_icon.reason.contains("zz_absent_icon"), "{}", missing_text_icon.reason);
+
+        if has_dxc {
+            let stood_in = at(&*loader, &dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zz_absent", "abs")).handle).unwrap();
+            assert_eq!(stood_in.rgba, [5, 6, 7, 255], "the idea placeholder is read through the recorded mod stack, so a mod's own placeholder is drawn");
+        }
 
         let missing_sprite = at(&*loader, &dataset::art::sprite("GFX_zz_absent", "abs").handle).expect_err("undeclared sprite becomes a placeholder");
         assert!(missing_sprite.reason.contains("GFX_zz_absent"), "{}", missing_sprite.reason);

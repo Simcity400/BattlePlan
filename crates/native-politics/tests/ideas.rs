@@ -360,11 +360,11 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::KIND_AT)).as_deref(), Some(ideas::LAW));
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::CATEGORY_AT)).as_deref(), Some("Ledger Laws"));
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::SLOT_AT)).as_deref(), Some("Ledger"));
-    assert_eq!(cell(at4, &row("synth_law_open"), ideas::NAMES_ART_AT), &Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")));
+    assert_eq!(cell(at4, &row("synth_law_open"), ideas::NAMES_ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger"))));
 
     assert_eq!(words(cell(at4, &row("synth_spirit_rain"), ideas::KIND_AT)).as_deref(), Some(ideas::SPIRIT));
     assert_eq!(why(cell(at4, &row("synth_spirit_rain"), ideas::KIND_AT)), None, "authored national_spirit category is Known, not partial");
-    assert_eq!(cell(at4, &row("synth_spirit_rain"), ideas::NAMES_ART_AT), &Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")));
+    assert_eq!(cell(at4, &row("synth_spirit_rain"), ideas::NAMES_ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
     assert_eq!(words(cell(at4, &row("synth_spirit_rain"), ideas::NAMES_DESCRIPTION_AT)).as_deref(), Some("Keeps the reservoirs full."));
 
     assert_eq!(words(cell(at4, &row("synth_hidden_flag"), ideas::KIND_AT)).as_deref(), Some(ideas::OTHER), "a hidden non-spirit category is not classified as a national spirit");
@@ -380,7 +380,7 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!(words(cell(at4, &row("synth_adv_kestrel"), ideas::SLOT_AT)).as_deref(), Some("Civic Seat"));
     let krr_adv = format!("KRR/{}@7", idea_of("synth_adv_kestrel"));
     assert_eq!(words(cell(at4, &krr_adv, ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"), "advisor named by its character");
-    assert_eq!(cell(at4, &krr_adv, ideas::NAMES_ART_AT), &Cell::Art(dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance")));
+    assert_eq!(cell(at4, &krr_adv, ideas::NAMES_ART_AT), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance"))));
 
     assert_eq!(words(cell(at4, &row("synth_idea_design"), ideas::KIND_AT)).as_deref(), Some(ideas::SLOTTED));
     assert!(named[&6].table.position(&RowKey::from(row("synth_spirit_rain").as_str())).is_some(), "a name read once stays through an unread hour and after the idea ends");
@@ -438,12 +438,13 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     let at = |key: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap(), model.rows.column(column).unwrap()).clone();
     assert_eq!(words(&at(&id("synth_spirit_rain"), col::TITLE)).as_deref(), Some("Rain Spirit"));
     assert_eq!(words(&at(&id("synth_spirit_rain"), col::SUB)).as_deref(), Some("Keeps the reservoirs full."));
-    assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")));
+    assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
     assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(format!("Active since {}", widget_core::date::format_day(0))), "by the owner's rule a spirit held at the recording's first read shows that date plain");
     assert_eq!(words(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some("Korr Mill Charter"));
     assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some_and(|f| f.starts_with("Active since")));
     assert_eq!(why(&at(&id("synth_mystery"), col::SUB)).as_deref(), Some(ideas::NOT_IN_CONTENT), "an unclassified idea keeps the reason it is listed");
     assert_eq!(at(&id("synth_mystery"), col::TITLE), Cell::Text(TextValue::Known(widget_core::Text::new("synth_mystery").unwrap())), "an idea the localisation does not name shows its raw key, never Not Recorded");
+    assert_eq!(at(&id("synth_mystery"), col::ART), Cell::Art(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, "synth_mystery")), "an idea without a picture draws the game's idea placeholder");
     let none = card(&campaign, Some("MNN"), 4).unwrap();
     assert_eq!(words(&none.rows.cell(none.rows.position(&RowKey::from("none")).unwrap(), none.rows.column(col::NONE).unwrap()).clone()).as_deref(), Some(national_spirits::NONE));
     assert!(card(&campaign, Some("KRR"), 6).err().is_some_and(|why| why.starts_with("Ideas are not known at this hour")));
@@ -534,7 +535,7 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     let rain = format!("idea:{}", idea_of("synth_spirit_rain"));
     let mill = format!("idea:{}", idea_of("synth_spirit_mill"));
     assert_eq!(lane_name(&model, &rain).as_deref(), Some("Rain Spirit"), "an ended spirit is named: {lanes:?}");
-    assert_eq!(lane_cell(&model, &rain, L::Icon), &Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")));
+    assert_eq!(lane_cell(&model, &rain, L::Icon), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
     assert_eq!(lane_name(&model, &mill).as_deref(), Some("Korr Mill Charter"), "country-specific spirit name resolved on history timeline");
     assert!(!lanes.contains(&format!("idea:{}", idea_of("synth_law_open")).as_str()), "a law is no spirit");
     assert!(!lanes.contains(&format!("idea:{}", idea_of("synth_hidden_flag")).as_str()), "a hidden non-spirit idea is no spirit");
@@ -542,7 +543,7 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert_eq!(rain_runs.len(), 1, "the new holder's rain spirit in the same slot is not the chosen country's");
     assert_eq!(rain_runs[0].cells[R::End.at()], Cell::Int(4), "the spirit ended when it was no longer held");
     assert_eq!(rain_runs[0].cells[R::Since.at()], Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &Since::HeldBefore)));
-    assert_eq!(rain_runs[0].cells[R::Icon.at()], Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")), "the spirit's icon is drawn on its bar by default");
+    assert_eq!(rain_runs[0].cells[R::Icon.at()], Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))), "the spirit's icon is drawn on its bar by default");
     let (bare, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [("iconsOnBars".to_owned(), OptionValue::Toggle(false))], 13);
     assert!(bare.runs.rows().all(|row| row.cells[R::Icon.at()] == Cell::Empty), "Icons on bars switched off leaves the bars plain");
     assert_eq!(lane_cell(&bare, &rain, L::Icon), lane_cell(&model, &rain, L::Icon), "and keeps the lane's icon");
@@ -575,7 +576,7 @@ fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_category_and_slot() {
     assert_eq!(kind_of(&default_cat.lanes.rows()[default_cat.lanes.position(&RowKey::from("category:synth_cat_laws")).unwrap()]), Some(widget_timeline::Kind::Group));
     assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0").as_deref(), Some("Ledger"));
     assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Sub)).as_deref(), Some("Open Ledger"));
-    assert_eq!(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Icon), &Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")));
+    assert_eq!(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Icon), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger"))));
     assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_trade#0").as_deref(), Some("Trade"), "an unheld slot still has its empty seat lane");
     assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_trade#0", L::Sub)).as_deref(), Some("Empty"));
     assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Blank)).as_deref(), Some(native_politics::idea_timelines::EMPTY), "a seat's hour with no holder answers Empty");
@@ -588,15 +589,15 @@ fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_category_and_slot() {
     assert_eq!(words(lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#0", L::Sub)).as_deref(), Some("Kestrel Vance"));
     assert_eq!(
         lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#0", L::Icon),
-        &Cell::Art(dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance"))
+        &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance")))
     );
     assert_eq!(lane_name(&council, "slot:synth_cat_council/synth_seat_civic#1").as_deref(), Some("Civic Seat"), "second seat is shown even while empty");
     assert_eq!(words(lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#1", L::Sub)).as_deref(), Some("Empty"));
     let advisor = council.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:synth_cat_council/synth_seat_civic#0"))).expect("the advisor's run");
     assert_eq!(advisor.cells[R::Start.at()], Cell::Int(2));
     assert_eq!(words(&advisor.cells[R::Label.at()]).as_deref(), Some("Kestrel Vance"));
-    assert_eq!(advisor.cells[R::Icon.at()], Cell::Art(dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance")), "the holder's own art is on the bar");
-    assert_eq!(law.cells[R::Icon.at()], Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")));
+    assert_eq!(advisor.cells[R::Icon.at()], Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance"))), "the holder's own art is on the bar");
+    assert_eq!(law.cells[R::Icon.at()], Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger"))));
     assert!(council.lanes.rows().iter().all(|row| !row.key.as_str().contains("idea:")), "spirits are not in the idea timeline");
 }
 

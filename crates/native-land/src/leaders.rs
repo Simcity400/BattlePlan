@@ -44,7 +44,7 @@ pub const COLUMNS: [ColumnSpec; 17] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, T
 
 pub static LEADERS: Descriptor = Descriptor {
     name: "land.leaders",
-    version: 3,
+    version: 4,
     title: "Commanders by country",
     shape: Shape::Table,
     key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition",
@@ -158,7 +158,7 @@ pub fn dated_trait_cells(names: &Names, token: &[u8], parent: &str, date: Option
 pub fn trait_cells(names: &Names, token: &[u8], parent: &str) -> Vec<Cell> {
     let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), reason("The recording gives no key")));
     let (name, art) = match std::str::from_utf8(token) {
-        Ok(key) if !key.is_empty() => (Cell::Text(names.text(key)), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{key}"), key))),
+        Ok(key) if !key.is_empty() => (Cell::Text(names.text(key)), Cell::Art(dataset::art::leader_trait(key))),
         _ => (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty),
     };
     let mut cells = vec![Cell::Empty; COLUMNS.len()];

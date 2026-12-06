@@ -28,7 +28,7 @@ const COLUMNS: [ColumnSpec; 13] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, ACTIVE, M
 
 pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
-    version: 2,
+    version: 3,
     title: "Production lines",
     shape: Shape::Table,
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
