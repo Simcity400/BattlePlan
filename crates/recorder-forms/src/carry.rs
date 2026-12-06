@@ -151,10 +151,8 @@ pub enum Handed {
     Kept(Kept),
 }
 
-pub fn parent_records(file: &RecordingFile, join: &Join, name: &str, reach: Option<u32>) -> Result<(Handed, Hour), String> {
-    let refused = |why: Refused| format!("the earlier session's carried state does not read: {why}");
+pub fn parent_records(file: &RecordingFile, dir: &RunDir, join: &Join, name: &str, reach: Option<u32>) -> Result<(Handed, Hour), String> {
     let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
-    let dir = file.run_dir(join.parent).map_err(refused)?;
     let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no carried state of {name}"))?;
     let hour = (join.hour - 1).min(dir.through);
     if dir.tables[table].standings.at(hour) != Some(Standing::Complete) {
@@ -163,7 +161,7 @@ pub fn parent_records(file: &RecordingFile, join: &Join, name: &str, reach: Opti
     if hour < dir.start.first {
         return Err(format!("the earlier session began after hour {hour}"));
     }
-    let records = records_at(file, &dir, table, hour, name)?;
+    let records = records_at(file, dir, table, hour, name)?;
     let handed = match reach {
         None => Handed::Whole(records),
         Some(reach) => Handed::Kept(Kept { records: kept_of(records, name)?, from: reached(dir.start.first, hour, reach) }),
@@ -202,16 +200,15 @@ pub fn gaps(read: Hour, first: Hour) -> std::ops::Range<Hour> {
     read + 1..first
 }
 
-pub fn parent_spans(file: &RecordingFile, join: &Join, name: &str, hour: Hour) -> Result<HashMap<u64, (Hour, u64, i64, bool)>, String> {
+pub fn parent_spans(file: &RecordingFile, dir: &RunDir, name: &str, hour: Hour) -> Result<HashMap<u64, (Hour, u64, i64, bool)>, String> {
     let refused = |why: Refused| format!("the earlier session's {name} does not read: {why}");
     let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
-    let dir = file.run_dir(join.parent).map_err(refused)?;
     let table = dir.tables.iter().position(|held| held.spec.table == TableId::Form(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no {name}"))?;
     let number = |cell: Option<&OwnedCell>| match cell {
         Some(OwnedCell::Number(number)) => Some(*number),
         _ => None,
     };
-    Ok(spans_at(file, &dir, table, hour)
+    Ok(spans_at(file, dir, table, hour)
         .map_err(refused)?
         .unwrap_or_default()
         .into_iter()
@@ -219,8 +216,7 @@ pub fn parent_spans(file: &RecordingFile, join: &Join, name: &str, hour: Hour) -
         .collect())
 }
 
-pub fn parent_lines(file: &RecordingFile, parent: recording_format::RunId, name: &str, hour: Hour) -> Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String> {
-    let (reader, line) = crate::logs::opened(file, parent)?;
+pub fn parent_lines((reader, line): (recording::Reader, recording::Line), parent: recording_format::RunId, name: &str, hour: Hour) -> Result<(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>), String> {
     let form = reader.form(name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
     let generation = recording::Generation::new(0);
     let mut batch = reader.batch(&generation);

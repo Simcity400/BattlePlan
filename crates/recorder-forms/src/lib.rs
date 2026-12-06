@@ -141,10 +141,14 @@ fn state_spec(table: TableId, fields: &[(ColumnKind, Class)]) -> TableSpec {
 
 impl RecordedForms {
     pub fn new(facts: Facts) -> RecordedForms {
+        RecordedForms::keeping(facts, |_, _| true)
+    }
+
+    fn keeping(facts: Facts, keep: impl Fn(&'static Decl, Registration) -> bool) -> RecordedForms {
         let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts };
         let mut datasets = Vec::new();
         for decl in decl::written() {
-            let Some(registration) = registration(decl.name) else { continue };
+            let Some(registration) = registration(decl.name).filter(|&registration| keep(decl, registration)) else { continue };
             for instance in instances(registration.descriptor()) {
                 datasets.push(Recorded {
                     decl,
@@ -277,18 +281,18 @@ impl RecordedForms {
         dataset.withheld = Some(why.to_owned());
     }
 
-    pub(crate) fn inherit(dataset: &mut Recorded, tables: &mut FormTables<'_>, file: &RecordingFile, join: &Join, read: Hour, first: Hour) -> Result<(), String> {
+    pub(crate) fn inherit(dataset: &mut Recorded, tables: &mut FormTables<'_>, (file, parent): (&RecordingFile, &Replayer), join: &Join, read: Hour, first: Hour) -> Result<(), String> {
         let gaps = carry::gaps(read, first);
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
         let series_name = match &mut dataset.writer {
             Writer::History(history) => {
                 if gaps.is_empty() {
-                    history.carry_spans(carry::parent_spans(file, join, &dataset.name, read)?);
+                    history.carry_spans(carry::parent_spans(file, parent.dir(), &dataset.name, read)?);
                 }
                 return Ok(());
             }
             Writer::Log(_) => {
-                let (reader, line) = logs::opened(file, join.parent)?;
+                let (reader, line) = parent.opened();
                 let form = reader.form(&dataset.name).ok_or_else(|| format!("the earlier session wrote no {}", dataset.name))?;
                 let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed);
                 let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
@@ -303,7 +307,7 @@ impl RecordedForms {
             Writer::Chain { series: Some(_), .. } | Writer::Charted(_) => format!("{}{SERIES}", dataset.name),
             Writer::Chain { series: None, .. } | Writer::Counts(_) | Writer::Withheld => return Ok(()),
         };
-        let (lines, dark) = carry::parent_lines(file, join.parent, &series_name, read)?;
+        let (lines, dark) = carry::parent_lines(parent.opened(), join.parent, &series_name, read)?;
         let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed);
         let table = tables.declare(state_spec(TableId::Form(gone), &[(ColumnKind::Number, Class::Rare)]));
         dataset.tables.push((table, false));
@@ -436,14 +440,15 @@ impl Forms for RecordedForms {
             carry.reaches(dataset.fold.reach());
             let outcome = match (&begin.start.join, begin.committed) {
                 (None, _) => Ok(()),
-                (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name, dataset.fold.reach()).and_then(|(handed, read)| {
-                    let records = Self::whole(dataset, facts, handed, read, || replayer.get_or_insert_with(|| Replayer::open(file, join.parent)).as_ref().map_err(Clone::clone))?;
+                (Some(join), Some(file)) if join.carried => replayer.get_or_insert_with(|| Replayer::open(file, join.parent)).as_ref().map_err(Clone::clone).and_then(|parent| {
+                    let (handed, read) = carry::parent_records(file, parent.dir(), join, &dataset.name, dataset.fold.reach())?;
+                    let records = Self::whole(dataset, facts, handed, read, || Ok(parent))?;
                     dataset.fold.import(&records)?;
                     dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
                     for hour in carry::gaps(read, begin.start.first) {
                         dataset.fold.gap(hour);
                     }
-                    Self::inherit(dataset, tables, file, join, read, begin.start.first)
+                    Self::inherit(dataset, tables, (file, parent), join, read, begin.start.first)
                 }),
                 (Some(_), _) => Err(carry::NOT_CARRIED.to_owned()),
             };

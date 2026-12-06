@@ -1384,12 +1384,22 @@ pub(crate) struct Replayer {
     reader: Reader,
     line: recording::Line,
     run: RunId,
+    dir: recording_format::RunDir,
 }
 
 impl Replayer {
     pub(crate) fn open(file: &recording_format::RecordingFile, run: recording_format::RunId) -> Result<Replayer, String> {
+        let dir = file.run_dir(run).map_err(|why| format!("the earlier session's run directory does not read: {why}"))?;
         let (reader, line) = crate::logs::opened(file, run)?;
-        Ok(Replayer { reader, line, run: RunId(run.0) })
+        Ok(Replayer { reader, line, run: RunId(run.0), dir })
+    }
+
+    pub(crate) fn dir(&self) -> &recording_format::RunDir {
+        &self.dir
+    }
+
+    pub(crate) fn opened(&self) -> (Reader, recording::Line) {
+        (self.reader.clone(), self.line.clone())
     }
 
     pub(crate) fn replay(&self, (registration, instance): (Registration, &Instance), facts: &Facts, fold: Folding, hours: std::ops::RangeInclusive<i32>) -> Result<Folding, String> {
