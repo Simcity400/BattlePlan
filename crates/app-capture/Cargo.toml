@@ -38,6 +38,7 @@ replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-lock_api = { workspace = true }
 unify-log = { workspace = true }
 unify-naga = { workspace = true }
@@ -63,6 +64,7 @@ replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-lock_api = { workspace = true }
 unify-log = { workspace = true }
 unify-naga = { workspace = true }

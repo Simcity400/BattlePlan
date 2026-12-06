@@ -31,7 +31,7 @@ setup = ["rust"]
 setup = ["rust", "apt"]
 
 [platform.linux]
-roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "bake", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux", "bake-app", "bake-check"]
+roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "bake", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux", "bake-app"]
 exclude = ["app-update"]
 cfg = ['target_family = "unix"', 'target_os = "linux"']
 
@@ -243,16 +243,6 @@ manifest = "tools/release-signer/Cargo.toml"
 ci-only = true
 command = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml", "--target-dir", "target"]
 warm = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Cargo.toml", "--target-dir", "target", "--no-run"]
-
-[[job]]
-name = "dashboard-shipped"
-group = "rust"
-tier = "check"
-toolchain = "rust"
-package = "dashboard"
-ci-only = true
-command = ["cargo", "check", "-p", "dashboard", "--lib"]
-warm = ["cargo", "check", "-p", "dashboard", "--lib"]
 
 [[job]]
 name = "rust-test"

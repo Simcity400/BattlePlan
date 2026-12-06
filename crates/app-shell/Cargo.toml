@@ -35,7 +35,6 @@ dashboard-effects.workspace = true
 dashboard-engine.workspace = true
 dashboard-query.workspace = true
 dashboard-text.workspace = true
-dashboard-world.workspace = true
 dataset.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
@@ -126,8 +125,8 @@ content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-land = { workspace = true, features = ["export-types"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
@@ -152,8 +151,8 @@ content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard-battles = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-land = { workspace = true, features = ["export-types"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }

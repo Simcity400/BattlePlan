@@ -31,6 +31,7 @@ engine-executable = { workspace = true, features = ["test-support"] }
 replay-data = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-windows = { workspace = true }
@@ -43,5 +44,6 @@ engine-executable = { workspace = true, features = ["test-support"] }
 replay-data = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
