@@ -1082,7 +1082,7 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
     let end = run.play(steps, &[]);
     let open = run.snapshot("open.json");
     assert_eq!(entry(&open, placement)["popover"], "Settings");
-    assert!(find(&open, &format!("{title} · Widget settings")).is_some(), "the popover is drawn");
+    assert!(find(&open, &format!("{title} · {}", app_shell::shell::WIDGET_SETTINGS)).is_some(), "the popover is drawn");
     let titled = run.snapshot("titled.json");
     assert_eq!(entry(&titled, placement)["title"], "Mine");
     let reset = run.snapshot("reset.json");
