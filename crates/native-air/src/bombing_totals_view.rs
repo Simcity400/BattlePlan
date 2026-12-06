@@ -11,7 +11,7 @@ use crate::paired_bars::{self, PairedSpec};
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &BOMBING_TOTALS, params: &[] }];
 
-fn project(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let spec = PairedSpec {
         left_col: TAKEN_COL.key,
         right_col: DEALT_COL.key,
@@ -23,7 +23,7 @@ fn project(options: &Options, state: &State, population: &Population, _: &Beside
         ratio: None,
         no_row: ABSENT,
     };
-    paired_bars::project(&spec, options, state, population, hour)
+    paired_bars::project(&spec, options, state, population, beside, hour)
 }
 
 pub static DEFAULT: View = View {

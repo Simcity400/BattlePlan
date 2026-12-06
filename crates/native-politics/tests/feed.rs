@@ -110,7 +110,9 @@ impl DefinitionSource for Content {
                 description_key: Ok(Some("synth_news_tide.d".to_owned())),
                 picture: Ok(Some("GFX_synth_news_tide".to_owned())),
                 option_keys: vec![Ok(Some("synth_news_tide.a".to_owned())), Ok(Some("synth_news_tide.b".to_owned()))],
+                hidden: false,
             })),
+            "synth_hidden_tick" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: vec![Ok(None)], hidden: true })),
             _ => Ok(None),
         }
     }
@@ -196,7 +198,12 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
             token(native(3, h, 19, 2, NONE), "synth_dec_dam"),
         ],
         2 => vec![FeedEventRow { route: Recorded::Value(25), ally_slot: Recorded::Value(Some(0)), reason: Recorded::Value(Some(2)), flags: Recorded::Value(1), ..native(4, h, feed::code::WAR_JOINED, 2, 1) }],
-        3 => vec![token(native(5, h, feed::code::NEWS_EVENT, NONE, 0), "synth_news_tide"), FeedEventRow { option: Some(1), ..token(native(6, h, feed::code::EVENT_OPTION, 0, NONE), "synth_news_tide") }],
+        3 => vec![
+            token(native(5, h, feed::code::NEWS_EVENT, NONE, 0), "synth_news_tide"),
+            FeedEventRow { option: Some(1), ..token(native(6, h, feed::code::EVENT_OPTION, 0, NONE), "synth_news_tide") },
+            token(native(12, h, feed::code::SCRIPT_EVENT, NONE, 2), "synth_hidden_tick"),
+            FeedEventRow { option: Some(0), ..token(native(13, h, feed::code::EVENT_OPTION, 2, NONE), "synth_hidden_tick") },
+        ],
         5 => vec![
             derived(7, h, FeedEventRow::GUARANTEE_GRANTED, 1, 2, 2),
             FeedEventRow { coverage: Some(1), failure: b"synthetic overflow".to_vec(), ..native(8, h, FeedEventRow::READ_INCOMPLETE, NONE, NONE) },
@@ -326,7 +333,8 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     let campaign = campaign();
     let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(3, all());
-    assert_eq!(page.total, 5, "two events at hour 1 (a decision's removal effect is not listed), one at 2, two at 3");
+    assert_eq!(page.total, 5, "two events at hour 1 (a decision's removal effect is not listed), one at 2, two at 3 (a hidden event and its option are not listed)");
+    assert!(page.rows.iter().all(|row| words(&row.occurrence.cells[column::EVENT]).as_deref() != Some("synth_hidden_tick")), "a hidden event is never listed by its id");
     assert!(page.rows.iter().all(|row| words(&row.occurrence.cells[column::KIND]).as_deref() != Some("Decision effect")));
 
     let war = row(&page, "War declared");
@@ -884,5 +892,5 @@ fn politics_feed_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Stream(&DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "9051 bytes de32857f9579c99e9f9d02722460d4dbd29e77c7a091408a4aea4d2d9f0429d6");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 3, "9051 bytes de32857f9579c99e9f9d02722460d4dbd29e77c7a091408a4aea4d2d9f0429d6");
 }

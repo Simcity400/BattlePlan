@@ -52,41 +52,6 @@ pub fn sample_widest_with<T>(
     widest
 }
 
-pub fn use_alt_for_group<'a, I>(items: I, max_width: f32, role: TypeRole, cx: &Ctx<'_>) -> bool
-where
-    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
-{
-    let style = cx.ty(role);
-    for (text, alt) in items {
-        if alt.is_some_and(|t| !t.is_empty()) && !text.is_empty() && cx.text.width(text, &style) > max_width {
-            return true;
-        }
-    }
-    false
-}
-
-pub fn use_alt_for_group_with<T>(
-    items: &[T],
-    sample: usize,
-    mut key_len: impl FnMut(&T) -> usize,
-    mut fits: impl FnMut(&T) -> Option<bool>,
-) -> bool {
-    let mut lengths: Vec<(usize, usize)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| {
-            let n = key_len(item);
-            (n > 0).then_some((i, n))
-        })
-        .collect();
-    for &(i, _) in longest_indices(&mut lengths, sample) {
-        if fits(&items[i]) == Some(false) {
-            return true;
-        }
-    }
-    false
-}
-
 pub fn allocate(available: f32, slots: &[Slot]) -> Vec<f32> {
     if slots.is_empty() {
         return Vec::new();
@@ -282,32 +247,5 @@ mod tests {
         let widest = sample_widest(names.iter().map(String::as_str), 16, TypeRole::Body, &cx);
         let expected = cx.text.width(&"A".repeat(50), &cx.ty(TypeRole::Body));
         assert!((widest - expected).abs() < 0.01);
-    }
-
-    #[test]
-    fn country_label_too_wide_draws_tag_not_ellipsis_and_group_stays_consistent() {
-        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
-        let styles = FamilyStyles::at(Scale::ONE);
-        let text = MonoMeasure { em: 0.6 };
-        let cx = Ctx::new(&tokens, &styles, &text, 0);
-        let full = "Saudi Arabia";
-        let tag = "SAU";
-        let max_w = 50.0;
-
-        let shaped = cx.fit_label_or(full, Some(tag), TypeRole::Body, max_w);
-        assert!(!shaped.truncated);
-        assert_eq!(glyph_text(&shaped), tag);
-        assert!(!glyph_text(&shaped).contains('\u{2026}'));
-
-        let group = [("Italy", Some("ITA")), (full, Some(tag)), ("Other", None)];
-        let use_tags = use_alt_for_group(group, max_w, TypeRole::Body, &cx);
-        assert!(use_tags, "one overflowing country triggers tags for the group");
-        assert_eq!(glyph_text(&cx.fit_group_label("Italy", Some("ITA"), use_tags, TypeRole::Body, max_w)), "ITA");
-        assert_eq!(glyph_text(&cx.fit_group_label(full, Some(tag), use_tags, TypeRole::Body, max_w)), "SAU");
-        assert_eq!(glyph_text(&cx.fit_group_label("Other", None, use_tags, TypeRole::Body, max_w)), "Other");
-
-        let fits_all = use_alt_for_group(group, 200.0, TypeRole::Body, &cx);
-        assert!(!fits_all, "when every country fits, keep full names");
-        assert_eq!(glyph_text(&cx.fit_group_label(full, Some(tag), fits_all, TypeRole::Body, 200.0)), full);
     }
 }

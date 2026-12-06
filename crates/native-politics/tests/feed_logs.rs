@@ -123,12 +123,14 @@ impl DefinitionSource for Content {
                 description_key: Ok(Some("synth_event_flood.d".to_owned())),
                 picture: Ok(Some("GFX_synth_flood".to_owned())),
                 option_keys: vec![Ok(Some("synth_event_flood.a".to_owned())), Ok(Some("synth_event_flood.b".to_owned()))],
+                hidden: false,
             })),
             "synth_news_comet" => Ok(Some(definitions::Event {
                 title_key: Ok(Some("synth_news_comet.t".to_owned())),
                 description_key: Ok(None),
                 picture: Ok(None),
                 option_keys: vec![Ok(Some("synth_news_comet.a".to_owned()))],
+                hidden: false,
             })),
             _ => Ok(None),
         }
