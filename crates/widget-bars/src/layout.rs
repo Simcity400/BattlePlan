@@ -522,6 +522,9 @@ impl Rows<BarTarget> for RowsOf<'_> {
     }
 
     fn position(&self, target: &BarTarget) -> Option<usize> {
+        if let BarTarget::Head(h) = target {
+            return self.layout.heads.iter().any(|p| p.head == Some(*h)).then_some(0);
+        }
         let slot = self.layout.index_of(self.model, target.row()?)?;
         let i = self.layout.model_row(slot);
         let (t, c, form) = (&self.model.rows, &self.layout.cols, self.layout.form);
