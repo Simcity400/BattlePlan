@@ -733,11 +733,56 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
     out
 }
 
-#[test]
-fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour_of_a_dual_written_campaign() {
-    let listed = listed();
-    let mut runner = TestRunner::deterministic();
-    let strategy = plans().prop_map(recorded_whole);
+#[derive(Default)]
+struct Tally {
+    diffs: BTreeMap<String, (usize, String)>,
+    compared: BTreeMap<Today, usize>,
+    windows_compared: BTreeMap<WindowToday, usize>,
+    paged: BTreeMap<String, usize>,
+    resolved: BTreeMap<String, usize>,
+    child_names: BTreeMap<String, usize>,
+    held: BTreeMap<String, Held>,
+    sifted: [usize; 2],
+    joined: usize,
+    returned: Vec<(u64, i32)>,
+    walked_rows: BTreeMap<String, usize>,
+    gap_hours: usize,
+    filled: BTreeMap<String, [usize; 3]>,
+    shown: BTreeMap<String, Held>,
+    feed_gap_hours: usize,
+}
+
+impl Tally {
+    fn add(&mut self, case: Tally) {
+        for (name, (count, first)) in case.diffs {
+            self.diffs.entry(name).or_insert((0, first)).0 += count;
+        }
+        let sum = |into: &mut BTreeMap<String, usize>, from: BTreeMap<String, usize>| from.into_iter().for_each(|(name, count)| *into.entry(name).or_default() += count);
+        sum(&mut self.paged, case.paged);
+        sum(&mut self.resolved, case.resolved);
+        sum(&mut self.child_names, case.child_names);
+        sum(&mut self.walked_rows, case.walked_rows);
+        case.compared.into_iter().for_each(|(how, count)| *self.compared.entry(how).or_default() += count);
+        case.windows_compared.into_iter().for_each(|(kind, count)| *self.windows_compared.entry(kind).or_default() += count);
+        for (into, from) in [(&mut self.held, case.held), (&mut self.shown, case.shown)] {
+            for (name, counts) in from {
+                let held = into.entry(name).or_default();
+                (held.values, held.missing, held.dark) = (held.values + counts.values, held.missing + counts.missing, held.dark + counts.dark);
+            }
+        }
+        for (name, counts) in case.filled {
+            let held = self.filled.entry(name).or_default();
+            held.iter_mut().zip(counts).for_each(|(into, count)| *into += count);
+        }
+        self.sifted = [self.sifted[0] + case.sifted[0], self.sifted[1] + case.sifted[1]];
+        self.joined += case.joined;
+        self.returned.extend(case.returned);
+        self.gap_hours += case.gap_hours;
+        self.feed_gap_hours += case.feed_gap_hours;
+    }
+}
+
+fn compared_case(case: u64, plan: &Plan, listed: &[(Registration, Instance, Today)], feed: &Instance) -> Tally {
     let mut diffs: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut compared: BTreeMap<Today, usize> = BTreeMap::new();
     let mut windows_compared: BTreeMap<WindowToday, usize> = BTreeMap::new();
@@ -745,139 +790,156 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut resolved: BTreeMap<String, usize> = BTreeMap::new();
     let mut child_names: BTreeMap<String, usize> = BTreeMap::new();
     let mut held: BTreeMap<String, Held> = BTreeMap::new();
-    let mut sifted = [0usize; 2];
-    let mut joined = 0usize;
+    let mut sifted: [usize; 2] = [0usize; 2];
+    let mut joined: usize = 0usize;
     let mut returned: Vec<(u64, i32)> = Vec::new();
     let mut walked_rows: BTreeMap<String, usize> = BTreeMap::new();
-    let mut gap_hours = 0usize;
+    let mut gap_hours: usize = 0usize;
     let mut filled: BTreeMap<String, [usize; 3]> = BTreeMap::new();
     let mut shown: BTreeMap<String, Held> = BTreeMap::new();
-    let mut feed_gap_hours = 0usize;
-    let feed = listed.iter().find(|(registration, ..)| registration.name() == FEED).map(|(_, instance, _)| instance.clone()).expect("the event feed is listed");
-    for case in 0..6u64 {
-        let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
-        let carried = case % 2 == 0;
-        let dual = localised_but_one(&plan, case, carried);
-        let old = &dual.old;
-        joined += usize::from(old.stretches.len() > 1);
-        let (on, new_live) = dual.on_reader(None);
-        let folded: Vec<_> = listed.iter().filter(|(_, _, how)| *how == Today::Folded).map(|(registration, instance, _)| {
-            let states = dataset_fixtures::states(old, *registration, instance);
-            let mut readings = BTreeMap::new();
-            for &(run, first, last) in &old.stretches {
-                let mut cursor = old.recording.cursor(run, registration.inputs());
-                for hour in first..=last {
-                    cursor.at(hour, hour == first);
-                    readings.insert(hour, (Arc::new(states[&hour].clone()), cursor.standing()));
-                }
+    let mut feed_gap_hours: usize = 0usize;
+    let carried = case % 2 == 0;
+    let dual = localised_but_one(&plan, case, carried);
+    let old = &dual.old;
+    joined += usize::from(old.stretches.len() > 1);
+    let (on, new_live) = dual.on_reader(None);
+    let folded: Vec<_> = listed.iter().filter(|(_, _, how)| *how == Today::Folded).map(|(registration, instance, _)| {
+        let states = dataset_fixtures::states(old, *registration, instance);
+        let mut readings = BTreeMap::new();
+        for &(run, first, last) in &old.stretches {
+            let mut cursor = old.recording.cursor(run, registration.inputs());
+            for hour in first..=last {
+                cursor.at(hour, hour == first);
+                readings.insert(hour, (Arc::new(states[&hour].clone()), cursor.standing()));
             }
-            readings
-        }).collect();
-        let walked: Vec<_> = listed.iter().map(|(registration, instance, how)| (*how == Today::Walked).then(|| {
-            let entries = dataset_fixtures::stream_hours(old, *registration, instance);
-            dataset::testing::hour_states(&entries).unwrap().into_iter().map(|(hour, held)| (hour, views::series::state(instance.descriptor, &held))).collect::<BTreeMap<_, _>>()
-        })).collect();
-        let charts: Vec<Option<dataset_fixtures::Charts>> = listed.iter().map(|(registration, instance, how)| (*how == Today::Charted).then(|| dataset_fixtures::charts(old, *registration, instance))).collect();
-        let reference: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| matches!(how, Today::Hourly | Today::Named).then(|| hourly_states(old, *registration, instance, carried))).collect();
-        let mut note = |name: String, hour: i32, what: String| {
-            let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
-            held.0 += 1;
-        };
-        for (name, hour, what) in windows_differ(&dual, carried, &new_live, &listed, &mut windows_compared, &mut paged, &mut resolved, &mut child_names, &mut held, &mut sifted, &mut shown) {
-            note(name, hour, what);
         }
-        for hour in hours_both_ways(old.span) {
-            let generation = Generation::new(1);
-            let next = old.stretches.partition_point(|&(_, _, last)| last < hour);
-            let gap = (!old.stretches.get(next).is_some_and(|&(_, first, _)| first <= hour)).then(|| Gap {
-                first: next.checked_sub(1).map_or(old.span.first(), |previous| old.stretches[previous].2 + 1),
-                last: old.stretches.get(next).map_or(old.span.last(), |&(_, first, _)| first - 1),
-                reason: Arc::from(dataset::live::GAP),
-            });
-            let same_gap = |got: &Gap| gap.as_ref().is_some_and(|want| (want.first, want.last) == (got.first, got.last));
-            let new = new_live.answer(&asks(&new_live, &listed, hour), &generation);
-            let mut old_answers = folded.iter().map(|readings| {
-                if let Some(gap) = &gap { return Err(Refusal::Gap(gap.clone())); }
-                let (state, standing) = &readings[&hour];
-                Ok(Answer { at: on.at(hour), generation: generation.load(), standing: standing.clone(), state: Arc::clone(state), sampled: None, frontier: None })
-            });
-            for (at, ((registration, instance, how), new)) in listed.iter().zip(&new).enumerate() {
-                let name = instance.to_string();
-                *compared.entry(*how).or_default() += 1;
-                let found = match how {
-                    Today::Folded => {
-                        let old_answer = old_answers.next().expect("an answer for every folded ask");
-                        fill(&mut filled, &name, old_answer.as_ref().ok().map(|answer| &*answer.state));
-                        match (differs(&old_answer, new, true), &old_answer, new) {
-                            (Some(_), Ok(today), Ok(read))
-                                if registration.name() == HOLDERS_RETURNED
-                                    && old.stretches.iter().any(|&(_, first, last)| first < hour && hour <= last)
-                                    && holders_recorded(&on, hour)
-                                    && !holders_recorded(&on, hour - 1)
-                                    && named_where_today_did_not(today, read) =>
-                            {
-                                returned.push((case, hour));
-                                None
-                            }
-                            (found, ..) => found,
-                        }
-                    }
-                    Today::Walked => match (walked[at].as_ref().and_then(|states| states.get(&hour).cloned()).inspect(|state| fill(&mut filled, &name, Some(&**state))), new) {
-                        (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
-                        (Some(state), Ok(answer)) if *state == *answer.state => None,
-                        (want, got) => Some(format!("walked today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
-                    },
-                    Today::Charted if matches!(back::route(*registration), Route::Form(decl) if recorder_forms::carried(decl, *registration) && !carried) && old.stretches.first().is_some_and(|&(_, first, last)| !(first..=last).contains(&hour)) => None,
-                    Today::Charted => match (charts[at].as_ref().map(|charts| charted_at(charts, instance, hour)).inspect(|state| fill(&mut filled, &name, Some(&**state))), new) {
-                        (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
-                        (Some(state), Ok(answer)) if *state == *answer.state => None,
-                        (want, got) => Some(format!("charted today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
-                    },
-                    Today::Hourly => match (reference[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
-                        (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
-                        (Some(state), Ok(answer)) if *state == *answer.state => {
-                            if matches!(back::route(*registration), Route::Walked) {
-                                *walked_rows.entry(registration.name().to_owned()).or_default() += usize::from(!state.table.rows().is_empty());
-                            }
+        readings
+    }).collect();
+    let walked: Vec<_> = listed.iter().map(|(registration, instance, how)| (*how == Today::Walked).then(|| {
+        let entries = dataset_fixtures::stream_hours(old, *registration, instance);
+        dataset::testing::hour_states(&entries).unwrap().into_iter().map(|(hour, held)| (hour, views::series::state(instance.descriptor, &held))).collect::<BTreeMap<_, _>>()
+    })).collect();
+    let charts: Vec<Option<dataset_fixtures::Charts>> = listed.iter().map(|(registration, instance, how)| (*how == Today::Charted).then(|| dataset_fixtures::charts(old, *registration, instance))).collect();
+    let reference: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| matches!(how, Today::Hourly | Today::Named).then(|| hourly_states(old, *registration, instance, carried))).collect();
+    let mut note = |name: String, hour: i32, what: String| {
+        let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
+        held.0 += 1;
+    };
+    for (name, hour, what) in windows_differ(&dual, carried, &new_live, &listed, &mut windows_compared, &mut paged, &mut resolved, &mut child_names, &mut held, &mut sifted, &mut shown) {
+        note(name, hour, what);
+    }
+    for hour in hours_both_ways(old.span) {
+        let generation = Generation::new(1);
+        let next = old.stretches.partition_point(|&(_, _, last)| last < hour);
+        let gap = (!old.stretches.get(next).is_some_and(|&(_, first, _)| first <= hour)).then(|| Gap {
+            first: next.checked_sub(1).map_or(old.span.first(), |previous| old.stretches[previous].2 + 1),
+            last: old.stretches.get(next).map_or(old.span.last(), |&(_, first, _)| first - 1),
+            reason: Arc::from(dataset::live::GAP),
+        });
+        let same_gap = |got: &Gap| gap.as_ref().is_some_and(|want| (want.first, want.last) == (got.first, got.last));
+        let new = new_live.answer(&asks(&new_live, &listed, hour), &generation);
+        let mut old_answers = folded.iter().map(|readings| {
+            if let Some(gap) = &gap { return Err(Refusal::Gap(gap.clone())); }
+            let (state, standing) = &readings[&hour];
+            Ok(Answer { at: on.at(hour), generation: generation.load(), standing: standing.clone(), state: Arc::clone(state), sampled: None, frontier: None })
+        });
+        for (at, ((registration, instance, how), new)) in listed.iter().zip(&new).enumerate() {
+            let name = instance.to_string();
+            *compared.entry(*how).or_default() += 1;
+            let found = match how {
+                Today::Folded => {
+                    let old_answer = old_answers.next().expect("an answer for every folded ask");
+                    fill(&mut filled, &name, old_answer.as_ref().ok().map(|answer| &*answer.state));
+                    match (differs(&old_answer, new, true), &old_answer, new) {
+                        (Some(_), Ok(today), Ok(read))
+                            if registration.name() == HOLDERS_RETURNED
+                                && old.stretches.iter().any(|&(_, first, last)| first < hour && hour <= last)
+                                && holders_recorded(&on, hour)
+                                && !holders_recorded(&on, hour - 1)
+                                && named_where_today_did_not(today, read) =>
+                        {
+                            returned.push((case, hour));
                             None
                         }
-                        (Some(_), Ok(_)) => Some("the form read back differs from today's fold".to_owned()),
-                        (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
-                    },
-                    Today::Named => match (reference[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
-                        (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
-                        (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state, resolved.entry(registration.name().to_owned()).or_default()),
-                        (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
-                    },
-                    Today::Refused => match new {
-                        Err(Refusal::Refused { .. } | Refusal::Gap(_) | Refusal::Outside { .. } | Refusal::Beyond { .. }) => None,
-                        Ok(_) => Some("a dataset this package does not put on the reader answered with a reading".to_owned()),
-                        Err(other) => Some(format!("refused without a name: {other:?}")),
-                    },
-                };
-                if let Some(what) = found {
-                    note(name, hour, what);
-                }
-            }
-            if let Some(want) = &gap {
-                gap_hours += 1;
-                for (_, instance, _) in listed.iter().filter(|(_, _, how)| *how != Today::Refused) {
-                    let request = Request { source: 0, hour, generation: 1, serial: 0, window: None };
-                    match new_live.found(instance, &request) {
-                        Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
-                        other => note(format!("{instance} handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
+                        (found, ..) => found,
                     }
                 }
-                feed_gap_hours += 1;
-                let request = Request { source: 0, hour, generation: 1, serial: 0, window: Some(page_scope()) };
-                match new_live.found(&feed, &request) {
+                Today::Walked => match (walked[at].as_ref().and_then(|states| states.get(&hour).cloned()).inspect(|state| fill(&mut filled, &name, Some(&**state))), new) {
+                    (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
+                    (Some(state), Ok(answer)) if *state == *answer.state => None,
+                    (want, got) => Some(format!("walked today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
+                },
+                Today::Charted if matches!(back::route(*registration), Route::Form(decl) if recorder_forms::carried(decl, *registration) && !carried) && old.stretches.first().is_some_and(|&(_, first, last)| !(first..=last).contains(&hour)) => None,
+                Today::Charted => match (charts[at].as_ref().map(|charts| charted_at(charts, instance, hour)).inspect(|state| fill(&mut filled, &name, Some(&**state))), new) {
+                    (_, Err(Refusal::Gap(got))) if same_gap(got) => None,
+                    (Some(state), Ok(answer)) if *state == *answer.state => None,
+                    (want, got) => Some(format!("charted today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
+                },
+                Today::Hourly => match (reference[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
+                    (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
+                    (Some(state), Ok(answer)) if *state == *answer.state => {
+                        if matches!(back::route(*registration), Route::Walked) {
+                            *walked_rows.entry(registration.name().to_owned()).or_default() += usize::from(!state.table.rows().is_empty());
+                        }
+                        None
+                    }
+                    (Some(_), Ok(_)) => Some("the form read back differs from today's fold".to_owned()),
+                    (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
+                },
+                Today::Named => match (reference[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
+                    (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
+                    (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state, resolved.entry(registration.name().to_owned()).or_default()),
+                    (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
+                },
+                Today::Refused => match new {
+                    Err(Refusal::Refused { .. } | Refusal::Gap(_) | Refusal::Outside { .. } | Refusal::Beyond { .. }) => None,
+                    Ok(_) => Some("a dataset this package does not put on the reader answered with a reading".to_owned()),
+                    Err(other) => Some(format!("refused without a name: {other:?}")),
+                },
+            };
+            if let Some(what) = found {
+                note(name, hour, what);
+            }
+        }
+        if let Some(want) = &gap {
+            gap_hours += 1;
+            for (_, instance, _) in listed.iter().filter(|(_, _, how)| *how != Today::Refused) {
+                let request = Request { source: 0, hour, generation: 1, serial: 0, window: None };
+                match new_live.found(instance, &request) {
                     Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
-                    Some(Found::Reading { content: Content::Window(slice), .. }) if matches!(&slice.window.base, Base::Log(page) if matches!(page.light, Some(dataset::stream::Dark::Gap(_)))) => {}
-                    other => note(format!("{feed} page handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
+                    other => note(format!("{instance} handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
                 }
+            }
+            feed_gap_hours += 1;
+            let request = Request { source: 0, hour, generation: 1, serial: 0, window: Some(page_scope()) };
+            match new_live.found(&feed, &request) {
+                Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
+                Some(Found::Reading { content: Content::Window(slice), .. }) if matches!(&slice.window.base, Base::Log(page) if matches!(page.light, Some(dataset::stream::Dark::Gap(_)))) => {}
+                other => note(format!("{feed} page handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
             }
         }
     }
+
+    Tally { diffs, compared, windows_compared, paged, resolved, child_names, held, sifted, joined, returned, walked_rows, gap_hours, filled, shown, feed_gap_hours }
+}
+
+#[test]
+fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour_of_a_dual_written_campaign() {
+    let listed = listed();
+    let mut runner = TestRunner::deterministic();
+    let strategy = plans().prop_map(recorded_whole);
+    let feed = listed.iter().find(|(registration, ..)| registration.name() == FEED).map(|(_, instance, _)| instance.clone()).expect("the event feed is listed");
+    let plans: Vec<Plan> = (0..6).map(|_| strategy.new_tree(&mut runner).expect("a generated plan").current()).collect();
+    let (asked, feed) = (&listed, &feed);
+    let cases: Vec<Tally> = std::thread::scope(|scope| {
+        let running: Vec<_> = plans.iter().zip(0u64..).map(|(plan, case)| scope.spawn(move || compared_case(case, plan, asked, feed))).collect();
+        running.into_iter().map(|case| case.join().unwrap_or_else(|stopped| std::panic::resume_unwind(stopped))).collect()
+    });
+    let mut tally = Tally::default();
+    for case in cases {
+        tally.add(case);
+    }
+    let Tally { diffs, compared, windows_compared, paged, resolved, mut child_names, held, sifted, joined, returned, walked_rows, gap_hours, filled, shown, feed_gap_hours } = tally;
     assert!(joined > 0, "no generated case held a load, so no join was compared");
     let mut by_today: BTreeMap<Today, usize> = BTreeMap::new();
     for (_, _, how) in &listed {
