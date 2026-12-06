@@ -219,7 +219,8 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, config: Modal<'_>, add: impl FnO
             (1.0, 0.0)
         }
     };
-    let origin = egui::pos2((viewport.center().x - config.size.x / 2.0).round(), (viewport.center().y - config.size.y / 2.0).round() + rise);
+    let centred = egui::Align2::CENTER_CENTER.align_size_within_rect(config.size, viewport).min.round();
+    let origin = egui::pos2(centred.x, centred.y + rise);
     wheel(ctx, &prev, origin, egui::LayerId::new(egui::Order::Foreground, config.id));
     let slot = reserve(ctx);
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));

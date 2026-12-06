@@ -78,7 +78,7 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     let (batches, hours) = (on.counts().batches, on.counts().hours_read);
     let read = army::read_detail(live.live(), &wanted[0].kind);
     let first = (on.counts().batches - batches, on.counts().hours_read - hours);
-    assert_eq!(first, (2, 2), "the army and the countries are read together, the hour before in one batch and the hour in a second, so each followed column holds one plane");
+    assert_eq!(first, (1, 1), "the army and the countries are read together in one batch at the hour: a stateless chain form needs no hour before");
     let opened_interest = reader.interest_held();
     assert!(opened_interest.len() > before.len(), "the open window holds its interest in the recording's tables");
     assert!(window.loaded(id, wanted[0].ticket, read, Some(Arc::clone(&live))));
