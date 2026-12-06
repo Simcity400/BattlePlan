@@ -935,7 +935,7 @@ fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
     let grid_top = opened_dashboard(&run, &recording)["dashboard"]["widgets"][0]["shown"][1].as_f64().unwrap();
     pages_file(&run, &fixture::stacked());
     let header = json!({ "wheel": { "x": 700.0, "y": grid_top + 4.0, "dy": -100000.0 } });
-    let steps = script([opened(&recording), vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("top.json") }), header, frames(3), json!("settle"), frames(3)]]);
+    let steps = script([opened(&recording), vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("top.json") }), header, frames(3), json!("settle"), frames(3), app(json!({ "Playback": "Toggle" })), frames(30)]]);
     let end = run.play(steps, &[]);
     let top = run.snapshot("top.json");
     let widgets = top["dashboard"]["widgets"].as_array().unwrap();
@@ -948,7 +948,7 @@ fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
     }
     let last = alone.last().unwrap()["placement"].as_u64().unwrap();
     let revealed = widget(&end, last);
-    assert_eq!(revealed["hidden"], false, "scrolled into the area, it is shown: {revealed:#}");
+    assert_eq!(revealed["hidden"], false, "scrolled into the area, it is shown, and stays shown while playing: {revealed:#}");
     assert!(revealed["requests"].as_u64().unwrap() > 0 || revealed["patches"].as_u64().unwrap() > 0, "and asks and draws: {revealed:#}");
 }
 
@@ -1682,7 +1682,7 @@ fn user_sequence(seed: u64, recordings: &[String], files: &Path, length: usize) 
             }
             9 => vec![app(json!({ "Playback": "Toggle" }))],
             10 => vec![app(json!({ "Playback": { "Seek": random.below(48) } }))],
-            11 => vec![json!({ "resize": [900 + random.below(800), 600 + random.below(400)] })],
+            11 => vec![json!({ "resize": [(900 + random.below(800)) / 2, (600 + random.below(400)) / 2] })],
             12 => vec![json!({ "fail-jobs": 1 + random.below(2) })],
             13 => vec![json!({ "scramble": random.next() })],
             14 => vec![app(json!({ "Files": { "Start": { "ImportTheme": { "from": files.join("missing-theme.json") } } } }))],
@@ -1728,7 +1728,7 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
         steps.push(json!("settle"));
         steps.push(json!({ "snapshot": run.path("settled.json") }));
         steps.push(frames(30));
-        let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--library", folder.to_str().unwrap()]);
+        let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--library", folder.to_str().unwrap(), "--size", "640x400", "--scale", "0.5"]);
         let said = said(&out);
         assert!(out.status.success() || said.trim_start_matches("battleplan: ").starts_with(app_shell::shell::NOT_SAVED), "seed {seed}: the run fails only by naming a last save that failed: {said}");
         let end = run.snapshot("end.json");
