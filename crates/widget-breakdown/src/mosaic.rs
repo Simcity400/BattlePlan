@@ -1,13 +1,11 @@
-use std::sync::Arc;
+use std::collections::HashMap;
 
-use scene_marks::{Corners, Key, Rect, Stamp, Tween};
-use widget_core::ctx::mix;
-use widget_core::{Shown, Value};
+use scene_marks::{Corners, Key, Rect};
+use widget_core::ctx::Ctx;
 
-use crate::facts::{self, Split};
-use crate::layout::{BreakdownLayout, Ctx2, Entry, Ink, Mark, Piece, amount, child_colour, exact, inner_rect, item_spoken, part_colour, positive, rest_spoken, shown, shown_as, text_mark, tint_of, total_line, whole_spoken};
-use crate::list::label;
-use crate::model::Form;
+use crate::facts;
+use crate::layout::{self, BreakdownLayout, Cx, Entry, Ink, Mark, Size, colour_of, dimmed, key, on_fill, text_mark};
+use crate::level::{Colour, Piece, Shown};
 
 fn worst(row: &[f64], sum: f64, short: f64, scale: f64) -> f64 {
     if row.is_empty() || short <= 0.0 || sum <= 0.0 {
@@ -27,18 +25,17 @@ fn worst(row: &[f64], sum: f64, short: f64, scale: f64) -> f64 {
     ((s2 * hi) / (area * area)).max((area * area) / (s2 * lo))
 }
 
-pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> (Vec<Option<Rect>>, Vec<i64>) {
+pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> Vec<Option<Rect>> {
     let mut rects = vec![None; weights.len()];
     let items: Vec<usize> = (0..weights.len()).filter(|&i| weights[i] > 0.0).collect();
-    let mut packing = vec![items.len() as i64];
     let total: f64 = items.iter().map(|&i| weights[i]).sum();
     if total <= 0.0 || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
-        return (rects, packing);
+        return rects;
     }
     let (mut rx, mut ry, mut rw, mut rh) = (f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.width()), f64::from(bounds.height()));
     let mut remaining = total;
     let mut cursor = 0;
-    let tiny = f64::from(f32::midpoint(1.0, 0.0));
+    let tiny = 0.5;
     while cursor < items.len() && rw > tiny && rh > tiny {
         let scale = (rw * rh) / remaining;
         let horizontal = rw >= rh;
@@ -60,7 +57,6 @@ pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> (Vec<Option<Rect>>, 
             best = next;
             cursor += 1;
         }
-        packing.push(if horizontal { members.len() as i64 } else { -(members.len() as i64) });
         let thick = if short > 0.0 { sum * scale / short } else { 0.0 };
         let mut offset = 0.0;
         let g = f64::from(gap);
@@ -69,8 +65,7 @@ pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> (Vec<Option<Rect>>, 
             let (x, y, w, h) = if horizontal { (rx, ry + offset, thick, len) } else { (rx + offset, ry, len, thick) };
             let (tw, th) = ((w - g).max(0.0), (h - g).max(0.0));
             if tw > tiny && th > tiny {
-                let half = g / (1.0 + 1.0);
-                rects[m] = Some(Rect::from_size((x + half) as f32, (y + half) as f32, tw as f32, th as f32));
+                rects[m] = Some(Rect::from_size((x + g / 2.0) as f32, (y + g / 2.0) as f32, tw as f32, th as f32));
             }
             offset += len;
         }
@@ -83,223 +78,191 @@ pub fn squarify(weights: &[f64], bounds: Rect, gap: f32) -> (Vec<Option<Rect>>, 
         }
         remaining -= sum;
     }
-    (rects, packing)
+    rects
 }
 
-struct Plan {
-    pieces: Vec<Option<Piece>>,
-    rects: Vec<Option<Rect>>,
-    packing: Vec<i64>,
+fn special(s: &Shown) -> bool {
+    !matches!(s.piece, Piece::Row(_)) || s.colour == Colour::Other
 }
 
-fn top_plan(c: &Ctx2<'_, '_>, area: Rect) -> Plan {
-    let st = &c.cx.styles.breakdown;
-    let mut pieces = Vec::new();
-    let mut weights = Vec::new();
-    for &p in &c.tree.parts {
-        if let Some(v) = positive(&c.value(p)) {
-            pieces.push(Some(Piece::Row(c.model.rows.rows()[p].key.clone())));
-            weights.push(v);
+pub fn ordered<'a>(parts: &'a [Shown]) -> Vec<&'a Shown> {
+    let mut out: Vec<&Shown> = parts.iter().filter(|s| s.amount.is_some()).collect();
+    out.sort_by(|a, b| special(a).cmp(&special(b)).then_with(|| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0))));
+    out
+}
+
+fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, marks: &mut Vec<Mark>) {
+    let cx = c.cx;
+    let st = &cx.styles.breakdown;
+    let ink = on_fill(fill, cx);
+    let pad = st.tile_pad;
+    let room = rect.width() - pad * 2.0;
+    let name_h = cx.ty(st.tile_name_font).line_height;
+    if room <= 0.0 || rect.height() < name_h + pad {
+        return;
+    }
+    let Some(t) = fitted(cx, &s.name, st.tile_name_font, room) else { return };
+    let p = &s.piece;
+    marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * 0.6, name_h, t, dimmed(ink, c.dim(p), cx)));
+    let value_h = cx.ty(st.tile_value_font).line_height;
+    if c.size == Size::Tiny || rect.height() < name_h + value_h + pad * 2.0 {
+        return;
+    }
+    let amount = c.amount_text(s).drawn;
+    let line = match layout::share_drawn(s) {
+        Some(sh) => format!("{amount} \u{b7} {sh}"),
+        None => amount,
+    };
+    let v = cx.shape(&line, st.tile_value_font, None);
+    if v.width <= room {
+        marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * 0.6 + name_h + st.tile_line_gap, value_h, v, dimmed(ink, c.dim(p), cx)));
+    }
+}
+
+fn fitted(cx: &Ctx<'_>, text: &str, font: scene_style::TypeRole, room: f32) -> Option<scene_marks::ShapedText> {
+    let t = cx.fit_label(text, font, room);
+    if !t.truncated {
+        return Some(t);
+    }
+    let kept = t.glyphs.len().saturating_sub(1);
+    (kept >= 5).then_some(t)
+}
+
+fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) {
+    let cx = c.cx;
+    let st = &cx.styles.breakdown;
+    let parts = ordered(&c.level.parts);
+    let weights: Vec<f64> = parts.iter().map(|s| s.amount.unwrap_or(0.0)).collect();
+    let rects = squarify(&weights, area, st.mosaic_gap);
+    for (s, r) in parts.iter().zip(rects) {
+        let Some(r) = r else { continue };
+        let p = &s.piece;
+        anchors.insert(p.clone(), r);
+        marks.push(Mark::Own(Some(p.clone())));
+        if s.colour == Colour::Hatch {
+            marks.push(Mark::Hatch { key: key("tile", p), rect: r, radius: st.mosaic_radius });
+            marks.push(Mark::Own(None));
+            marks.push(Mark::Area { piece: p.clone(), rect: r });
+            continue;
+        }
+        let fill = colour_of(s, cx);
+        marks.push(Mark::Fill { key: key("tile", p), rect: r, colour: dimmed(fill, c.dim(p), cx), radius: st.mosaic_radius, corners: Corners::ROUND });
+        marks.push(Mark::Own(None));
+        marks.push(Mark::Area { piece: p.clone(), rect: r });
+        let grouped = !s.own.is_empty() && r.width() > st.group_min_w && r.height() > st.group_min_h;
+        if !grouped {
+            tile_label(c, s, r, fill, marks);
+            continue;
+        }
+        let head = Rect::new(r.x0, r.y0, r.x1, r.y0 + st.group_height);
+        let text = match layout::share_drawn(s) {
+            Some(sh) => format!("{} \u{b7} {sh}", s.name),
+            None => s.name.clone(),
+        };
+        if let Some(t) = fitted(cx, &text, st.group_font, head.width() - st.tile_pad * 2.0) {
+            marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, dimmed(on_fill(fill, cx), c.dim(p), cx)));
+        }
+        let inner = Rect::new(r.x0 + st.mosaic_gap, head.y1, r.x1 - st.mosaic_gap, r.y1 - st.mosaic_gap);
+        let own = ordered(&s.own);
+        let weights: Vec<f64> = own.iter().map(|o| o.amount.unwrap_or(0.0)).collect();
+        for (o, rr) in own.iter().zip(squarify(&weights, inner, st.mosaic_child_gap)) {
+            let Some(rr) = rr else { continue };
+            let q = &o.piece;
+            anchors.insert(q.clone(), rr);
+            marks.push(Mark::Own(Some(q.clone())));
+            if o.colour == Colour::Hatch {
+                marks.push(Mark::Hatch { key: key("tile", q), rect: rr, radius: st.mosaic_child_radius });
+            } else {
+                let f = colour_of(o, cx);
+                marks.push(Mark::Fill { key: key("tile", q), rect: rr, colour: dimmed(f, c.dim(q), cx), radius: st.mosaic_child_radius, corners: Corners::ROUND });
+                marks.push(Mark::Own(None));
+                marks.push(Mark::Area { piece: q.clone(), rect: rr });
+                tile_label(c, o, rr, f, marks);
+                continue;
+            }
+            marks.push(Mark::Own(None));
+            marks.push(Mark::Area { piece: q.clone(), rect: rr });
         }
     }
-    let sum: f64 = weights.iter().sum();
-    let gross = c.whole.withheld.is_some() && !matches!(c.model.spec.0.whole, Value::Partial { bound: widget_core::Bound::AtLeast, .. });
-    if !gross
-        && c.whole.unsplit.is_none()
-        && let Some(whole) = positive(&c.model.spec.0.whole).filter(|w| *w > sum)
-    {
-        pieces.push(c.whole.rest.is_some().then_some(Piece::Rest));
-        weights.push(whole - sum);
-    }
-    let (rects, packing) = squarify(&weights, area, st.mosaic_gap);
-    Plan { pieces, rects, packing }
 }
 
-pub fn layout(c: &Ctx2<'_, '_>, body: Rect) -> BreakdownLayout {
+fn legend(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>) -> f32 {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
-    let narrow = body.width() < st.narrow_below;
-    let inner = inner_rect(body, narrow, cx);
-    let mut picture = Vec::new();
-    let total = total_line(c, Rect::new(inner.x0, inner.y0, inner.x1, inner.y0 + st.total_line_height), narrow, &mut picture);
-    let undrawn: Vec<usize> = c.tree.parts.iter().copied().filter(|&p| positive(&c.value(p)).is_none() && amount(&c.value(p)).is_none_or(|v| v < 0.0)).collect();
-    let top = (total.rect.y1 + st.total_gap).min(inner.y1);
-    let area = Rect::new(inner.x0, top, inner.x1, inner.y1.max(top));
-    let none: Arc<str> = Arc::from("");
-    let mut entries = vec![Entry { piece: Piece::Whole, name: label(&c.model.spec.0.label), span: (0.0, 0.0), node: Some((total.figure, whole_spoken(c))) }];
-    let ground = cx.ink(cx.styles.missing.hatch_ground);
-    if c.whole.unsplit.is_some() {
-        picture.push(Mark::Own(Some(Piece::Whole)));
-        picture.push(Mark::Fill { key: Key::of(("breakdown", "unsplit", "ground")), rect: Tween::from(area), colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
-    }
-    let now = top_plan(c, area);
-    let then = c.next.filter(|n| n.spec.0.form == Form::Mosaic).map(|n| {
-        let cols = facts::Cols::of(&n.rows);
-        let tree = facts::Tree::of(&n.rows, &cols);
-        let whole = facts::whole(&n.rows, &cols, &tree, &n.spec.0);
-        let nc = Ctx2 { model: n, next: None, state: c.state, cx, cols, tree, whole };
-        let same_state = exact(nc.whole_look()) == exact(c.whole_look());
-        (top_plan(&nc, area), same_state)
-    });
-    let then = then.filter(|(t, same)| *same && t.pieces == now.pieces && t.packing == now.packing && t.rects.iter().zip(&now.rects).all(|(a, b)| a.is_some() == b.is_some())).map(|(t, _)| t);
-    let whole_q = !exact(c.whole_look());
-    let active = c.state.list.hover.clone().or_else(|| c.state.list.keyboard.then(|| c.state.list.focus.clone()).flatten());
-    for (n, piece) in now.pieces.iter().enumerate() {
-        let Some(rect) = now.rects[n] else { continue };
-        let to = then.as_ref().and_then(|t| t.rects[n]).unwrap_or(rect);
-        let tw = Tween::new(rect, to);
-        picture.push(Mark::Own(Some(piece.clone().unwrap_or(Piece::Whole))));
-        let Some(piece) = piece else {
-            let key = Key::of(("breakdown", "tile", "not known"));
-            picture.push(Mark::Fill { key, rect: tw, colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
-            shown_as(&mut picture, &none, "not known", Shown::Missing);
-            continue;
-        };
-        let key = Key::of(("breakdown", "tile", format!("{piece:?}").as_str()));
-        match piece {
-            Piece::Rest => {
-                picture.push(Mark::Fill { key, rect: tw, colour: ground, radius: st.mosaic_radius, corners: Corners::ROUND });
-                shown_as(&mut picture, &none, "unaccounted", Shown::Missing);
-                if let Some(rest) = &c.whole.rest {
-                    entries.push(Entry { piece: Piece::Rest, name: label(facts::REST), span: (0.0, 0.0), node: Some((rect, rest_spoken(c, rest))) });
-                    labels(c, key, held(tw), facts::REST, &crate::layout::printed(rest, &c.model.spec.0.format).drawn, None, ink.secondary, false, &mut picture);
-                }
+    let parts = &c.level.parts;
+    let row_h = st.legend_row_height;
+    let mut x = area.x0;
+    let mut line = 0;
+    let mut shown = 0;
+    let gap = st.legend_gap;
+    let more_w = |n: usize| cx.text.width(&format!("+{n} {}", facts::MORE), &cx.ty(st.legend_font));
+    for (i, s) in parts.iter().enumerate() {
+        let w = st.swatch + st.swatch_gap + cx.text.width(&s.name, &cx.ty(st.legend_font));
+        let left = parts.len() - i - 1;
+        let reserve = if line == 1 && left > 0 { more_w(left) + gap } else { 0.0 };
+        if x + w + reserve > area.x1 && x > area.x0 {
+            if line == 1 {
+                break;
             }
-            Piece::Row(k) => {
-                let Some(p) = c.model.rows.position(k) else { continue };
-                let it = c.item(p);
-                let subject = c.subject(p);
-                let base = part_colour(&c.model.rows, &c.cols, p, cx);
-                let kids: Vec<usize> = c.kids(p).into_iter().filter(|&kid| positive(&c.value(kid)).is_some()).collect();
-                let group = matches!(it.split, Split::Drawn { .. }) && !kids.is_empty() && rect.width() > st.mosaic_group_min_width && rect.height() > st.mosaic_group_min_height;
-                let share = it.share.as_ref().filter(|s| !s.text().look.is_missing() && !whole_q);
-                let value = it.value.text().drawn.clone();
-                let value_line = share.map_or_else(|| value.clone(), |s| format!("{value} · {}", s.text().drawn));
-                let name = facts::name_of(it.name).drawn;
-                let colour = if group { mix(base, cx.ink(st.group_tint), st.mosaic_group_shade_ratio) } else { base };
-                picture.push(Mark::Fill { key, rect: tw, colour, radius: st.mosaic_radius, corners: Corners::ROUND });
-                if active.as_ref() == Some(piece) && !group {
-                    picture.push(Mark::Outline { key: key.child("active"), rect: tw, colour: cx.ink(st.active_line), width: st.mosaic_active_width, radius: st.mosaic_radius });
-                }
-                let on = crate::layout::on_fill(colour, cx);
-                labels(c, key, held(tw), &name, &value, Some(&value_line), on, group, &mut picture);
-                shown_as(&mut picture, &subject, "tile", Shown::Exact);
-                if let Some(s) = share
-                    && rect.width() >= st.mosaic_share_min_width
-                {
-                    shown(&mut picture, &subject, "share", s.text().look);
-                }
-                if let Split::Withheld(_) = it.split {
-                    shown_as(&mut picture, &subject, "split", Shown::Withheld);
-                }
-                entries.push(Entry { piece: piece.clone(), name: c.model.rows.cell(p, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((rect, item_spoken(c, &it))) });
-                if group {
-                    let inner_of = |r: Rect| Rect::new(r.x0 + st.mosaic_child_gap + st.mosaic_child_gap, r.y0 + st.mosaic_group_header, r.x1 - st.mosaic_child_gap - st.mosaic_child_gap, r.y1 - st.mosaic_child_gap - st.mosaic_child_gap);
-                    let (inner, inner_to) = (inner_of(rect), inner_of(to));
-                    let follow = |r: Rect| Tween::new(r, within(r, inner, inner_to));
-                    let pv = positive(&it.value.value()).unwrap_or(0.0);
-                    let mut weights: Vec<f64> = kids.iter().map(|&kid| positive(&c.value(kid)).unwrap_or(0.0) / pv.max(f64::MIN_POSITIVE)).collect();
-                    let filled: f64 = weights.iter().sum();
-                    let rest = matches!(it.split, Split::Drawn { rest: Some(_) }) && filled < 1.0;
-                    if rest {
-                        weights.push(1.0 - filled);
-                    }
-                    let (child_rects, _) = squarify(&weights, inner, st.mosaic_child_gap);
-                    for (j, &kid) in kids.iter().enumerate() {
-                        let Some(cr) = child_rects[j] else { continue };
-                        let kit = c.item(kid);
-                        let kpiece = Piece::Row(c.model.rows.rows()[kid].key.clone());
-                        let kkey = Key::of(("breakdown", "tile", format!("{kpiece:?}").as_str()));
-                        let kc = child_colour(base, tint_of(&c.model.rows, &c.cols, kid), &st.tile_tint_ratios, cx);
-                        let ctw = follow(cr);
-                        picture.push(Mark::Own(Some(kpiece.clone())));
-                        picture.push(Mark::Fill { key: kkey, rect: ctw, colour: kc, radius: st.mosaic_child_radius, corners: Corners::ROUND });
-                        if active.as_ref() == Some(&kpiece) {
-                            picture.push(Mark::Outline { key: kkey.child("active"), rect: ctw, colour: cx.ink(st.active_line), width: st.mosaic_active_width, radius: st.mosaic_child_radius });
-                        }
-                        let kshare = kit.share.as_ref().filter(|s| !s.text().look.is_missing() && !whole_q);
-                        let kv = kit.value.text().drawn.clone();
-                        let kline = kshare.map_or_else(|| kv.clone(), |s| format!("{kv} · {}", s.text().drawn));
-                        let kon = crate::layout::on_fill(kc, cx);
-                        labels(c, kkey, held(ctw), &facts::name_of(kit.name).drawn, &kv, Some(&kline), kon, false, &mut picture);
-                        let ksub = c.subject(kid);
-                        shown_as(&mut picture, &ksub, "tile", Shown::Exact);
-                        entries.push(Entry { piece: kpiece, name: c.model.rows.cell(kid, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((cr, item_spoken(c, &kit))) });
-                    }
-                    if rest && let Some(rr) = child_rects[kids.len()] {
-                        let rkey = key.child("rest");
-                        picture.push(Mark::Own(Some(piece.clone())));
-                        picture.push(Mark::Fill { key: rkey, rect: follow(rr), colour: ground, radius: st.mosaic_child_radius, corners: Corners::ROUND });
-                        shown_as(&mut picture, &subject, "split rest", Shown::Missing);
-                    }
-                }
-            }
-            _ => {}
+            line += 1;
+            x = area.x0;
         }
-    }
-    picture.push(Mark::Own(None));
-    if !undrawn.is_empty() {
-        let rect = area;
-        for &p in &undrawn {
-            let it = c.item(p);
-            entries.push(Entry { piece: Piece::Row(c.model.rows.rows()[p].key.clone()), name: c.model.rows.cell(p, c.cols.name).text().cloned(), span: (0.0, 0.0), node: Some((rect, item_spoken(c, &it))) });
-            let look = c.look(&c.value(p));
-            shown_as(&mut picture, &c.subject(p), "tile", if look.is_missing() { Shown::Missing } else { Shown::Withheld });
+        if x + w + reserve > area.x1 && line == 1 {
+            break;
         }
+        let y = area.y0 + row_h * line as f32;
+        let sw = Rect::from_size(x.round(), (y + f32::midpoint(row_h, 0.0) - f32::midpoint(st.swatch, 0.0)).round(), st.swatch, st.swatch);
+        if s.colour == Colour::Hatch {
+            marks.push(Mark::Hatch { key: key("legend swatch", &s.piece), rect: sw, radius: st.swatch_radius });
+        } else {
+            marks.push(Mark::Fill { key: key("legend swatch", &s.piece), rect: sw, colour: colour_of(s, cx), radius: st.swatch_radius, corners: Corners::ROUND });
+        }
+        let t = cx.shape(&s.name, st.legend_font, None);
+        let tw = t.width;
+        marks.push(text_mark(key("legend name", &s.piece), sw.x1 + st.swatch_gap, y, row_h, t, ink.secondary));
+        x = sw.x1 + st.swatch_gap + tw + gap;
+        shown += 1;
     }
-    BreakdownLayout { body, form: Form::Mosaic, narrow, cols: c.cols.clone(), picture, picture_stamp: Stamp::fresh(), whole_rect: total.figure, list: None, entries, unlisted: Vec::new(), ring: None, open: Vec::new(), expandable: Vec::new(), composition: Default::default(), index: Default::default() }
+    if shown < parts.len() {
+        let t = cx.shape(&format!("+{} {}", parts.len() - shown, facts::MORE), st.legend_font, None);
+        let y = area.y0 + row_h * line as f32;
+        marks.push(text_mark(Key::of(("breakdown", "legend more")), x, y, row_h, t, ink.tertiary));
+    }
+    row_h * (line + 1) as f32 + st.legend_bottom
 }
 
-fn held(t: Tween<Rect>) -> Rect {
-    let (a, b) = (t.from, t.to);
-    let r = Rect::new(a.x0.max(b.x0), a.y0.max(b.y0), a.x1.min(b.x1), a.y1.min(b.y1));
-    Rect::new(r.x0, r.y0, r.x1.max(r.x0), r.y1.max(r.y0))
-}
-
-fn within(r: Rect, from: Rect, to: Rect) -> Rect {
-    let sx = (to.width() / from.width()).max(0.0);
-    let sy = (to.height() / from.height()).max(0.0);
-    let x = |v: f32| to.x0 + (v - from.x0) * sx;
-    let y = |v: f32| to.y0 + (v - from.y0) * sy;
-    Rect::new(x(r.x0), y(r.y0), x(r.x1), y(r.y1))
-}
-
-#[expect(clippy::too_many_arguments, reason = "a tile's labels read its rect, both lines and the ink chosen for its fill")]
-fn labels(c: &Ctx2<'_, '_>, key: Key, rect: Rect, name: &str, value: &str, wide_value: Option<&str>, ink: scene_marks::Color, group: bool, marks: &mut Vec<Mark>) {
+pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let cx = c.cx;
-    let st = &cx.styles.breakdown;
-    let pad = st.mosaic_label_pad;
-    let room = (rect.width() - pad - pad).max(0.0);
-    if group {
-        let h = st.mosaic_group_header;
-        let mut right = rect.x1 - pad;
-        if rect.width() > st.mosaic_group_value_min_width {
-            let t = cx.shape(wide_value.unwrap_or(value), st.mosaic_value_font, None);
-            right -= t.width;
-            marks.push(text_mark(key.child("value"), right, rect.y0, h, t, ink.with_alpha(st.mosaic_value_opacity)));
-            right -= st.mosaic_header_gap;
-        }
-        let t = cx.shape(name, st.mosaic_name_font, Some((right - rect.x0 - pad).max(0.0)));
-        marks.push(text_mark(key.child("name"), rect.x0 + pad, rect.y0, h, t, ink));
-        return;
+    let mut l = layout::empty_layout(c, body);
+    if layout::says_nothing(c.model) {
+        return l;
     }
-    if rect.height() < st.mosaic_label_min_height {
-        return;
+    let mut marks = Vec::new();
+    let content = layout::split_foot(c, body, &mut marks);
+    let whole_missing = c.level.depth == 0 && c.model.spec.0.whole.measured().is_none() && c.level.parts.is_empty();
+    if whole_missing {
+        layout::missing_whole(c, content, &mut marks);
+        l.picture = marks;
+        return l;
     }
-    let nt = cx.shape(name, st.mosaic_name_font, Some(room));
-    if nt.truncated && nt.glyphs.len() <= 1 {
-        return;
+    let mut anchors = HashMap::new();
+    let details = layout::details_of(c);
+    let has_parts = !c.level.parts.is_empty();
+    let detail_h = crate::detail::heights(c, &details, content.width(), content.height(), !has_parts);
+    let upper = Rect::new(content.x0, content.y0, content.x1, (content.y1 - detail_h).max(content.y0));
+    if !details.is_empty() {
+        crate::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
     }
-    if rect.height() >= st.mosaic_two_line_min_height {
-        let line = nt.ascent + nt.descent;
-        marks.push(text_mark(key.child("name"), rect.x0 + pad, rect.y0 + pad, line, nt, ink));
-        let shown = if rect.width() >= st.mosaic_share_min_width { wide_value.unwrap_or(value) } else { value };
-        let vt = cx.shape(shown, st.mosaic_value_font, Some(room));
-        let vl = vt.ascent + vt.descent;
-        marks.push(text_mark(key.child("value"), rect.x0 + pad, rect.y0 + pad + line + st.mosaic_line_gap, vl, vt, ink.with_alpha(st.mosaic_value_opacity)));
-    } else {
-        let x = rect.centre().x - f32::midpoint(nt.width, 0.0);
-        marks.push(text_mark(key.child("name"), x, rect.y0, rect.height(), nt, ink));
+    if has_parts {
+        let top = if c.size == Size::Tiny { 0.0 } else { legend(c, upper, &mut marks) };
+        let area = Rect::new(upper.x0, upper.y0 + top, upper.x1, upper.y1);
+        tiles(c, area, &mut marks, &mut anchors);
+        l.entries = c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).filter(|s| anchors.contains_key(&s.piece)).map(|s| Entry { piece: s.piece.clone(), name: s.name.clone(), span: (0.0, 0.0) }).collect();
     }
+    let _ = cx;
+    layout::shown_marks(c, &mut marks);
+    l.picture = marks;
+    l.anchors = anchors;
+    l
 }

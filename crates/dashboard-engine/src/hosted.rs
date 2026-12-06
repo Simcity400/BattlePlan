@@ -503,11 +503,12 @@ pub struct Presentation {
     pub editing: bool,
     pub time_static: bool,
     pub table: Option<widget_table::Saved>,
+    pub exported: Option<widget_core::Exported>,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None }
     }
 }
 
@@ -726,18 +727,20 @@ pub(crate) fn subject(view: &View) -> Subject {
 
 pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presentation) -> FrameContent {
     let time = chip.map(|chip| if presentation.time_static { chip.as_static() } else { chip });
+    let exported = presentation.exported;
     FrameContent {
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
         icon: presentation.icon.clone(),
         summary: None,
         country: presentation.country.clone(),
-        views: presentation.views.clone(),
-        time,
-        editing: presentation.editing,
-        measure: presentation.measure.clone(),
+        views: presentation.views.clone().filter(|_| exported.is_none()),
+        time: time.filter(|_| exported.is_none()),
+        editing: presentation.editing && exported.is_none(),
+        measure: presentation.measure.clone().filter(|_| exported.is_none()),
         busy: false,
         window: presentation.window.clone(),
         back: None,
+        exported,
     }
 }
 

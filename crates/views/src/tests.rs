@@ -1413,7 +1413,12 @@ fn the_top_lines_follow_the_playhead_and_a_change_of_membership_projects_again()
     assert_eq!(keys(&crate::series::chart(&score_look(), &chosen, &played.slice(10), 10).unwrap()), ["CCC"], "chosen countries replace the top lines");
 }
 
-const RING: crate::breakdown::RingLook = crate::breakdown::RingLook { label: "Spending", choose: "Choose a country to see its spending", none: "The recording holds no spending for" };
+const SPENDING: crate::breakdown::Look = crate::breakdown::Look::country("Spending", "Used", "Choose a country to see its spending", "The recording holds no spending for").unit("IC");
+
+fn spending_ring(o: &crate::Options, s: &State, _: &crate::Population, _: &crate::Beside<'_>, h: i32) -> Result<widget_core::model::Valid<widget_breakdown::BreakdownModel>, String> {
+    let parts = crate::breakdown::read(&SPENDING, o, s)?;
+    crate::breakdown::build(&SPENDING, &crate::breakdown::Setup { form: widget_breakdown::Form::Ring, basis: "", hierarchy: "" }, o, parts, h)
+}
 
 static RING_VIEW: View = View {
     kind: "test",
@@ -1423,8 +1428,8 @@ static RING_VIEW: View = View {
     label: "Ring",
     family: crate::Family::Breakdown,
     reads: &[],
-    options: &[crate::common::COUNTRY],
-    program: Program::Breakdown(|o, s, _, _, h| crate::breakdown::ring(&RING, o, s, h)),
+    options: &[crate::common::COUNTRY, crate::breakdown::LABELS_ON_RING],
+    program: Program::Breakdown(spending_ring),
     choose: Some(crate::Choose { option: "country", prompt: "Choose a country to see its spending" }),
 };
 
@@ -1441,6 +1446,7 @@ fn parts_state() -> State {
         Row { owner: "AAA#3", parent: Some("air"), part: Some("fighter"), name: name("Fighters"), paint: None, art: None, value: n(4), composition: None },
         Row { owner: "AAA#3", parent: None, part: Some("land"), name: name("Land"), paint: Some(Paint::Series(2)), art: None, value: n(4), composition: Some(split) },
         Row { owner: "BBB#5", parent: None, part: None, name: name("Beta"), paint: None, art: None, value: Value::NotRecorded(Reason::new("not read").unwrap()), composition: Some(TextValue::from_option(Some("Beta's spending is not split at this hour"), Reason::new("no reason").unwrap())) },
+        Row { owner: "CCC#6", parent: None, part: None, name: name("Gamma"), paint: None, art: None, value: n(7), composition: Some(TextValue::from_option(Some("Gamma's split was not read"), Reason::new("no reason").unwrap())) },
     ];
     for row in rows {
         let key = row.key();
@@ -1450,7 +1456,7 @@ fn parts_state() -> State {
 }
 
 #[test]
-fn a_ring_shows_the_chosen_countrys_parts_and_children_and_names_a_split_not_recorded() {
+fn a_breakdown_shows_the_chosen_countrys_parts_and_children_and_names_a_split_not_recorded() {
     let Program::Breakdown(program) = RING_VIEW.program else { panic!("a ring is a breakdown") };
     let state = parts_state();
     let with = |tag: Option<&str>| RING_VIEW.options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))))).unwrap();
@@ -1460,24 +1466,24 @@ fn a_ring_shows_the_chosen_countrys_parts_and_children_and_names_a_split_not_rec
     let t = &model.rows;
     let keys: Vec<&str> = t.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys.len(), 3, "two parts and one child of the chosen country only: {keys:?}");
-    assert_eq!(model.spec.0.whole, Value::known(Fixed::from(10)), "the whole is the owner's own row");
+    assert_eq!((model.spec.0.whole.clone(), model.spec.0.title.as_ref(), model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), (Value::known(Fixed::from(10)), "Spending", "Used", Some("IC")), "the whole is the owner's own row");
+    assert!(model.spec.0.labels, "labels on by default");
     let land = t.position(&RowKey::from("land")).expect("the land part");
     let note = t.cell(land, t.column(widget_breakdown::col::NOTE).unwrap());
     assert!(matches!(note, Cell::Text(text) if text.text().is_some_and(|t| t.as_str().contains("not recorded"))), "a part whose split is not recorded says so: {note:?}");
     let beta = program(&with(Some("BBB")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
-    assert!(matches!(beta.spec.0.whole, Value::NotRecorded(_)), "a whole not recorded stays missing, never zero");
-    assert_eq!(beta.spec.0.unsplit.as_deref(), Some("Beta's spending is not split at this hour"), "a whole with no parts carries why");
-    for form in [widget_breakdown::Form::Mosaic, widget_breakdown::Form::Parts] {
-        let shaped = crate::breakdown::breakdown(&RING, form, &with(Some("AAA")), &state, 9).unwrap();
-        assert_eq!((shaped.spec.0.form, &shaped.rows, &shaped.spec.0.whole), (form, &model.rows, &model.spec.0.whole), "the {form:?} form draws the same parts and whole as the ring");
-    }
-    assert!(crate::breakdown::breakdown(&RING, widget_breakdown::Form::Mosaic, &with(Some("ZZZ")), &state, 9).unwrap_err().contains("no spending for ZZZ"), "every form refuses an unheld country by name");
+    assert!(matches!(beta.spec.0.whole, Value::NotRecorded(_)) && beta.rows.is_empty(), "a whole not recorded stays missing, never zero");
+    let gamma = program(&with(Some("CCC")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
+    let unsplit = gamma.rows.position(&RowKey::from("~unsplit")).expect("a known whole with no parts holds one part that is not recorded");
+    assert!(matches!(gamma.rows.cell(unsplit, gamma.rows.column(widget_breakdown::col::VALUE).unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == "Gamma's split was not read"));
+    let off = program(&RING_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA")))), ("labels".to_owned(), OptionValue::Toggle(false))]).unwrap(), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
+    assert!(!off.spec.0.labels);
 }
 
 #[test]
-fn breakdown_supports_three_levels_unit_and_world_parts_in_every_form() {
+fn breakdown_keeps_every_level_titles_and_world_parts() {
     use crate::Options;
-    use crate::breakdown::{Look, project};
+    use crate::breakdown::{Look, Setup, build, read};
     use dataset::parts::{Row, columns};
     use widget_breakdown::{Form, child_key, col};
 
@@ -1493,76 +1499,42 @@ fn breakdown_supports_three_levels_unit_and_world_parts_in_every_form() {
         }
         State::new(t)
     };
-
-    let three_level = make(vec![
-        Row { owner: "KAA#1", parent: None, part: None, name: name("Kandor"), paint: None, art: None, value: val(15), composition: None },
-        Row { owner: "KAA#1", parent: None, part: Some("new"), name: name("New"), paint: Some(Paint::Series(0)), art: None, value: val(10), composition: None },
-        Row { owner: "KAA#1", parent: Some("new"), part: Some("frame"), name: name("Frames"), paint: None, art: None, value: val(10), composition: note("frame note") },
-        Row { owner: "KAA#1", parent: Some("new/frame"), part: Some("mark1"), name: name("Mark One"), paint: None, art: None, value: val(6), composition: note("leaf note") },
-        Row { owner: "KAA#1", parent: Some("new/frame"), part: Some("mark2"), name: name("Mark Two"), paint: None, art: None, value: val(4), composition: None },
-        Row { owner: "KAA#1", parent: None, part: Some("refit"), name: name("Refit"), paint: Some(Paint::Series(1)), art: None, value: val(5), composition: None },
-        Row { owner: "KAA#1", parent: Some("refit"), part: Some("frame"), name: name("Frames"), paint: None, art: None, value: val(5), composition: None },
-        Row { owner: "KAA#1", parent: Some("refit/frame"), part: Some("mark1"), name: name("Mark One"), paint: None, art: None, value: val(5), composition: None },
-    ]);
-    let look = Look::country("Used", "Choose a country", "The recording holds no spending for").unit("IC");
-    let opts = Options::of(&[crate::common::COUNTRY], [("country".to_owned(), OptionValue::Country(Some(Arc::from("KAA"))))]).unwrap();
-    let new_frame = child_key("new", "frame");
-    let new_mark1 = child_key(&new_frame, "mark1");
-    let refit_mark1 = child_key(&child_key("refit", "frame"), "mark1");
-
-    for form in [Form::Ring, Form::Mosaic, Form::Parts] {
-        let model = project(&look, form, &opts, &three_level, 12).unwrap();
-        assert_eq!(model.spec.0.form, form);
-        assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
-        assert_eq!(model.spec.0.whole, val(15));
-        assert_eq!(model.rows.len(), 7, "two tops, two mids, three leaves in {form:?}");
-        let at_new = model.rows.position(&RowKey::from(new_mark1.as_str())).expect("third-level new leaf");
-        let at_refit = model.rows.position(&RowKey::from(refit_mark1.as_str())).expect("sibling branch with same mid/leaf keys");
-        let val_col = model.rows.column(col::VALUE).unwrap();
-        let parent_col = model.rows.column(col::PARENT).unwrap();
-        let tint_col = model.rows.column(col::TINT).unwrap();
-        let note_col = model.rows.column(col::NOTE).unwrap();
-        assert_eq!(model.rows.cell(at_new, val_col).value(), Some(&val(6)));
-        assert_eq!(model.rows.cell(at_refit, val_col).value(), Some(&val(5)));
-        assert_eq!(model.rows.cell(at_new, parent_col).key().map(RowKey::as_str), Some(new_frame.as_str()));
-        assert_eq!(model.rows.cell(at_new, tint_col), &Cell::Int(0), "leaf inherits top part's tint");
-        assert_eq!(model.rows.cell(at_refit, tint_col), &Cell::Int(1));
-        assert!(matches!(model.rows.cell(at_new, note_col), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "leaf note")), "third-level note is preserved");
-        let at_mid = model.rows.position(&RowKey::from(new_frame.as_str())).expect("mid row");
-        assert!(matches!(model.rows.cell(at_mid, note_col), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "frame note")), "second-level note is preserved");
-    }
-
     let four_level = make(vec![
-        Row { owner: "KAA#1", parent: None, part: None, name: name("Kandor"), paint: None, art: None, value: val(1), composition: None },
-        Row { owner: "KAA#1", parent: None, part: Some("a"), name: name("A"), paint: None, art: None, value: val(1), composition: None },
-        Row { owner: "KAA#1", parent: Some("a"), part: Some("b"), name: name("B"), paint: None, art: None, value: val(1), composition: None },
-        Row { owner: "KAA#1", parent: Some("a/b"), part: Some("c"), name: name("C"), paint: None, art: None, value: val(1), composition: None },
-        Row { owner: "KAA#1", parent: Some("a/b/c"), part: Some("d"), name: name("D"), paint: None, art: None, value: val(1), composition: None },
+        Row { owner: "KAA#1", parent: None, part: None, name: name("Kandor"), paint: None, art: None, value: val(15), composition: None },
+        Row { owner: "KAA#1", parent: None, part: Some("land"), name: name("Land"), paint: Some(Paint::Series(0)), art: None, value: val(15), composition: None },
+        Row { owner: "KAA#1", parent: Some("land"), part: Some("tank"), name: name("Tanks"), paint: None, art: None, value: val(15), composition: note("frame note") },
+        Row { owner: "KAA#1", parent: Some("land/tank"), part: Some("new"), name: name("New"), paint: None, art: None, value: val(10), composition: None },
+        Row { owner: "KAA#1", parent: Some("land/tank/new"), part: Some("mark1"), name: name("Mark One"), paint: None, art: None, value: val(10), composition: note("leaf note") },
+        Row { owner: "KAA#1", parent: Some("land/tank"), part: Some("conv"), name: name("Conversions"), paint: None, art: None, value: val(5), composition: None },
     ]);
-    assert!(project(&look, Form::Ring, &opts, &four_level, 12).unwrap_err().contains("nested deeper"), "views::breakdown imposes no cap of its own and passes depth through to widget-breakdown");
-
+    let look = Look::country("Spending", "Used", "Choose a country", "The recording holds no spending for").unit("IC");
+    let opts = Options::of(&[crate::common::COUNTRY], [("country".to_owned(), OptionValue::Country(Some(Arc::from("KAA"))))]).unwrap();
+    for form in [Form::Parts, Form::Ring, Form::Mosaic] {
+        let mut parts = read(&look, &opts, &four_level).unwrap();
+        parts.walk_mut(|p, depth| p.title = Some(format!("{depth}:{}", p.key)));
+        let model = build(&look, &Setup { form, basis: "b", hierarchy: "h" }, &opts, parts, 12).unwrap();
+        assert_eq!((model.spec.0.form, &*model.spec.0.basis, &*model.spec.0.hierarchy), (form, "b", "h"));
+        assert_eq!(model.rows.len(), 5, "every level is kept: the widget drills, nothing is cut");
+        let leaf = child_key(&child_key(&child_key("land", "tank"), "new"), "mark1");
+        let at = model.rows.position(&RowKey::from(leaf.as_str())).expect("the fourth level");
+        assert!(matches!(model.rows.cell(at, model.rows.column(col::NOTE).unwrap()), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "leaf note")));
+        assert!(matches!(model.rows.cell(at, model.rows.column(col::TITLE).unwrap()), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "3:mark1")), "titles reach every level");
+    }
     let world = make(vec![
         Row { owner: "world", parent: None, part: None, name: name("World"), paint: None, art: None, value: val(20), composition: None },
         Row { owner: "world", parent: None, part: Some("KAA#1"), name: name("Kandor"), paint: Some(Paint::Series(0)), art: None, value: val(12), composition: None },
         Row { owner: "world", parent: Some("KAA#1"), part: Some("r1"), name: name("North Reach"), paint: None, art: None, value: val(7), composition: None },
-        Row { owner: "world", parent: Some("KAA#1"), part: Some("r2"), name: name("South Reach"), paint: None, art: None, value: val(5), composition: None },
         Row { owner: "world", parent: None, part: Some("KBB#2"), name: name("Brelen"), paint: Some(Paint::Series(1)), art: None, value: val(8), composition: None },
     ]);
-    let world_look = Look::world("Controlled", "No whole-world row at this hour").unit("states");
+    let world_look = Look::world("Territory", "Controlled", "No whole-world row at this hour").unit("States");
     let no_opts = Options::defaults(&[]);
-    for form in [Form::Ring, Form::Mosaic, Form::Parts] {
-        let model = project(&world_look, form, &no_opts, &world, 12).unwrap();
-        assert_eq!(model.spec.0.form, form);
-        assert_eq!(model.spec.0.unit.as_deref(), Some("states"));
-        assert_eq!(model.spec.0.whole, val(20));
-        assert_eq!(model.rows.len(), 4, "two countries and two regions in {form:?}");
-        assert!(model.rows.position(&RowKey::from(child_key("KAA#1", "r1").as_str())).is_some());
-    }
-
+    let model = build(&world_look, &Setup { form: Form::Parts, basis: "", hierarchy: "" }, &no_opts, read(&world_look, &no_opts, &world).unwrap(), 12).unwrap();
+    assert_eq!(model.spec.0.whole, val(20));
+    let kaa = model.rows.position(&RowKey::from("KAA#1")).unwrap();
+    assert!(matches!(model.rows.cell(kaa, model.rows.column(col::COUNTRY).unwrap()), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "KAA")), "a country part carries its tag, so it ranks by size and shows its flag");
     let worldless = make(vec![Row { owner: "world", parent: None, part: Some("KAA#1"), name: name("Kandor"), paint: Some(Paint::Series(0)), art: None, value: val(12), composition: None }]);
-    let missing_whole = project(&world_look, Form::Parts, &no_opts, &worldless, 12).unwrap();
+    let missing_whole = build(&world_look, &Setup { form: Form::Parts, basis: "", hierarchy: "" }, &no_opts, read(&world_look, &no_opts, &worldless).unwrap(), 12).unwrap();
     assert!(matches!(&missing_whole.spec.0.whole, Value::NotRecorded(why) if why.as_str() == "No whole-world row at this hour"), "world breakdown without a whole row keeps the missing reason");
-    assert_eq!(missing_whole.rows.len(), 1);
 }
 
 static BY_SOURCE: crate::series::Parts = crate::series::Parts { names: crate::series::Names::Labels(&dataset::countries::COUNTRIES), form: widget_time_chart::Form::Stacked, area: true, drawn: &[] };

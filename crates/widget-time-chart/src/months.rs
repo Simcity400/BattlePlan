@@ -7,7 +7,7 @@ use crate::model::{Answer, TimeChartModel};
 
 pub const SO_FAR: &str = "So Far";
 pub const DRILL_HINT: &str = "Click For Its Months";
-pub const BACK_HINT: &str = "Back To All Years";
+pub const IN: &str = "In";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Columns {

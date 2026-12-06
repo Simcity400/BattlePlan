@@ -236,6 +236,7 @@ pub fn frame(kind: TimelineKind, playing: bool) -> FrameContent {
         busy: false,
         window: None,
         back: None,
+        exported: None,
     }
 }
 
