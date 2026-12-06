@@ -80,6 +80,7 @@ pub struct Pose {
     leaving: Vec<Leaving>,
     order: HashMap<Key, f32>,
     order_age: f32,
+    reordered: bool,
     hour: Option<i32>,
     quick: f32,
     timing: Option<scene_style::RankCue>,
@@ -94,6 +95,20 @@ pub fn cue_opacity(age: f32, show: f32, fade: f32) -> f32 {
 
 pub fn jumped(from: Option<i32>, to: Option<i32>, hours: u32) -> bool {
     matches!((from, to), (Some(a), Some(b)) if a.abs_diff(b) > hours)
+}
+
+fn in_front(rows: &[(f32, f32, f32)]) -> Vec<bool> {
+    let mut by_top: Vec<usize> = (0..rows.len()).collect();
+    by_top.sort_by(|&a, &b| rows[a].0.total_cmp(&rows[b].0));
+    let mut front = vec![false; rows.len()];
+    for (k, &i) in by_top.iter().enumerate() {
+        let (_, bottom, place) = rows[i];
+        for &j in by_top[k + 1..].iter().take_while(|&&j| rows[j].0 < bottom - 0.5) {
+            let ahead = if place < rows[j].2 { i } else { j };
+            front[ahead] = true;
+        }
+    }
+    front
 }
 
 impl Pose {
@@ -115,6 +130,14 @@ impl Pose {
 
     pub fn length(&self, key: Key) -> Option<f32> {
         self.lengths.get(&key).map(|f| f.position)
+    }
+
+    pub fn held(&self) -> impl Iterator<Item = (Key, f32)> + '_ {
+        self.order.iter().map(|(&key, &y)| (key, y))
+    }
+
+    pub fn take_reordered(&mut self) -> bool {
+        std::mem::take(&mut self.reordered)
     }
 
     pub fn due(&self) -> Option<f32> {
@@ -250,7 +273,8 @@ impl Pose {
             }
         }
         let rows: HashSet<Key> = picture.ranked.iter().flat_map(Ranked::keys).collect();
-        self.hold_order(picture, &rows, clock, settle, snap || quick);
+        let repaint = self.hold_order(picture, &rows, clock, settle, snap || quick) && !snap && !quick;
+        moved |= repaint;
         let mut posed: HashMap<Key, (Transform, f32, f32)> = HashMap::with_capacity(rows.len());
 
         let mut seen = std::mem::take(&mut self.seen);
@@ -261,7 +285,13 @@ impl Pose {
                 let fresh = Follower { position: entering.get(&m.key).copied().unwrap_or(target), velocity: 0.0 };
                 let before = self.glides.get(&m.key).copied().unwrap_or(fresh);
                 let f = self.glides.entry(m.key).or_insert(fresh);
-                *f = if snap { Follower { position: target, velocity: 0.0 } } else { spring.step(*f, target, clock.dt) };
+                *f = if snap {
+                    Follower { position: target, velocity: 0.0 }
+                } else if repaint && rows.contains(&m.key) {
+                    *f
+                } else {
+                    spring.step(*f, target, clock.dt)
+                };
                 moved |= before != *f;
                 seen.insert(m.key);
                 f.position
@@ -310,18 +340,21 @@ impl Pose {
         moved
     }
 
-    fn hold_order<T>(&mut self, picture: &Picture<T>, rows: &HashSet<Key>, clock: &Clock, settle: f32, fresh: bool) {
+    fn hold_order<T>(&mut self, picture: &Picture<T>, rows: &HashSet<Key>, clock: &Clock, settle: f32, fresh: bool) -> bool {
         let wanted: HashMap<Key, f32> = picture.moving.iter().filter(|m| rows.contains(&m.key)).map(|m| (m.key, m.y)).collect();
         self.order_age = if fresh { f32::INFINITY } else { self.order_age + clock.dt };
         if wanted == self.order {
-            return;
+            return false;
         }
         let same_rows = self.order.len() == wanted.len() && wanted.keys().all(|key| self.order.contains_key(key));
         let placed = self.order.iter().all(|(key, &y)| self.glides.get(key).is_none_or(|f| (f.position - y).abs() < 1.0));
         if fresh || !same_rows || (placed && self.order_age >= settle) {
             self.order = wanted;
+            self.reordered = true;
             self.order_age = if fresh { f32::INFINITY } else { 0.0 };
+            return true;
         }
+        false
     }
 
     fn ease_lengths<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, snap: bool) -> (HashMap<Key, f32>, (HashMap<AxisKey, f32>, HashMap<AxisKey, f32>), bool) {
@@ -391,6 +424,7 @@ impl Pose {
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
         let mut moved = false;
         let mut next = HashMap::with_capacity(picture.ranked.len());
+        let mut lifts = Vec::with_capacity(picture.ranked.len());
         for r in &picture.ranked {
             let before = self.ranks.remove(&r.row);
             let cued = if quiet {
@@ -407,16 +441,29 @@ impl Pose {
             let lit = cued.map_or(0.0, |c| cue_opacity(c.age, show, fade));
             let up = cued.is_some_and(|c| c.up);
             let shown = |opacity: f32| Transform { translate: at.translate, scale: Point::new(1.0, 1.0), opacity: at.opacity * opacity };
-            let marks = [(r.up, shown(if up { lit } else { 0.0 })), (r.down, shown(if up { 0.0 } else { lit }))];
+            let marks = [(r.up, shown(if up { lit } else { 0.0 })), (r.down, shown(if up { 0.0 } else { lit })), (r.plate, shown(0.0))];
             for (key, t) in marks {
                 scene.set_transform(key, t);
             }
+            let layer = match picture.layers.get(&r.row) {
+                Some(&y) => y,
+                None if picture.layers.is_empty() => target,
+                None => f32::INFINITY,
+            };
+            lifts.push((r.plate, at, (at.translate.y, at.translate.y + r.reach, layer)));
             let mut slots: Vec<(Key, Transform)> = r.keys().filter_map(|key| posed.get(&key).map(|(t, ..)| (key, *t))).collect();
             let riding: Vec<(Key, Transform)> = r.keys().filter_map(|key| Some((riders.get(&key)?, posed.get(&key)?.0))).flat_map(|(keys, t)| keys.iter().map(move |&k| (k, t))).collect();
             slots.extend(riding);
             slots.extend(marks);
             let follower = self.glides.get(&r.row).copied().unwrap_or(Follower { position: target, velocity: 0.0 });
             next.insert(r.row, Placing { place: r.place, cue: cued, leave: r.leave, offset, follower, slots });
+        }
+        let spans: Vec<(f32, f32, f32)> = lifts.iter().map(|&(.., span)| span).collect();
+        for ((plate, at, _), front) in lifts.into_iter().zip(in_front(&spans)) {
+            if front {
+                scene.set_transform(plate, Transform { scale: Point::new(1.0, 1.0), ..at });
+                moved = true;
+            }
         }
         if snap {
             self.leaving.clear();

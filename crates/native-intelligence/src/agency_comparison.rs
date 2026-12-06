@@ -16,7 +16,7 @@ pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", 
 pub const RANK: OptionSpec = OptionSpec {
     name: "rank",
     label: "Top Countries By",
-    kind: OptionKind::Choice { choices: &[("defense", "Counter-intelligence"), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
+    kind: OptionKind::Choice { choices: &[("defense", "Counter-Intelligence"), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
 };
 pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include Agencies Not Created", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];

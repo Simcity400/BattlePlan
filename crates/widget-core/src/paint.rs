@@ -1,8 +1,8 @@
 use std::hash::Hash;
 
 use scene_marks::motion::Decimal;
-use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, ShapedText};
-use scene_style::{ColourRole, RadiusRole, RampKind, StrokeRole};
+use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, Shadow, ShapedText};
+use scene_style::{ColourRole, RadiusRole, RampKind, ShadowLayer, StrokeRole};
 
 use crate::ctx::{Ctx, baseline};
 use crate::fixed::Fixed;
@@ -32,6 +32,12 @@ pub fn hatch_in(cx: &Ctx<'_>, line: Color, radius: f32) -> Hatch {
 
 pub fn outline_in(cx: &Ctx<'_>, line: Color, radius: f32) -> RectStyle {
     RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line)
+}
+
+pub fn shadow<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, layers: &[ShadowLayer]) {
+    for (i, layer) in layers.iter().enumerate() {
+        out.b.shadow(key.child(i), rect, radius, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() });
+    }
 }
 
 pub fn triangle<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, up: bool, colour: Color) {

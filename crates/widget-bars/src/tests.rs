@@ -292,7 +292,7 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
 }
 
 #[test]
-fn a_narrow_butterfly_shortens_its_numbers_and_keeps_only_the_swatches_in_its_side_heads() {
+fn a_narrow_butterfly_shortens_its_numbers_and_its_side_heads_to_the_words_that_tell_them_apart() {
     let kit = Kit::new();
     let st = &kit.styles.bars;
     let mut b = BarsBuilder::butterfly(1, "Casualties Taken", "Casualties Dealt", Format::Integer);
@@ -304,8 +304,12 @@ fn a_narrow_butterfly_shortens_its_numbers_and_keeps_only_the_swatches_in_its_si
     let short = layout_of(&kit, &m, None, st.short_below - 40.0, 200.0);
     let t = texts(&short, "JAP");
     assert!(t.contains(&"2.52M".to_owned()) && t.contains(&"3.63M".to_owned()), "short numbers below the short width: {t:?}");
-    let sides: Vec<_> = short.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).collect();
-    assert!(sides.iter().all(|h| h.text.is_none() && h.swatch.is_some()), "side heads keep only their swatches");
+    let sides: Vec<_> = short.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).map(|h| (h.text.as_ref().map(glyph_string), h.swatch.is_some(), h.name.clone())).collect();
+    assert_eq!(sides, [(Some("Taken".into()), true, "Casualties Taken".into()), (Some("Dealt".into()), true, "Casualties Dealt".into())], "each side keeps its swatch and the word that tells it apart, and is named in full");
+    assert_eq!(crate::tooltip(&m, &short, &BarTarget::Head(Head::Left)).map(|t| t.title), Some("Casualties Taken".to_owned()), "a shortened head gives its full name on hover");
+    assert_eq!(crate::tooltip(&m, &wide, &BarTarget::Head(Head::Left)), None, "a head drawn whole needs no hover");
+    let tiny = layout_of(&kit, &m, None, 150.0, 200.0);
+    assert!(tiny.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).all(|h| h.text.as_ref().is_none_or(|t| ["Taken", "Dealt", "Casualties Taken", "Casualties Dealt"].contains(&glyph_string(t).as_str()))), "a head too narrow for a whole word drops the word, never cuts it");
     assert!(short.foot.as_ref().is_some_and(|f| f.left.is_some() && f.right.is_none()), "the unit leaves the footer when narrow");
 }
 
@@ -421,6 +425,12 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
         b.unit("Battalions");
     });
     assert_eq!(layout_of(&kit, &shared, None, 640.0, 300.0).foot.and_then(|f| f.right), Some("Share Of Battalions".to_owned()));
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts[..2]);
+    b.share_row("huge", who("huge", 0), known(2_960_400), [(Arc::from("p0"), known(2_000_000)), (Arc::from("p1"), known(960_400))]);
+    let huge = b.build().unwrap();
+    assert!(texts(&layout_of(&kit, &huge, None, 640.0, 300.0).visible[0]).contains(&"2,960,400".to_owned()), "a wide mix ends each row with its exact total");
+    let narrow = layout_of(&kit, &huge, None, 340.0, 300.0);
+    assert!(texts(&narrow.visible[0]).contains(&"2.96M".to_owned()), "a narrow mix keeps the row-end total as a compact figure: {:?}", texts(&narrow.visible[0]));
 }
 
 #[test]
@@ -2582,6 +2592,63 @@ fn b2_the_kit_offers_a_shown_model_another_next_reading() {
 }
 
 #[test]
+fn two_ranked_rows_crossing_never_print_over_each_other_the_riser_passes_in_front_on_its_plate() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let race = |hour: i32, ita: i64, jap: i64| {
+        let mut b = BarsBuilder::race(hour, "Manpower", Format::Integer);
+        b.ranked();
+        let mut rows = [("SOV", "Soviet Union", 900), ("ITA", "Italy", ita), ("JAP", "Imperial Japan", jap), ("POL", "Poland", 100)];
+        rows.sort_by_key(|r| std::cmp::Reverse(r.2));
+        for (key, name, value) in rows {
+            b.row(key, who(name, 0), known(value));
+        }
+        b.build().unwrap()
+    };
+    let mut p = panel(&kit, (600.0, 240.0));
+    p.set_model(race(10, 605, 604), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let slot = |row: &str| scene_marks::Key::of(("bars", "row", row));
+    let plate = |row: &str| scene_marks::Key::of(("bars", "lift", row));
+    let at = |p: &widget_core::Panel<Bars>, row: &str| p.scene().transform(slot(row)).expect("a drawn row").translate.y;
+    let lifted = |p: &widget_core::Panel<Bars>, row: &str| p.scene().transform(plate(row)).map_or(0.0, |t| t.opacity);
+    let height = p.layout().unwrap().visible[0].height;
+    assert!(["SOV", "ITA", "JAP", "POL"].iter().all(|row| lifted(&p, row) == 0.0), "rows at rest show no plate");
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 72.0, playing: true, reduced: false, reset: false };
+    let mut crossing = 0;
+    let mut before = (at(&p, "ITA"), at(&p, "JAP"));
+    for frame in 0..90 {
+        let (ita, jap) = if frame % 2 == 0 { (603, 604) } else { (604, 603) };
+        p.set_model(race(11 + frame, ita, jap), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &tick);
+        let (y_ita, y_jap) = (at(&p, "ITA"), at(&p, "JAP"));
+        let was = std::mem::replace(&mut before, (y_ita, y_jap));
+        let step = |row: &str| if row == "ITA" { y_ita - was.0 } else { y_jap - was.1 };
+        if (y_ita - y_jap).abs() >= height - 0.5 {
+            assert!(lifted(&p, "ITA") == 0.0 && lifted(&p, "JAP") == 0.0, "frame {frame}: rows apart show no plate");
+            continue;
+        }
+        crossing += 1;
+        let (front, behind) = if lifted(&p, "JAP") == 1.0 { ("JAP", "ITA") } else { ("ITA", "JAP") };
+        assert_eq!((lifted(&p, front), lifted(&p, behind)), (1.0, 0.0), "frame {frame}: exactly one of the crossing rows lifts on its plate");
+        let (y_front, y_behind) = (at(&p, front), at(&p, behind));
+        if (y_front - y_behind).abs() >= 1.0 {
+            let list = p.scene().draw_list();
+            let ys = |y: f32| list.iter().enumerate().filter(move |(_, (_, s))| s.opacity > 0.0 && (s.translate[1] - y).abs() < 1e-3).map(|(i, _)| i);
+                let last_behind = ys(y_behind).max().expect("the row behind is drawn");
+            let first_front = ys(y_front).min().expect("the row in front is drawn");
+            assert!(first_front > last_behind, "frame {frame}: {front} at {y_front} paints its plate and text after every mark of {behind} at {y_behind}");
+        }
+        assert!(step(front) <= 0.0 && step(behind) >= 0.0, "frame {frame}: the row in front is the one rising to the better place");
+    }
+    assert!(crossing > 0, "the rows crossed");
+    p.pose(&cx, &Clock::still(0.0));
+    assert!(["SOV", "ITA", "JAP", "POL"].iter().all(|row| lifted(&p, row) == 0.0), "once the rows land no plate shows");
+}
+
+#[test]
 fn halfway_through_a_tween_the_part_under_the_pointer_is_the_part_on_the_screen() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -2988,6 +3055,8 @@ fn a_ranking_withheld_for_every_row_draws_no_column_of_dashes_and_a_readout_name
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 700.0, 240.0));
     let l = &d.layout;
     assert!(!l.geo.ranked && l.geo.media_x == l.geo.left, "no rank column is reserved when no row can be ranked");
+    let cue = |row: &str, way: &str| d.scene.extent(scene_marks::Key::of(("bars", way, row)).child("mark"));
+    assert!(["a", "b"].iter().all(|row| cue(row, "up").is_none() && cue(row, "down").is_none()), "with no rank column, no rank-change cue is drawn over the flag or name");
     assert!(l.visible.iter().all(|p| !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if glyph_string(text) == widget_core::missing::DASH))), "no column of dashes");
     assert_eq!(shown_as(&m, l, "a", "rank"), Some(Shown::Withheld), "the withheld rank is still in the reading");
     assert!(l.geo.show_readout, "the readout is shown at 700 px");

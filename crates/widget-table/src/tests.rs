@@ -342,7 +342,7 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
 }
 
 #[test]
-fn a_narrow_table_sizes_figures_to_the_numbers_they_hold_before_it_hides_a_column() {
+fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column() {
     let kit = Kit::new();
     let build = |value: i64| {
         let mut t = TableBuilder::new(1);
@@ -355,14 +355,34 @@ fn a_narrow_table_sizes_figures_to_the_numbers_they_hold_before_it_hides_a_colum
         }
         t.build().unwrap().into_model()
     };
-    let (small, large) = (build(49), build(9_999_999));
+    let large = build(9_999_999);
     let cx = kit.cx();
     let at_rest: f32 = (1..large.columns().len()).map(|c| crate::fit::natural(&large, c, Some(2), &cx)).sum();
-    let room = at_rest * 0.8;
-    let crowded = draw(&kit, &large, None, &TableState::default(), body(room, 200.0));
-    assert!(!crowded.layout.fit.hidden.is_empty(), "seven-digit figures do not fit, so a column gives way");
-    let fits = draw(&kit, &small, None, &TableState::default(), body(room, 200.0));
-    assert!(fits.layout.fit.hidden.is_empty(), "two-digit figures fit at the same width, so every column stays: {:?}", fits.layout.fit.hidden);
+    let crowded = draw(&kit, &large, None, &TableState::default(), body(at_rest * 0.9, 200.0));
+    assert!(crowded.layout.fit.hidden.is_empty(), "compact figures make room before any column gives way: {:?}", crowded.layout.fit.hidden);
+    let said = texts(crowded.layout.placed(&RowKey::from("A")).unwrap());
+    assert!(said.contains(&"9.99M".to_owned()), "the least important figures turn compact: {said:?}");
+    assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
+    let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
+    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives every exact figure: {:?}", tip.rows);
+    let tight = draw(&kit, &large, None, &TableState::default(), body(at_rest * 0.45, 200.0));
+    assert!(!tight.layout.fit.hidden.is_empty(), "when compact figures are not enough, a column gives way");
+    let said = texts(tight.layout.placed(&RowKey::from("A")).unwrap());
+    assert!(!said.contains(&"9,999,999".to_owned()), "and a table narrow enough to hide a column keeps its figures compact: {said:?}");
+
+    let mut t = TableBuilder::new(1);
+    let giver = t.who("giver", "Giver").pinned().id();
+    let delivered = t.figure("delivered", "Delivered", Format::Integer).id();
+    let notes: Vec<_> = (0..3).map(|i| t.text(&format!("n{i}"), &format!("Note {i}")).id()).collect();
+    t.sort(delivered, Direction::Descending);
+    let mut r = t.row("A").who(giver, Who::named("United States")).value(delivered, known(8_343_333));
+    for n in &notes {
+        r = r.label(*n, "A long note that takes its room");
+    }
+    let agreements = t.build().unwrap().into_model();
+    let narrow = draw(&kit, &agreements, None, &TableState::default(), body(340.0, 200.0));
+    let said = texts(narrow.layout.placed(&RowKey::from("A")).unwrap());
+    assert!(!narrow.layout.fit.hidden.is_empty() && said.contains(&"8.34M".to_owned()), "once columns give way, the figure column keeps its compact figure even when room is left over: {said:?}");
 }
 
 #[test]

@@ -305,9 +305,6 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
         )
         .readout(readout(entry.state, beside, entry.region));
     }
-    if let Ok(caption) = Text::new("The chosen country's own reading of friendly and enemy air superiority per region") {
-        b.caption(TextValue::Known(caption), None);
-    }
     b.build().map_err(|e| e.to_string())
 }
 
@@ -550,9 +547,8 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
         b.share_row(&entry.region.to_string(), Who::unpainted(entry.name), entry.whole, parts)
             .readout(readout(entry.state, beside, entry.region));
     }
-    if let Ok(caption) = Text::new("Air superiority per war side across active strategic regions") {
-        let right = excluded.filter(|n| *n > 0).map(|n| format!("Excluded sides: {n}"));
-        b.caption(TextValue::Known(caption), right.as_deref());
+    if let Some(Ok(note)) = excluded.filter(|n| *n > 0).map(|n| Text::new(format!("Excluded sides: {n}"))) {
+        b.caption(TextValue::Known(note), None);
     }
     b.build().map_err(|e| e.to_string())
 }

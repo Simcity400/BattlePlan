@@ -691,6 +691,10 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         laid.rule = Some(rule);
     }
     centre_joined(&mut items);
+    if model.bar.map_loading {
+        let role = c.bar_chip_font;
+        note_beside_transport(&mut items, crate::map::LOADING_MAP, (b.width(crate::map::LOADING_MAP, role), b.line_height(role)), c.bar_left_gap, role);
+    }
     if let (Some(side), Some(at)) = (docked, side_box) {
         lay_lists(&b, side, &mut items, at, contents, scroll, &mut laid);
     }
@@ -727,6 +731,24 @@ fn centre_joined(items: &mut [Placed]) {
             items[at].rect = items[at].rect.translate(off, 0.0);
         }
     }
+}
+
+fn note_beside_transport(items: &mut Vec<Placed>, text: &str, (w, h): (f32, f32), gap: f32, role: TypeRole) {
+    let Some(joined) = items.iter().position(|p| p.kind == Kind::Joined && p.zone == Zone::Bar) else { return };
+    let Some(row_at) = items[joined].parent else { return };
+    let (row, j) = (items[row_at].rect, items[joined].rect);
+    let shown: Vec<Rect> = items.iter().enumerate().filter(|(at, q)| *at != joined && !matches!(q.kind, Kind::Box | Kind::Region(_)) && !ancestor(items, *at, joined) && ancestor(items, *at, row_at)).map(|(_, q)| q.rect).collect();
+    let left_end = shown.iter().filter(|r| r.x1 <= j.x0).map(|r| r.x1).fold(row.x0, f32::max);
+    let right_start = shown.iter().filter(|r| r.x0 >= j.x1).map(|r| r.x0).fold(row.x1, f32::min);
+    let x = if right_start - j.x1 >= w + gap + gap {
+        j.x1 + gap
+    } else if j.x0 - left_end >= w + gap + gap {
+        j.x0 - gap - w
+    } else {
+        return;
+    };
+    let y = (super::mid(j.y0, j.y1) - h / 2.0).round();
+    items.push(Placed { kind: Kind::Text { text: text.to_owned(), role, ink: Ink::Quiet }, rect: Rect::new(x.round(), y, x.round() + w, y + h), zone: Zone::Bar, owner: None, parent: Some(row_at), clip: None });
 }
 
 fn ancestor(items: &[Placed], at: usize, of: usize) -> bool {
@@ -836,6 +858,7 @@ mod tests {
                 page_actions: if location == Location::Analytics { crate::frame::PageActions::View } else { crate::frame::PageActions::None },
                 aircraft: None,
                 exporting: None,
+                map_loading: false,
                 tools: (location == Location::Map).then(|| crate::frame::Tools { popout: vec![Tool::PopOut], camera: Some((0, true)), overlays: false, export: true, muted: Some(false) }),
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, gaps: Vec::new(), marks: Vec::new(), enabled: true, playing: false, key: 1 }),
@@ -989,6 +1012,27 @@ mod tests {
         }
         let narrow = laid(&m, (760.0, 900.0), &Scroll::default());
         assert!(narrow.aircraft_folded && narrow.find(Ctl::More).is_some(), "out of room, the chip lives in More");
+    }
+
+    #[test]
+    fn a_loading_map_says_so_in_the_bar_and_nothing_sits_over_the_map() {
+        let mut m = model(Location::Map, 3, 3, false);
+        let label = |l: &Laid| l.items.iter().find(|p| matches!(&p.kind, Kind::Text { text, .. } if text == crate::map::LOADING_MAP)).map(|p| p.rect);
+        assert_eq!(label(&laid(&m, (1600.0, 900.0), &Scroll::default())), None, "a drawn map says nothing");
+        for width in [1600.0, 1100.0, 900.0] {
+            m.bar.map_loading = false;
+            let still = laid(&m, (width, 900.0), &Scroll::default()).rect_of(Ctl::Play).expect("play");
+            m.bar.map_loading = true;
+            let l = laid(&m, (width, 900.0), &Scroll::default());
+            assert_eq!(l.rect_of(Ctl::Play).expect("play"), still, "{width}: play and speed never move when the label comes and goes");
+            let Some(at) = label(&l) else {
+                assert!(width < 1600.0, "a wide bar has room to say the map is loading");
+                continue;
+            };
+            assert!(at.y1 <= l.main.y0, "{width}: the label sits in the bar, above the map: {at:?} {:?}", l.main);
+            let apart = |r: Rect| r.x1 <= at.x0 || r.x0 >= at.x1 || r.y1 <= at.y0 || r.y0 >= at.y1;
+            assert!(l.items.iter().filter(|p| p.zone == Zone::Bar && !matches!(p.kind, Kind::Box | Kind::Region(_) | Kind::Joined | Kind::Text { .. })).all(|p| apart(p.rect)), "{width}: and covers no control");
+        }
     }
 
     #[test]

@@ -171,6 +171,7 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     assert!(text.contains("Korr Republic") && text.contains("Menn Directorate"), "both parties named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1, "the gap is placed");
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Contracts"), "the count is plain: {:?}", model.spec().end_note);
+    assert!(["date", "equipment"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact ledger keeps what each contract trades beside its date");
     let _ = request;
 
     let filtered = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 0)), ..all() });

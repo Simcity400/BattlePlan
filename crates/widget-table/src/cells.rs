@@ -107,12 +107,13 @@ impl CellCx<'_, '_> {
 
     fn whole_figure(&mut self, right: f32, f: &Formatted, value: Option<&Value>, role: TypeRole, ink: Color, room: f32) -> f32 {
         let style = self.cx.ty(role);
-        let shown = if self.cx.text.width(&f.drawn, &style) <= room {
+        let shown = if !self.col.compact && self.cx.text.width(&f.drawn, &style) <= room {
             f.drawn.clone()
         } else {
             let format = &self.model.columns()[self.column].format;
             let forms = value.and_then(Value::measured).map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
-            forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()).cloned().unwrap_or_else(|| f.drawn.clone())
+            let fitting = if self.col.compact { forms.last() } else { forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()) };
+            fitting.cloned().unwrap_or_else(|| f.drawn.clone())
         };
         let t = self.shape(&shown, role, None);
         let x = right - t.width;

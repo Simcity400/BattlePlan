@@ -14,7 +14,7 @@ use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 use crate::missing::RECORDING_GAP;
 use widget_core::date::{format_date_time, game_date};
 
-pub const SEARCH: &str = "Find a campaign";
+pub const SEARCH: &str = "Find A Campaign";
 pub const TIMELINE: &str = "Campaign Timeline";
 pub const NO_CAMPAIGN: &str = "No campaign open";
 pub const NO_CAMPAIGN_DETAIL: &str = "Choose a campaign from the library in the sidebar to explore it hour by hour.";
@@ -39,7 +39,8 @@ pub struct FailureDetail {
 }
 
 pub const SCANNING: &str = crate::missing::BUSY;
-pub const EMPTY_FOLDER: &str = "No recordings in this folder yet.";
+pub const EMPTY_FOLDER: &str = "No recordings yet.";
+pub const NO_OTHERS: &str = "No other recordings.";
 pub const READ_AGAIN: &str = "Read the Folder Again";
 pub const HISTORY: &str = "Campaign History";
 pub const GOES_ON_FROM: &str = "Goes on from";
@@ -1170,6 +1171,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
             lines.push(LibLine::Note(why));
         }
     }
+    let opened = lines.iter().any(|line| matches!(line, LibLine::Row(_)));
     let library = app.library();
     let (entries, problem, folder) = match library.state() {
         Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_FOLDER, Enter::PickFolder)))), None),
@@ -1188,7 +1190,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     let matching: Vec<_> = found.library.iter().filter_map(|at| entries.get(*at).zip(labels.get(*at))).collect();
     if !troubled {
         if entries.is_empty() && library.unread().is_empty() {
-            lines.push(LibLine::Note(EMPTY_FOLDER.to_owned()));
+            lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned()));
         } else if found.searching && found.open.is_empty() && matching.is_empty() {
             lines.push(LibLine::Note(no_match(search.trim())));
         }
@@ -1381,6 +1383,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         },
         aircraft: aircraft_chip(shown),
         exporting: export_chip(app),
+        map_loading: location == Location::Map && shown.map_loading,
         tools: frame_tools(shown),
     };
     Model {
@@ -1855,9 +1858,6 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
             _ => {
                 crate::access::graft(ui, shown.map_access.as_ref(), acts);
-                if shown.map_loading {
-                    kit.busy(ui, ui.max_rect());
-                }
                 if let Some(refused) = shown.map_refused {
                     map_refused_note(ui, kit, refused);
                 }

@@ -39,8 +39,8 @@ pub const MEASURE_COLUMNS: [ColumnSpec; 12] = [
     ColumnSpec::new("convoy-damage", CellKind::Value, "War score for convoys sunk").label("Convoy Raiding").decimals(5),
     ColumnSpec::new("casualties", CellKind::Value, "War score for casualties inflicted").label("Casualties Inflicted").decimals(5),
     ColumnSpec::new("unknown-casualties", CellKind::Value, "War score for casualties inflicted that the game attributes to no single enemy").label("Unattributed Casualties").decimals(5),
-    ColumnSpec::new("lend-lease-sent", CellKind::Value, "War score for lend-lease sent to allies the country is not at war with").label("Lend-lease Sent").decimals(5),
-    ColumnSpec::new("lend-lease-received", CellKind::Value, "War score for lend-lease received, negative as the game scores it").label("Lend-lease Received").decimals(5),
+    ColumnSpec::new("lend-lease-sent", CellKind::Value, "War score for lend-lease sent to allies the country is not at war with").label("Lend-Lease Sent").decimals(5),
+    ColumnSpec::new("lend-lease-received", CellKind::Value, "War score for lend-lease received, negative as the game scores it").label("Lend-Lease Received").decimals(5),
     ColumnSpec::new("score", CellKind::Value, "The country's whole war score, never below zero").label("War Score").decimals(5),
 ];
 

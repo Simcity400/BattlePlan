@@ -25,8 +25,8 @@ pub const MEASURES: [(&str, &str); 10] = [
     ("ship-damage", "Naval Damage"),
     ("convoy-damage", "Convoy Raiding"),
     ("casualties", "Casualties Inflicted"),
-    ("lend-lease-sent", "Lend-lease Sent"),
-    ("lend-lease-received", "Lend-lease Received"),
+    ("lend-lease-sent", "Lend-Lease Sent"),
+    ("lend-lease-received", "Lend-Lease Received"),
     ("participation", "War Participation"),
 ];
 

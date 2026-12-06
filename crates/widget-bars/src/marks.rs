@@ -4,7 +4,7 @@ use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, legend, sort_arrow, triangle};
+use widget_core::paint::{band, focus_ring, legend, shadow, sort_arrow, triangle};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
 
@@ -17,12 +17,13 @@ fn list_key() -> Key {
 }
 
 struct Cue {
+    plate: Key,
     up: Key,
     down: Key,
 }
 
 fn cue_keys(row: &str) -> Cue {
-    Cue { up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
+    Cue { plate: Key::of(("bars", "lift", row)), up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
 }
 
 fn segmented(marks: &[Mark], axis: usize) -> bool {
@@ -79,7 +80,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let offset = l.rows_top - l.scroll;
     let st = &cx.styles.bars;
     let ranking = spec.ranks && spec.form == Form::Race || matches!(spec.form, Form::Shares | Form::Paired);
-    let cued = spec.form == Form::Race;
+    let cued = spec.form == Form::Race && l.geo.ranked;
     let below = (l.extent <= l.viewport).then_some(l.extent);
     let place = |p: &Placed| u32::try_from(p.slot).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());
@@ -102,12 +103,19 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         out.b.node_in(row_node(l, p), list_key());
         slots.push((row_slot, bars));
     }
-    for (i, p) in l.visible.iter().enumerate() {
+    let paint = if ranking { out.layered(l.visible.iter().map(|p| (p.ids.slot, p.top))) } else { (0..l.visible.len()).collect() };
+    for i in paint {
+        let p = &l.visible[i];
         let (row_slot, bars) = slots[i];
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
-            out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down });
+            let [plate, _, _] = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, reach: p.height, plate: keys.plate, up: keys.up, down: keys.down });
+            out.b.set_slot(plate);
+            let rect = Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height);
+            let radius = cx.radius(st.lift_radius);
+            shadow(out, keys.plate.child("shadow"), rect, radius, &cx.tokens.elevation.get(st.lift_shadow));
+            out.b.rect(keys.plate.child("plate"), rect, &RectStyle::fill(cx.tokens.colour(st.lift_plate).with_alpha(1.0).into()).radius(radius));
             keys
         });
         out.b.set_slot(row_slot);

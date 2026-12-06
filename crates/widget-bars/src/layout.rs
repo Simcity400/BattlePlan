@@ -414,6 +414,7 @@ pub struct HeadPlace {
     pub ink: Color,
     pub rect: Rect,
     pub name: String,
+    pub whole: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1076,6 +1077,17 @@ fn ordered(model: &BarsModel, cols: &Cols, shown: usize, sort: Option<(Head, Dir
     order
 }
 
+fn apart(a: &str, b: &str) -> (String, String) {
+    let (wa, wb): (Vec<&str>, Vec<&str>) = (a.split_whitespace().collect(), b.split_whitespace().collect());
+    let lead = wa.iter().zip(&wb).take_while(|(x, y)| x == y).count();
+    let trail = wa.iter().rev().zip(wb.iter().rev()).take_while(|(x, y)| x == y).count();
+    let keep = |w: &[&str]| w.get(lead..w.len().saturating_sub(trail)).map_or_else(String::new, |w| w.join(" "));
+    match (keep(&wa), keep(&wb)) {
+        (x, y) if x.is_empty() || y.is_empty() => (a.to_owned(), b.to_owned()),
+        pair => pair,
+    }
+}
+
 pub const SWATCH_LEFT: Paint = Paint::Series(1);
 pub const SWATCH_RIGHT: Paint = Paint::Series(0);
 
@@ -1099,6 +1111,14 @@ impl HeadRow<'_, '_> {
     fn swatch(&self, short: bool) -> f32 {
         let st = &self.cx.styles.bars;
         if short { st.swatch_short } else { st.swatch }.min(self.rect.height())
+    }
+
+    fn fitting<'l>(&self, head: Option<Head>, labels: [&'l str; 2], span: (f32, f32), short: bool) -> Option<&'l str> {
+        let (cx, st) = (self.cx, &self.cx.styles.bars);
+        let fixed = self.arrow(head).map_or(0.0, |_| cx.styles.table.sort_arrow_width) + self.swatch(short) + st.swatch_gap;
+        let room = (span.1 - span.0 - fixed).max(0.0);
+        let style = cx.ty(st.head_font);
+        labels.into_iter().find(|label| !label.is_empty() && cx.text.width(label, &style) <= room)
     }
 
     #[expect(clippy::too_many_arguments, reason = "one head places its label, swatch and sort arrow inside its own span")]
@@ -1131,7 +1151,7 @@ impl HeadRow<'_, '_> {
             swatch_rect = Some(swatch_at(x + st.swatch_gap, s));
         }
         let ink = self.ink(head);
-        self.out.push(HeadPlace { head, text, x: text_x, swatch: swatch_rect, arrow: arrow_x, ink, rect: Rect::new(span.0, self.rect.y0, span.1, self.rect.y1), name: name.to_owned() });
+        self.out.push(HeadPlace { head, text, x: text_x, swatch: swatch_rect, arrow: arrow_x, ink, rect: Rect::new(span.0, self.rect.y0, span.1, self.rect.y1), name: name.to_owned(), whole: label == Some(name) });
     }
 }
 
@@ -1146,9 +1166,13 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
             row.place(Some(Head::Name), (!g.short && !name.is_empty()).then_some(name), name, (g.name_x, g.name_x + g.name_w), false, None, false);
             let left = spec.left_header.as_deref().unwrap_or_default();
             let right = spec.right_header.as_deref().unwrap_or_default();
+            let (left_word, right_word) = apart(left, right);
             let lv = g.plot_left - g.gap - g.gutter_left;
-            row.place(Some(Head::Left), (!g.short).then_some(left), left, (lv, g.centre - g.gap), true, Some((SWATCH_LEFT, g.short)), true);
-            row.place(Some(Head::Right), (!g.short).then_some(right), right, (g.centre + g.gap, g.pair_x + g.gutter_right), false, Some((SWATCH_RIGHT, g.short)), false);
+            let (left_span, right_span) = ((lv, g.centre - g.gap), (g.centre + g.gap, g.pair_x + g.gutter_right));
+            let left_said = row.fitting(Some(Head::Left), [left, &left_word], left_span, g.short);
+            let right_said = row.fitting(Some(Head::Right), [right, &right_word], right_span, g.short);
+            row.place(Some(Head::Left), left_said, left, left_span, true, Some((SWATCH_LEFT, g.short)), true);
+            row.place(Some(Head::Right), right_said, right, right_span, false, Some((SWATCH_RIGHT, g.short)), false);
             if g.show_readout {
                 row.place(Some(Head::Ratio), Some(crate::ratio::RATIO), crate::ratio::RATIO, (g.readout_x, g.readout_x + g.readout_w), true, None, false);
             }
@@ -1160,7 +1184,7 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
                 let said = if g.short { short } else { full };
                 let shaped = cx.shape(said, cx.styles.bars.head_font, Some((g.plot_right - g.plot_left).max(0.0)));
                 let x = (f32::midpoint(g.plot_left, g.plot_right) - f32::midpoint(shaped.width, 0.0)).round();
-                row.out.push(HeadPlace { head: None, text: Some(shaped), x, swatch: None, arrow: None, ink: row.ink(None), rect: Rect::new(g.plot_left, rect.y0, g.plot_right, rect.y1), name: full.to_string() });
+                row.out.push(HeadPlace { head: None, text: Some(shaped), x, swatch: None, arrow: None, ink: row.ink(None), rect: Rect::new(g.plot_left, rect.y0, g.plot_right, rect.y1), name: full.to_string(), whole: said == full });
             }
             if let Some(net) = label(cols.value) {
                 row.place(None, Some(&net), &net, (g.readout_x, g.readout_x + g.readout_w), true, None, false);
@@ -1256,12 +1280,12 @@ fn sample_value_width(t: &Table, col: Option<usize>, shown: usize, sample: usize
     widest
 }
 
-fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, cx: &Ctx<'_>) -> f32 {
+fn sample_total_width(t: &Table, col: Option<usize>, shown: usize, sample: usize, short: bool, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
     let style = cx.ty(cx.styles.bars.share_total_font);
     let format = &t.columns()[c].format;
-    let mut lengths: Vec<(usize, usize)> = (0..shown).filter_map(|i| t.cell(i, c).value().map(|v| (i, formatted(v, format).drawn.chars().count()))).collect();
-    longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| t.cell(i, c).value()).map(|v| cx.text.width(&formatted(v, format).drawn, &style)).fold(0.0, f32::max)
+    let mut lengths: Vec<(usize, usize)> = (0..shown).filter_map(|i| t.cell(i, c).value().map(|v| (i, shown_value(v, format, short).drawn.chars().count()))).collect();
+    longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, format, short).drawn, &style)).fold(0.0, f32::max)
 }
 
 fn fit_name_plot(avail: f32, name_min: f32, name_desired: f32, name_max: f32, min_plot: f32) -> f32 {
@@ -1326,11 +1350,12 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
         }
         Form::Shares => {
             let narrow = w < st.share_narrow_below;
-            g.show_readout = !narrow;
+            g.short = narrow;
+            g.show_readout = !(narrow && any_readout);
             g.readout_w = match (g.show_readout, any_readout) {
                 (false, _) => 0.0,
                 (true, true) => st.share_readout,
-                (true, false) => sample_total_width(t, cols.whole, shown, sample, cx).ceil().clamp(st.share_total_min, st.share_readout),
+                (true, false) => sample_total_width(t, cols.whole, shown, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout),
             };
             g.readout_x = right - g.readout_w;
             let plot_end = g.readout_x - if g.show_readout { st.name_gap } else { 0.0 };
@@ -1871,7 +1896,8 @@ fn place(
             match (g.show_readout, facts.readout.primary.is_some()) {
                 (true, true) => r.side_readout(&facts.readout, g, TypeRole::Data, muted),
                 (true, false) => {
-                    let shaped = cx.shape(&wf.drawn, st.share_total_font, Some(g.readout_w.max(0.0)));
+                    let drawn = if g.short { shown_value(whole.value(), whole.format(), true).drawn } else { wf.drawn.clone() };
+                    let shaped = cx.shape(&drawn, st.share_total_font, Some(g.readout_w.max(0.0)));
                     let (w, x1) = (shaped.width, g.readout_x + g.readout_w);
                     r.text(None, Tween::from((x1 - w).round()), shaped, if wf.look.is_missing() { cx.ink(st.missing_ink) } else { ink }, (x1 - w, x1));
                 }

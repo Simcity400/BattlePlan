@@ -1595,6 +1595,7 @@ pub enum ElevationRole {
     Overlay,
     Lifted,
     Modal,
+    LiftedRow,
     Lens,
     LensHover,
     LensTint,
@@ -1602,8 +1603,8 @@ pub enum ElevationRole {
 }
 
 impl ElevationRole {
-    pub const COUNT: usize = 9;
-    pub const ALL: [Self; 9] = [Self::Panel, Self::Chrome, Self::Overlay, Self::Lifted, Self::Modal, Self::Lens, Self::LensHover, Self::LensTint, Self::LensProminent];
+    pub const COUNT: usize = 10;
+    pub const ALL: [Self; 10] = [Self::Panel, Self::Chrome, Self::Overlay, Self::Lifted, Self::Modal, Self::LiftedRow, Self::Lens, Self::LensHover, Self::LensTint, Self::LensProminent];
     pub const fn name(self) -> &'static str {
         match self {
             Self::Panel => "elevation-panel",
@@ -1611,6 +1612,7 @@ impl ElevationRole {
             Self::Overlay => "elevation-overlay",
             Self::Lifted => "elevation-lifted",
             Self::Modal => "elevation-modal",
+            Self::LiftedRow => "elevation-lifted-row",
             Self::Lens => "elevation-lens",
             Self::LensHover => "elevation-lens-hover",
             Self::LensTint => "elevation-lens-tint",
@@ -1626,6 +1628,7 @@ pub struct Elevations {
     pub overlay: [ShadowLayer; SHADOW_LAYERS],
     pub lifted: [ShadowLayer; SHADOW_LAYERS],
     pub modal: [ShadowLayer; SHADOW_LAYERS],
+    pub lifted_row: [ShadowLayer; SHADOW_LAYERS],
     pub lens: [ShadowLayer; SHADOW_LAYERS],
     pub lens_hover: [ShadowLayer; SHADOW_LAYERS],
     pub lens_tint: [ShadowLayer; SHADOW_LAYERS],
@@ -1640,6 +1643,7 @@ impl Elevations {
             ElevationRole::Overlay => self.overlay,
             ElevationRole::Lifted => self.lifted,
             ElevationRole::Modal => self.modal,
+            ElevationRole::LiftedRow => self.lifted_row,
             ElevationRole::Lens => self.lens,
             ElevationRole::LensHover => self.lens_hover,
             ElevationRole::LensTint => self.lens_tint,
@@ -1655,6 +1659,7 @@ impl Elevations {
                 overlay: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.2), scale), ShadowLayer::new(0.0, 18.0, 44.0, -18.0, Colour::new(Srgb8::new(0, 0, 0), 0.8), scale)],
                 lifted: [ShadowLayer::new(0.0, 2.0, 6.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 24.0, 72.0, -20.0, Colour::new(Srgb8::new(0, 0, 0), 0.9), scale)],
                 modal: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.2), scale), ShadowLayer::new(0.0, 40.0, 100.0, -30.0, Colour::new(Srgb8::new(0, 0, 0), 0.8), scale)],
+                lifted_row: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 2.0, 10.0, -4.0, Colour::new(Srgb8::new(0, 0, 0), 0.5), scale)],
                 lens: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale), ShadowLayer::new(0.0, 12.0, 30.0, -12.0, Colour::new(Srgb8::new(0, 0, 0), 0.6), scale)],
                 lens_hover: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 18.0, 36.0, -12.0, Colour::new(Srgb8::new(0, 0, 0), 0.72), scale)],
                 lens_tint: [ShadowLayer::new(0.0, 2.0, 4.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale), ShadowLayer::new(0.0, 10.0, 24.0, -10.0, colour.get(ColourRole::LensTintShadow), scale)],
@@ -1666,6 +1671,7 @@ impl Elevations {
                 overlay: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.06), scale), ShadowLayer::new(0.0, 16.0, 40.0, -18.0, Colour::new(Srgb8::new(0, 0, 0), 0.55), scale)],
                 lifted: [ShadowLayer::new(0.0, 2.0, 6.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.08), scale), ShadowLayer::new(0.0, 24.0, 64.0, -24.0, Colour::new(Srgb8::new(0, 0, 0), 0.65), scale)],
                 modal: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(20, 30, 60), 0.06), scale), ShadowLayer::new(0.0, 40.0, 100.0, -30.0, Colour::new(Srgb8::new(20, 30, 60), 0.45), scale)],
+                lifted_row: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(22, 30, 44), 0.06), scale), ShadowLayer::new(0.0, 2.0, 10.0, -4.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale)],
                 lens: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(22, 30, 44), 0.04), scale), ShadowLayer::new(0.0, 10.0, 26.0, -12.0, Colour::new(Srgb8::new(22, 30, 44), 0.2), scale)],
                 lens_hover: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(22, 30, 44), 0.05), scale), ShadowLayer::new(0.0, 14.0, 30.0, -12.0, Colour::new(Srgb8::new(22, 30, 44), 0.26), scale)],
                 lens_tint: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(30, 45, 110), 0.1), scale), ShadowLayer::new(0.0, 8.0, 20.0, -10.0, colour.get(ColourRole::LensTintShadow), scale)],
@@ -2963,6 +2969,10 @@ pub struct BarsStyle {
     pub rank_ink: ColourRole,
     pub rank_up_mark: ColourRole,
     pub rank_down_mark: ColourRole,
+    pub lift_plate: ColourRole,
+    pub lift_shadow: ElevationRole,
+    pub lift_pad_x: f32,
+    pub lift_radius: RadiusRole,
     pub rank_motion: FollowerRole,
     pub axis_motion: MotionRole,
     pub pad_bottom: f32,
@@ -3136,6 +3146,10 @@ impl BarsStyle {
             rank_ink: ColourRole::TextTertiary,
             rank_up_mark: ColourRole::Positive,
             rank_down_mark: ColourRole::Negative,
+            lift_plate: ColourRole::GlassPanelFlat,
+            lift_shadow: ElevationRole::LiftedRow,
+            lift_pad_x: scale.px(6.0),
+            lift_radius: RadiusRole::Control,
             rank_motion: FollowerRole::RankFollower,
             axis_motion: MotionRole::Axis,
             pad_bottom: scale.px(1.0),
