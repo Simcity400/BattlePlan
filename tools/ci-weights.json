@@ -251,7 +251,6 @@
     "recorder-replay": {"build": 5.7, "test": 84.4},
     "recorder-sizes": {"build": 1.1, "test": 2.1},
     "recorder-test-support": {"build": 1.1, "test": 8.3},
-    "recording-upgrade": {"build": 1.6, "test": 9.3},
     "replay": {"build": 6.3, "test": 346.5},
     "replay-capture-spool": {"build": 3.9, "test": 32.1},
     "replay-columnar": {"build": 17.0, "test": 47.8},

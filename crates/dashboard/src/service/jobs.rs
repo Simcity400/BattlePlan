@@ -82,42 +82,6 @@ impl Inner {
         self.content.get()
     }
 
-    pub(super) fn upgrade(&self, path: &Path) {
-        static UPGRADING: Mutex<()> = Mutex::new(());
-        let lacks_facts = |path: &Path| {
-            replay::campaign::Replay::open_path(path)
-                .is_ok_and(|replay| replay.fact_packs.is_empty())
-        };
-        let Some(content) = self.content() else {
-            return;
-        };
-        if !lacks_facts(path) {
-            return;
-        }
-        let _upgrading = UPGRADING.lock().unwrap_or_else(|error| error.into_inner());
-        if !lacks_facts(path) {
-            return;
-        }
-        let mut games = vec![content.options.game_dir.clone()];
-        games.extend(
-            dashboard_core::config::Config::load()
-                .map(|config| config.older_game_dirs)
-                .unwrap_or_default(),
-        );
-        let folders = recording_upgrade::Folders {
-            games,
-            user: content.options.user_dir.clone(),
-            cache: content.options.cache_dir,
-        };
-        match recording_upgrade::upgrade(path, &folders) {
-            Ok(recording_upgrade::Outcome::Upgraded { steps }) => {
-                eprintln!("Upgraded {}: {}", path.display(), steps.join("; "))
-            }
-            Ok(recording_upgrade::Outcome::Current) => {}
-            Err(error) => eprintln!("{} is not upgraded: {error}", path.display()),
-        }
-    }
-
     pub(super) fn content_for(
         &self,
         source: &Source,
@@ -277,9 +241,6 @@ impl Inner {
     ) -> Result<Arc<Source>, String> {
         self.check_open(cancelled)?;
         let path = path.canonicalize().map_err(|error| error.to_string())?;
-        if expected.is_none() {
-            self.upgrade(&path);
-        }
         let revision = self
             .recording_revision(&path)
             .map_err(|error| error.to_string())?;
