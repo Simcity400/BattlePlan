@@ -39,7 +39,8 @@ pub struct FailureDetail {
 }
 
 pub const SCANNING: &str = crate::missing::BUSY;
-pub const EMPTY_FOLDER: &str = "No recordings in this folder yet.";
+pub const EMPTY_FOLDER: &str = "No recordings yet.";
+pub const NO_OTHERS: &str = "No other recordings.";
 pub const READ_AGAIN: &str = "Read the Folder Again";
 pub const HISTORY: &str = "Campaign History";
 pub const GOES_ON_FROM: &str = "Goes on from";
@@ -1221,6 +1222,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
             lines.push(LibLine::Note(why));
         }
     }
+    let opened = lines.iter().any(|line| matches!(line, LibLine::Row(_)));
     let library = app.library();
     let (entries, problem, folder) = match library.state() {
         Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_FOLDER, Enter::PickFolder)))), None),
@@ -1239,7 +1241,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     let matching: Vec<_> = found.library.iter().filter_map(|at| entries.get(*at).zip(labels.get(*at))).collect();
     if !troubled {
         if entries.is_empty() && library.unread().is_empty() {
-            lines.push(LibLine::Note(EMPTY_FOLDER.to_owned()));
+            lines.push(LibLine::Note((if opened { NO_OTHERS } else { EMPTY_FOLDER }).to_owned()));
         } else if found.searching && found.open.is_empty() && matching.is_empty() {
             lines.push(LibLine::Note(no_match(search.trim())));
         }
