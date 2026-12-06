@@ -1,5 +1,5 @@
 
-use scene_marks::{ClipId, Color, Grid, Key, Node, Point, Rect, RectStyle, Role, SlotId, Stamp};
+use scene_marks::{ClipId, Color, Grid, Key, Node, Point, Rect, RectStyle, Role, SlotId};
 use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
