@@ -168,6 +168,7 @@ mod tests {
         bank.stale();
         bank.joined(false);
         assert_eq!((bank.total(&1, [0, 0]), bank.missed()), ([13, 5], true), "a run whose last read was not complete makes every later total a lower bound");
+        bank.settle();
         let mut records = Vec::new();
         assert!(bank.export(8, &mut |key, bytes| records.push((key, bytes.to_vec()))));
         let mut back: Banked<u64, 2> = Banked::default();
