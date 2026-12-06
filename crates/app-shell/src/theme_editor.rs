@@ -614,7 +614,7 @@ fn style(m: &mut Menu<'_>, theme: &Theme, acts: &mut Vec<Act>) {
     wrapping(m, BACKDROP, |m| {
         let kinds = [Kindof::Ambient, Kindof::Solid, Kindof::Image, Kindof::Clear];
         let tips = ["", "", "", CLEAR_NOT_YET];
-        let picked = m.segments_held(egui::Id::new(("theme editor choice", BACKDROP)), &["Ambient", "Solid", "Image", "Clear"], &tips, kinds.iter().position(|kind| *kind == backdrop), false, &[3]);
+        let picked = m.segments_held(egui::Id::new(("theme editor choice", BACKDROP)), &["Ambient", "Solid", "Image", "Clear"], &tips, kinds.iter().position(|kind| *kind == backdrop), false, &[kinds.len() - 1]);
         match picked.map(|at| kinds[at]).filter(|kind| *kind != backdrop) {
             Some(Kindof::Ambient) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
             Some(Kindof::Solid) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
