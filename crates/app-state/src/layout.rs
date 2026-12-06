@@ -722,8 +722,26 @@ const RACE: &str = "race";
 const MIX: &str = "mix";
 const MIXED_BARS: &[&str] = &["army-size", "factories", "air-force-size", "navy-size", "nuclear-arsenal", "naval-losses"];
 const RETIRED_VIEWS: &[(&str, &str, &str)] = &[("air-kills-losses", "paired", "butterfly")];
+const ONE_ROW_TO_MANY: &[(&str, &str, &str)] = &[("idea-timeline", "category", "categories")];
 
 impl PagesDocument {
+    fn rows_from_one_row(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            for &(_, was, now) in ONE_ROW_TO_MANY.iter().filter(|(kind, ..)| placement.view.kind == *kind) {
+                match placement.options.remove(was) {
+                    Some(OptionValue::Row(Some(key))) => {
+                        placement.options.insert(now.to_owned(), OptionValue::Rows(vec![key]));
+                    }
+                    Some(OptionValue::Row(None)) | None => {}
+                    Some(other) => {
+                        placement.options.insert(was.to_owned(), other);
+                    }
+                }
+            }
+        }
+    }
+
     fn retire_views(&mut self) {
         let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements {
@@ -747,10 +765,13 @@ impl PagesDocument {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
     const OLDEST: u32 = 1;
 
     fn upgraded(mut self, from: u32) -> Self {
+        if from < 5 {
+            self.rows_from_one_row();
+        }
         if from < 4 {
             self.retire_views();
         }

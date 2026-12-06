@@ -1205,6 +1205,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
             }
             (_, None) => base.min_width(c.widget_menu_min_width),
         },
+        Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).width(c.widget_countries_width),
         Popover::Measure => {
             let measures = crate::catalogue::measure(&placement.view).map(|spec| crate::catalogue::labelled(&placement.view, spec.name)).unwrap_or_default();
             base.align(PopoverAlign::Start).width(kit.menu_width(ctx, measures.iter().map(|(_, label)| *label).chain([popover_name(popover)]), false))
@@ -1228,6 +1229,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
             Popover::View => view_menu(ui, kit, placement, scope, acts, &set),
             Popover::Countries => countries(ui, kit, placement, entry, chooser, scope, acts, &set),
             Popover::Time => time(ui, kit, app, placement, entry, scope, acts, &set),
+            Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(ui, kit, placement, chooser, scope, acts, &set),
             Popover::Measure => measure_menu(ui, kit, placement, scope, acts, &set),
         }
     });
@@ -1383,6 +1385,67 @@ fn measure_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut Popov
     kit_ui::menu_keys(ui.ctx(), &enabled_ids);
 }
 
+fn header_rows_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    use crate::components::picker::{self, PickerAction, PickerConfig, PickerEntry};
+    let Some((spec, many)) = crate::catalogue::header_rows(&placement.view) else { return };
+    let Some(choices) = spec.kind.choices() else { return };
+    let chosen: Vec<&str> = match placement.options.get(spec.name) {
+        Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let (listed, error) = match chooser.listed(placement.id, spec.name) {
+        Some(Ok(listed)) => (listed.as_ref(), None),
+        Some(Err(why)) => (&[][..], Some(why.as_str())),
+        None => (&[][..], Some(NOT_READ_YET)),
+    };
+    let every = choices.every.map_or(spec.label, |(every, _)| every);
+    let labels: Vec<std::borrow::Cow<'_, str>> = listed.iter().map(named).collect();
+    let rows: Vec<(&views::choices::Listed, &str)> = listed.iter().zip(labels.iter().map(AsRef::as_ref)).collect();
+    let mut entries: Vec<PickerEntry<'_>> = Vec::with_capacity(rows.len() + 1);
+    entries.push(picker::unset_entry(every, Icon::Layers, chosen.is_empty()));
+    for (row, label) in chosen_first(&rows, &chosen, |(row, _)| row.key.as_str()) {
+        entries.push(PickerEntry {
+            key: row.key.as_str(),
+            name: Some(label),
+            name_missing: None,
+            tag: None,
+            accessible: std::borrow::Cow::Borrowed(label),
+            search: format!("{} {}", label.to_lowercase(), row.key.to_lowercase()),
+            art: row.art.as_ref().map(|art| &art.handle),
+            leading_icon: None,
+            selected: chosen.contains(&row.key.as_str()),
+            is_unset: false,
+        });
+    }
+    let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
+    let head = chosen_head(many, chosen.len());
+    let action = picker::picker(
+        ui,
+        kit,
+        scope,
+        PickerConfig {
+            id: Id::new(("header rows", placement.id.0, spec.name)),
+            search_label: choices.find,
+            search_placeholder: choices.find,
+            max_height: kit.c.picker_row_height * kit.c.picker_shown_rows_count as f32,
+            multi: true,
+            loading: false,
+            error,
+            empty_message: NOTHING_TO_CHOOSE,
+            no_match: &|query| format!("{query} isn’t among the choices at this hour."),
+            gone: &gone,
+            autofocus_search: true,
+            retry: false,
+            head: Some(&head),
+        },
+        &entries,
+        chooser.flags,
+    );
+    if let Some(action) = action.filter(|action| !matches!(action, PickerAction::Retry)) {
+        acts.push(set(Change::Option(spec.name.to_owned(), apply_picker_action(action, true, &chosen, OptionValue::Row, OptionValue::Rows))));
+    }
+}
+
 fn view_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     kit_ui::group(ui, kit, popover_name(Popover::View));
     ui.spacing_mut().item_spacing.y = kit.c.menu_item_gap;
@@ -1415,7 +1478,7 @@ pub const WIDGET: &str = "Widget";
 pub const PERCENT: &str = "%";
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
-    let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name);
+    let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
     !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
 }
 
@@ -1902,7 +1965,8 @@ pub const EVERY_COUNTRY: &str = "Showing every country in this recording.";
 const MULTI_MODES: &[(MultiMode, &str)] = &[(MultiMode::Top, TOP_COUNTRIES), (MultiMode::Choose, CHOOSE_COUNTRIES), (MultiMode::Groups, GROUPS)];
 
 fn country_options<'e>(entry: &'e ViewEntry, placement: &Placement) -> impl Iterator<Item = &'e OptionEntry> {
-    app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. }))
+    let header = crate::catalogue::header_rows(&placement.view).map(|(spec, _)| spec.name);
+    app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(move |option| matches!(option.kind, OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. }) && Some(option.name.as_str()) != header)
 }
 
 fn named(row: &views::choices::Listed) -> std::borrow::Cow<'_, str> {

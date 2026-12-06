@@ -2375,7 +2375,18 @@ impl Shell {
             };
             let catalogue = self.app.pages().catalogue();
             let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
-            let (effective_options, presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
+            let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
+            for placement in &placements {
+                let Some(choices) = crate::catalogue::header_rows(&placement.view).and_then(|(spec, _)| spec.kind.choices()) else { continue };
+                let listed = match self.dashboard.side(placement.id, choices.dataset) {
+                    Some(views::Side::Read(state)) if state.missing.is_none() => views::choices::listed(choices, &state),
+                    _ => Vec::new(),
+                };
+                let label = crate::catalogue::header_rows_label(&placement.view, &placement.options, |key| listed.iter().find(|row| row.key == key).map(|row| row.label.clone()));
+                if let Some(presentation) = presentations.get_mut(&placement.id) {
+                    presentation.measure = label;
+                }
+            }
             let content = Content {
                 page: self.app.pages().shown().clone(),
                 placements: placements.clone(),
