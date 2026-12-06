@@ -611,7 +611,7 @@ pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, 
 }
 
 pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<String, OptionValue>) -> Result<views::Options, String> {
-    let given = given.iter().map(|(name, value)| {
+    let given = given.iter().filter(|(name, _)| view.options.iter().any(|spec| spec.name == name.as_str())).map(|(name, value)| {
         let value = match value {
             OptionValue::Choice(choice) => views::OptionValue::Choice(Arc::from(choice.as_str())),
             OptionValue::Toggle(on) => views::OptionValue::Toggle(*on),
@@ -631,6 +631,14 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::{CATEGORIES, VIEW_ORDER, category, place};
+
+    #[test]
+    fn a_saved_option_the_view_no_longer_offers_is_dropped_instead_of_refusing_the_widget() {
+        let view = super::find(&app_state::layout::ViewRef { kind: "world-tension".to_owned(), view: "tension".to_owned() }).expect("World Tension's stack view");
+        assert!(!view.options.iter().any(|spec| spec.name == "markers"), "the stack view no longer offers threat markers");
+        let saved = std::collections::BTreeMap::from([("markers".to_owned(), app_state::layout::OptionValue::Toggle(true))]);
+        assert!(super::options(view, &saved).is_ok(), "a page saved while the view offered markers still draws");
+    }
 
     #[test]
     fn a_recent_window_applies_only_while_the_widget_follows_playback_and_every_view_offering_it_names_its_length() {
