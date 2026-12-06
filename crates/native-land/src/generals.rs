@@ -2,12 +2,13 @@ use std::collections::HashMap;
 
 use dataset::State;
 use views::common::COUNTRIES;
-use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_core::date::format_date_time;
-use widget_core::model::{Cell, Table, Valid};
+use widget_core::model::{Cell, RowKey, Table, Valid};
 use widget_core::{Art, Direction, Format, Reason, Text, TextValue, Value};
 use widget_table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
 
+use crate::leader_career::{FOUGHT, LEADER_CAREER, LOST, WON};
 use crate::leaders::{LEADERS, PARENT, SKILL_PARENT, TRAIT_DATE, TRAIT_GAIN};
 
 pub const DETAIL: &str = crate::detail::leaders::DETAIL;
@@ -22,6 +23,8 @@ const ABSENT: &str = "The dataset holds no value here for this commander at this
 const MISSING: &str = "The dataset holds no commanders";
 const NO_TRAITS_NAMED: &str = "The trait has no name in the recording";
 const UNRESOLVED_WHY: &str = "The recorded battles won and lost exceed the battles fought";
+const NO_CAREER: &str = "The commanders' careers, which hold their battle counts, were not read";
+const NOT_IN_CAREER: &str = "The commander's career, which holds its battle counts, has no row at this hour";
 const FOUGHT_LABEL: &str = "Battles Fought";
 const UNRESOLVED_LABEL: &str = "Unresolved";
 const TRAITS_LABEL: &str = "Traits";
@@ -107,14 +110,44 @@ fn icons(t: &Table, columns: &[usize; 5]) -> Held {
     (traits, dated, skill_sprites)
 }
 
-pub fn commanders(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+struct Battles<'a> {
+    career: Result<(&'a Table, [usize; 3]), Reason>,
+}
+
+impl<'a> Battles<'a> {
+    fn of(beside: &'a Beside<'_>) -> Self {
+        let career = match beside.of(&LEADER_CAREER) {
+            Some(Side::Read(state)) => match &state.missing {
+                Some(why) => Err(reason(why)),
+                None => {
+                    let t = &state.table;
+                    [FOUGHT.key, WON.key, LOST.key].map(|key| t.column(key)).into_iter().collect::<Option<Vec<usize>>>().map(|at| (t, [at[0], at[1], at[2]])).ok_or_else(|| reason(NO_CAREER))
+                }
+            },
+            Some(Side::Without(why)) => Err(reason(why)),
+            None => Err(reason(NO_CAREER)),
+        };
+        Battles { career }
+    }
+
+    fn counts(&self, key: &str) -> [Value; 3] {
+        match &self.career {
+            Ok((t, columns)) => match t.position(&RowKey::from(key)) {
+                Some(row) => columns.map(|at| value(t, row, at)),
+                None => [(); 3].map(|()| Value::NotRecorded(reason(NOT_IN_CAREER))),
+            },
+            Err(why) => [(); 3].map(|()| Value::NotRecorded(why.clone())),
+        }
+    }
+}
+
+pub fn commanders(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
+    let battles = Battles::of(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [parent, name, art, rank, country, flag, traits] = [PARENT.key, "name", "art", "rank", "country", "flag", "traits"].map(at);
     let (parent, name, art, rank, country, flag, traits) = (parent?, name?, art?, rank?, country?, flag?, traits?);
     let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
-    let [won, lost, fought] = ["won", "lost", "fought"].map(at);
-    let (won, lost, fought) = (won?, lost?, fought?);
     let (date, gain) = (at(TRAIT_DATE.key)?, at(TRAIT_GAIN.key)?);
     let (mut held, mut dated, skill_sprites) = icons(t, &[parent, name, art, date, gain]);
     let absent = reason(ABSENT);
@@ -133,8 +166,8 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
         skills.push((c, col.id()));
     }
     let strip = b.icons("traits", "Traits").unsortable().id();
-    let won_col = b.figure("won", &t.columns()[won].label, Format::Integer).absent(absent.clone()).id();
-    let lost_col = b.figure("lost", &t.columns()[lost].label, Format::Integer).absent(absent.clone()).id();
+    let won_col = b.figure("won", "Battles Won", Format::Integer).unit("Battles").absent(absent.clone()).id();
+    let lost_col = b.figure("lost", "Battles Lost", Format::Integer).unit("Battles").absent(absent.clone()).id();
     let rate = b.win_rate("win-rate", "Win rate").id();
     let fought_col = b.figure("fought", FOUGHT_LABEL, Format::Integer).absent(absent.clone()).hidden().id();
     let unresolved_col = b.figure("unresolved", UNRESOLVED_LABEL, Format::Integer).absent(absent).hidden().id();
@@ -178,7 +211,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
                 dated.remove(key).unwrap_or_default()
             }
         };
-        let (w, l, f) = (value(t, row, won), value(t, row, lost), value(t, row, fought));
+        let [f, w, l] = battles.counts(key);
         let open = unresolved(&f, &w, &l);
         let r = r
             .value(won_col, w.clone())
@@ -196,8 +229,8 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
     b.build().map_err(|e| e.to_string())
 }
 
-fn generals(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    commanders(options, state, population, hour)
+fn generals(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    commanders(options, state, population, beside, hour)
 }
 
 pub static LAND: View = View {
@@ -207,7 +240,7 @@ pub static LAND: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }],
+    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }, Read { dataset: &LEADER_CAREER, params: &[] }],
     options: &[LEADERS_OPTION, COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(generals)),

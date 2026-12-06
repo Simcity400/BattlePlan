@@ -86,6 +86,7 @@ pub enum ProducedUnknown {
     RocketInputInexact,
     RocketOwnerUnreadable,
     OutOfRange,
+    MissedAtLoad,
 }
 
 impl ProducedUnknown {
@@ -114,6 +115,7 @@ impl ProducedUnknown {
             Self::RocketInputInexact => "Rocket site output was not counted exactly.",
             Self::RocketOwnerUnreadable => "Rocket site output of an unknown country was recorded.",
             Self::OutOfRange => "The amount is too large to show exactly.",
+            Self::MissedAtLoad => "Production in hours the recording missed at a load is not counted, so this is at least the amount.",
         }
     }
 }
@@ -147,6 +149,17 @@ pub struct ProducedAmount {
 }
 
 impl ProducedAmount {
+    pub fn at_least(self) -> bool {
+        self.value.is_some() && self.reason == Some(ProducedUnknown::MissedAtLoad)
+    }
+
+    fn bounded(self, missed: bool) -> Self {
+        match (missed, self.value, self.reason) {
+            (true, Some(_), None) => Self { reason: Some(ProducedUnknown::MissedAtLoad), ..self },
+            _ => self,
+        }
+    }
+
     pub fn from_amount(amount: Amount) -> Self {
         match amount {
             Amount::Known(value) => match i64::try_from(value) {
@@ -312,6 +325,7 @@ pub struct CountryProducedSnapshot {
     pub lines_coverage: Option<ProductionCoverage>,
     pub rocket_coverage: [Option<ProductionCoverage>; 2],
     pub models: BTreeMap<(bool, u64), ProducedDesignSnapshot>,
+    pub missed_at_load: bool,
 }
 
 impl CountryProducedSnapshot {
@@ -367,6 +381,7 @@ pub fn evaluate_produced(
     from_hour: Option<i32>,
 ) -> ProducedDetailView {
     let whole_total = measure == ProducedMeasure::Total && from_hour.is_none();
+    let bounded = whole_total && now.missed_at_load;
     let lines_obs = now.observation().0;
     let partial_interval = match (measure, from_hour, lines_obs) {
         (ProducedMeasure::Total, Some(start), Some(obs)) => obs > start,
@@ -405,8 +420,8 @@ pub fn evaluate_produced(
             type_name: meta.and_then(|m| m.type_name.clone()),
             type_reason: meta.and_then(|m| m.type_reason.clone()),
             type_recorded: meta.is_some_and(|m| m.type_recorded),
-            units: ProducedAmount::from_amount(units),
-            ic: ProducedAmount::from_amount(ic),
+            units: ProducedAmount::from_amount(units).bounded(bounded),
+            ic: ProducedAmount::from_amount(ic).bounded(bounded),
         });
     }
     let country_base = |snap: &CountryProducedSnapshot| -> Amount {
@@ -430,8 +445,8 @@ pub fn evaluate_produced(
         recorded: now.country_recorded,
         observation: from_hour.or(lines_obs),
         partial_interval,
-        ic_total: ProducedAmount::from_amount(base.plus(ic_sum)),
-        units_total: ProducedAmount::from_amount(base.plus(units_sum)),
+        ic_total: ProducedAmount::from_amount(base.plus(ic_sum)).bounded(bounded),
+        units_total: ProducedAmount::from_amount(base.plus(units_sum)).bounded(bounded),
         models,
     }
 }
@@ -1443,6 +1458,7 @@ mod tests {
             lines_coverage: Some(ProductionCoverage { observation: obs, ..Default::default() }),
             rocket_coverage: [None, Some(ProductionCoverage { observation: obs, ..Default::default() })],
             models,
+            missed_at_load: false,
         }
     }
 

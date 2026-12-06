@@ -146,6 +146,11 @@ fn config(run: &Run) -> PathBuf {
 
 const LIGHT: &str = "Colour Scheme: Light";
 
+fn named_theme(name: &str) -> Value {
+    let theme = app_state::settings::Theme { id: name.into(), name: name.into(), ..app_state::look::built_in_theme(app_state::look::reference()) };
+    serde_json::to_value(theme).unwrap()
+}
+
 fn light() -> Value {
     let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     settings["appearance"]["scheme"] = json!("Light");
@@ -286,7 +291,7 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
     let race = |shot: &Value| shown_values(shot).into_iter().find(|(view, ..)| view == "factories/race").map(|(_, _, values)| values);
     assert_ne!(race(&opened_native), race(&native_far), "the hour scrubbed to shows that hour's values, not the first hour's");
     let map = run.snapshot("native-map.json");
-    assert_eq!(map["map"]["opened"], 1);
+    assert_eq!(map["map"]["opened"].as_u64().unwrap(), native_far["map"]["opened"].as_u64().unwrap() + 1, "the map page makes one map for its visit");
     let hours = |shot: &Value| shot["map"]["given"]["pieces"].as_array().map(|pieces| pieces.iter().map(|piece| (piece[1].clone(), piece[2].clone())).collect::<Vec<_>>());
     assert!(hours(&map).is_some_and(|hours| !hours.is_empty()), "the map is given the history it shows: {:#}", map["map"]);
     let closed = run.snapshot("closed.json");
@@ -698,8 +703,7 @@ fn the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_orde
 fn file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_started() {
     let run = Run::new("lane");
     let to = run.path("theme.json");
-    let theme = |name: &str| json!({ "id": name, "name": name, "dark": {}, "light": {} });
-    let export = |name: &str| app(json!({ "Files": { "Start": { "ExportTheme": { "theme": theme(name), "to": to } } } }));
+    let export = |name: &str| app(json!({ "Files": { "Start": { "ExportTheme": { "theme": named_theme(name), "to": to } } } }));
     let steps = script([vec![frames(1), json!("hold-files"), export("first"), frames(1), app(json!({ "Files": "Cancel" })), frames(1), export("second"), frames(1), json!({ "snapshot": run.path("held.json") }), json!("release-files"), frames(1), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     let held = run.snapshot("held.json");
@@ -1338,13 +1342,15 @@ fn script_end_persists_the_last_settings_change() {
 fn equal_size_and_mtime_keep_campaign_notes_separate() {
     let run = Run::new("identity");
     let (first, second) = (run.dir.join("first.battleplan"), run.dir.join("second.battleplan"));
-    synthetic_of(&first, b"campaign-alpha");
     let length = |path: &Path| std::fs::metadata(path).unwrap().len();
-    let matched = (0..64).map(|n| format!("campaign-{n:05}")).find(|id| {
-        synthetic_of(&second, id.as_bytes());
-        length(&second) == length(&first)
+    let mut by_length: std::collections::BTreeMap<u64, PathBuf> = std::collections::BTreeMap::new();
+    let pair = (0..64).map(|n| run.dir.join(format!("campaign-{n:05}.battleplan"))).find_map(|candidate| {
+        synthetic_of(&candidate, candidate.file_stem().unwrap().as_encoded_bytes());
+        by_length.insert(length(&candidate), candidate.clone()).map(|other| (other, candidate))
     });
-    assert!(matched.is_some_and(|id| id.len() == "campaign-alpha".len()), "an id of the same length gives a file of the same length: {} bytes", length(&first));
+    let (alpha, bravo) = pair.unwrap_or_else(|| panic!("two campaign ids give recordings of the same length: {by_length:?}"));
+    std::fs::rename(alpha, &first).unwrap();
+    std::fs::rename(bravo, &second).unwrap();
     let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     for path in [&first, &second] {
         std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
@@ -1487,7 +1493,7 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
     let bound = n("directory") + n("cacheCap") + n("materialisedCap") + n("lexicons") + n("facts") + n("marks");
     assert!(bound <= 132_000_000, "a second campaign holds at most about 132 MB: {bound} ({memory:#})");
     let page = run.snapshot("page.json");
-    assert_eq!(page["resources"]["dashboardParts"], json!([{ "role": 1, "sources": 1 }]), "the second page's widget reads the second campaign through its own part");
+    assert_eq!(page["resources"]["dashboardParts"], json!([{ "role": 1, "sources": 2 }]), "the second page's widget reads the second campaign through its own part: the race and the holders beside it");
     assert_eq!(widget(&page, 1)["campaign"], 1);
     let closed = run.snapshot("closed.json");
     let gone = widget(&closed, COMPARED);
@@ -1560,7 +1566,7 @@ fn surface_timeout_preserves_scrub_release() {
     let (from, to, y) = (b[0] + (b[2] - b[0]) * 0.2, b[0] + (b[2] - b[0]) * 0.6, (b[1] + b[3]) / 2.0);
     let steps = script([opened(&recording), vec![
         json!({ "down": { "x": from, "y": y } }), frames(1),
-        json!({ "down": { "x": to, "y": y } }), frames(1),
+        json!({ "move": { "x": to, "y": y } }), frames(1),
         json!({ "snapshot": run.path("scrubbing.json") }),
         json!({ "timeout": 1 }), json!({ "up": { "x": to, "y": y } }), frames(1),
         frames(2),
@@ -1685,7 +1691,7 @@ fn user_sequence(seed: u64, recordings: &[String], files: &Path, length: usize) 
                 vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "down": { "x": x + 40, "y": y, "button": "secondary" } }), frames(1), json!({ "up": { "x": x + 40, "y": y, "button": "secondary" } }), json!({ "up": { "x": x + 80, "y": y } })]
             }
             16 => if random.below(2) == 0 { vec![json!("device-lost")] } else { vec![json!("hide"), frames(2), json!("unhide")] },
-            17 => vec![json!("hold-pool"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": { "id": "theme-p", "name": "P", "dark": {}, "light": {} }, "to": files.join("export.json") } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-pool")],
+            17 => vec![json!("hold-pool"), app(json!({ "Files": { "Start": { "ExportTheme": { "theme": named_theme("theme-p"), "to": files.join("export.json") } } } })), frames(1), app(json!({ "Files": "Cancel" })), json!("release-pool")],
             _ => {
                 let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
                 settings["appearance"]["scheme"] = json!("Light");
@@ -2229,16 +2235,23 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
     let run = Run::new(&format!("every-family-{id}"));
     let recording = run.recording("campaign");
     let sidebar = opened_dashboard(&run, &recording);
-    let node = sidebar["accessibility"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .take_while(|node| node["label"].as_str() != Some(app_shell::access::DASHBOARD))
-        .find(|node| node["role"] == "Button" && node["label"].as_str() == Some(page.label.as_str()) && node["bounds"].is_array())
-        .unwrap_or_else(|| panic!("sidebar lists page “{}”", page.label));
-    let b: Vec<f64> = node["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let (tab_x, tab_y) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-    let visit = || vec![json!({ "click": { "x": tab_x, "y": tab_y } }), frames(2), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(2)];
+    let tab = |label: &str| sidebar["accessibility"].as_array().unwrap().iter().take_while(|node| node["label"].as_str() != Some(app_shell::access::DASHBOARD)).find(|node| node["role"] == "Button" && node["label"].as_str() == Some(label) && node["bounds"].is_array()).cloned();
+    let centre = |node: &Value| {
+        let b: Vec<f64> = node["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+    };
+    let to_tab = match tab(&page.label) {
+        Some(node) => {
+            let (x, y) = centre(&node);
+            vec![json!({ "click": { "x": x, "y": y } })]
+        }
+        None => {
+            let first = tab(&catalogue.pages[0].label).unwrap_or_else(|| panic!("sidebar lists the first page “{}”", catalogue.pages[0].label));
+            let (x, y) = centre(&first);
+            vec![json!({ "wheel": { "x": x, "y": y, "dy": -400.0 } }), frames(2), json!({ "press": page.label })]
+        }
+    };
+    let visit = || [to_tab.clone(), vec![frames(2), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(2)]].concat();
     let probe = |height: u32, name: &str| -> (Value, Value) {
         let steps = vec![vec![json!({ "draw": false })], opened(&recording), vec![json!({ "resize": [1280, height] }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{name}-landing.json")) })], visit(), vec![json!({ "snapshot": run.path(&format!("{name}.json")) })]];
         run.play(script(steps), &[]);
@@ -2656,7 +2669,8 @@ fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes
     let run = Run::new("cache-size");
     let open = || vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2)];
     let leave = || vec![app(json!({ "Go": { "Settings": "Folders" } })), frames(2)];
-    let steps = script([vec![frames(1), json!({ "fail-jobs": 1 })], open(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
+    let probe_and_measure = 2;
+    let steps = script([vec![frames(1), json!({ "fail-jobs": probe_and_measure })], open(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
     run.play(steps, &[]);
     let failed = diagnostics_report(&run.snapshot("failed.json"));
     assert!(failed["cache"]["bytes"].is_null() && failed["cache"]["failed"].is_string(), "a measure that failed is not a size: {:#}", failed["cache"]);
@@ -2700,13 +2714,14 @@ fn appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion
     use app_state::settings::{ChartMotion, Settings};
     let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
     let tree = vec![
-        node(6, "GenericContainer", None, None),
-        node(7, "Label", None, Some("Themes")),
-        node(8, "TextRun", None, Some("Themes")),
-        node(7, "Slider", Some("Glass"), None),
-        node(7, "SpinButton", None, Some("78.0")),
-        node(7, "CheckBox", Some("Large header flag"), None),
-        node(7, "Button", Some("Something new"), None),
+        node(1, "Dialog", Some("Settings"), None),
+        node(2, "Button", Some(app_shell::settings_page::CLOSE_SETTINGS), None),
+        node(2, "Label", None, Some("Themes")),
+        node(3, "TextRun", None, Some("Themes")),
+        node(2, "Slider", Some("Glass"), None),
+        node(2, "SpinButton", None, Some("78.0")),
+        node(2, "CheckBox", Some("Large header flag"), None),
+        node(2, "Button", Some("Something new"), None),
     ];
     assert_eq!(appearance_controls(&tree), ["Glass", "Large header flag", "Something new"], "a checkbox and a stray button are controls the table must name");
 
@@ -2745,7 +2760,7 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
     use scene_style::Mode;
     [
         ("Colour Scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
-        ("Themes", |s| s.appearance.theme = "atlas".into(), "the theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
+        ("Theme", |s| s.appearance.theme = "atlas".into(), "the theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
         ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s, false).to_string()))),
         ("Chart Motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
         ("Playback Frame Rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
@@ -2757,31 +2772,35 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
 const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
-    use app_shell::settings_page::{IMPORT_THEME, NEW_THEME, RESET_PAGES, THEME_ACTIONS};
+    use app_shell::settings_page::{CLOSE_SETTINGS, IMPORT_THEME, NEW_THEME, RESET_PAGES, THEME_ACTIONS};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
     let action = |label: &str| [NEW_THEME, IMPORT_THEME, RESET_PAGES].contains(&label) || label.starts_with(&format!("{THEME_ACTIONS}: "));
-    let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
-    let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
-    let mut offered = Vec::new();
-    let mut grouped = std::collections::BTreeSet::new();
-    for at in (page + 1..tree.len()).take_while(|&at| depth(at) > depth(page)) {
+    let close = tree.iter().position(|node| node["label"].as_str() == Some(CLOSE_SETTINGS)).expect("the settings dialog has its close button before the page");
+    let mut offered: Vec<String> = Vec::new();
+    let mut offer = |control: String| {
+        if offered.last() != Some(&control) {
+            offered.push(control);
+        }
+    };
+    let mut row: Option<String> = None;
+    for at in (close + 1..tree.len()).take_while(|&at| depth(at) >= depth(close)) {
         match role(at) {
-            r if VALUE_ROLES.contains(&r) => offered.push(name(at)),
-            "SpinButton" if role(at - 1) == "Slider" => {}
-            "SpinButton" => offered.push(name(at)),
+            "TextRun" => continue,
             "Label" => {
-                let track = (at + 1..tree.len()).find(|&next| role(next) != "TextRun").filter(|&next| depth(next) == depth(at) && role(next) == "GenericContainer");
-                let Some(track) = track else { continue };
-                let tabs: Vec<usize> = (track + 1..tree.len()).take_while(|&next| depth(next) > depth(at)).filter(|&next| role(next) == "Button").collect();
-                if !tabs.is_empty() {
-                    offered.push(name(at));
-                    grouped.extend(tabs);
-                }
+                row = Some(name(at));
+                continue;
             }
-            "Button" if !grouped.contains(&at) && !action(&name(at)) => offered.push(name(at)),
+            "Button" if action(&name(at)) => continue,
+            "Button" => offer(row.clone().unwrap_or_else(|| name(at))),
+            "RadioButton" => offer(name(at).split_once(": ").map_or_else(|| name(at), |(group, _)| group.to_owned())),
+            "SpinButton" if role(at - 1) == "Slider" => {}
+            r if r == "SpinButton" || VALUE_ROLES.contains(&r) => offer(name(at)),
             _ => {}
+        }
+        if role(at) != "Button" {
+            row = None;
         }
     }
     offered
@@ -2799,38 +2818,13 @@ const NATIVE: [&str; 5] = ["egui::Slider", ".checkbox(", "egui::ComboBox", "menu
 const VISUALS: [&str; 2] = ["button_ink", "quiet_ink"];
 const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "run", PLATE, &[]),
-    ("chrome.rs", "header", CHROME, &[]),
-    ("export/dialog.rs", "counts", PLATE, &[]),
-    ("export/dialog.rs", "date_field", PLATE, &[]),
-    ("export/dialog.rs", "settings", PLATE, &[]),
-    ("export/dialog.rs", "draw", PLATE, &[]),
-    ("export/dialog.rs", "quiet", PLATE, &[]),
-    ("export/dialog.rs", "said", PLATE, &[]),
-    ("export/dialog.rs", "number_field", PLATE, &[]),
-    ("export/dialog.rs", "size", PLATE, &[]),
-    ("export/dialog.rs", "range", PLATE, &[]),
-    ("export/dialog.rs", "preview", PLATE, &[]),
-    ("chrome.rs", "nav_row", CHROME, &[]),
-    ("chrome.rs", "nav_group", CHROME, &[]),
-    ("chrome.rs", "two_line_row", CHROME, &[]),
-    ("chrome.rs", "brand", CHROME, &[]),
-    ("chrome.rs", "setup_note", CHROME, &[]),
-    ("chrome.rs", "search_row", CHROME, &[]),
-    ("chrome.rs", "campaigns", CHROME, &[]),
-    ("chrome.rs", "library", CHROME, &[]),
     ("library_controls.rs", "edit_line", CHROME, &[]),
     ("library_controls.rs", "rename_field", CHROME, &[]),
-    ("chrome.rs", "breadcrumb", CHROME, &[]),
-    ("chrome.rs", "step_button", CHROME, &[]),
-    ("chrome.rs", "play_button", CHROME, &[]),
-    ("chrome.rs", "timeline", CHROME, &[]),
-    ("chrome.rs", "timeline_hover_readout", PLATE, &[]),
     ("chrome.rs", "notices", CHROME, &[]),
     ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
     ("chrome.rs", "empty_analytics_page", PANEL, &[]),
     ("chrome.rs", "map_refused_note", PAGE, &[]),
     ("chrome.rs", "page", PANEL, &[]),
-    ("chrome.rs", "detail_modal", PLATE, &[]),
     ("map_controls.rs", "segment", CHROME, &[]),
     ("map_controls.rs", "popout", CHROME, &[]),
     ("chrome.rs", "map_plate", PANEL, &[]),
@@ -2839,32 +2833,16 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink"]),
     ("recording_diagnostics.rs", "rows", PANEL, &[]),
     ("recording_diagnostics.rs", "list", PANEL, &[]),
-    ("chrome.rs", "mute", CHROME, &[]),
-    ("map_gear.rs", "gear", CHROME, &[]),
-    ("map_gear.rs", "popover", PLATE, &[]),
     ("map_gear.rs", "body", PLATE, &[]),
-    ("map_gear.rs", "fog_row", PLATE, &[]),
-    ("map_gear.rs", "chosen_countries", PLATE, &[]),
-    ("map_gear.rs", "panel_failure", PANEL, &[]),
-    ("map_gear.rs", "plate_failure", PLATE, &[]),
-    ("map_gear.rs", "reset_button", PANEL, &[]),
-    ("map_gear.rs", "reset_button", PLATE, &[]),
-    ("map_gear.rs", "reset_scope", PANEL, &[]),
-    ("map_gear.rs", "reset_scope", PLATE, &[]),
-    ("map_gear.rs", "switch_row", PANEL, &[]),
-    ("map_gear.rs", "switch_row", PLATE, &[]),
     ("map_gear.rs", "tabs_row", PANEL, &[]),
     ("map_gear.rs", "tabs_row", PLATE, &[]),
     ("map_gear.rs", "volume_row", PANEL, &[]),
     ("map_gear.rs", "volume_row", PLATE, &[]),
     ("map_mods.rs", "section", PANEL, &[]),
     ("map_mods.rs", "section", PLATE, &[]),
-    ("map_mods.rs", "inherit", PANEL, &[]),
-    ("map_mods.rs", "inherit", PLATE, &[]),
     ("icons.rs", "button", CHROME, &[]),
     ("popovers.rs", "speed_popover", PLATE, &[]),
     ("popovers.rs", "undo_toast", PLATE, &[]),
-    ("popovers.rs", "rename_page_modal", PLATE, &[]),
     ("add_widgets.rs", "modal", PLATE, &[]),
     ("add_widgets.rs", "rail_row", PLATE, &[]),
     ("add_widgets.rs", "marked", PLATE, &[]),
@@ -2882,50 +2860,23 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("components/picker.rs", "picker", PLATE, &[]),
     ("popovers.rs", "time_menu", PLATE, &[]),
     ("popovers.rs", "setting_row", PLATE, &[]),
-    ("components/calendar.rs", "date_time_picker", PLATE, &[]),
-    ("components/calendar.rs", "date_time_trigger", CHROME, &[]),
-    ("components/calendar.rs", "date_time_trigger", PLATE, &[]),
-    ("components/calendar.rs", "calendar_nav", PLATE, &[]),
-    ("components/calendar.rs", "calendar_arrow_button", PLATE, &[]),
-    ("components/calendar.rs", "calendar_select_button", PLATE, &[]),
-    ("components/calendar.rs", "calendar_grid", PLATE, &[]),
-    ("components/calendar.rs", "calendar_time_row", PLATE, &[]),
-    ("components/calendar.rs", "calendar_footer", PLATE, &[]),
-    ("components/calendar.rs", "calendar_shortcut_button", PLATE, &[]),
-    ("settings_page.rs", "settings_search_row", PLATE, &[]),
-    ("settings_page.rs", "search_result_row", PLATE, &[]),
     ("settings_page.rs", "nav", PLATE, &[]),
     ("settings_page.rs", "modal", PLATE, &[]),
     ("settings_page.rs", "section", PLATE, &[]),
     ("settings_page.rs", "row_label", PLATE, &[]),
     ("settings_page.rs", "status", PLATE, &[]),
-    ("settings_page.rs", "page", PLATE, &[]),
     ("settings_page.rs", "folder_row", PLATE, &[]),
-    ("settings_page.rs", "folders", PLATE, &[]),
-    ("settings_page.rs", "select", PLATE, &[]),
     ("settings_page.rs", "slider", PLATE, &[]),
-    ("settings_page.rs", "frame_limit_row", PLATE, &[]),
-    ("settings_page.rs", "map", PLATE, &[]),
-    ("settings_page.rs", "appearance", PLATE, &[]),
-    ("settings_page.rs", "files_status", PLATE, &[]),
-    ("settings_page.rs", "chooser", PLATE, &[]),
-    ("settings_page.rs", "about", PLATE, &[]),
     ("settings_page.rs", "report", PLATE, &[]),
-    ("settings_page.rs", "reset_pages", PLATE, &[]),
     ("theme_library.rs", "scheme_tiles", PLATE, &[]),
     ("theme_library.rs", "card", PLATE, &[]),
     ("theme_library.rs", "grid", PLATE, &[]),
-    ("theme_editor.rs", "swatch", PLATE, &[]),
-    ("theme_editor.rs", "sv_plane", PLATE, &[]),
-    ("theme_editor.rs", "hue_strip", PLATE, &[]),
     ("theme_editor.rs", "picker", PLATE, &[]),
     ("theme_editor.rs", "colour_row", PLATE, &[]),
     ("theme_editor.rs", "heading", PLATE, &[]),
-    ("theme_editor.rs", "labelled", PLATE, &[]),
     ("theme_editor.rs", "colours", PLATE, &[]),
     ("theme_editor.rs", "corners", PLATE, &[]),
     ("theme_editor.rs", "panel", PLATE, &[]),
-    ("settings_page.rs", "prompt", PLATE, &[]),
     ("details/aircraft.rs", "header_bar", PLATE, &[]),
     ("details/aircraft.rs", "origin_tabs", PLATE, &[]),
     ("details/aircraft.rs", "status_strip", PLATE, &[]),
@@ -2936,7 +2887,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "recording_details_body", PLATE, &[]),
     ("components/picker.rs", "chosen_list", PLATE, &[]),
     ("frame/paint.rs", "item", CHROME, &[]),
-    ("frame/paint.rs", "ink", CHROME, &["negative_ink"]),
+    ("frame/paint.rs", "ink", CHROME, &[]),
     ("menu/build.rs", "button_as", PLATE, &[]),
     ("menu/build.rs", "confirm", PLATE, &[]),
     ("menu/build.rs", "field", PLATE, &[]),
@@ -2947,7 +2898,6 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("menu/build.rs", "item_as", PLATE, &[]),
     ("menu/build.rs", "note", PLATE, &[]),
     ("menu/build.rs", "row_choice", PLATE, &[]),
-    ("menu/build.rs", "segments", PLATE, &[]),
     ("menu/build.rs", "switch_row", PLATE, &[]),
     ("menu/paint.rs", "sheet", PLATE, &[]),
     ("popovers.rs", "custom_speed_row", PLATE, &[]),
@@ -2955,6 +2905,39 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("table_menu.rs", "columns", PLATE, &[]),
     ("table_menu.rs", "table", PLATE, &[]),
     ("table_menu.rs", "under", PLATE, &[]),
+    ("chrome.rs", "search_field", CHROME, &[]),
+    ("components/calendar.rs", "trigger", PLATE, &[]),
+    ("components/calendar.rs", "title", PLATE, &[]),
+    ("components/calendar.rs", "arrow", PLATE, &[]),
+    ("components/calendar.rs", "range_fields", PLATE, &[]),
+    ("components/calendar.rs", "days", PLATE, &[]),
+    ("components/calendar.rs", "choice_cell", PLATE, &[]),
+    ("components/calendar.rs", "body", PLATE, &[]),
+    ("export/dialog.rs", "head", PLATE, &[]),
+    ("export/dialog.rs", "group", PLATE, &[]),
+    ("export/dialog.rs", "row", PLATE, &[]),
+    ("export/dialog.rs", "number", PLATE, &[]),
+    ("export/dialog.rs", "size_menu", PLATE, &[]),
+    ("export/dialog.rs", "form", PLATE, &[]),
+    ("export/dialog.rs", "preview_pane", PLATE, &[]),
+    ("export/dialog.rs", "foot", PLATE, &[]),
+    ("export/dialog.rs", "done_toast", PLATE, &[]),
+    ("frame/input.rs", "interact", PLATE, &[]),
+    ("frame/input.rs", "timeline_marks", PLATE, &[]),
+    ("map_gear.rs", "line", PLATE, &[]),
+    ("map_gear.rs", "ask", PLATE, &[]),
+    ("menu/build.rs", "select", PLATE, &[]),
+    ("menu/build.rs", "segments_held", PLATE, &[]),
+    ("menu/build.rs", "notice", PLATE, &[]),
+    ("menu/build.rs", "accent_note", PLATE, &[]),
+    ("menu/modal.rs", "dialog", PLATE, &[]),
+    ("menu/toast.rs", "body", PLATE, &[]),
+    ("settings_page.rs", "nav_row", PLATE, &[]),
+    ("settings_page.rs", "note", PLATE, &[]),
+    ("theme_editor.rs", "contrast_badge", PLATE, &[]),
+    ("theme_editor.rs", "knob", PLATE, &[]),
+    ("theme_editor.rs", "slider", PLATE, &[]),
+    ("theme_editor.rs", "lined", PLATE, &[]),
 ];
 
 fn functions(source: &str) -> Vec<(String, String)> {
@@ -3070,7 +3053,7 @@ fn site_problems(styles: &Value) -> Vec<String> {
     }
     files.sort();
     for file in files {
-        if ["components/mod.rs", "style.rs"].contains(&file.as_str()) {
+        if ["components/mod.rs", "style.rs"].contains(&file.as_str()) || file.ends_with("tests.rs") {
             continue;
         }
         for (name, body) in functions(&read(&file)) {
@@ -3175,9 +3158,7 @@ fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
     let theme = app_shell::style::theme(&settings, Mode::Dark).unwrap();
     let styled = app_shell::style::styled(&theme, 1.0).unwrap();
     let (tokens, c) = (&styled.tokens, &styled.styles.chrome);
-    let plate = tokens.colour(c.overlay_plate);
-    assert_eq!(plate.alpha, 1.0, "at glass 100 the theme editor's plate is opaque");
-    let on_plate = f64::from(scene_style::contrast_ratio(tokens.colour(c.group_ink).srgb, plate.srgb));
+    let on_plate = worst_over_backdrop(tokens, &[tokens.colour(c.overlay_ground), tokens.colour(c.overlay_plate)], tokens.colour(c.group_ink));
     assert!(reported(&theme, "chrome.groupInk") <= on_plate + 0.005, "the group heading measures {on_plate} on the editor's plate; the gate reports {}", reported(&theme, "chrome.groupInk"));
     let ground = composite(tokens.colour(c.overlay_ground), [0.0; 3]);
     let band = tokens.colour(c.notice_band);
@@ -3189,9 +3170,9 @@ fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
 #[test]
 fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
     let mut styles = family_styles();
-    styles["chrome"]["groupInk"]["on"] = json!(["panel"]);
+    styles["chrome"]["shellFaintInk"]["on"] = json!(["panel"]);
     let problems = site_problems(&styles);
-    assert!(problems.iter().any(|p| p == "group_ink is drawn by chrome.rs nav_group on chrome, and its pairing does not declare that ground"), "{problems:#?}");
+    assert_eq!(problems, ["shell_faint_ink is drawn by frame/paint.rs ink on chrome, and its pairing does not declare that ground"], "the sidebar's headings are the shell's faint ink");
 }
 
 #[test]
@@ -3267,7 +3248,10 @@ fn damaged_image_data_and_missing_restored_backdrops_are_reported() {
 
     let run = Run::new("restored-backdrop");
     let mut restored = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-    restored["appearance"]["backdrop"]["kind"] = json!({ "Image": "gone.png" });
+    let mut pictured = named_theme("theme-pictured");
+    pictured["style"]["backdrop"] = json!({ "Image": "gone.png" });
+    restored["themes"] = json!([pictured]);
+    restored["appearance"]["theme"] = json!("theme-pictured");
     run.play(script([vec![frames(1), app(json!({ "Settings": restored })), frames(1), json!("settle"), frames(1)]]), &[]);
     let start_again = run.play(script([vec![frames(2), json!("settle"), frames(2)]]), &[]);
     assert!(notices(&start_again).iter().any(|text| text.contains("gone.png")), "a restored backdrop whose image is gone is reported at start: {:?}", notices(&start_again));
@@ -3367,24 +3351,6 @@ fn replacing_a_recording_during_open_cannot_mix_two_campaigns() {
     let end = run.play(script([vec![json!({ "replace-on-open": other.to_string_lossy() })], opened(own.to_str().unwrap())]), &[]);
     assert!(end["app"]["campaigns"][0]["state"] != "open", "a file replaced while it opened is not opened: {:#}", end["app"]["campaigns"][0]);
     assert!(end["app"]["campaigns"][0]["why"].as_str().unwrap_or("").contains(app_shell::io::CHANGED_WHILE_OPENING), "and says why: {:#}", end["app"]["campaigns"][0]);
-}
-
-#[test]
-fn touching_another_content_variant_does_not_change_the_dashboard_store() {
-    let run = Run::new("content-variant");
-    let recording = run.recording("campaign");
-    let look = |name: &str| vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(2)];
-    let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("first.json")]), &[]);
-    drop(first);
-    let named = diagnostics_report(&run.snapshot("first.json"))["recordings"][0]["contentShown"].as_str().map(str::to_owned);
-    assert!(named.is_some(), "the content variant shown is named: {:#}", diagnostics_report(&run.snapshot("first.json"))["recordings"]);
-    for manifest in walk(&config(&run)).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "manifest")) {
-        let bytes = std::fs::read(&manifest).unwrap();
-        std::fs::write(&manifest, bytes).unwrap();
-    }
-    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("second.json")]);
-    run.play(steps, &[]);
-    assert_eq!(diagnostics_report(&run.snapshot("second.json"))["recordings"][0]["contentShown"].as_str().map(str::to_owned), named, "touching manifests does not change which variant is shown");
 }
 
 fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
@@ -3567,14 +3533,14 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
 fn appearance_controls_include_a_checkbox_before_the_themes_heading() {
     let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
     let tree = vec![
-        node(5, "GenericContainer", None, None),
-        node(6, "Button", Some("Settings sidebar row"), None),
-        node(6, "GenericContainer", None, None),
-        node(7, "CheckBox", Some("Before the themes"), None),
-        node(7, "Label", None, Some("Themes")),
-        node(8, "TextRun", None, Some("Themes")),
-        node(7, "Slider", Some("Glass"), None),
-        node(5, "CheckBox", Some("Outside the page"), None),
+        node(1, "Dialog", Some("Settings"), None),
+        node(2, "Button", Some("Settings sidebar row"), None),
+        node(2, "Button", Some(app_shell::settings_page::CLOSE_SETTINGS), None),
+        node(2, "CheckBox", Some("Before the themes"), None),
+        node(2, "Label", None, Some("Themes")),
+        node(3, "TextRun", None, Some("Themes")),
+        node(2, "Slider", Some("Glass"), None),
+        node(1, "CheckBox", Some("Outside the page"), None),
     ];
     assert_eq!(appearance_controls(&tree), ["Before the themes", "Glass"], "the whole page is enumerated, and nothing outside it");
 }

@@ -311,7 +311,7 @@ impl Measure<'_, '_> {
     fn time_label(&self, t: &TimeChip, label: &str, form: Form) -> f32 {
         let f = &self.cx.styles.frame;
         match time_date(t, form) {
-            Some((lead, hour)) => self.w(&lead, f.time_font) + crate::states::slotted_date(hour, true, f.time_font, self.cx).width,
+            Some((lead, hour)) => self.w(&lead, f.time_font) + crate::states::slotted_date(hour, true, f.time_font, self.cx, None).width,
             None => self.w(label, f.time_font),
         }
     }
@@ -579,7 +579,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             });
             let dated = time_date(&t, st.time);
             let text = (!label.is_empty()).then(|| cx.shape(dated.as_ref().map_or(label.as_str(), |(lead, _)| lead.as_str()), f.time_font, None));
-            let date = dated.map(|(_, hour)| crate::states::slotted_date(hour, true, f.time_font, cx));
+            let date = dated.map(|(_, hour)| crate::states::slotted_date(hour, true, f.time_font, cx, None));
             let name = if content.busy { format!("{title}: time, {}, {}", t.label(), READING.to_lowercase()) } else { format!("{title}: time, {}", t.label()) };
             Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date } }
         }

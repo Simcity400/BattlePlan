@@ -53,6 +53,7 @@ pub fn registrations() -> impl Iterator<Item = Registration> {
         native_players::DATASETS,
         native_politics::DATASETS,
         native_production::DATASETS,
+        native_production::detail::QUERIES,
         native_research::DATASETS,
         native_wars::DATASETS,
         native_world::DATASETS,

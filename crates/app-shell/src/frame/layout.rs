@@ -218,6 +218,7 @@ struct Builder<'a> {
     tokens: &'a Tokens,
     c: &'a ChromeStyle,
     text: &'a dyn TextMeasure,
+    squeezed: bool,
 }
 
 impl Builder<'_> {
@@ -396,12 +397,12 @@ impl Builder<'_> {
             if side.analytics_open && !side.pages.is_empty() {
                 pages_content = side.pages.len() as f32 * (c.nav_child_height + c.side_nav_gap) - c.side_nav_gap + c.nav_children_pad_top + c.nav_children_pad_bottom;
                 nav.push(el(
-                    Style { flex_basis: length(pages_content), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(c.nav_child_height.min(pages_content)) }, ..Default::default() },
+                    Style { flex_basis: length(pages_content), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(if self.squeezed { 0.0 } else { c.nav_child_height.min(pages_content) }) }, ..Default::default() },
                     Kind::Region(Region::Pages),
                     vec![],
                 ));
             }
-            let pages_min = if pages_content > 0.0 { c.nav_child_height.min(pages_content) } else { 0.0 };
+            let pages_min = if pages_content > 0.0 && !self.squeezed { c.nav_child_height.min(pages_content) } else { 0.0 };
             let nav_min = c.nav_parent_height + c.nav_parent_height + c.side_sep_stroke + c.side_sep_margin_y + c.side_sep_margin_y + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
             kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(nav_min) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
             kids.push(el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Box, vec![]));
@@ -420,7 +421,7 @@ impl Builder<'_> {
                 ],
             );
             library_content = side.library.len() as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap;
-            let list_min = (c.lib_kept_rows_count as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(library_content.max(0.0));
+            let list_min = if self.squeezed { 0.0 } else { (c.lib_kept_rows_count as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(library_content.max(0.0)) };
             let library_min = c.lib_pad_top + c.lib_head_height + c.lib_search_height + c.lib_search_gap + c.lib_list_gap + c.lib_list_gap + list_min;
             let list = el(
                 Style { flex_basis: length(library_content.max(0.0)), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(list_min) }, ..Default::default() },
@@ -668,9 +669,13 @@ fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
 }
 
 pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
-    let b = Builder { tokens, c, text };
+    let mut b = Builder { tokens, c, text, squeezed: false };
     let docked = model.side.as_ref().filter(|side| !side.peeking);
     let (mut items, mut contents) = shell(&b, model, size, 0);
+    if docked.is_some() && settings_below(&items, 0, size.1) {
+        b.squeezed = true;
+        (items, contents) = shell(&b, model, size, 0);
+    }
     let mut folded = Vec::new();
     let mut aircraft_folded = false;
     let over = deficit(&items, c);
@@ -702,15 +707,28 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         lay_lists(&b, side, &mut items, at, contents, scroll, &mut laid);
     }
     if let Some(side) = model.side.as_ref().filter(|side| side.peeking) {
-        let (el, pages, library) = b.sidebar(side, model.brand);
-        let start = items.len();
-        place(el, (0.0, 0.0), (side.width.min(size.0), size.1), Zone::Side, None, &mut items);
+        let (start, room) = (items.len(), (side.width.min(size.0), size.1));
+        let mut lists = place_side(&b, side, model.brand, room, &mut items);
+        if !b.squeezed && settings_below(&items, start, size.1) {
+            items.truncate(start);
+            lists = place_side(&Builder { squeezed: true, ..b }, side, model.brand, room, &mut items);
+        }
         laid.side = region(&items, start, Region::Side).map(|at| items[at].rect);
         laid.peeking = true;
-        lay_lists(&b, side, &mut items, start, (pages, library), scroll, &mut laid);
+        lay_lists(&b, side, &mut items, start, lists, scroll, &mut laid);
     }
     laid.items = items;
     laid
+}
+
+fn place_side(b: &Builder<'_>, side: &super::Side, brand: Option<scene_marks::ArtId>, room: (f32, f32), items: &mut Vec<Placed>) -> (f32, f32) {
+    let (el, pages, library) = b.sidebar(side, brand);
+    place(el, (0.0, 0.0), room, Zone::Side, None, items);
+    (pages, library)
+}
+
+fn settings_below(items: &[Placed], from: usize, height: f32) -> bool {
+    items[from..].iter().any(|p| matches!(p.kind, Kind::Control(Ctl::Settings, _)) && p.rect.y1 > height + 0.5)
 }
 
 fn region(items: &[Placed], from: usize, region: Region) -> Option<usize> {
@@ -938,6 +956,11 @@ mod tests {
         assert!(scrolled.rect_of(Ctl::Line(0)).is_none_or(|rect| rect.height() < 1.0), "scrolled to the end, the first row is clipped away");
         assert!(scrolled.rect_of(Ctl::Line(199)).is_some_and(|rect| rect.y1 <= library.y1 + 0.5 && rect.height() > 1.0), "and the last row is shown");
         assert!(first.y0 >= library.y0 - 0.5);
+        let short = laid(&m, (640.0, 400.0), &Scroll::default());
+        let settings = short.rect_of(Ctl::Settings).expect("settings");
+        assert!(settings.y1 <= 400.0, "a window too short for the lists' kept rows still shows Settings: {settings:?}");
+        let (library, _) = short.library.expect("a library region");
+        assert!(library.y1 <= settings.y0 + 0.5, "and the library still stops above it: {library:?} {settings:?}");
     }
 
     #[test]

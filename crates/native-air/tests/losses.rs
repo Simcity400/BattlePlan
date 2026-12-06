@@ -445,3 +445,53 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
     let pop5 = dataset::rows::population(h5);
     assert!(butterfly_fn(&taken_opts, h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air loss totals"));
 }
+
+fn loaded_losses(missed: bool) -> Campaign {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, _, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+        let lost = (i64::from(ordinal) + 1) * 100_000;
+        snapshot(synthetic, TableId::AirLossTotals, &[loss_row(0, KRR_ID, 7, 1, 0, 0, lost, 0)]);
+    });
+    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn air_losses_carry_across_a_load() {
+    let instance = LOSSES.instance(LOSSES.defaults());
+    let carried = states(&loaded_losses(false), Registration::Chain(&losses::DATASET), &instance);
+    let taken = |state: &State| cell(state, "KRR#0", TAKEN_COL.key).clone();
+    assert_eq!([4, 9].map(|hour| taken(&carried[&hour])), [Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap()))], "the recorder counts air losses again from zero after a load, and the branch's losses so far are carried on");
+    assert_eq!(cell(&carried[&9], "KRR#0", &format!("{CAUSE_PREFIX}1")), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "and so is each cause");
+    let lines = series(&loaded_losses(false), Registration::Chain(&losses::DATASET), &instance);
+    assert_eq!(lines.at(9, part_key(0, TAKEN_PART)), Held::Value(1_000_000), "the line goes on from the carried total");
+
+    let missed = states(&loaded_losses(true), Registration::Chain(&losses::DATASET), &instance);
+    assert_eq!(taken(&missed[&9]), Cell::Value(Value::partial(Fixed::new(900_000, 5).unwrap(), dataset::rows::reason(losses::MISSED_AT_LOAD), Bound::AtLeast)), "hours missed at the load make the carried losses a lower bound");
+}
+
+#[test]
+fn air_losses_handed_over_at_a_load_go_on_from_the_bank() {
+    let campaign = loaded_losses(false);
+    let instance = LOSSES.instance(LOSSES.defaults());
+    let reg = &losses::DATASET;
+    let mut fold = (reg.open)(&instance, &campaign.facts);
+    let mut cursor = campaign.recording.cursor(0, reg.inputs);
+    for hour in 0..=4 {
+        fold.hour(&cursor.at(hour, hour == 0));
+        fold.take(&mut Vec::new());
+        if let Some(series) = fold.series() { series.take(&mut Vec::new()); }
+    }
+    let mut records = Vec::new();
+    assert!(fold.export(&mut |k, b| records.push((k, b.to_vec()))));
+    let mut next = (reg.open)(&instance, &campaign.facts);
+    next.import(&records).expect("the new run's fold takes the hand-over");
+    next.joined(false);
+    let mut cursor = campaign.recording.cursor(1, reg.inputs);
+    for hour in 5..=9 {
+        next.hour(&cursor.at(hour, hour == 5));
+        next.take(&mut Vec::new());
+        if let Some(series) = next.series() { series.take(&mut Vec::new()); }
+    }
+    assert_eq!(cell(next.shown(), "KRR#0", TAKEN_COL.key), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "a fold opened for the new run, handed the old one's state and told of the join, goes on from its bank");
+}

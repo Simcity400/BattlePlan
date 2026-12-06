@@ -203,3 +203,28 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     let model = program(&default, &board, &population, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     assert!(model.column("nukes").is_none(), "the six are off until chosen, as in the old scoreboard");
 }
+
+fn loaded(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, _, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[replay_data::rows::TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[dataset::testing::holder("KQA", 0, 0, 300)]);
+        snapshot(synthetic, TableId::ArmyTotals, &[ArmyTotalRow { slot: 0, owner_manpower: Recorded::Value(1_000), ..Default::default() }]);
+        let made = Recorded::Value(i64::from(ordinal + 1) * 10);
+        snapshot(synthetic, TableId::ProducedValues, &[ProducedValueRow { country: 300, archetype: ProducedValueRow::WHOLE, units_without_refits: made, ..Default::default() }]);
+    });
+    let mut identities = dataset::Identities::default();
+    identities.known(0, 100);
+    identities.push("KQA", 0, dataset::Identity { name: widget_core::TextValue::Known(widget_core::Text::new("Keqqa Federation").unwrap()), paint: widget_core::model::Paint::Series(0), art: None });
+    let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn the_scoreboard_s_equipment_produced_carries_across_a_load() {
+    let registration = Registration::Chain(&crate::scoreboard::DATASET);
+    let produced = |campaign: Campaign, hour: i32| cell(&dataset_fixtures::states(&campaign, registration, &defaults(registration))[&hour], "KQA#0", "produced").cloned();
+    assert_eq!([4, 9].map(|hour| produced(loaded(false), hour)), [Some(known(50)), Some(known(100))], "the recorder counts production again from zero after a load, and the branch's total so far is carried on");
+    let at_least = Value::partial(Fixed::from(90), dataset::rows::reason(crate::scoreboard::MISSED_AT_LOAD), widget_core::Bound::AtLeast);
+    assert_eq!(produced(loaded(true), 9), Some(Cell::Value(at_least)), "hours missed at the load make the carried total a lower bound");
+    assert_eq!(produced(loaded(false), 7), Some(known(80)), "each hour of the new run adds to the carried total");
+}

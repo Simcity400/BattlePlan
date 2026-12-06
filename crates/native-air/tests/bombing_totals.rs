@@ -237,3 +237,23 @@ fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_hand
     let pop6 = dataset::rows::population(h6);
     assert!(project(&opts, h6, &pop6, &Beside::NONE, 6).unwrap_err().contains("Bombing totals"));
 }
+
+fn loaded_totals(missed: bool) -> Campaign {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, _, ordinal| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+        let taken = (i64::from(ordinal) + 1) * 10_000_000;
+        snapshot(synthetic, TableId::BombingTotals, &[bombing_row(0, KRR_ID, BuildingBombingDamageCause::AirMission, 0, taken)]);
+    });
+    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn bombing_totals_carry_across_a_load() {
+    let instance = BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults());
+    let taken = |state: &State| state.table.cell(state.table.position(&RowKey::from("KRR#0")).expect("the country's row"), state.table.column(TAKEN_COL.key).unwrap()).clone();
+    let carried = states(&loaded_totals(false), Registration::Chain(&bombing_totals::DATASET), &instance);
+    assert_eq!([4, 9].map(|hour| taken(&carried[&hour])), [Cell::Value(Value::known(Fixed::new(50_000_000, 7).unwrap())), Cell::Value(Value::known(Fixed::new(100_000_000, 7).unwrap()))], "the recorder counts bombing again from zero after a load, and the branch's damage so far is carried on");
+    let missed = states(&loaded_totals(true), Registration::Chain(&bombing_totals::DATASET), &instance);
+    assert_eq!(taken(&missed[&9]), Cell::Value(Value::partial(Fixed::new(90_000_000, 7).unwrap(), dataset::rows::reason(bombing_totals::MISSED_AT_LOAD), Bound::AtLeast)), "hours missed at the load make the carried damage a lower bound");
+}
