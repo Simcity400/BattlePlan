@@ -52,6 +52,7 @@ pub const DECLS: &[Decl] = &[
     decl("air.aces", Shape::Points, Carry::Local, &["country", "aircraft", "killer"]),
     decl("air.bombing", Shape::Total, Carry::None, &[]),
     decl("naval.losses", Shape::Points, Carry::None, &[]),
+    decl("air.losses", Shape::Points, Carry::None, &[]),
     decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
@@ -114,7 +115,6 @@ pub const CHAIN_SERIES: &[Decl] = &[
     decl("land.army", Shape::Series, Carry::Local, &[]),
     decl("world.factories", Shape::Series, Carry::Local, &[]),
     decl("air.force-parts", Shape::Series, Carry::Local, &[]),
-    decl("air.losses", Shape::Series, Carry::Local, &[]),
     decl("air.superiority", Shape::Series, Carry::Local, &[]),
     decl("air.superiority-sides", Shape::Series, Carry::Local, &[]),
     decl("naval.convoys", Shape::Series, Carry::Local, &[]),
@@ -139,6 +139,7 @@ pub const CARRIED_FROM: &[(&str, u32)] = &[
     ("production.losses", 2),
     ("production.produced", 3),
     ("air.bombing", 3),
+    ("air.losses", 3),
 ];
 
 pub const VERSION: &str = "#v";
