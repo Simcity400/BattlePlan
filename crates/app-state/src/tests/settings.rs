@@ -1,17 +1,19 @@
-use std::collections::BTreeMap;
-
 use crate::check::{token, Explore};
 use crate::document::{Persisted, SaveEffect, SaveEvent, WriteStatus};
 use crate::machine::{Machine, Outcome};
-use crate::settings::{CatalogueLook, CatalogueView, GalleryColumns, Settings, Theme, ThemeEditor, ThemeEffect, ThemeEvent, NAME_A_THEME};
+use crate::settings::{CatalogueLook, CatalogueView, GalleryColumns, Half, Settings, Theme, ThemeEditor, ThemeEffect, ThemeEvent, NAME_A_THEME};
 
 fn theme(id: &str, name: &str, accent: &str) -> Theme {
-    Theme { id: id.into(), name: name.into(), dark: BTreeMap::from([("accent".into(), accent.into())]), light: BTreeMap::new() }
+    let mut theme = crate::look::built_in_theme(crate::look::reference());
+    theme.id = id.into();
+    theme.name = name.into();
+    theme.dark.accent = accent.into();
+    theme
 }
 
 fn settings(n: u32) -> Settings {
     let mut value = Settings::default();
-    value.appearance.contrast = [100.0, 75.0, 50.0, 20.0][n as usize % 4];
+    value.typography.size = [16, 12, 20, 18][n as usize % 4];
     value.sidebar.shown = n / 4 % 2 == 0;
     value
 }
@@ -47,22 +49,19 @@ fn the_catalogue_reopens_in_the_view_last_used_and_older_settings_open_it_as_a_l
 }
 
 #[test]
-fn a_contrast_of_100_saved_before_version_2_reads_as_75_and_a_100_chosen_since_is_kept() {
+fn settings_saved_before_themes_held_their_style_read_with_the_dark_theme_chosen_and_the_text_size_kept() {
     use crate::document::{Document, Stored};
-    let at = |contrast: f32| Settings { appearance: crate::settings::Appearance { contrast, ..Settings::default().appearance }, ..Settings::default() };
-    let written = |value: &Settings, version: u32| serde_json::to_string(&Stored(value.clone())).unwrap().replacen(&format!("\"version\":{}", Settings::VERSION), &format!("\"version\":{version}"), 1);
-    let read = |text: &str| serde_json::from_str::<Stored<Settings>>(text).unwrap().0;
-    assert_eq!(read(&written(&at(100.0), 1)), Settings::default(), "the old default of 100 becomes the new default of 75");
-    assert_eq!(read(&written(&at(90.0), 1)).appearance.contrast, 90.0, "any other saved contrast is kept");
-    let mut slot = Persisted::loaded(read(&written(&at(100.0), 1)));
-    let [SaveEffect::Write { document, .. }] = &slot.step(SaveEvent::Change(at(100.0))).effects()[..] else { panic!("choosing 100 again writes") };
-    let saved = serde_json::to_string(document).unwrap();
-    assert!(saved.starts_with("{\"version\":2,"), "{saved}");
-    assert_eq!(read(&saved).appearance.contrast, 100.0, "a 100 chosen after the change is kept");
-    let restored = crate::notice::restored::<Settings>(Ok(crate::notice::Version { version: 1 }), || serde_json::from_str(&written(&at(100.0), 1)).map_err(|e| e.to_string()));
-    assert_eq!(restored, crate::notice::Restored::Read(Settings::default()), "the start-up restore reads version 1");
-    let older = crate::notice::restored::<Settings>(Ok(crate::notice::Version { version: 0 }), || unreachable!("version 0 is refused before it is read"));
-    assert_eq!(older, crate::notice::Restored::Unreadable(crate::notice::Unreadable::UnknownVersion(0)));
+    let old = r##"{"version":2,"document":{"appearance":{"scheme":"System","dark_theme":"theme-1","light_theme":"battleplan","contrast":90.0,"glass":60.0,"chrome_glass":70.0,"radius":4.0,"motion":"Full","chart_motion":"Snappy","frame_rate":"Thirty","backdrop":{"kind":"Ambient","dim":55,"blur":0},"workspace_backdrop":null},"fonts":{"interface":"Segoe UI","display":"","tables":"","diagnostics":""},"typography":{"advanced":false,"interface_size":18,"display_size":14,"diagnostics_size":12,"smoothing":true,"word_wrap":false},"sidebar_icons":{},"widget_icons":{},"themes":[{"id":"theme-1","name":"Dusk","dark":{"canvas":"#101010","accent":"#ff8800","glow":"#ff8800"},"light":{"canvas":"#fafafa","accent":"#aa5500","glow":"#aa5500"}}],"sidebar":{"shown":true,"width":232,"library_open":true},"folders":{"game":null,"user":null,"recordings":null},"map":{"vsync":true,"interface_scale":100,"map_scale":100,"frame_limit":null,"fog":true,"diagnostics":false,"muted":false},"channel":"Stable","export_backend":"Auto"}}"##;
+    let read = serde_json::from_str::<Stored<Settings>>(old).unwrap().0;
+    assert_eq!(read.appearance.theme, "theme-1", "the dark scheme's theme is the one theme now");
+    assert_eq!((read.appearance.chart_motion, read.typography.size, read.typography.word_wrap), (crate::settings::ChartMotion::Snappy, 18, false));
+    let dusk = &read.themes[0];
+    assert_eq!((dusk.dark.accent.as_str(), dusk.dark.contrast, *dusk.style.clone()), ("#ff8800", crate::look::REFERENCE_CONTRAST, crate::settings::ThemeStyle::default()), "an older theme reads with the reference contrast and style");
+    assert!(dusk.dark.colours.is_empty() && dusk.light.series.is_empty());
+    assert_eq!(read.check(), Ok(()));
+    let saved = serde_json::to_string(&Stored(read.clone())).unwrap();
+    assert!(saved.starts_with(&format!("{{\"version\":{},", Settings::VERSION)), "{saved}");
+    assert_eq!(serde_json::from_str::<Stored<Settings>>(&saved).unwrap().0, read);
 }
 
 #[test]
@@ -95,8 +94,8 @@ fn a_switch_flipped_twice_while_saving_ends_on_the_newest_value() {
     slot.step(SaveEvent::Written(token));
     assert_eq!((slot.status(), slot.value().sidebar.shown), (WriteStatus::Saved, true));
     let mut bad = Settings::default();
-    bad.appearance.radius = 30.0;
-    assert_eq!(slot.step(SaveEvent::Change(bad)), Outcome::refuse("Corner radius runs from 0 to 18."));
+    bad.typography.size = 30;
+    assert_eq!(slot.step(SaveEvent::Change(bad)), Outcome::refuse("The text size runs from 12 to 20."));
 }
 
 #[test]
@@ -105,18 +104,21 @@ fn the_theme_editor_holds_one_draft_and_saves_only_a_change() {
         seed: 0x7e3e_0001,
         cases: 256,
         start: || ThemeEditor::Closed,
-        decode: |_, choice, pick| match choice % 4 {
-            0 => ThemeEvent::Begin { base: (pick % 2 == 0).then(|| theme("dusk", "Dusk", "#111111")), draft: theme("dusk", "Dusk", "#111111") },
+        decode: |_, choice, pick| match choice % 5 {
+            0 => ThemeEvent::Begin { base: (pick % 2 == 0).then(|| theme("dusk", "Dusk", "#111111")), draft: theme("dusk", "Dusk", "#111111"), half: [Half::Dark, Half::Light][pick as usize % 2] },
             1 => ThemeEvent::Edit(theme("dusk", ["Dusk", "Dawn", " "][pick as usize % 3], ["#111111", "#222222"][pick as usize / 3 % 2])),
             2 => ThemeEvent::Save,
+            3 => ThemeEvent::Half([Half::Dark, Half::Light][pick as usize % 2]),
             _ => ThemeEvent::Cancel,
         },
         users: |_| vec![ThemeEvent::Cancel],
-        holds: |editor| assert_eq!(editor.unsaved().is_some(), matches!(editor, ThemeEditor::Editing { base, draft } if base.as_ref() != Some(draft))),
+        holds: |editor| assert_eq!(editor.unsaved().is_some(), matches!(editor, ThemeEditor::Editing { base, draft, .. } if base.as_ref() != Some(draft))),
     }
     .run();
     let mut editor = ThemeEditor::Closed;
-    editor.step(ThemeEvent::Begin { base: Some(theme("dusk", "Dusk", "#111111")), draft: theme("dusk", "Dusk", "#111111") });
+    editor.step(ThemeEvent::Begin { base: Some(theme("dusk", "Dusk", "#111111")), draft: theme("dusk", "Dusk", "#111111"), half: Half::Dark });
+    assert_eq!((editor.step(ThemeEvent::Half(Half::Light)).applied(), editor.half()), (true, Some(Half::Light)), "the half being edited changes and nothing is unsaved by it");
+    assert_eq!(editor.unsaved(), None);
     editor.step(ThemeEvent::Edit(theme("dusk", " ", "#222222")));
     assert_eq!(editor.step(ThemeEvent::Save), Outcome::refuse(NAME_A_THEME));
     editor.step(ThemeEvent::Edit(theme("dusk", "Dawn", "#222222")));
@@ -125,37 +127,28 @@ fn the_theme_editor_holds_one_draft_and_saves_only_a_change() {
 }
 
 #[test]
-fn fonts_per_role_persist_reset_one_role_or_all_and_name_the_family_each_role_draws() {
-    use crate::settings::{FontRole, Typography};
-    let defaults = Settings::default();
-    assert_eq!(defaults.drawn_families(), [None, None, None, None], "the defaults draw Inter everywhere");
-    assert!(!defaults.typography_changed() && FontRole::ALL.iter().all(|&role| !defaults.role_changed(role)));
-    let chosen = defaults.with_font(FontRole::Interface, " Segoe UI ").with_size(FontRole::Interface, 20).with_font(FontRole::Tables, "Consolas").with_size(FontRole::Display, 12).with_size(FontRole::Tables, 9);
-    assert_eq!((chosen.fonts.interface.as_str(), chosen.typography.interface_size, chosen.typography.display_size), ("Segoe UI", 20, 12));
-    assert_eq!(chosen.typography.size(FontRole::Tables), None, "tables have no size of their own");
-    let interface = Some("Segoe UI".to_owned());
-    assert_eq!(chosen.drawn_families(), [interface.clone(), interface, Some("Consolas".into()), None], "headings inherit the interface family, tables keep their own");
-    let mut slot = Persisted::loaded(defaults.clone());
-    let [SaveEffect::Write { token, document }] = &slot.step(SaveEvent::Change(chosen.clone())).effects()[..] else { panic!("one write") };
-    let text = serde_json::to_string(document).unwrap();
-    slot.step(SaveEvent::Written(*token));
-    let restored: crate::document::Stored<Settings> = serde_json::from_str(&text).unwrap();
-    assert_eq!(restored.0, chosen, "fonts and sizes survive a save and a restart");
-    let mut advanced = chosen.with_font(FontRole::Diagnostics, "Cascadia Mono").with_size(FontRole::Diagnostics, 9);
-    assert_eq!((advanced.drawn_families()[3].as_deref(), advanced.drawn_diagnostics_size()), (None, Typography::default().diagnostics_size), "diagnostics apply only with Advanced on, as before");
-    advanced.typography.advanced = true;
-    assert_eq!((advanced.drawn_families()[3].as_deref(), advanced.drawn_diagnostics_size()), (Some("Cascadia Mono"), 9));
-    let one = advanced.with_role_reset(FontRole::Interface);
-    assert_eq!((one.fonts.interface.as_str(), one.typography.interface_size), ("", Typography::default().interface_size));
-    assert_eq!((one.fonts.tables.as_str(), one.typography.display_size, one.typography.diagnostics_size), ("Consolas", 12, 9), "resetting one role leaves the others");
-    assert!(!one.role_changed(FontRole::Interface) && one.role_changed(FontRole::Display));
-    let all = advanced.with_typography_reset();
-    assert_eq!((all.fonts.clone(), all.typography), (crate::settings::Fonts::default(), Typography { advanced: true, ..Typography::default() }), "every font, size and wrap returns to its default; Advanced stays open");
-    assert!(!all.typography_changed());
-    let mut wrap = defaults.clone();
-    wrap.typography.word_wrap = false;
-    assert!(wrap.typography_changed() && !wrap.with_typography_reset().typography_changed());
-    let mut too_big = defaults;
-    too_big.typography.interface_size = 21;
-    assert_eq!(crate::document::Document::check(&too_big), Err(crate::machine::Refusal::new("The interface text size runs from 12 to 20.")));
+fn a_theme_s_style_round_trips_and_is_refused_by_name_outside_what_the_app_draws() {
+    use crate::document::{Document, Stored};
+    use crate::settings::{Backdrop, Corner, CornerRole, Panels, Pattern};
+    let mut atlas = crate::look::built_in_theme(crate::look::built_in("atlas").unwrap());
+    atlas.id = "theme-1".into();
+    atlas.name = "Atlas Copy".into();
+    atlas.style.backdrop = Backdrop::Image("abc.png".into());
+    atlas.dark.colours.insert("negative".into(), "rgba(200,40,40,0.9)".into());
+    atlas.light.series.insert(19, "#123456".into());
+    assert_eq!((atlas.style.pattern, atlas.style.panels, atlas.style.fonts.titles.as_str()), (Pattern::Contours, Panels::Flat, "Fraunces"));
+    let value = Settings::default().with_theme(atlas.clone(), None);
+    let text = serde_json::to_string(&Stored(value.clone())).unwrap();
+    assert_eq!(serde_json::from_str::<Stored<Settings>>(&text).unwrap().0, value);
+    let refused = |edit: &dyn Fn(&mut Theme)| {
+        let mut bad = atlas.clone();
+        edit(&mut bad);
+        Settings::default().with_theme(bad, None).check().unwrap_err().0
+    };
+    assert_eq!(refused(&|theme| theme.style.glass = 20), "The theme “Atlas Copy”: glass runs from 40 to 100");
+    assert_eq!(refused(&|theme| theme.style.corners.scale = 201), "The theme “Atlas Copy”: the corner scale runs from 0% to 200%");
+    assert_eq!(refused(&|theme| theme.style.corners = theme.style.corners.with(CornerRole::Chip, Corner::Points(29))), "The theme “Atlas Copy”: Chips And Buttons corners run from 0 to 28 points, or round");
+    assert_eq!(value.without_theme("theme-1").themes, Vec::new());
+    let chosen = Settings { appearance: crate::settings::Appearance { theme: "theme-1".into(), ..value.appearance.clone() }, ..value };
+    assert_eq!(chosen.without_theme("theme-1").appearance.theme, crate::settings::DEFAULT_THEME, "deleting the chosen theme goes back to BattlePlan");
 }

@@ -2,9 +2,11 @@ use std::ops::RangeInclusive;
 
 use crate::gate::{self, Gate, GateReport};
 use crate::generated::{
-    BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers,
-    GLASS_SETTING, GlassSurface, MotionRole, Motions, RADIUS_SETTING, Radii, RadiusRole,
+    BUILT_IN_THEMES, BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers,
+    GLASS_SETTING, GlassSurface, MotionRole, Motions, Radii,
 };
+use crate::library::{BackdropStyle, Corners, PanelStyle, Pattern, ThemeStyle};
+use crate::scale::Scale;
 use crate::motion::Motion;
 use crate::palette::Palette;
 use crate::theme::ModeDesign;
@@ -20,20 +22,29 @@ pub enum ChartMotion {
 pub struct Appearance {
     pub glass: f32,
     pub chrome_glass: f32,
-    pub radius: f32,
+    pub corners: Corners,
+    pub panels: PanelStyle,
+    pub backdrop: BackdropStyle,
+    pub pattern: Pattern,
     pub chart_motion: ChartMotion,
 }
 
 impl Appearance {
-    pub const REFERENCE: Self = Self {
-        glass: GLASS_SETTING.reference,
-        chrome_glass: CHROME_GLASS_SETTING.reference,
-        radius: RADIUS_SETTING.reference,
-        chart_motion: ChartMotion::Smooth,
-    };
+    pub const REFERENCE: Self = Self::of(&BUILT_IN_THEMES[0].style, ChartMotion::Smooth);
     pub const GLASS: RangeInclusive<f32> = RangeInclusive::new(GLASS_SETTING.min, GLASS_SETTING.max);
     pub const CHROME_GLASS: RangeInclusive<f32> = RangeInclusive::new(CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max);
-    pub const RADIUS: RangeInclusive<f32> = RangeInclusive::new(RADIUS_SETTING.min, RADIUS_SETTING.max);
+
+    pub const fn of(style: &ThemeStyle, chart_motion: ChartMotion) -> Self {
+        Self {
+            glass: style.glass,
+            chrome_glass: chrome_follows(style.glass),
+            corners: style.corners,
+            panels: style.panels,
+            backdrop: style.backdrop,
+            pattern: style.pattern,
+            chart_motion,
+        }
+    }
 
     pub(crate) fn within(&self) -> Self {
         let within = |value: f32, reference: f32, range: RangeInclusive<f32>| {
@@ -42,8 +53,8 @@ impl Appearance {
         Self {
             glass: within(self.glass, GLASS_SETTING.reference, Self::GLASS),
             chrome_glass: within(self.chrome_glass, CHROME_GLASS_SETTING.reference, Self::CHROME_GLASS),
-            radius: within(self.radius, RADIUS_SETTING.reference, Self::RADIUS),
-            chart_motion: self.chart_motion,
+            corners: self.corners.within(),
+            ..*self
         }
     }
 
@@ -56,11 +67,8 @@ impl Appearance {
         base.scaled(|value| CHART_MOTION_SETTING.ms(self.chart_motion, value))
     }
 
-    pub(crate) fn radii(&self, base: Radii) -> Radii {
-        if self.radius == RADIUS_SETTING.reference {
-            return base;
-        }
-        base.map(|role, r| if RADIUS_SETTING.kept.contains(&role) { r } else { scaled_radius(r, self.radius, RADIUS_SETTING.reference) })
+    pub(crate) fn radii(&self, scale: Scale) -> Radii {
+        self.corners.at(scale)
     }
 
     pub(crate) fn blurs(&self, base: Blurs) -> Blurs {
@@ -75,8 +83,13 @@ impl Appearance {
     }
 }
 
-pub(crate) fn scaled_radius(r: f32, radius: f32, reference: f32) -> f32 {
-    (f64::from(r) * f64::from(radius) / f64::from(reference)) as f32
+const fn chrome_follows(glass: f32) -> f32 {
+    let (g, c) = (&GLASS_SETTING, &CHROME_GLASS_SETTING);
+    if glass <= g.reference {
+        c.min + (glass - g.min) * (c.reference - c.min) / (g.reference - g.min)
+    } else {
+        c.reference + (glass - g.reference) * (c.max - c.reference) / (g.max - g.reference)
+    }
 }
 
 impl Default for Appearance {
@@ -112,11 +125,11 @@ impl ChartMotionSetting {
     }
 }
 
-pub(crate) struct RadiusSetting {
+pub(crate) struct CornersSetting {
     pub reference: f32,
     pub min: f32,
     pub max: f32,
-    pub kept: &'static [RadiusRole],
+    pub role_max: f32,
 }
 
 impl GlassSetting {

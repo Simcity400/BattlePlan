@@ -6,7 +6,7 @@ use dataset::log_read::{Ask, Page};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, LinkResolution, NavalBattleKey, OccurrenceId, Scope};
 use scene_marks::{Color, Fades, Key, Point, Rect, RectStyle, Scene, SceneBuilder, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
-use scene_style::{ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole};
+use scene_style::{ColourRole, SpaceRole, Tokens, TypeRole};
 use viewer::battle as surface;
 
 use super::{Spec, land_battle, naval_battle};
@@ -1238,7 +1238,7 @@ fn hour_text(hour: i32, gaps: &[HourSpan]) -> String {
 }
 
 fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn TextMeasure) -> (scene_marks::Build, Laid) {
-    let styles = FamilyStyles::at(tokens.scale);
+    let styles = tokens.styles();
     let c = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let held = look.held;

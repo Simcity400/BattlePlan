@@ -3,7 +3,7 @@ use app_state::{
     settings::{Motion, Scheme, Settings},
 };
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, TextStyle, Ui, Vec2};
-use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, RadiusRole, Scale, SpaceRole, Srgb8, Theme, ThemeInputs, Tokens, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, Mode, RadiusRole, Scale, SpaceRole, Theme, Tokens, TypeRole};
 use std::sync::Arc;
 
 pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
@@ -53,45 +53,8 @@ pub fn mode(settings: &Settings, system_dark: bool) -> Mode {
     }
 }
 
-fn appearance(settings: &Settings) -> scene_style::Appearance {
-    let look = &settings.appearance;
-    scene_style::Appearance {
-        glass: look.glass,
-        chrome_glass: look.chrome_glass,
-        radius: look.radius,
-        chart_motion: match look.chart_motion {
-            app_state::settings::ChartMotion::Snappy => scene_style::ChartMotion::Snappy,
-            app_state::settings::ChartMotion::Smooth => scene_style::ChartMotion::Smooth,
-            app_state::settings::ChartMotion::Cinematic => scene_style::ChartMotion::Cinematic,
-        },
-    }
-}
-
-fn inputs(settings: &Settings, mode: Mode) -> Option<ThemeInputs> {
-    let look = &settings.appearance;
-    let id = match mode {
-        Mode::Dark => &look.dark_theme,
-        Mode::Light => &look.light_theme,
-    };
-    let reference = ThemeInputs::reference(mode);
-    let Some(custom) = settings.themes.iter().find(|theme| &theme.id == id) else {
-        return Some(ThemeInputs { contrast: look.contrast, ..reference });
-    };
-    let values = match mode {
-        Mode::Dark => &custom.dark,
-        Mode::Light => &custom.light,
-    };
-    let read = |key: &str, fallback: Srgb8| values.get(key).map_or(Some(fallback), |text| Srgb8::from_hex(text).ok());
-    Some(ThemeInputs { canvas: read("canvas", reference.canvas)?, accent: read("accent", reference.accent)?, glow: read("glow", reference.glow)?, contrast: look.contrast, mode })
-}
-
 pub fn theme(settings: &Settings, mode: Mode) -> Theme {
-    let appearance = appearance(settings);
-    let built_in = || Theme::built_in(mode).with_appearance(&appearance);
-    match inputs(settings, mode) {
-        Some(inputs) if inputs != ThemeInputs::reference(mode) => Theme::custom(inputs).map_or_else(|_| built_in(), |theme| theme.with_appearance(&appearance)),
-        _ => built_in(),
-    }
+    app_state::look::resolve(settings, mode).unwrap_or_else(|_| app_state::look::fallback(mode, settings.appearance.chart_motion))
 }
 
 pub fn reduced(settings: &Settings) -> bool {
@@ -123,7 +86,7 @@ impl Kit {
     pub fn new(theme: &Theme, reduced: bool) -> Self {
         let unit = Scale::new(1.0).expect("one is a usable scale");
         let tokens = Tokens::resolve(theme, unit);
-        Self { c: FamilyStyles::at(unit).chrome.floating(), tokens, reduced }
+        Self { c: tokens.styles().chrome.floating(), tokens, reduced }
     }
 
     pub fn ink(&self, role: ColourRole) -> Color32 {
@@ -342,14 +305,14 @@ mod tests {
         let reference = theme(&Settings::default(), Mode::Dark);
         assert_eq!(Kit::new(&reference, false).tokens.mode, Mode::Dark);
         let mut custom = Settings::default();
-        custom.themes.push(app_state::settings::Theme {
-            id: "mine".into(),
-            name: "Mine".into(),
-            dark: [("canvas".to_owned(), "nonsense".to_owned())].into(),
-            light: Default::default(),
-        });
-        custom.appearance.dark_theme = "mine".into();
-        assert_eq!(inputs(&custom, Mode::Dark), None, "a theme with an unreadable colour falls back to the built-in one");
-        assert_eq!(Kit::new(&theme(&custom, Mode::Dark), false).tokens.mode, Mode::Dark);
+        let mut mine = app_state::look::built_in_theme(app_state::look::built_in("lagoon").unwrap());
+        mine.id = "mine".into();
+        mine.name = "Mine".into();
+        custom.themes.push(mine.clone());
+        custom.appearance.theme = "mine".into();
+        assert_eq!(theme(&custom, Mode::Dark), app_state::look::derive(&mine, Mode::Dark, custom.appearance.chart_motion).unwrap(), "the tray app draws the chosen theme");
+        mine.dark.canvas = "nonsense".into();
+        custom.themes = vec![mine];
+        assert_eq!(theme(&custom, Mode::Dark), theme(&Settings::default(), Mode::Dark), "a theme with an unreadable colour falls back to the built-in one");
     }
 }

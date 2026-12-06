@@ -8,6 +8,7 @@ use crate::generated::{
     COLOUR_SOURCES, CONTRAST_RANGE, ColourRole, ColourRoles, DARK_INPUTS, DIVERGING, GATE, GlassSurface, LIGHT_INPUTS,
     NEUTRAL_CHROMA_MIN, RESOLVE_ORDER, SEQUENTIAL, SEQUENTIAL_KEEP, SERIES,
 };
+use crate::library::Overrides;
 use crate::palette::{Palette, Ramp, RampKind, Vision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,6 +133,7 @@ pub enum ThemeError {
     SeriesOutsideBand { slot: usize, lightness: f32 },
     SeriesBelowChroma { slot: usize, chroma: f32 },
     SeriesTooClose { slots: (usize, usize), vision: Vision, delta_e: f32, min: f32 },
+    NoSeriesSlot { slot: usize, slots: usize },
 }
 
 impl fmt::Display for ThemeError {
@@ -181,6 +183,7 @@ impl fmt::Display for ThemeError {
             Self::SeriesBelowChroma { slot, chroma } => {
                 write!(f, "series slot {} has chroma {chroma:.3}, below the floor and reads grey", slot + 1)
             }
+            Self::NoSeriesSlot { slot, slots } => write!(f, "series slot {} is past the last of the {slots} slots", slot + 1),
             Self::SeriesTooClose { slots, vision, delta_e, min } => write!(
                 f,
                 "series slots {} and {} are {delta_e:.1} apart under {vision:?} vision, below {min}",
@@ -280,13 +283,24 @@ impl Theme {
         Self::derive(inputs, &ModeDesign::live(inputs.mode))
     }
 
+    pub fn overridden(inputs: ThemeInputs, overrides: &Overrides) -> Result<Theme, ThemeError> {
+        Self::derive_with(inputs, overrides, &ModeDesign::live(inputs.mode))
+    }
+
     pub(crate) fn derive(inputs: ThemeInputs, design: &ModeDesign) -> Result<Theme, ThemeError> {
+        Self::derive_with(inputs, &Overrides::default(), design)
+    }
+
+    fn derive_with(inputs: ThemeInputs, overrides: &Overrides, design: &ModeDesign) -> Result<Theme, ThemeError> {
         let (min, max) = design.contrast_range;
         let contrast = f64::from(inputs.contrast);
         if !(contrast >= min && contrast <= max) {
             return Err(ThemeError::ContrastOutOfRange { contrast: inputs.contrast, min, max });
         }
-        let derived = Derivation::new(inputs, design).run(design.order)?;
+        if let Some(&(slot, _)) = overrides.series.iter().find(|(slot, _)| *slot >= design.series.len()) {
+            return Err(ThemeError::NoSeriesSlot { slot, slots: design.series.len() });
+        }
+        let derived = Derivation::new(inputs, design).overriding(overrides).run(design.order)?;
         let report = gate::check(&Gate::of(design.gate, &derived.colour, derived.series.colours(), inputs.mode))?;
         Ok(Theme { inputs, report, ..derived })
     }
@@ -368,20 +382,46 @@ pub(crate) struct Derivation<'a> {
     design: &'a ModeDesign<'a>,
     resolved: [Option<Colour>; ColourRole::COUNT],
     sequential: Ramp,
+    overrides: [Option<Colour>; ColourRole::COUNT],
+    touched: [bool; ColourRole::COUNT],
+    series: Vec<Srgb8>,
 }
 
 impl<'a> Derivation<'a> {
     pub(crate) fn new(inputs: ThemeInputs, design: &'a ModeDesign<'a>) -> Self {
-        let mut this = Self { inputs, design, resolved: [None; ColourRole::COUNT], sequential: Ramp::new(design.sequential) };
+        let mut this = Self { inputs, design, resolved: [None; ColourRole::COUNT], sequential: Ramp::new(design.sequential), overrides: [None; ColourRole::COUNT], touched: [false; ColourRole::COUNT], series: design.series.to_vec() };
         let steps: Vec<Srgb8> = design.sequential.iter().map(|&step| this.keep(step, design.sequential_keep)).collect();
         this.sequential = Ramp::new(&steps);
         this
+    }
+
+    pub(crate) fn overriding(mut self, overrides: &Overrides) -> Self {
+        for role in ColourRole::ALL {
+            self.overrides[role as usize] = overrides.colour(role);
+        }
+        for &(slot, colour) in &overrides.series {
+            self.series[slot] = colour;
+        }
+        self
+    }
+
+    fn overridden(&self, role: ColourRole) -> bool {
+        self.overrides[role as usize].is_some()
+    }
+
+    fn anchored_on(&self, role: ColourRole) -> Option<ColourRole> {
+        match self.design.sources[role as usize] {
+            Source::Role { role, .. } | Source::Floored { role, .. } => Some(role),
+            Source::Literal { rule: Rule { keep: Keep::Offset(Anchor::Role(on)) | Keep::Hue(Anchor::Role(on)), .. }, .. } => Some(on),
+            _ => None,
+        }
     }
 
     pub(crate) fn run(mut self, order: &[ColourRole]) -> Result<Theme, ThemeError> {
         for &role in order {
             let colour = self.resolve(role)?;
             self.resolved[role as usize] = Some(colour);
+            self.touched[role as usize] = self.overridden(role) || self.anchored_on(role).is_some_and(|on| self.touched[on as usize]);
         }
         let mut colours = self.resolved.map(|c| c.expect("every role resolves in order"));
         self.finish(order, &mut colours)?;
@@ -393,7 +433,7 @@ impl<'a> Derivation<'a> {
         Ok(Theme {
             inputs: self.inputs,
             colour: ColourRoles::from_array(colours),
-            series: Palette::new(self.design.series.iter().map(|&s| Colour::opaque(s)).collect()),
+            series: Palette::new(self.series.iter().map(|&s| Colour::opaque(s)).collect()),
             sequential: self.sequential,
             diverging: Ramp::new(self.design.diverging),
             report: GateReport::default(),
@@ -409,6 +449,9 @@ impl<'a> Derivation<'a> {
     }
 
     fn resolve(&self, role: ColourRole) -> Result<Colour, ThemeError> {
+        if let Some(colour) = self.overrides[role as usize] {
+            return Ok(colour);
+        }
         Ok(match self.design.sources[role as usize] {
             Source::Input { input, alpha } => Colour::new(self.inputs.input(input), alpha.unwrap_or(1.0)),
             Source::Role { role, alpha } => {
@@ -441,8 +484,8 @@ impl<'a> Derivation<'a> {
             Keep::Offset(anchor) => (anchor, false),
             Keep::Hue(anchor) => (anchor, true),
         };
-        let now = self.anchor(anchor, &self.inputs);
-        let then = self.anchor(anchor, &self.design.reference);
+        let now = self.anchor(anchor, true);
+        let then = self.anchor(anchor, false);
         if now == then {
             return literal;
         }
@@ -456,7 +499,8 @@ impl<'a> Derivation<'a> {
         lch.srgb()
     }
 
-    fn anchor(&self, anchor: Anchor, inputs: &ThemeInputs) -> Oklch {
+    fn anchor(&self, anchor: Anchor, now: bool) -> Oklch {
+        let inputs = if now { &self.inputs } else { &self.design.reference };
         let reference = inputs == &self.design.reference;
         match anchor {
             Anchor::Input(input) => inputs.input(input).oklch(),
@@ -465,7 +509,7 @@ impl<'a> Derivation<'a> {
                 let hue = if canvas.c < self.design.neutral_chroma_min { inputs.accent.oklch().h } else { canvas.h };
                 Oklch { h: hue, ..canvas }
             }
-            Anchor::Role(role) if reference => self.design.reference_value(role).srgb.oklch(),
+            Anchor::Role(role) if reference && !(now && self.touched[role as usize]) => self.design.reference_value(role).srgb.oklch(),
             Anchor::Role(role) => self.get(role).srgb.oklch(),
         }
     }
@@ -513,6 +557,9 @@ impl<'a> Derivation<'a> {
         };
         let realias = |colours: &mut [Colour; ColourRole::COUNT]| {
             for &role in order {
+                if self.overridden(role) {
+                    continue;
+                }
                 if let Source::Role { role: from, alpha } = self.design.sources[role as usize] {
                     let c = colours[from as usize];
                     colours[role as usize] = alpha.map_or(c, |a| c.with_alpha(a));
@@ -520,14 +567,14 @@ impl<'a> Derivation<'a> {
             }
         };
         if away {
-            for &role in order {
+            for &role in order.iter().filter(|&&role| !self.overridden(role)) {
                 if let Source::Literal { rule: Rule { keep, floor: None, contrast: Some(ends) }, .. } = self.design.sources[role as usize] {
                     colours[role as usize] = along(ends, keep, colours[role as usize]);
                 }
             }
             realias(colours);
         }
-        for &role in order {
+        for &role in order.iter().filter(|&&role| !self.overridden(role)) {
             let (c, ends, floor) = match self.design.sources[role as usize] {
                 Source::Literal { rule: Rule { keep, floor: Some(floor), contrast }, .. } => (colours[role as usize], contrast.map(|ends| (ends, keep)), floor),
                 Source::Floored { role: from, alpha, floor } => {

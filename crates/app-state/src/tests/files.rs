@@ -4,7 +4,7 @@ use crate::machine::Machine;
 use crate::settings::Theme;
 
 fn theme() -> Theme {
-    Theme { id: "dusk".into(), name: "Dusk".into(), dark: Default::default(), light: Default::default() }
+    Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) }
 }
 
 #[test]

@@ -8,11 +8,12 @@ pub enum TypeFamily {
     Display,
     Tables,
     Diagnostics,
+    Figures,
 }
 
 impl TypeFamily {
-    pub const COUNT: usize = 4;
-    pub const ALL: [TypeFamily; Self::COUNT] = [TypeFamily::Interface, TypeFamily::Display, TypeFamily::Tables, TypeFamily::Diagnostics];
+    pub const COUNT: usize = 5;
+    pub const ALL: [TypeFamily; Self::COUNT] = [TypeFamily::Interface, TypeFamily::Display, TypeFamily::Tables, TypeFamily::Diagnostics, TypeFamily::Figures];
 
     pub const fn index(self) -> usize {
         self as usize
@@ -77,15 +78,16 @@ impl Typography {
         match family {
             TypeFamily::Display => self.display,
             TypeFamily::Diagnostics => self.diagnostics,
-            TypeFamily::Interface | TypeFamily::Tables => self.interface,
+            TypeFamily::Interface | TypeFamily::Tables | TypeFamily::Figures => self.interface,
         }
     }
 
     pub(crate) fn apply(&self, scale: &TypeScale) -> TypeScale {
         let mut out = *scale;
         for role in TypeRole::ALL {
-            let family = TypeFamily::of(role);
-            *out.slot(role) = scale.get(role).in_family(family).scaled(self.factor(family));
+            let spec = scale.get(role);
+            let family = if spec.tabular && TypeFamily::of(role) == TypeFamily::Interface { TypeFamily::Figures } else { TypeFamily::of(role) };
+            *out.slot(role) = spec.in_family(family).scaled(self.factor(family));
         }
         out
     }

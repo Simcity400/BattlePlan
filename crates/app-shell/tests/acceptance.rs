@@ -2662,15 +2662,13 @@ fn themes_import_export_and_images_store_with_every_failure_named() {
     let imported = run.snapshot("imported.json");
     let theme = themes.iter().find(|t| t["name"] == "Dusk").unwrap_or_else(|| panic!("the imported theme is the user's: editor {} files {} failure {} notices {:?} themes {themes:?}", imported["app"]["theme_editor"], imported["app"]["files"], imported["fileFailure"], notices(&end))).clone();
     assert_eq!(theme["dark"]["canvas"], "#08090b");
-    let backdrop = end["documents"]["settings"]["appearance"]["backdrop"]["kind"]["Image"].as_str().expect("the stored image is the backdrop").to_owned();
-    assert!(config(&run).join("images").join(&backdrop).exists() || run.data().join(platform::Layout::CURRENT.app_folder()).join("images").join(&backdrop).exists(), "stored under the app's images, named by content: {backdrop}");
-    assert!(notices(&end).iter().any(|n| n.contains(&backdrop) || n == app_shell::shell::NO_IMAGE_BACKDROP), "the image backdrop is a named state, never a blank: {:?}", notices(&end));
+    assert!(failed("stored.json").contains(app_state::files::NO_THEME_OPEN), "an image chosen with no theme open is kept but not used: {}", failed("stored.json"));
     let export = |to: &Path, name: &str| step(json!({ "ExportTheme": { "theme": theme, "to": path(to) } }), name);
     run.play(script([export(&refused, "refused.json"), export(&exported, "exported.json")]), &["--library", library.to_str().unwrap()]);
     assert!(failed("refused.json").contains(app_shell::io::RECORDING_DESTINATION), "{}", failed("refused.json"));
     assert!(!refused.exists());
     let back: Value = serde_json::from_slice(&std::fs::read(&exported).unwrap()).unwrap();
-    assert_eq!(back["themeInputs"]["dark"]["canvas"], "#08090b", "the export is the design tool's themeInputs: {back:#}");
+    assert_eq!((back["format"].as_str(), back["dark"]["canvas"].as_str()), (Some(app_shell::theme_file::FORMAT), Some("#08090b")), "the export is a versioned theme file: {back:#}");
 }
 
 #[test]
@@ -2678,18 +2676,23 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     let run = Run::new("theme-gate");
     let glaring = run.dir.join("glaring.json");
     std::fs::write(&glaring, serde_json::to_vec(&theme_file("Glaring", "#ffffff")).unwrap()).unwrap();
-    let draft = json!({ "id": "theme-9", "name": "Draft", "dark": { "canvas": "#101820", "accent": "#5394ff", "glow": "#3a7bd5" }, "light": {} });
+    let mut draft = serde_json::to_value(app_state::look::built_in_theme(app_state::look::reference())).unwrap();
+    draft["id"] = json!("theme-9");
+    draft["name"] = json!("Draft");
+    draft["dark"]["canvas"] = json!("#101820");
+    draft["dark"]["accent"] = json!("#5394ff");
+    draft["dark"]["glow"] = json!("#3a7bd5");
     let end = run.play(script([vec![
         frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("gate.json") }),
-        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft } } })), frames(2), json!({ "snapshot": run.path("draft.json") }),
+        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), frames(2), json!({ "snapshot": run.path("draft.json") }),
         app(json!({ "Theme": "Cancel" })), frames(2),
     ]]), &[]);
     let files = run.snapshot("gate.json")["fileFailure"].as_str().unwrap_or("").to_owned();
     assert!(files.contains("can’t be used"), "a dark theme on a white canvas is refused by the gate's own reason: {files}");
-    assert_eq!(run.snapshot("draft.json")["themeInUse"]["dark"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
-    assert_eq!(end["themeInUse"]["dark"], "battleplan", "and the chosen theme again after Cancel");
+    assert_eq!(run.snapshot("draft.json")["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
+    assert_eq!(end["themeInUse"]["id"], "battleplan", "and the chosen theme again after Cancel");
     let draft = run.snapshot("draft.json");
-    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.starts_with(app_shell::settings_page::DRAFT_REFUSED)).unwrap_or_else(|| panic!("the editor names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
+    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.starts_with(app_shell::theme_editor::CANT_DRAW)).unwrap_or_else(|| panic!("the editor names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
     assert!(refusal.contains("dark") && refusal.contains("1.16:1") && refusal.contains("3:1"), "with the pair, its ratio and the floor: {refusal}");
 }
 
@@ -2716,10 +2719,11 @@ fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
 
 #[test]
 fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
-    use app_shell::settings_page::{COPY, DIAGNOSTICS};
+    use app_shell::settings_page::{COPY_REPORT as COPY, DIAGNOSTICS};
+    let about = app_shell::settings_page::section_label(app_state::app::Section::About);
     let run = Run::new("diagnostics");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": DIAGNOSTICS }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": COPY }), frames(2)]]);
+    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "press": COPY }), frames(2)]]);
     let end = run.play(steps, &[]);
     let shown = run.snapshot("shown.json");
     let text = shown["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str()).find(|v| v.contains("\"versions\"")).expect("the diagnostics text is on the page").to_owned();
@@ -2790,37 +2794,37 @@ fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops
 }
 
 #[test]
-fn glass_radius_and_chart_motion_restyle_the_app_in_those_values_and_nothing_else() {
+fn a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_values_and_nothing_else() {
     use app_state::settings::{ChartMotion, Settings};
-    use scene_style::{Appearance, ColourRole, GlassSurface, GlassTier, Mode, RadiusRole, Scale, Theme, Tokens};
+    use scene_style::{ColourRole, GlassSurface, GlassTier, Mode, RadiusRole, Scale, Theme, Tokens};
     let resolved = |settings: &Settings| app_shell::style::styled(&app_shell::style::theme(settings, Mode::Dark).unwrap(), 1.0).unwrap().tokens;
     let defaults = Settings::default();
     let plain = resolved(&defaults);
     assert_eq!(plain, Tokens::resolve(Theme::dark(), Scale::ONE), "the default settings resolve today's tokens");
-    assert_eq!(
-        (app_state::settings::GLASS, app_state::settings::CHROME_GLASS, app_state::settings::RADIUS),
-        (Appearance::GLASS, Appearance::CHROME_GLASS, Appearance::RADIUS),
-        "the settings allow the ranges the style resolves"
-    );
 
+    let mut glassy = app_state::look::built_in_theme(app_state::look::reference());
+    glassy.id = "theme-1".into();
+    glassy.name = "Glassy".into();
+    glassy.style.glass = 92;
+    glassy.style.corners.scale = 150;
     let run = Run::new("appearance");
-    let mut changed = serde_json::to_value(&defaults).unwrap();
-    changed["appearance"]["glass"] = json!(92.0);
-    changed["appearance"]["radius"] = json!(12.0);
-    changed["appearance"]["chart_motion"] = json!("Cinematic");
+    let mut changed = defaults.with_theme(glassy, None);
+    changed.appearance.theme = "theme-1".into();
+    changed.appearance.chart_motion = ChartMotion::Cinematic;
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(2)]]), &[]);
     let settings: Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
-    assert_eq!((settings.appearance.glass, settings.appearance.radius, settings.appearance.chart_motion), (92.0, 12.0, ChartMotion::Cinematic));
+    assert_eq!(settings, changed);
     assert_ne!(app_shell::style::Look::of(&settings, (true, false), 1.0), app_shell::style::Look::of(&defaults, (true, false), 1.0), "the change restyles the window");
 
     let styled = resolved(&settings);
     let (panel, was) = (styled.glass(GlassTier::Full, GlassSurface::Panel), plain.glass(GlassTier::Full, GlassSurface::Panel));
     assert!(panel.tint.alpha > was.tint.alpha && panel.blur < was.blur, "widget glass is stronger: {panel:?} against {was:?}");
-    assert_eq!(styled.glass(GlassTier::Full, GlassSurface::Chrome).tint, plain.glass(GlassTier::Full, GlassSurface::Chrome).tint, "chrome glass is its own setting");
+    let (chrome, was) = (styled.glass(GlassTier::Full, GlassSurface::Chrome), plain.glass(GlassTier::Full, GlassSurface::Chrome));
+    assert!(chrome.tint.alpha >= was.tint.alpha, "the chrome glass follows the theme's glass: {chrome:?} against {was:?}");
     assert_eq!(styled.radius.get(RadiusRole::Panel), plain.radius.get(RadiusRole::Panel) * 1.5);
+    assert_eq!(styled.radius.get(RadiusRole::Round), plain.radius.get(RadiusRole::Round), "a round corner stays round");
     assert!(styled.motion.enter.duration_ms > plain.motion.enter.duration_ms && styled.motion.hover == plain.motion.hover);
-    assert_eq!((styled.appearance.glass, styled.appearance.radius), (92.0, 12.0));
-    let tints = [ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat];
+    let tints = [ColourRole::GlassPanel, ColourRole::GlassPanelFlat, ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat, ColourRole::GlassChrome, ColourRole::GlassChromeFlat];
     for role in ColourRole::ALL.into_iter().filter(|role| !tints.contains(role)) {
         assert_eq!(styled.colour(role), plain.colour(role), "{} is not a glass tint and does not change", role.name());
     }
@@ -2839,36 +2843,18 @@ fn glass_radius_and_chart_motion_restyle_the_app_in_those_values_and_nothing_els
 }
 
 #[test]
-fn glass_the_theme_holds_back_is_shown_with_both_numbers_and_the_setting_kept() {
-    use app_state::settings::Settings;
-    let run = Run::new("glass-held");
-    let mut changed = serde_json::to_value(Settings::default()).unwrap();
-    changed["appearance"]["scheme"] = json!("Light");
-    changed["appearance"]["glass"] = json!(40.0);
-    let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), app(json!({ "Go": { "Settings": "Appearance" } })), frames(3)]]), &[]);
-    let settings: Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
-    assert_eq!(settings.appearance.glass, 40.0, "the saved setting is still 40");
-    let used = end["appearanceInUse"]["glass"].as_f64().unwrap();
-    assert!(used > 40.0, "the built-in light theme holds glass 40 back: {used}");
-    let said: Vec<String> = end["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).filter(|t| t.starts_with(app_shell::settings_page::HELD_AT)).map(str::to_owned).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    assert_eq!(said.len(), 1, "one line, under the glass slider: {said:?}");
-    assert!(said[0].contains(&format!("{used:.0}")) && said[0].contains("40"), "with both numbers: {}", said[0]);
-}
-
-#[test]
-fn a_refused_custom_theme_falls_back_to_the_built_in_one_with_the_appearance_kept() {
+fn a_refused_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
     use app_state::settings::Settings;
     let run = Run::new("refused-keeps-appearance");
-    let mut changed = serde_json::to_value(Settings::default()).unwrap();
-    changed["appearance"]["scheme"] = json!("Dark");
-    changed["appearance"]["radius"] = json!(12.0);
-    changed["appearance"]["glass"] = json!(92.0);
-    changed["appearance"]["dark_theme"] = json!("too-dim");
-    changed["themes"] = json!([{ "id": "too-dim", "name": "Too dim", "dark": { "canvas": "#101820" }, "light": {} }]);
+    let mut dim = app_state::look::built_in_theme(app_state::look::reference());
+    dim.id = "too-dim".into();
+    dim.name = "Too dim".into();
+    dim.dark.canvas = "#101820".into();
+    dim.dark.colours.insert("text-primary".into(), "#202830".into());
+    let mut changed = Settings::default().with_theme(dim, None);
+    changed.appearance.theme = "too-dim".into();
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(3)]]), &[]);
-    assert!(notices(&end).iter().any(|text| text.contains("frame.liveMark") && text.contains("3:1")), "the theme was refused by name: {:?}", notices(&end));
-    assert_eq!(end["appearanceInUse"]["radius"], 12.0, "the radius set is kept: {:#}", end["appearanceInUse"]);
-    assert_eq!(end["appearanceInUse"]["glass"], 92.0, "and the glass: {:#}", end["appearanceInUse"]);
+    assert!(notices(&end).iter().any(|text| text.contains("Too dim") && text.contains(":1")), "the theme was refused by name: {:?}", notices(&end));
 }
 
 #[test]
@@ -3391,9 +3377,9 @@ fn diagnostics_report(snapshot: &Value) -> Value {
 
 #[test]
 fn copying_diagnostics_twice_does_not_embed_the_first_copy() {
-    use app_shell::settings_page::COPY;
+    use app_shell::settings_page::COPY_REPORT as COPY;
     let run = Run::new("copy-twice");
-    let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!({ "press": COPY }), frames(2), json!({ "press": COPY }), frames(2)]]), &[]);
+    let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "About" } })), frames(2), json!({ "press": COPY }), frames(2), json!({ "press": COPY }), frames(2)]]), &[]);
     let copied: Value = serde_json::from_str(end["copied"].as_str().unwrap()).unwrap();
     assert!(copied["versions"].is_object() && copied["failures"].is_array(), "a Diagnostics report was copied");
     assert!(copied.get("app").is_none() && copied.get("copied").is_none_or(Value::is_null), "the copy does not carry snapshot state or the previous copy: {copied}");
@@ -3474,41 +3460,30 @@ enum Driven {
 }
 
 fn probe_theme() -> app_state::settings::Theme {
-    app_state::settings::Theme { id: "probe".into(), name: "Probe".into(), dark: [("glow".to_owned(), "#ff8800".to_owned())].into(), light: [("glow".to_owned(), "#ff8800".to_owned())].into() }
+    let mut probe = app_state::settings::Theme { id: "probe".into(), name: "Probe".into(), ..app_state::look::built_in_theme(app_state::look::reference()) };
+    probe.dark.glow = "#ff8800".into();
+    probe.light.glow = "#ff8800".into();
+    probe
 }
 
 fn tokens_of(settings: &app_state::settings::Settings, mode: scene_style::Mode) -> Option<scene_style::Tokens> {
-    app_shell::style::theme(settings, mode).and_then(|theme| app_shell::style::styled(&theme, 1.0)).ok().map(|styled| styled.typed(app_shell::style::typography(settings)).tokens)
+    app_shell::style::theme(settings, mode).and_then(|theme| app_shell::style::styled(&theme, 1.0)).ok().map(|styled| styled.typed(app_shell::style::Look::of(settings, (true, false), 1.0).typography).tokens)
 }
 
 fn chart_motion_drives(tokens: &scene_style::Tokens) -> String {
     format!("{:?} {:?}", tokens.motion, tokens.followers)
 }
 
-fn glass_drives(tokens: &scene_style::Tokens, surfaces: &[scene_style::GlassSurface]) -> String {
-    use scene_style::GlassTier;
-    surfaces.iter().map(|&surface| [GlassTier::Full, GlassTier::Flat].map(|tier| tokens.glass(tier, surface)).map(|g| format!("{:?} {}", g.tint, g.blur)).join(" ")).collect::<Vec<_>>().join(" | ")
-}
-
-const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 16] = {
-    use app_state::settings::{BackdropKind, ChartMotion, FrameRate, Motion, Scheme};
-    use scene_style::{GlassSurface, Mode};
+const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 7] = {
+    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme};
+    use scene_style::Mode;
     [
-        ("Dark Scheme Theme", |s| s.appearance.dark_theme = "probe".into(), "the dark theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
-        ("Light Scheme Theme", |s| s.appearance.light_theme = "probe".into(), "the light theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Light).map(|t| *t.inputs()))))),
         ("Colour Scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
+        ("Themes", |s| s.appearance.theme = "atlas".into(), "the theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
         ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s, false).to_string()))),
         ("Chart Motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
         ("Playback Frame Rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
-        ("Backdrop", |s| s.appearance.backdrop.kind = BackdropKind::Ambient, "the backdrop's lights (shell::dress)", Driven::Source(include_str!("../src/shell.rs"), "appearance.backdrop.kind")),
-        ("Contrast", |s| s.appearance.contrast = 90.0, "the theme's colours", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.colour)))),
-        ("Glass", |s| s.appearance.glass = 92.0, "the panel and overlay glass tints and blurs", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Panel, GlassSurface::Overlay])))),
-        ("Chrome Glass", |s| s.appearance.chrome_glass = 95.0, "the chrome glass tint and blur", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Chrome])))),
-        ("Corner Radius", |s| s.appearance.radius = 12.0, "the radii", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.radius)))),
-        ("Advanced", |s| s.typography.advanced = true, "whether the diagnostics family and size apply (Settings::drawn_families)", Driven::Source(include_str!("../../app-state/src/settings.rs"), "if self.typography.advanced")),
-        ("Interface font size", |s| s.typography.interface_size = 20, "the interface type sizes", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.type_scale.body)))),
-        ("Interface Font", |s| s.fonts.interface = "Probe Sans".into(), "the family the chrome and the widgets draw the interface in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[0])))),
-        ("Tables Font", |s| s.fonts.tables = "Probe Mono".into(), "the family the table widgets draw in", Driven::By(|s| Some(format!("{:?}", app_shell::style::Look::of(s, (true, false), 1.0).families[2])))),
+        ("Font Size", |s| s.typography.size = 20, "the type sizes", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.type_scale.body)))),
         ("Word Wrapping", |s| s.typography.word_wrap = false, "the technical reports' layout (settings_page::report)", Driven::Source(include_str!("../src/settings_page.rs"), "typography.word_wrap")),
     ]
 };
@@ -3516,11 +3491,11 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
 const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
-    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, RESET, RESET_PAGES, STORE_IMAGE};
+    use app_shell::settings_page::{IMPORT_THEME, NEW_THEME, RESET_PAGES, THEME_ACTIONS};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
-    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE, RESET, RESET_PAGES].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, RESET_PAGES].contains(&label) || label.starts_with(&format!("{THEME_ACTIONS}: "));
     let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
     let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
     let mut offered = Vec::new();
@@ -3553,7 +3528,6 @@ const CHROME: &str = "chrome";
 const PAGE: &str = "backdrop";
 const PANEL: &str = "panel";
 const CHROME_MENU: &str = "chrome+overlayPlate";
-const PAGE_PLATE: &str = "backdrop+overlayPlate";
 const PLATE: &str = "backdrop+overlayGround+overlayPlate";
 const NATIVE: [&str; 5] = ["egui::Slider", ".checkbox(", "egui::ComboBox", "menu_button(", "egui::TextEdit"];
 const VISUALS: [&str; 2] = ["button_ink", "quiet_ink"];
@@ -3570,7 +3544,6 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("export/dialog.rs", "size", PLATE, &[]),
     ("export/dialog.rs", "range", PLATE, &[]),
     ("export/dialog.rs", "preview", PLATE, &[]),
-    ("settings_page.rs", "encoding", PANEL, &[]),
     ("chrome.rs", "nav_row", CHROME, &[]),
     ("chrome.rs", "nav_group", CHROME, &[]),
     ("chrome.rs", "two_line_row", CHROME, &[]),
@@ -3654,32 +3627,39 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("components/calendar.rs", "calendar_time_row", PLATE, &[]),
     ("components/calendar.rs", "calendar_footer", PLATE, &[]),
     ("components/calendar.rs", "calendar_shortcut_button", PLATE, &[]),
-    ("settings_page.rs", "settings_search_row", CHROME, &[]),
-    ("settings_page.rs", "search_result_row", CHROME, &[]),
-    ("settings_page.rs", "nav", CHROME, &[]),
-    ("settings_page.rs", "section_header", PAGE, &[]),
-    ("settings_page.rs", "block_heading", PAGE, &[]),
-    ("settings_page.rs", "row_label", PANEL, &[]),
-    ("settings_page.rs", "page", PAGE, &[]),
-    ("settings_page.rs", "folder_row", PANEL, &[]),
-    ("settings_page.rs", "detect_row", PANEL, &[]),
-    ("settings_page.rs", "folders", PAGE, &[]),
-    ("settings_page.rs", "choice_row", PANEL, &[]),
-    ("settings_page.rs", "slider_row", PANEL, &[]),
-    ("settings_page.rs", "frame_limit_row", PANEL, &[]),
-    ("settings_page.rs", "map", PANEL, &[]),
-    ("settings_page.rs", "themes", PANEL, &[]),
-    ("settings_page.rs", "appearance", PANEL, &[]),
-    ("settings_page.rs", "typography", PANEL, &[]),
-    ("settings_page.rs", "font_row", PANEL, &[]),
-    ("settings_page.rs", "font_menu", PANEL, &[]),
-    ("settings_page.rs", "size_menu", PANEL, &[]),
-    ("settings_page.rs", "font_sample", PANEL, &[]),
-    ("settings_page.rs", "report", PANEL, &[]),
-    ("settings_page.rs", "reset_pages", PANEL, &[]),
-    ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
-    ("settings_page.rs", "updates", PANEL, &[]),
-    ("settings_page.rs", "diagnostics_page", PANEL, &[]),
+    ("settings_page.rs", "settings_search_row", PLATE, &[]),
+    ("settings_page.rs", "search_result_row", PLATE, &[]),
+    ("settings_page.rs", "nav", PLATE, &[]),
+    ("settings_page.rs", "modal", PLATE, &[]),
+    ("settings_page.rs", "section", PLATE, &[]),
+    ("settings_page.rs", "row_label", PLATE, &[]),
+    ("settings_page.rs", "status", PLATE, &[]),
+    ("settings_page.rs", "page", PLATE, &[]),
+    ("settings_page.rs", "folder_row", PLATE, &[]),
+    ("settings_page.rs", "folders", PLATE, &[]),
+    ("settings_page.rs", "select", PLATE, &[]),
+    ("settings_page.rs", "slider", PLATE, &[]),
+    ("settings_page.rs", "frame_limit_row", PLATE, &[]),
+    ("settings_page.rs", "map", PLATE, &[]),
+    ("settings_page.rs", "appearance", PLATE, &[]),
+    ("settings_page.rs", "files_status", PLATE, &[]),
+    ("settings_page.rs", "chooser", PLATE, &[]),
+    ("settings_page.rs", "about", PLATE, &[]),
+    ("settings_page.rs", "report", PLATE, &[]),
+    ("settings_page.rs", "reset_pages", PLATE, &[]),
+    ("theme_library.rs", "scheme_tiles", PLATE, &[]),
+    ("theme_library.rs", "card", PLATE, &[]),
+    ("theme_library.rs", "grid", PLATE, &[]),
+    ("theme_editor.rs", "swatch", PLATE, &[]),
+    ("theme_editor.rs", "sv_plane", PLATE, &[]),
+    ("theme_editor.rs", "hue_strip", PLATE, &[]),
+    ("theme_editor.rs", "picker", PLATE, &[]),
+    ("theme_editor.rs", "colour_row", PLATE, &[]),
+    ("theme_editor.rs", "heading", PLATE, &[]),
+    ("theme_editor.rs", "labelled", PLATE, &[]),
+    ("theme_editor.rs", "colours", PLATE, &[]),
+    ("theme_editor.rs", "corners", PLATE, &[]),
+    ("theme_editor.rs", "panel", PLATE, &[]),
     ("settings_page.rs", "prompt", PLATE, &[]),
     ("details/aircraft.rs", "header_bar", PLATE, &[]),
     ("details/aircraft.rs", "origin_tabs", PLATE, &[]),
@@ -3906,9 +3886,13 @@ fn reported(theme: &scene_style::Theme, name: &str) -> f64 {
 fn light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop() {
     use app_state::settings::{Scheme, Settings};
     use scene_style::Mode;
-    let mut settings = Settings::default();
+    let mut low = app_state::look::built_in_theme(app_state::look::reference());
+    low.id = "theme-1".into();
+    low.name = "Low".into();
+    low.light.contrast = *app_state::look::CONTRAST.start();
+    let mut settings = Settings::default().with_theme(low, None);
+    settings.appearance.theme = "theme-1".into();
     settings.appearance.scheme = Scheme::Light;
-    settings.appearance.contrast = *app_state::settings::CONTRAST.start();
     let theme = app_shell::style::theme(&settings, Mode::Light).unwrap();
     let styled = app_shell::style::styled(&theme, 1.0).unwrap();
     let (tokens, c) = (&styled.tokens, &styled.styles.chrome);
@@ -3921,9 +3905,8 @@ fn light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop() {
 fn chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground() {
     use app_state::settings::Settings;
     use scene_style::Mode;
-    let mut settings = Settings::default();
-    settings.appearance.glass = 100.0;
-    settings.appearance.chrome_glass = 100.0;
+    let _ = Settings::default();
+    let settings = app_state::settings::Settings { appearance: app_state::settings::Appearance { theme: "theme-1".into(), ..app_state::settings::Settings::default().appearance }, ..app_state::settings::Settings::default().with_theme(app_state::settings::Theme { id: "theme-1".into(), name: "Glass".into(), style: Box::new(app_state::settings::ThemeStyle { glass: 100, ..app_state::settings::ThemeStyle::default() }), ..app_state::look::built_in_theme(app_state::look::reference()) }, None) };
     let theme = app_shell::style::theme(&settings, Mode::Dark).unwrap();
     let styled = app_shell::style::styled(&theme, 1.0).unwrap();
     let (tokens, c) = (&styled.tokens, &styled.styles.chrome);
@@ -3950,9 +3933,9 @@ fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
 fn sidebar_fill_follows_the_configured_chrome_material() {
     use app_state::settings::Settings;
     use scene_style::{GlassSurface, GlassTier, Mode};
-    for (mode, chrome_glass) in [(Mode::Dark, 40.0), (Mode::Dark, 100.0), (Mode::Light, 40.0)] {
-        let mut settings = Settings::default();
-        settings.appearance.chrome_glass = chrome_glass;
+    for (mode, chrome_glass) in [(Mode::Dark, 40_u8), (Mode::Dark, 100), (Mode::Light, 40)] {
+        let _ = Settings::default();
+        let settings = app_state::settings::Settings { appearance: app_state::settings::Appearance { theme: "theme-1".into(), ..app_state::settings::Settings::default().appearance }, ..app_state::settings::Settings::default().with_theme(app_state::settings::Theme { id: "theme-1".into(), name: "Glass".into(), style: Box::new(app_state::settings::ThemeStyle { glass: chrome_glass, ..app_state::settings::ThemeStyle::default() }), ..app_state::look::built_in_theme(app_state::look::reference()) }, None) };
         let styled = app_shell::style::styled(&app_shell::style::theme(&settings, mode).unwrap(), 1.0).unwrap();
         let tier = if styled.tokens.material(GlassSurface::Chrome).solid { GlassTier::Solid } else { GlassTier::Flat };
         let recipe = styled.tokens.glass(tier, GlassSurface::Chrome).tint;
@@ -4884,7 +4867,8 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
 #[test]
 fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples() {
     use app_shell::chrome::SEARCH;
-    use app_shell::settings_page::{COPY, DIAGNOSTICS};
+    use app_shell::settings_page::COPY_REPORT as COPY;
+    let about = app_shell::settings_page::section_label(app_state::app::Section::About);
     let run = Run::new("copy-diagnostics-clean");
     let recording = run.recording("campaign");
     let steps = script([
@@ -4893,7 +4877,7 @@ fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples(
             json!({ "press": SEARCH }), frames(1),
             json!({ "text": "secret-campaign-query" }), frames(2),
             json!({ "press": "Settings" }), frames(2),
-            json!({ "press": DIAGNOSTICS }), frames(2), json!("settle"), frames(2),
+            json!({ "press": about }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("shown.json") }),
             json!({ "press": COPY }), frames(2),
         ],
@@ -5047,11 +5031,13 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
 }
 
 #[test]
-fn back_from_settings_returns_to_the_page_it_was_entered_from() {
+fn closing_settings_returns_to_the_page_it_was_opened_over() {
     let run = Run::new("back");
     let recording = run.recording("campaign");
-    let end = run.play(script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "press": app_shell::settings_page::BACK }), frames(2)]]), &[]);
-    assert_eq!(end["app"]["location"], "Analytics", "Back to the campaign returns to the dashboard it left");
+    let end = run.play(script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "press": app_shell::settings_page::CLOSE_SETTINGS }), frames(2)]]), &[]);
+    assert_eq!(end["app"]["location"], "Analytics", "closing Settings returns to the dashboard under it");
+    let esc = run.play(script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "key": { "name": "Escape" } }), frames(2)]]), &[]);
+    assert_eq!(esc["app"]["location"], "Analytics", "Esc closes Settings too");
 }
 
 fn military_at(snapshot: &Value, country: &str, hour: i64) -> Option<i64> {
@@ -5330,12 +5316,12 @@ fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice(
 }
 
 #[test]
-fn settings_navigation_lists_updates_and_search_jumps_to_matching_section() {
-    use app_shell::settings_page::{DIAGNOSTICS, NOT_BUILT, SEARCH_SETTINGS};
+fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section() {
+    use app_shell::settings_page::{SECTIONS, SEARCH_SETTINGS};
     let run = Run::new("settings-nav-search");
     let steps = script([
         vec![frames(2), json!({ "snapshot": run.path("nav.json") })],
-        vec![json!({ "press": "Updates" }), frames(2), json!({ "snapshot": run.path("updates.json") })],
+        vec![json!({ "press": "About & Data" }), frames(2), json!({ "snapshot": run.path("updates.json") })],
         vec![
             json!({ "press": SEARCH_SETTINGS }),
             frames(1),
@@ -5353,16 +5339,16 @@ fn settings_navigation_lists_updates_and_search_jumps_to_matching_section() {
     let end = run.play(steps, &[]);
     let typed = run.snapshot("typed.json");
     let focused = typed["accessibility"].as_array().unwrap().iter().find(|node| node["focused"] == true).unwrap_or_else(|| panic!("something has the keyboard: {:?}", labels(&typed)));
-    assert_eq!((focused["label"].as_str(), focused["value"].as_str()), (Some(SEARCH_SETTINGS), Some("fog")), "the search field keeps the keyboard and the query while results replace the sections: {focused:#}");
-    assert!(labels(&typed).iter().any(|l| l == "Fog of war · Map"), "the matching setting is listed: {:?}", labels(&typed));
+    assert_eq!((focused["label"].as_str(), focused["value"].as_str()), (Some("Search Settings"), Some("fog")), "the search field keeps the keyboard and the query while results replace the sections: {focused:#}");
+    assert!(labels(&typed).iter().any(|l| l == "Fog Of War · Map"), "the matching setting is listed: {:?}", labels(&typed));
     let nav = run.snapshot("nav.json");
-    for section in ["Folders", "Appearance", "Map", "Updates", DIAGNOSTICS] {
-        assert!(find(&nav, section).is_some(), "settings sidebar lists {section}: {:?}", labels(&nav));
+    for (_, section) in SECTIONS {
+        assert!(find(&nav, section).is_some(), "the settings sidebar lists {section}: {:?}", labels(&nav));
     }
-    let updates = run.snapshot("updates.json");
-    assert_eq!(updates["app"]["location"], json!({ "Settings": "Updates" }));
-    assert!(labels(&updates).iter().any(|l| l == NOT_BUILT), "Updates shows NOT_BUILT in its section body");
-    assert_eq!(end["app"]["location"], json!({ "Settings": "Graphics" }), "search Enter jumps to the matching Map section");
+    let _ = SEARCH_SETTINGS;
+    let about = run.snapshot("updates.json");
+    assert_eq!(about["app"]["location"], json!({ "Settings": "About" }));
+    assert_eq!(end["app"]["location"], json!({ "Settings": "Map" }), "search Enter jumps to the matching Map section");
 }
 
 #[test]

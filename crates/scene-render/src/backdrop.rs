@@ -33,6 +33,26 @@ pub struct BackdropSpec {
     pub light_blur: f32,
     pub saturation: f32,
     pub live_margin: f32,
+    pub pattern: Option<Pattern>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pattern {
+    pub kind: scene_style::Pattern,
+    pub ink: Color,
+    pub scale: f32,
+}
+
+impl Pattern {
+    fn code(kind: scene_style::Pattern) -> f32 {
+        match kind {
+            scene_style::Pattern::None => 0.0,
+            scene_style::Pattern::Grid => 1.0,
+            scene_style::Pattern::Grain => 2.0,
+            scene_style::Pattern::Contours => 3.0,
+            scene_style::Pattern::Scanlines => 4.0,
+        }
+    }
 }
 
 const GLOW_A: [f32; 4] = [-0.06, -0.18, 0.56, 0.52];
@@ -47,6 +67,7 @@ impl BackdropSpec {
             light_blur: backdrop.bake_blur,
             saturation,
             live_margin,
+            pattern: (backdrop.pattern != scene_style::Pattern::None).then(|| Pattern { kind: backdrop.pattern, ink: backdrop.pattern_ink.into(), scale: backdrop.scale }),
         }
     }
 }
@@ -427,6 +448,8 @@ impl Backdrop {
             count: spec.lights.len().min(4) as u32,
             sigma: spec.light_blur,
             canvas: rgba(spec.canvas),
+            pattern: spec.pattern.map_or([0.0; 4], |pattern| [Pattern::code(pattern.kind), pattern.scale, 0.0, 0.0]),
+            ink: spec.pattern.map_or([0.0; 4], |pattern| rgba(pattern.ink)),
             ..LightsGpu::default()
         };
         for (i, l) in spec.lights.iter().take(4).enumerate() {

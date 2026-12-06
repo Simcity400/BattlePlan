@@ -481,7 +481,7 @@ impl Chrome {
         let (least, most) = sidebar_widths();
         let width = preferred.clamp(least, most).min((screen.width() - self.kit.c.min_content_width).max(0.0));
         let model = frame_model(&self.ctx, shown, &FrameInputs { peeking: peek, width, search: &self.search });
-        let rule = matches!(shown.app.location(), Location::Map | Location::Analytics) && shown.app.campaigns().shown().is_some();
+        let rule = matches!(shown.app.page(), Location::Map | Location::Analytics) && shown.app.campaigns().shown().is_some();
         let laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
         self.frame.laid = Some(Arc::new(laid));
         self.model = Some(model);
@@ -551,13 +551,12 @@ impl Chrome {
                 acts.push(sidebar_shown(app, !sidebar_setting.shown));
             }
             crate::frame::input::interact(ui, shell_frame, crate::frame::input::Wiring { kit: &kit, shown, model: &model, search, acts: &mut acts });
-            let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
+            let analytics = app.page() == Location::Analytics && app.campaigns().shown().is_some();
             let empty_analytics = analytics && app.pages().placements().is_empty();
             let mut view = main;
             ui.scope_builder(egui::UiBuilder::new().max_rect(main).id_salt("frame main"), |ui| {
                 notices(ui, shown, &kit, &mut acts);
-                let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
-                    Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused, &shown.map_inputs, shown.fonts, shown.encoders), drafts, &mut acts),
+                let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.page() {
                     Location::Analytics if analytics => {
                         let editing = crate::arrange::editing(app).is_some();
                         if empty_analytics {
@@ -574,7 +573,7 @@ impl Chrome {
                         }
                         crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
                     }
-                    Location::Map | Location::Analytics => {
+                    Location::Map | Location::Analytics | Location::Settings(_) => {
                         page(ui, &kit, shown, &mut acts);
                         crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
                     }
@@ -598,7 +597,7 @@ impl Chrome {
             }
             if let Some(aircraft) = &shown.aircraft
                 && aircraft.open
-                && shown.app.location() == Location::Map
+                && shown.app.page() == Location::Map
                 && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
                 && camera.mode == app_state::map::CameraMode::Fly
             {
@@ -616,6 +615,14 @@ impl Chrome {
                     node.set_label(text);
                 });
             }
+            match app.location() {
+                Location::Settings(section) => {
+                    let inputs = crate::settings_page::Inputs { diagnostics: shown.diagnostics, map: &shown.map_inputs, encoders: shown.encoders };
+                    crate::settings_page::modal(&ctx, &kit, app, section, &inputs, drafts, &mut acts);
+                }
+                Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
+            }
+            crate::theme_editor::panel(&ctx, &kit, app, (shown.draft_refused, shown.fonts), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
         });
         self.model = Some(model);
@@ -1332,7 +1339,7 @@ fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
     use app_state::map::{MapSurface, Window};
     use crate::frame::Tool;
     let app = shown.app;
-    if app.location() != Location::Map || app.campaigns().shown().is_none() {
+    if app.page() != Location::Map || app.campaigns().shown().is_none() {
         return None;
     }
     let place = app.map_place();
@@ -1364,7 +1371,7 @@ fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
 fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
     let view = shown.aircraft.as_ref()?;
     match shown.map {
-        Some(app_state::map::MapView::Ready { camera, .. }) if shown.app.location() == Location::Map && camera.mode == app_state::map::CameraMode::Fly => Some(crate::details::aircraft::chip(camera, view)),
+        Some(app_state::map::MapView::Ready { camera, .. }) if shown.app.page() == Location::Map && camera.mode == app_state::map::CameraMode::Fly => Some(crate::details::aircraft::chip(camera, view)),
         _ => None,
     }
 }
@@ -1379,7 +1386,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
     use crate::frame::{Bar, CampaignChip, Model, PageActions, PageRow, Side, Transport};
     let app = shown.app;
     let settings = app.settings().value();
-    let location = app.location();
+    let location = app.page();
     let campaign = app.campaigns().shown_role().and_then(|role| app.campaigns().slot(role)).map(|slot| {
         let recording = match slot.state() {
             Campaign::Open { recording, .. } => Some(recording.id.clone()),
@@ -1407,15 +1414,11 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         analytics_open: crate::frame::input::analytics_open(ctx),
         pages,
         library: library_lines(ctx, shown, inputs.search),
-        settings_current: matches!(location, Location::Settings(_)),
-        settings_nav: matches!(location, Location::Settings(_)),
+        settings_current: matches!(app.location(), Location::Settings(_)),
         update: crate::update_entry::of(app.update().state()).is_some(),
     });
-    let settings_page = matches!(location, Location::Settings(_));
-    let breadcrumb = match location {
-        Location::Settings(section) => Some((SETTINGS.to_owned(), crate::settings_page::SECTIONS.iter().find(|(at, _)| *at == section).map_or("", |(_, label)| *label).to_owned())),
-        _ => None,
-    };
+    let settings_page = false;
+    let breadcrumb: Option<(String, String)> = None;
     let analytics = location == Location::Analytics && app.campaigns().shown().is_some();
     let sample = app.sample();
     let transport = (!settings_page).then(|| {
@@ -1690,7 +1693,7 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
         return;
     }
     let mut lines: Vec<(String, Severity, Option<(&'static str, Act)>)> = Vec::new();
-    if app.campaigns().shown().is_some() && app.location() == Location::Analytics {
+    if app.campaigns().shown().is_some() && app.page() == Location::Analytics {
         let folders = app.folders();
         let folder_notice = if folders.game.is_none() {
             Some(GAME_FOLDER_NOTICE)
@@ -1842,7 +1845,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let no_folder = matches!(app.library().state(), Listing::NoFolder);
     let no_library_action = Some(if no_folder { (Some(crate::icons::Icon::Folder), CHOOSE_LIBRARY) } else { (Some(crate::icons::Icon::File), OPEN_RECORDING) });
     let no_campaign_act = if no_folder { Act::PickFolder(crate::settings_page::Folder::Recordings) } else { Act::PickRecording };
-    if let (Some(why), Location::Map | Location::Analytics) = (failed, app.location()) {
+    if let (Some(why), Location::Map | Location::Analytics) = (failed, app.page()) {
         if kit_ui::empty_state(
             ui,
             kit,
@@ -1862,7 +1865,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         return;
     }
     let elsewhere = app.map_place().filter(|at| *at != app_state::map::MapSurface::Page);
-    match app.location() {
+    match app.page() {
         Location::Map if elsewhere.is_some() => {
             if let Some(at) = elsewhere {
                 map_plate(ui, kit, at, acts);
@@ -2000,7 +2003,6 @@ mod tests {
             launch: None,
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
-            built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
             paths: app_state::settings::PathSyntax::Unix,
             grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
         })
@@ -2059,7 +2061,6 @@ mod tests {
             launch: None,
             session: app_state::settings::Folders::default(),
             set_aside: app_state::settings::Folders::default(),
-            built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
             paths: app_state::settings::PathSyntax::Unix,
             grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
         });

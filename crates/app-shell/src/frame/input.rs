@@ -1086,12 +1086,6 @@ fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: 
             look.focused = Some(Ctl::Search);
         }
     }
-    if let Some(rect) = laid.slot(Slot::SettingsNav) {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(egui_rect(rect)).layout(egui::Layout::top_down(egui::Align::Min)).id_salt("frame settings nav"), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            crate::settings_page::nav(ui, kit, app_ref, acts);
-        });
-    }
     if let Some(rect) = laid.slot(Slot::Update) {
         crate::update_entry::draw(ui, kit, egui_rect(rect), app_ref, acts);
     }
