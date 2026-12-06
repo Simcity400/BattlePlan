@@ -576,7 +576,7 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
 #[test]
 fn a_narrow_table_shows_a_name_whole_or_cut_after_a_whole_word_and_never_inside_one() {
     let kit = Kit::new();
-    let names = ["Union of Soviet Socialist Republics", "Greater Germanic Reich", "Kingdom of Yugoslavia"];
+    let names = ["Federation of Northern Coastal Provinces", "Grand Duchy of the Western Marches", "Kingdom of the Upper Valleys"];
     let m = scoreboard(1, &[("SOV", names[0], known(30), known(1)), ("GER", names[1], known(20), known(2)), ("YUG", names[2], known(10), known(3))]);
     let mut cut = 0;
     for w in [420.0, 300.0, 240.0, 200.0, 170.0] {

@@ -2240,12 +2240,12 @@ mod tests {
             let mut offset = 0.0;
             for (at, time) in [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0].into_iter().enumerate() {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), time: Some(time), ..Default::default() };
-                let _ = ctx.run_ui(input, |ui| {
+                ctx.run_ui(input, |ui| {
                     if at == 1 {
                         ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::GRID_REVEAL), within));
                     }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0).1);
-                });
+                }).textures_delta.clear();
             }
             let shown = within.translate(egui::vec2(0.0, top - offset));
             assert!(shown.top() >= top && shown.bottom() <= 1000.0 + 0.5, "with the grid from {top} the widget and its margin come fully into view: {shown:?} at offset {offset}");
