@@ -464,7 +464,7 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     assert_eq!(who_name(&model, "ZQE#1").as_deref(), Some("Elvenfen"));
     assert_eq!(figure(&model, "ZQE#1", "victory-points"), Some(Value::known(Fixed::from(15))));
     assert!(matches!(figure(&model, "ZQA#0", "victory-points"), Some(Value::NotRecorded(why)) if why.as_str() == VP_NOT_RECORDED));
-    assert_eq!(model.spec().end_note.as_deref(), Some("5 transfers"));
+    assert_eq!(model.spec().end_note.as_deref(), Some("5 Transfers"));
 
     let filtered_opts = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("ZQB")]))]).unwrap();
     let filtered = program(&filtered_opts, exact, &dataset::rows::population(exact), &beside, 36).unwrap();
@@ -480,7 +480,7 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     assert_eq!(partial_model.spec().sort, None, "partial table is unranked in key order");
     let partial_keys: Vec<&str> = (0..partial_model.len()).map(|i| partial_model.rows().key(i).as_str()).collect();
     assert_eq!(partial_keys, ["ZQA#0", "ZQB#1", "ZQC#2", "ZQD#3", "ZQE#1"]);
-    assert!(partial_model.spec().end_note.as_deref().is_some_and(|note| note == "7 transfers"));
+    assert!(partial_model.spec().end_note.as_deref().is_some_and(|note| note == "7 Transfers"));
 
     let fixed = dataset_fixtures::states(&dataset_fixtures::fixed_campaign(), registration(), &defaults());
     let fixed_first = fixed.values().next().unwrap();

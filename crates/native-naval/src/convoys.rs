@@ -108,7 +108,7 @@ pub fn table_columns() -> Vec<Column> {
     vec![
         Column::new(COL_VIEWER, "Country").format(Format::Integer),
         Column::new(COL_REGION, "Region").format(Format::Integer),
-        Column::new(COL_NAME, "Sea region"),
+        Column::new(COL_NAME, "Sea Region"),
         Column::new(COL_EFFICIENCY, "Efficiency").format(Format::RecordedPercent),
     ]
 }

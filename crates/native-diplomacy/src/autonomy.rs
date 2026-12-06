@@ -66,14 +66,14 @@ pub static DATASET: Dataset = Dataset {
 pub fn table_columns() -> Vec<Column> {
     let score_fmt = Format::Number(NumberFormat::new(2));
     vec![
-        Column::new(COL_SUBJECT_SLOT, "Subject slot").format(Format::Integer),
-        Column::new(COL_OVERLORD_SLOT, "Overlord slot").format(Format::Integer),
+        Column::new(COL_SUBJECT_SLOT, "Subject Slot").format(Format::Integer),
+        Column::new(COL_OVERLORD_SLOT, "Overlord Slot").format(Format::Integer),
         Column::new(COL_TIER, "Tier"),
-        Column::new(COL_TIER_TOKEN, "Tier id"),
+        Column::new(COL_TIER_TOKEN, "Tier ID"),
         Column::new(COL_SCORE, "Score").format(score_fmt.clone()),
         Column::new(COL_LOWER, "Lower").format(score_fmt.clone()),
         Column::new(COL_UPPER, "Upper").format(score_fmt),
-        Column::new(COL_PROGRESS, "Within level").format(Format::RecordedPercent),
+        Column::new(COL_PROGRESS, "Within Level").format(Format::RecordedPercent),
     ]
 }
 

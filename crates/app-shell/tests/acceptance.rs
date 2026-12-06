@@ -1505,7 +1505,7 @@ fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
 
 #[test]
 fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_without_showing_it() {
-    use app_shell::popovers::{DEFAULT_CAMPAIGN, campaign_control};
+    use app_shell::popovers::{THIS_CAMPAIGN, campaign_control};
     let run = Run::new("chooser");
     let folder = run.dir.join("library");
     std::fs::create_dir_all(&folder).unwrap();
@@ -1515,11 +1515,11 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
     fixture::install(&run);
     let lib = folder.to_string_lossy().into_owned();
     let open = app(json!({ "Frames": { "Open": [COMPARED, "Settings"] } }));
-    let choose = |label: &str, then: &str| vec![open.clone(), frames(2), json!({ "press": campaign_control(DEFAULT_CAMPAIGN) }), frames(2), json!({ "snapshot": run.path(&format!("{then}-menu.json")) }), json!({ "press": label }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{then}.json")) })];
+    let choose = |label: &str, then: &str| vec![open.clone(), frames(2), json!({ "press": campaign_control(THIS_CAMPAIGN) }), frames(2), json!({ "snapshot": run.path(&format!("{then}-menu.json")) }), json!({ "press": label }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{then}.json")) })];
     let steps = script([opened(&first.to_string_lossy()), choose("second", "library")]);
     run.play(steps, &["--library", &lib]);
     let menu = run.snapshot("library-menu.json");
-    assert!(find(&menu, DEFAULT_CAMPAIGN).is_some(), "the chooser lists the default campaign: {:?}", labels(&menu));
+    assert!(find(&menu, THIS_CAMPAIGN).is_some(), "the chooser lists this campaign: {:?}", labels(&menu));
     assert!(find(&menu, "second").is_some(), "and the library's recordings that are not open");
     let chosen = run.snapshot("library.json");
     assert_eq!(chosen["app"]["campaigns"].as_array().unwrap().len(), 2, "choosing a library recording opens it");
@@ -4263,7 +4263,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     let (roads, ports) = ("40%", "65%");
     let shows = |snapshot: &Value, progress: &str| {
         let nodes = rows(snapshot);
-        nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::DATA_MISSING) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
+        nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::NOT_RECORDED) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
     };
     let spoken = |snapshot: &Value, text: &str| labels(snapshot).iter().any(|label| label.contains(text));
 
@@ -4274,7 +4274,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("following.json") })],
         vec![app(json!({ "Header": [0, "Follow"] })), frames(2), json!("settle"), frames(2)],
         vec![json!({ "a11y-click": "Choose Country" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
-        vec![json!({ "press": "Find a faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
+        vec![json!({ "press": "Find A Faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
         vec![json!({ "press": "Bexmark Compact" }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("chosen.json") })],
         at(40),
     ]);
@@ -4287,7 +4287,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
 
     let opened_snap = run.snapshot("opened.json");
     assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the tile's Choose country opens its chooser: {:#}", opened_snap["intents"]);
-    assert!(find(&opened_snap, "Find a faction").is_some(), "the one chooser offers the faction search beside the country's");
+    assert!(find(&opened_snap, "Find A Faction").is_some(), "the one chooser offers the faction search beside the country's");
     assert!(find(&opened_snap, "Zenith Accord").is_some() && find(&opened_snap, "Bexmark Compact").is_some(), "every faction of the hour is listed by its recorded name: {:?}", labels(&opened_snap));
     let follow = find(&opened_snap, "Follow header country’s faction").expect("unset, the faction row that follows the header is offered");
     assert!(follow["actions"].as_array().unwrap().iter().any(|action| action == "Click"), "and is a control the accessibility tree can press: {follow:#}");
@@ -4370,6 +4370,9 @@ fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() 
             json!({ "snapshot": run.path("initial.json") }),
             app(json!({ "Frames": { "Open": [1, "Countries"] } })), frames(2),
             json!({ "snapshot": run.path("opened.json") }),
+            json!({ "press": "Choose" }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("choose.json") }),
+            json!({ "press": "Add Country…" }), frames(2), json!("settle"), frames(2),
             json!({ "press": "Zedland (ZZA)" }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("one.json") }),
             json!({ "press": "Bexmark (ZZB)" }), frames(2), json!("settle"), frames(2),
@@ -4385,6 +4388,9 @@ fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() 
     let opened_snap = run.snapshot("opened.json");
     assert_eq!(opened_snap["popover"].as_u64(), Some(1));
     assert!(find(&opened_snap, "Choose").is_some() && find(&opened_snap, "Top").is_some() && find(&opened_snap, "Groups").is_some(), "the countries menu offers Top, Choose and Groups");
+    assert!(find(&opened_snap, "Zedland (ZZA)").is_none(), "a widget showing its Top 10 opens the menu on Top, not on every country");
+    let choose = run.snapshot("choose.json");
+    assert!(find(&choose, "Add Country…").is_some() && find(&choose, "Zedland (ZZA)").is_none(), "Choose with nothing chosen offers Add Country rather than every country");
 
     let one = run.snapshot("one.json");
     assert_eq!(one["popover"].as_u64(), Some(1), "multi-country popover stays open after picking one country");

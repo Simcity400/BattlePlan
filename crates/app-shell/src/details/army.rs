@@ -15,7 +15,7 @@ use widget_core::art::ArtAtlas;
 use widget_core::ctx::baseline;
 use widget_core::date::format_date_time;
 use widget_core::format::format_shown;
-use crate::missing::{BUSY, DASH, DATA_MISSING, RECORDING_GAP};
+use crate::missing::{BUSY, DASH, NOT_RECORDED, RECORDING_GAP};
 use widget_core::{Art, Format, Value};
 
 use super::host::pixels;
@@ -159,9 +159,9 @@ fn refused(refusal: Refusal) -> String {
         Refusal::Gap(gap) => format!("{RECORDING_GAP} \u{b7} {}", widget_core::date::format_date_range(gap.first, gap.last)),
         Refusal::Refused { detail, .. } => {
             widget_core::missing::met(&detail, None, None);
-            DATA_MISSING.to_owned()
+            NOT_RECORDED.to_owned()
         }
-        Refusal::Outside { .. } | Refusal::Beyond { .. } | Refusal::Cancelled | Refusal::Late | Refusal::Superseded => DATA_MISSING.to_owned(),
+        Refusal::Outside { .. } | Refusal::Beyond { .. } | Refusal::Cancelled | Refusal::Late | Refusal::Superseded => NOT_RECORDED.to_owned(),
     }
 }
 
@@ -177,7 +177,7 @@ pub fn read_detail(live: &Live, kind: &WantedKind) -> Read<Loaded> {
         Ask { instance: countries.instance(countries.defaults()), at: live.at(*hour), sort: None, rows: None },
     ];
     let mut answers = live.answer(&asks, &Generation::new(0)).into_iter();
-    let (Some(army), Some(named)) = (answers.next(), answers.next()) else { return Read::Missing(DATA_MISSING.to_owned()) };
+    let (Some(army), Some(named)) = (answers.next(), answers.next()) else { return Read::Missing(NOT_RECORDED.to_owned()) };
     let army = match army {
         Ok(answer) => answer.state,
         Err(refusal) => return Read::Missing(refused(refusal)),
@@ -998,12 +998,12 @@ fn lay_size(
                         y += btn_h + gap;
                     }
                     ArmyForceState::AbsentCountry => {
-                        let shaped = text.shape(DATA_MISSING, &body_style, Some(content_w));
+                        let shaped = text.shape(NOT_RECORDED, &body_style, Some(content_w));
                         b.text(Key::of("army size absent"), Point::new(pad, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                         y += row_h;
                     }
                     ArmyForceState::NoTotalsForCountry => {
-                        let shaped = text.shape(DATA_MISSING, &body_style, Some(content_w));
+                        let shaped = text.shape(NOT_RECORDED, &body_style, Some(content_w));
                         b.text(Key::of("army size no totals"), Point::new(pad, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
                         y += row_h;
                     }
@@ -1075,7 +1075,7 @@ fn lay_size(
                         } else if let Some(why) = &detail.parts_missing {
                             let said = if detail.measure.has_parts() {
                                 widget_core::missing::met(why, None, Some(*hour));
-                                DATA_MISSING
+                                NOT_RECORDED
                             } else {
                                 why.as_str()
                             };

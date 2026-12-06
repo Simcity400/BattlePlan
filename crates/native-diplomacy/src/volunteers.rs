@@ -53,7 +53,7 @@ pub fn table_columns() -> Vec<Column> {
         Column::new(COL_TO, "To").format(Format::Integer),
         Column::new(COL_DIVISIONS, "Divisions").format(Format::Integer),
         Column::new(COL_VOLUNTEERS, "Volunteers").format(Format::Integer).paint(Paint::Series(0)),
-        Column::new(COL_EXPEDITIONARIES, "Expeditionary forces").format(Format::Integer).paint(Paint::Series(1)),
+        Column::new(COL_EXPEDITIONARIES, "Expeditionary Forces").format(Format::Integer).paint(Paint::Series(1)),
     ]
 }
 

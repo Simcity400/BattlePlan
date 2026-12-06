@@ -1,6 +1,6 @@
 use scene_style::{TableStyle, TypeRole};
 use widget_core::Ctx;
-use widget_core::fit::{longest_indices, use_alt_for_group_with};
+use widget_core::fit::longest_indices;
 use widget_core::format::widest_sample;
 use widget_core::value::Text;
 
@@ -19,7 +19,6 @@ pub struct Col {
     pub bars: bool,
     pub pinned: bool,
     pub country_who: bool,
-    pub use_tags: bool,
     pub names: bool,
     pub set: bool,
 }
@@ -125,6 +124,24 @@ fn widest_drawn(model: &TableModel, column: usize, drawn: Option<&[usize]>, cx: 
     (widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
+/// The widest figure a column draws, from the few largest values it holds (and the totals they
+/// are out of). None when the column holds no measured figure.
+fn drawn_sample(model: &TableModel, column: usize) -> Option<String> {
+    const LARGEST: usize = 8;
+    let format = &model.columns()[column].format;
+    let mut values: Vec<widget_core::Fixed> = (0..model.rows.len())
+        .filter_map(|row| model.rows.cell(row, column).figure())
+        .flat_map(|f| [f.value.measured(), f.of.as_ref().and_then(widget_core::Value::measured)])
+        .flatten()
+        .collect();
+    let magnitude = |v: &widget_core::Fixed| v.approx_f64().abs();
+    if values.len() > LARGEST {
+        values.select_nth_unstable_by(LARGEST - 1, |a, b| magnitude(b).total_cmp(&magnitude(a)));
+        values.truncate(LARGEST);
+    }
+    values.iter().filter_map(|&v| widget_core::format::format_shown(v, format).ok()).max_by_key(|text| text.chars().count())
+}
+
 pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx: &Ctx<'_>) -> &'a str {
     let label = &*model.columns()[column].label;
     match model.look(column).short.as_deref() {
@@ -171,10 +188,13 @@ fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 
 #[cfg(test)]
 pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx<'_>) -> f32 {
-    natural_with(model, column, sorted, true, cx)
+    natural_with(model, column, sorted, true, false, cx)
 }
 
-fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, cx: &Ctx<'_>) -> f32 {
+/// A column's width at rest. Figures are sized for the widest number their format can show, so
+/// columns keep still while values change; `drawn` sizes them for the numbers they hold instead,
+/// which a table too narrow for its columns uses before it gives any column up.
+fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named: bool, drawn: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let look = model.look(column);
     let col = &model.columns()[column];
@@ -202,7 +222,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
         let w = hinted.max(sampled);
         (w > 0.0).then_some(w)
     };
-    let sample = widest_sample(&col.format);
+    let sample = drawn.then(|| drawn_sample(model, column)).flatten().unwrap_or_else(|| widest_sample(&col.format));
     let content = match look.kind {
         Kind::Figure => widest(&sample),
         Kind::OutOf => {
@@ -298,7 +318,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     let widths: Vec<(usize, f32)> = candidates
         .iter()
         .map(|&c| {
-            let fitted = natural_with(model, c, sorted, names(c), cx) + if Some(c) == tree { lanes } else { 0.0 };
+            let fitted = natural_with(model, c, sorted, names(c), false, cx) + if Some(c) == tree { lanes } else { 0.0 };
             let w = match set(c) {
                 Some(w) if model.look(c).kind == Kind::Figure => w.max(fitted).max(widest_drawn(model, c, drawn, cx)),
                 Some(w) if model.look(c).kind.numeric() => w.max(fitted),
@@ -311,6 +331,13 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     let edges = st.row_margin_x + st.row_margin_x;
     let total = |list: &[(usize, f32)]| rank_w + edges + list.iter().map(|(_, w)| w).sum::<f32>();
     let mut shown = widths;
+    if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
+        for (c, w) in &mut shown {
+            if model.look(*c).kind.numeric() && set(*c).is_none() {
+                *w = w.min(natural_with(model, *c, sorted, names(*c), true, cx));
+            }
+        }
+    }
     let mut hidden = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {
         while total(&shown) > width {
@@ -432,37 +459,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
             pinned_w = x + width;
         }
         let country_who = shown_who == Some(c);
-        let use_tags = if country_who && names(c) {
-            let inner = (width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0);
-            let name_style = cx.ty(st.name_font);
-            let sample = cx.styles.frame.label_sample_count as usize;
-            let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
-            use_alt_for_group_with(
-                &rows,
-                sample,
-                |&row| match model.rows.cell(row, c) {
-                    TableCell::Who(who) if country_tag(model, row, who).is_some() => who.name.text().map_or(0, |t| t.as_str().len()),
-                    _ => 0,
-                },
-                |&row| {
-                    let TableCell::Who(who) = model.rows.cell(row, c) else { return None };
-                    let _ = country_tag(model, row, who)?;
-                    let text = who.name.text()?;
-                    let lead_w = if who.art.is_some() {
-                        st.flag_w + st.flag_gap
-                    } else if who.paint.is_some() {
-                        st.status_dot + st.flag_gap
-                    } else {
-                        0.0
-                    };
-                    let avail = (inner - lead_w).max(0.0);
-                    Some(cx.text.width(text.as_str(), &name_style) <= avail)
-                },
-            )
-        } else {
-            false
-        };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, use_tags, names: names(c), set: set(c).is_some() });
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c), set: set(c).is_some() });
         x += width;
     }
     Fit { cols, rank_w, markers, content: x, pinned_w, hidden }

@@ -20,11 +20,12 @@ fn month_hours() -> f64 {
     f64::from(HOURS_PER_DAY * DAYS_PER_YEAR) / f64::from(months_in_year())
 }
 
-pub fn step_for(span: Span, scale: Scale, cx: &Ctx<'_>) -> i32 {
+pub fn step_for(span: Span, scale: Scale, short: bool, cx: &Ctx<'_>) -> i32 {
     let sample = game_date(span.start).map_or(0, |d| d.year);
     let st = &cx.styles.timeline;
     let font = cx.ty(st.tick_font);
-    let year_w = cx.text.width(&year_tick(sample), &font);
+    let year = if short { widget_core::date::short_year(sample) } else { year_tick(sample) };
+    let year_w = cx.text.width(&year, &font);
     let month_w = MONTH_NAMES.iter().enumerate().map(|(m, _)| cx.text.width(short_month(u8::try_from(m + 1).unwrap_or(1)), &font)).fold(0.0f32, f32::max);
     let years = f64::from(span.hours()) / (month_hours() * f64::from(months_in_year()));
     let quarter = i32::try_from(st.quarter_months_count).unwrap_or(i32::MAX);

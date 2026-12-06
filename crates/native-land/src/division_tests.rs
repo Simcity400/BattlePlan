@@ -210,7 +210,7 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("obsolete"));
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 template")), "{:?}", model.spec().warnings);
     let labels = |row: usize| model.rows().info(row).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>();
-    assert_eq!(labels(1), ["Line Battalions", "Support Companies", "Locked", "Recruits Regardless of Manpower", "Accepts New Equipment", "Accepts Foreign Equipment", "Manpower"], "a template's hover lists its units and settings");
+    assert_eq!(labels(1), ["Line Battalions", "Support Companies", "Locked", "Recruits Regardless Of Manpower", "Accepts New Equipment", "Accepts Foreign Equipment", "Manpower"], "a template's hover lists its units and settings");
     assert_eq!(labels(3).last().map(String::as_str), Some("Obsolete Since"), "an obsolete template's hover names when it was marked");
     let host = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("countFor".to_owned(), OptionValue::Choice(Arc::from("host")))]).unwrap();
     assert_eq!(view.sources(&host).unwrap()[0], host_templates(), "expeditionary forces count for the host when the option says so");
@@ -661,7 +661,7 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let tips = |row: usize| model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect::<Vec<_>>();
     let endless = tips(0);
     let labels: Vec<&str> = endless.iter().map(|(l, _)| l.as_str()).collect();
-    assert_eq!(labels, ["Parallel divisions in training", "Serial Waves Remaining", "Location", "Equipment priority", "Government in Exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
+    assert_eq!(labels, ["Parallel divisions in training", "Serial Waves Remaining", "Location", "Equipment priority", "Government In Exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
     assert!(matches!(&endless[1].1, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
     assert_eq!(tips(2).len(), 4, "an open order for no exile names neither");
     assert!(matches!(&tips(2)[2], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Location" && t.as_str() == "Vorn Crossing"));

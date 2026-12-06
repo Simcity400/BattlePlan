@@ -458,7 +458,8 @@ fn projected(built: &BuiltProgram, options: &Options, state: &State, population:
     match built {
         BuiltProgram::Bind(bind) => {
             let Population { refused, unplaced, breakdown } = population.clone();
-            widget_bars::project_population(bind, &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
+            let followed = bind.followed.is_some().then(|| views::common::followed((**bind).clone(), options, beside));
+            widget_bars::project_population(followed.as_ref().unwrap_or(&**bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())
         }
         BuiltProgram::PerHour(program) => program(options, state, population, beside, hour),
         BuiltProgram::Stamped(program) => views::stamp::project(*program, options, state, population, beside, hour),

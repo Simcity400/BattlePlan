@@ -729,6 +729,10 @@ impl TableBuilder {
         self
     }
 
+    pub fn counted(&mut self, total: u64, one: &str, many: &str) -> &mut Self {
+        self.end_note(&format!("{total} {}", if total == 1 { one } else { many }))
+    }
+
     pub fn noun(&mut self, one: &str, many: &str) -> &mut Self {
         self.spec.noun = Some((one.into(), many.into()));
         self

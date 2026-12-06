@@ -342,6 +342,30 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
 }
 
 #[test]
+fn a_narrow_table_sizes_figures_to_the_numbers_they_hold_before_it_hides_a_column() {
+    let kit = Kit::new();
+    let build = |value: i64| {
+        let mut t = TableBuilder::new(1);
+        let name = t.who("item", "Equipment").pinned().id();
+        let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("Column {i}"), Format::Integer).priority(i + 1).id()).collect();
+        t.sort(cols[0], Direction::Descending);
+        let mut r = t.row("A").who(name, Who::named("Light Tank"));
+        for c in &cols {
+            r = r.value(*c, known(value));
+        }
+        t.build().unwrap().into_model()
+    };
+    let (small, large) = (build(49), build(9_999_999));
+    let cx = kit.cx();
+    let at_rest: f32 = (1..large.columns().len()).map(|c| crate::fit::natural(&large, c, Some(2), &cx)).sum();
+    let room = at_rest * 0.8;
+    let crowded = draw(&kit, &large, None, &TableState::default(), body(room, 200.0));
+    assert!(!crowded.layout.fit.hidden.is_empty(), "seven-digit figures do not fit, so a column gives way");
+    let fits = draw(&kit, &small, None, &TableState::default(), body(room, 200.0));
+    assert!(fits.layout.fit.hidden.is_empty(), "two-digit figures fit at the same width, so every column stays: {:?}", fits.layout.fit.hidden);
+}
+
+#[test]
 fn column_widths_do_not_move_while_values_change() {
     let kit = Kit::new();
     let a = five();
@@ -774,6 +798,22 @@ fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
         let drawn: Vec<String> = marks_of(row, 1).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
         assert_eq!(drawn, [day], "row {key} draws its whole date beside the tree's chevron lanes");
     }
+}
+
+#[test]
+fn a_narrow_stock_sum_shortens_its_numbers_and_never_cuts_them() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("item", "Equipment").pinned().id();
+    let sum = t.stock("sum", "Produced \u{2212} Need = Balance", Format::Integer, StockForm::Sum).keep().id();
+    t.sort(name, Direction::Ascending);
+    t.row("tank").who(name, Who::named("Heavy Tank")).stock(sum, Stock { produced: known(142_000), need: known(0), balance: known(4_980_000), share: None, ai: false });
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
+    let row = d.layout.placed(&RowKey::from("tank")).unwrap();
+    let drawn: Vec<String> = marks_of(row, sum.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
+    assert!(drawn.iter().all(|text| !text.contains('\u{2026}')), "no operand is cut with an ellipsis: {drawn:?}");
+    assert!(drawn.iter().any(|text| text.ends_with('M') || text.ends_with('K')), "a balance too wide for its slot takes a shorter form: {drawn:?}");
 }
 
 #[test]
@@ -1313,7 +1353,7 @@ fn copy_carries_every_component_of_each_figure_without_a_qualification() {
     let m = t.build().unwrap().into_model();
     assert_eq!(exact_text(&m, 0, of.index()), "3 / 20");
     assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
-    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Data missing");
+    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Not recorded");
 }
 
 #[test]
@@ -1332,8 +1372,8 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
     assert!(!cell_of(p, army.index()).printed.contains("42"), "a column declared not recorded never draws a supplied figure");
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
-    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Data missing"));
-    assert_eq!(exact_text(&m, 0, army.index()), "Data missing");
+    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Not recorded"));
+    assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
@@ -1379,9 +1419,9 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let p = &d.layout.placed[0];
-    assert_eq!(cell_of(p, allies.index()).spoken, "Data missing");
+    assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
-    assert_eq!(exact_text(&m, 0, allies.index()), "Data missing");
+    assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
     let mut t = TableBuilder::new(1);
@@ -3212,7 +3252,7 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
 }
 
 #[test]
-fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_keeps_full_accessible_name() {
+fn country_who_column_keeps_every_country_name_when_one_overflows_and_keeps_full_accessible_name() {
     let kit = Kit::new();
     let long = "Democratic Republic of the Very Long Federation Name";
     let mut t = TableBuilder::new(1);
@@ -3225,8 +3265,6 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
     let m = t.build().unwrap().into_model();
 
     let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
-    let col = d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
-    assert!(col.use_tags, "overflowing country should switch the country column to tags");
     let drawn_of = |key: &str| -> String {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
@@ -3238,23 +3276,14 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
             })
             .expect("country cell drawn")
     };
-    assert_eq!(drawn_of("ITA"), "ITA", "group consistency draws tags for every country in the column");
-    assert_eq!(drawn_of("DRC"), "DRC", "overflowing country draws tag, never ellipsis");
+    assert_eq!(drawn_of("ITA"), "Italy", "a country that fits keeps its name beside one that overflows");
+    let shortened = drawn_of("DRC");
+    assert!(shortened.ends_with('\u{2026}') && long.starts_with(shortened.trim_end_matches('\u{2026}')), "an overflowing country keeps the start of its name, never its tag: {shortened}");
     assert!(drawn_of("gun").starts_with("Infan") && drawn_of("gun") != "ITA", "a row that belongs to a country but names something else keeps its own label: {}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
     assert_eq!(tip.title, long);
-
-    let mut t = TableBuilder::new(1);
-    let who = t.who("country", "Country").pinned().id();
-    let score = t.figure("score", "Score", Format::Integer).keep().id();
-    t.sort(score, widget_core::Direction::Descending).top(1);
-    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).value(score, known(20)).country("ITA");
-    t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(10)).country("DRC");
-    let topped = t.build().unwrap().into_model();
-    let d = draw(&kit, &topped, None, &TableState::default(), body(240.0, 200.0));
-    assert!(!d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap().use_tags, "a long name outside the top N is not drawn, so it does not switch the drawn names to tags");
 }
 
 struct FamilyMeasure {

@@ -32,7 +32,7 @@ const DETAILS: [(&str, &str); 8] = [
     ("line", "Line Battalions"),
     ("support", "Support Companies"),
     ("locked", "Locked"),
-    ("recruits", "Recruits Regardless of Manpower"),
+    ("recruits", "Recruits Regardless Of Manpower"),
     ("new-equipment", "Accepts New Equipment"),
     ("foreign-equipment", "Accepts Foreign Equipment"),
     ("manpower", "Manpower"),
@@ -87,7 +87,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty(&format!("{tag} has no division templates at this date."), None);
+        b.empty("No division templates at this date.", None);
     }
     let status = |row: usize| match t.cell(row, obsolete).value() {
         Some(Value::Known(_)) => Status::Obsolete,

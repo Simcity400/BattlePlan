@@ -918,7 +918,7 @@ pub const FORM: OptionSpec = OptionSpec {
 
 pub const NAMES_IN_RING: OptionSpec = OptionSpec {
     name: "namesInRing",
-    label: "Names in Ring",
+    label: "Names In Ring",
     kind: OptionKind::Toggle { default: true },
 };
 
@@ -1045,6 +1045,8 @@ struct WarPart {
     children: Vec<ChildEntry>,
 }
 
+const NO_CASUALTIES: &str = "No war casualties by this date.";
+
 fn project_breakdown(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
@@ -1073,7 +1075,7 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
             return b.build().map_err(|e| e.to_string());
         }
         let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-        b.unit("Casualties").names_in_ring(names_in_ring).empty(&format!("{tag} took no casualties in a recorded war relation by this hour."));
+        b.unit("Casualties").names_in_ring(names_in_ring).empty(NO_CASUALTIES);
         return b.build().map_err(|e| e.to_string());
     };
 

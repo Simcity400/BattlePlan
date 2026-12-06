@@ -340,7 +340,7 @@ fn a_missing_edge_is_drawn_as_missing_never_as_a_zero_width_ribbon() {
     assert!(raj.marks.iter().any(|m| matches!(m, Mark::Band { ink, .. } if *ink == grey())), "the missing edge is a neutral band from end to end");
     let at = inside(raj)[0];
     assert_eq!(d.scene.hit(Point::new(at.x, at.y + d.layout.offset())).and_then(|k| d.picture.target(k)), Some(Target::Body(ribbon("RAJ", "USA"))), "the missing edge stays a target where it is hatched");
-    assert!(raj.sem.spoken.contains("Data missing") && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
+    assert!(raj.sem.spoken.contains("Not recorded") && !raj.sem.spoken.contains(UNREAD), "{}", raj.sem.spoken);
     let tip = Flow::tooltip(&m, &d.layout, &ribbon("RAJ", "USA"), None).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::NotRecorded(UNREAD.into()));
     let none = centred(known(26), Value::Zero, known(74));
@@ -1457,7 +1457,7 @@ fn a_figure_without_room_takes_a_shorter_form_and_is_never_cut() {
 }
 
 #[test]
-fn flow_expands_label_columns_and_falls_back_to_country_tags_per_side_with_full_accessible_name() {
+fn flow_expands_label_columns_and_keeps_every_country_name_when_one_overflows_with_full_accessible_name() {
     let kit = Kit::new();
     let cx = kit.cx();
     let long = "Democratic Republic of the Very Long Federation Name";
@@ -1504,8 +1504,9 @@ fn flow_expands_label_columns_and_falls_back_to_country_tags_per_side_with_full_
             })
             .collect()
     };
-    assert!(texts_of2("l:ru").iter().any(|s| s == "RUS"), "left side uses tags consistently when one overflows: {:?}", texts_of2("l:ru"));
-    assert!(texts_of2("l:long").iter().any(|s| s == "DRC"), "overflowing left country draws tag, never ellipsis: {:?}", texts_of2("l:long"));
+    assert!(texts_of2("l:ru").iter().any(|s| s == "Russia"), "a country that fits keeps its name beside one that overflows: {:?}", texts_of2("l:ru"));
+    assert!(texts_of2("l:long").iter().any(|s| s.ends_with('\u{2026}') && long.starts_with(s.trim_end_matches('\u{2026}'))), "an overflowing country keeps the start of its name, never its tag: {:?}", texts_of2("l:long"));
+    assert!(!texts_of2("l:long").iter().any(|s| s == "DRC"), "a tag never stands in for a name: {:?}", texts_of2("l:long"));
     assert!(texts_of2("r:sa").iter().any(|s| s == "Saudi Arabia"), "fitting right side still keeps full country name: {:?}", texts_of2("r:sa"));
     assert_eq!(placed(l2, &node("l:long")).sem.name, long, "accessible name carries the full country name");
     let tip = crate::tooltip(&m2, l2, &node("l:long")).unwrap();

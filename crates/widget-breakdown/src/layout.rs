@@ -90,7 +90,6 @@ pub struct ListArea {
     pub pieces: Vec<Piece>,
     pub rows: Vec<ListRow>,
     pub columns: (f32, f32, f32, f32),
-    pub use_tags: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -508,7 +507,7 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
 }
 
 pub const SHARES_WITHHELD: &str = "Share unavailable";
-pub const NOT_SPLIT: &str = widget_core::missing::DATA_MISSING;
+pub const NOT_SPLIT: &str = widget_core::missing::NOT_RECORDED;
 
 pub fn composition_note<'a>(c: &Ctx2<'_, '_>) -> Option<&'a str> {
     if c.whole.unsplit.is_some() {

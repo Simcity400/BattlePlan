@@ -25,7 +25,7 @@ pub const ATTRIBUTION_PARAM: ParamSpec = ParamSpec {
 pub const SHIP_PART_PREFIX: &str = "part:ship:";
 pub const CONVOY_PART: &str = "part:convoys";
 
-pub const BOTH_COL: ColumnSpec = ColumnSpec::new("both", CellKind::Value, "Ships and convoys in the selected attribution and period").label("Ships and Convoys").unit("Ships and Convoys");
+pub const BOTH_COL: ColumnSpec = ColumnSpec::new("both", CellKind::Value, "Ships and convoys in the selected attribution and period").label("Ships And Convoys").unit("Ships And Convoys");
 pub const SHIPS_COL: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships in the selected attribution and period").label("Ships").unit("Ships");
 pub const CONVOYS_COL: ColumnSpec = ColumnSpec::new("convoys", CellKind::Value, "Convoys in the selected attribution and period").label("Convoys").unit("Convoys");
 
@@ -45,7 +45,7 @@ pub static SUNK_CLASSES: Descriptor = Descriptor {
         CONVOYS_COL,
         COMPOSITION,
         ColumnSpec::new(PART, CellKind::Value, "Naval losses of one ship class (part:ship:<class>, canonicalised and ordered by the recording's naval sub-unit content order) or convoys (part:convoys); class tokens without a recorded spelling remain separate")
-            .unit("Ships and Convoys")
+            .unit("Ships And Convoys")
             .family()
             .words(part_words),
     ],

@@ -22,13 +22,11 @@ pub const NO_NUMBER: &str = "names no history number, so this command cannot nam
 pub const NOT_GIVEN: &str = "is not given by this recording format yet";
 pub const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
 
-const NOT_READ_YET: [&str; 6] = [
+const NOT_READ_YET: [&str; 4] = [
     NO_IDENTITIES,
     recording_facts::session::NO_TENURES,
     recording_facts::session::NO_COMMANDS,
     recording_facts::definitions::NO_DEFINITIONS,
-    recording_facts::definitions::NO_TECHNOLOGY_NAMES,
-    recording_facts::definitions::NO_IDEA_NAMES,
 ];
 
 fn not_read_yet(text: &str) -> Option<&'static str> {

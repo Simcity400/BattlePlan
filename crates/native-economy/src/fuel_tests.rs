@@ -125,7 +125,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     assert_eq!(none.spec.0.caption_right.as_deref(), Some(NONE_REQUESTED));
     let refused = at(&states, CONSUMERS_GONE);
     assert!(program(&country(&BARS_VIEW, Some("KRR")), refused, &refused.population, &beside, i32::try_from(CONSUMERS_GONE).unwrap()).is_err());
-    assert_eq!((BARS_VIEW.kind, BARS_VIEW.view, BARS_VIEW.title, BARS_VIEW.label), ("fuel-branches", "bars", "Fuel by Branch", "Bars"));
+    assert_eq!((BARS_VIEW.kind, BARS_VIEW.view, BARS_VIEW.title, BARS_VIEW.label), ("fuel-branches", "bars", "Fuel By Branch", "Bars"));
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn fuel_by_branch_over_time_draws_one_countrys_received_share_per_branch() {
     assert_eq!(line_name(&model, "part1").as_deref(), Some("Zeqq sky arm"));
     assert_eq!(line_value(&model, "part0", 8), Value::known(Fixed::new(1_000_000, 4).unwrap()), "a hundred percent, to four places");
     assert!(matches!(line_value(&model, "part2", 8), Value::NotRecorded(why) if why.as_str() == NO_REQUEST));
-    assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("fuel-branches", "time", "Fuel by Branch", "Over Time"));
+    assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("fuel-branches", "time", "Fuel By Branch", "Over Time"));
 }
 
 const FUEL_GONE: u32 = 11;

@@ -152,7 +152,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
 
     let view = &who_spies_on_whom_matrix::MATRIX_VIEW;
     assert_eq!(view.hosted(), Ok(()));
-    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who Spies on Whom", "Matrix", "Intelligence"));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who Spies On Whom", "Matrix", "Intelligence"));
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("matrix view is HeatMatrix") };
     let mut agencies = Table::new(native_intelligence::agencies::AGENCIES.columns.iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)).collect());
     let agency = |active: i64, maximum: i64, status: Cell| {
@@ -261,12 +261,13 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     assert_eq!(both.rows.cell(1, value).value(), Some(&Value::known(Fixed::from(1))));
     let said = |row: usize| both.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("2 · 0"), Some("1 · 1")), "the readout gives launches and successes together");
+    assert_eq!(both.spec.0.readout_header.as_deref(), Some(native_intelligence::raid_tally_race::READOUT_KEY), "and its key says which figure is which");
     let part = |row: usize, label: &str| {
         let at = both.rows.columns().iter().position(|c| c.key.starts_with(widget_bars::col::PART) && &*c.label == label).unwrap_or_else(|| panic!("a {label} part"));
         both.rows.cell(row, at).value().cloned()
     };
-    assert_eq!((part(0, "Succeeded"), part(0, "Other launched")), (Some(Value::known(Fixed::ZERO)), Some(Value::known(Fixed::from(2)))), "Menn's launches are all other launched");
-    assert_eq!((part(1, "Succeeded"), part(1, "Other launched")), (Some(Value::known(Fixed::from(1))), Some(Value::known(Fixed::ZERO))), "Korr's one launch succeeded");
+    assert_eq!((part(0, "Succeeded"), part(0, "Other Launched")), (Some(Value::known(Fixed::ZERO)), Some(Value::known(Fixed::from(2)))), "Menn's launches are all other launched");
+    assert_eq!((part(1, "Succeeded"), part(1, "Other Launched")), (Some(Value::known(Fixed::from(1))), Some(Value::known(Fixed::ZERO))), "Korr's one launch succeeded");
 
     let launched = project(&view.options([("count".to_owned(), OptionValue::Choice("launched".into()))]).unwrap(), &labelled, &pop, &beside, 2).unwrap();
     assert_eq!(keys(&launched), ["MNN#1", "KRR#0"]);

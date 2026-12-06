@@ -138,7 +138,7 @@ fn missing_text(missing: &Missing) -> String {
 }
 
 pub fn missing(title: &str, hour: i32, reason: &str) -> Tooltip {
-    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::DATA_MISSING, dash(reason))], NOWHERE)
+    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::NOT_RECORDED, dash(reason))], NOWHERE)
 }
 
 fn gap_or_missing(title: &str, hour: i32, missing_read: &Missing) -> Tooltip {
@@ -358,7 +358,7 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
     let frame = match handle.rows(&[(hour, tables.as_slice())]).pop() {
         Some(Ok(frame)) => frame,
         Some(Err(missing_read)) => {
-            shown.push(TipRow::new(crate::missing::DATA_MISSING, dash(&missing_text(&missing_read))));
+            shown.push(TipRow::new(crate::missing::NOT_RECORDED, dash(&missing_text(&missing_read))));
             return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links);
         }
         None => return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links),
@@ -422,7 +422,7 @@ fn dossier(shown: &mut Shown, reads: &Reads<'_>, names: &dataset::Names, content
     shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_date_time(read)))));
     let project: Option<ProjectRow> = frame.complete::<tables::Projects>().ok().and_then(|rows| rows.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local).cloned());
     let Some(project) = project else {
-        shown.push(TipRow::new(crate::missing::DATA_MISSING, dash(NO_ROW)));
+        shown.push(TipRow::new(crate::missing::NOT_RECORDED, dash(NO_ROW)));
         return;
     };
     let token = spelled(frame, project.definition_id);
@@ -856,7 +856,7 @@ fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
     let sheet = super::game_text::scoped(&content, || dashboard_base::entity_stats::entity_stats(&content.catalogue, kind, token));
     let mut rows = vec![TipRow::new(title, named(&handle.facts().names, token))];
     if let Some(why) = &sheet.unavailable {
-        rows.push(TipRow::new(crate::missing::DATA_MISSING, dash(why)));
+        rows.push(TipRow::new(crate::missing::NOT_RECORDED, dash(why)));
     }
     for stat in &sheet.stats {
         let label = runs_text(&stat.label);

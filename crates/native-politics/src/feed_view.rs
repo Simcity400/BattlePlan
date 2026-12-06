@@ -294,9 +294,9 @@ pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32
     let moments = moments(page, shown);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").hidden().id();
-    let when = t.who("when", "Date").fixed().id();
-    let event = t.who("event", "Event").grow().id();
-    let who = t.flags("who", "Countries").led().id();
+    let when = t.who("when", "Date").fixed().keep().id();
+    let event = t.who("event", "Event").grow().keep().id();
+    let who = t.flags("who", "Countries").led().priority(1).id();
     t.title(FEED_LOG.title).no_header().media_rows().noun("Event", "Events");
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));

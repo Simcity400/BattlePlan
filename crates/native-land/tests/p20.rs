@@ -307,7 +307,7 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     let model = (program.project)(&none, &page, &beside, 30).unwrap();
     assert_eq!(model.len(), 4);
     assert_eq!(model.spec().gaps.len(), 2);
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 division events"));
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Division Events"));
 
     let country_col = model.column("country").unwrap();
     assert_eq!(model.rows().key(0).as_str(), "2-0");
@@ -588,7 +588,7 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     let model = (program.project)(&none, &page, &beside, 26).unwrap();
     assert_eq!(model.len(), 4);
     assert_eq!(model.spec().gaps.len(), 2);
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 land battles"));
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 Land Battles"));
     assert!(model.column("casualties").is_some());
     assert!(model.column("ic").is_some());
     assert!(model.column("divisions").is_some());

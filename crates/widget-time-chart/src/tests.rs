@@ -230,6 +230,45 @@ fn a_line_that_has_not_changed_for_months_still_has_its_end_label() {
 }
 
 #[test]
+fn end_labels_print_compact_figures_keep_names_whole_or_drop_them_and_no_line_is_filled() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let play = H1936 + 400 * 24;
+    let mut b = TimeChartBuilder::lines(H1936, play, "Manpower", Format::Integer);
+    b.line("ITA", who("Greater Italy", 0)).readings([(H1936, known(900_000)), (play, known(2_961_060))]);
+    b.line("ENG", who("Protektorat Bohmen-Mahren", 1)).readings([(H1936, known(400_000)), (play, known(905_120))]);
+    b.follow("ITA");
+    let m = b.build().unwrap().into_model();
+    for width in [800.0, 340.0] {
+        let d = draw(&kit, &m, None, &ChartState::default(), width, 320.0);
+        let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line");
+        assert_eq!(label("ITA").value.width, cx.shape("2.96M", scene_style::TypeRole::Data, None).width, "at {width} px the end label prints 2.96M, not 2,961,060");
+        assert_eq!(label("ENG").value.width, cx.shape("905K", scene_style::TypeRole::Data, None).width, "and 905K for 905,120");
+        assert!(label("ITA").printed.contains("2,961,060"), "the spoken figure stays exact: {}", label("ITA").printed);
+        for e in &d.layout.labels {
+            if let Some(n) = &e.name {
+                assert_eq!(n.width, cx.shape(&e.full_name, kit.styles.time_chart.end_label_font, None).width, "at {width} px {} is named in full or not at all", e.full_name);
+            }
+        }
+        assert!(d.layout.lines.iter().all(|l| !l.area), "lines are plain: even the followed country gets no fill under its line");
+    }
+    let narrow = draw(&kit, &m, None, &ChartState::default(), 340.0, 320.0);
+    assert!(narrow.layout.labels.iter().any(|e| e.name.is_none()), "a name that does not fit at 340 px is dropped whole, leaving its swatch");
+}
+
+#[test]
+fn a_stack_whose_bands_trade_places_tops_out_at_its_tallest_column_not_the_sum_of_band_peaks() {
+    let kit = Kit::new();
+    let end = H1936 + 400 * 24;
+    let mut b = TimeChartBuilder::stacked(H1936, end, "Share of World Tension", Format::Integer);
+    b.full(Fixed::integer(100));
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(80)), (H1936 + 200 * 24, known(20))]);
+    b.line("B", who("Belmont", 1)).readings([(H1936, known(20)), (H1936 + 200 * 24, known(80))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    assert_eq!(d.layout.axis.hi, 100.0, "every column totals 100, so the axis tops out at 100, not at 80 + 80 rounded up");
+}
+
+#[test]
 fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
     let kit = Kit::new();
     let end = H1936 + 40 * 24;
@@ -1076,7 +1115,7 @@ fn an_inspected_missing_reading_stays_in_the_accessibility_tree() {
     let m = gappy();
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 45), line: Some(RowKey::from("A")), ..ChartState::default() }, 600.0, 240.0);
     let point = d.scene.semantics().into_iter().find(|n| n.role == Role::Point).expect("a point node for the missing reading");
-    assert!(point.value.as_ref().is_some_and(|v| v.spoken.contains(widget_core::missing::DATA_MISSING)), "{point:?}");
+    assert!(point.value.as_ref().is_some_and(|v| v.spoken.contains(widget_core::missing::NOT_RECORDED)), "{point:?}");
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
     b.line("A", who("A", 0)).reading(H1936, known(10));
     b.line("B", who("B", 1)).reading(H1936, known(5));
@@ -1878,7 +1917,7 @@ fn a_reason_changed_in_place_is_still_said_as_data_missing_and_never_by_its_word
     };
     let l = relaid(&kit, &with("old reason"), &with("new reason"), &ChartState::default(), 600.0, 240.0);
     let said = &l.lines[0].spoken.spoken;
-    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("new reason") && !said.contains("old reason"), "{:?}", l.lines[0].spoken);
+    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("new reason") && !said.contains("old reason"), "{:?}", l.lines[0].spoken);
 }
 
 #[test]
@@ -2714,10 +2753,15 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
     assert_eq!(tip.hour, Some(at), "the values are dated at the hovered hour");
     assert_eq!(d.layout.hover.as_ref().and_then(|h| h.nearest.as_ref()).map(RowKey::as_str), Some("GER"), "the exact values place the pointer's nearest line");
 
-    let moved = ChartState { hover: Some(at + 1), ..arrived.clone() };
+    let moved = ChartState { hover: Some(at + 1), ..arrived };
     assert_eq!(moved.wanted(&m), Some(at + 1), "moving on asks for the new hour");
     let d = draw(&kit, &m, None, &moved, 800.0, 320.0);
-    assert_eq!(value(&crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at + 1)).unwrap(), "German Reich"), Some(TipValue::Figure("184 – 199".into())), "another hour's values are never shown for it");
+    let held = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at + 1)).unwrap();
+    assert_eq!((value(&held, "German Reich"), held.hour, held.note.as_deref()), (Some(TipValue::Figure("191".into())), Some(at), None), "while the new hour is read the last exact tooltip holds, dated at its own hour, never dashes or ranges: {held:?}");
+    let next = read_at(at + 1, &[("GER", "German Reich", crate::Role::Primary, 192), ("GER~0", "Military", crate::Role::Part, 66), ("ITA", "Italy", crate::Role::Primary, 75)]);
+    let d = draw(&kit, &m, None, &moved.read(at + 1, Ok(next)), 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at + 1)).unwrap();
+    assert_eq!((value(&tip, "German Reich"), tip.hour), (Some(TipValue::Figure("192".into())), Some(at + 1)), "and gives way to the new hour's values once they arrive");
 
     let unread = hovered.read(at, Err(reason("The collector was not attached at this hour.")));
     let d = draw(&kit, &m, None, &unread, 800.0, 320.0);
@@ -2726,6 +2770,35 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
 
     let exact = ChartState { hover: Some(H1936 + 127), ..ChartState::default() };
     assert_eq!(exact.wanted(&parted(false)), None, "a chart that holds every hour asks for nothing");
+}
+
+#[test]
+fn a_stacked_hover_waiting_for_its_hour_says_so_instead_of_dashes_and_stray_dates() {
+    use widget_core::model::series::{Exact, Summary, flag};
+    let held = Summary { first: 20.0, last: 20.0, min: 20.0, max: 20.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let unread = Summary { flags: flag::MISSING, ..Summary::EMPTY };
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 127, "Line Battalions", Format::Integer);
+    b.line("inf", who("Infantry Battalions", 0)).window(6, H1936, vec![held, held], Some(Exact::new(0, vec![(20, 20), (20, 20)])), None);
+    b.line("mob", who("Mobile Battalions", 1)).window(6, H1936, vec![unread, unread], None, None);
+    let m = b.build().unwrap().into_model();
+    let at = H1936 + 20;
+    let kit = Kit::new();
+    let hovered = ChartState { hover: Some(at), ..ChartState::default() };
+    assert_eq!(hovered.wanted(&m), Some(at), "the summarised column asks for its exact hour");
+    let d = draw(&kit, &m, None, &hovered, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
+    assert!(matches!(row("Mobile Battalions").value, TipValue::Pending(_)) && row("Mobile Battalions").hour.is_none(), "a layer this column cannot sum waits for the hour, with no date of its own: {tip:?}");
+    assert!(matches!(row(crate::family::TOTAL).value, TipValue::Pending(_)), "and so does the total: {tip:?}");
+
+    let mut r = TimeChartBuilder::stacked(at, at, "Line Battalions", Format::Integer);
+    r.line("inf", who("Infantry Battalions", 0)).reading(at, known(20));
+    let arrived = hovered.read(at, Ok(r.build().unwrap().into_model()));
+    let d = draw(&kit, &m, None, &arrived, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
+    assert!(matches!(row("Mobile Battalions").value, TipValue::NotApplicable(_)) && row("Mobile Battalions").hour.is_none(), "a layer the hour's read does not hold has nothing then, with no stray date: {tip:?}");
+    assert_eq!(row(crate::family::TOTAL).value, TipValue::Figure("20".into()), "and the total is the read's own sum: {tip:?}");
 }
 
 #[test]
@@ -2966,7 +3039,7 @@ fn keyboard_inspection_announces_held_ranges_and_distinguishes_dark_kinds() {
     let gap = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(H1936 + 10, H1936 + 19));
     assert!(spoken(H1936 + 12).ends_with(&gap) && !spoken(H1936 + 12).contains(WHY), "a gap is said as Recording gap with its hours: {}", spoken(H1936 + 12));
     assert_eq!(row(H1936 + 12), TipValue::Text(gap), "and its hour row says the same");
-    assert!(spoken(H1936 + 22).ends_with(widget_core::missing::DATA_MISSING) && !spoken(H1936 + 22).contains(WHY), "a blindness is missing data: {}", spoken(H1936 + 22));
+    assert!(spoken(H1936 + 22).ends_with(widget_core::missing::NOT_RECORDED) && !spoken(H1936 + 22).contains(WHY), "a blindness is missing data: {}", spoken(H1936 + 22));
 }
 
 #[test]
@@ -3178,7 +3251,7 @@ fn marker_gaps_and_unrecorded_markers_draw_in_lane_without_blocking_series() {
     assert!(d.layout.marker_lane.height() > 0.0);
     let gkey = d.layout.marker_gaps[0].key.clone();
     let gtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::MarkerGap(gkey.clone()), None).unwrap();
-    assert!(gtip.title.starts_with(widget_core::missing::DATA_MISSING));
+    assert!(gtip.title.starts_with(widget_core::missing::NOT_RECORDED));
     assert!(gtip.note.is_none() && gtip.rows.is_empty());
     let mtip = TimeChart::tooltip(m, &d.layout, &ChartTarget::Marker(RowKey::from("m1")), None).unwrap();
     assert_eq!(mtip.title, widget_core::missing::DASH);

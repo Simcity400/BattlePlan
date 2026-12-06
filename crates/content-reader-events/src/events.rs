@@ -35,6 +35,7 @@ pub struct Event {
     pub immediate: Vec<Item>,
     pub options: Vec<Vec<Item>>,
     pub option_names: Vec<Vec<u8>>,
+    pub hidden: bool,
     pub refused: Option<String>,
 }
 
@@ -345,6 +346,7 @@ impl EventRead {
             id: string_field(&fields, "id").to_vec(),
             source: format!("{source}:{}", self.lines.get(ordinal).copied().unwrap_or(1)),
             picture: string_field(&fields, "picture").to_vec(),
+            hidden: crate::parser::read_bool_field(&fields, "hidden", false),
             ..Default::default()
         };
         let blockers: Vec<_> = read.item_misreads.get(item_index).into_iter().flatten()

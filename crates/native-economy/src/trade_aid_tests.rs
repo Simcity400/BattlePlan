@@ -184,6 +184,10 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
     assert_eq!(cell(h0, "PQQ#2", INDUSTRY_RECEIVED), &value(100_000, 5));
     assert_eq!(cell(h0, "PQQ#2", FUEL_RECEIVED), &value(3_000_000, 5));
     assert_eq!(cell(h0, "MNN#1", INDUSTRY_SENT), &Cell::Value(Value::known(Fixed::ZERO)), "on a war roster without a history: a recorded zero");
+    for key in [INDUSTRY_RECEIVED, INDUSTRY_SENT, FUEL_RECEIVED, FUEL_SENT] {
+        let format = &h0.table.columns()[h0.table.column(key).unwrap()].format;
+        assert_eq!(format, &widget_core::Format::Number(widget_core::NumberFormat::new(2).fixed()), "{key}: one precision down the column, 8,000.00 beside 2,419.71");
+    }
     assert_eq!(h0.population.unplaced, 3, "the unlinked history, the unlinked roster entry and the unheld slot 7");
     assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 lend-lease histories name a country with no identity")));
 

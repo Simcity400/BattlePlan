@@ -66,9 +66,9 @@ pub fn mines_format() -> Format {
 pub fn base_columns() -> Vec<Column> {
     vec![
         Column::new(COL_REGION, "Region").format(Format::Integer),
-        Column::new(COL_NAME, "Sea region"),
+        Column::new(COL_NAME, "Sea Region"),
         Column::new(COL_TOTAL, "Mines").format(mines_format()),
-        Column::new(COL_UNKNOWN_OWNERS, "Unrecorded owners").format(Format::Integer),
+        Column::new(COL_UNKNOWN_OWNERS, "Unrecorded Owners").format(Format::Integer),
     ]
 }
 

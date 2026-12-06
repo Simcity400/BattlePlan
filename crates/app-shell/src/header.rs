@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use widget_core::TextValue;
 
-pub const FOLLOW_PLAYER: &str = "Follow the Player";
+pub const FOLLOW_PLAYER: &str = "Follow The Player";
 pub const FIND_COUNTRY: &str = "Find a country";
 pub const SEARCH_COUNTRIES: &str = "Search countries or tags";
 pub const FIND_A_COUNTRY: &str = "Find A Country…";

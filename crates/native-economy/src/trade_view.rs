@@ -36,7 +36,7 @@ const FLOW_LOOK: FlowLook = FlowLook {
 };
 
 fn trade_scale() -> Scale {
-    Scale::sequential(Format::Number(NumberFormat::new(DECIMALS))).unit("Units per Day")
+    Scale::sequential(Format::Number(NumberFormat::new(DECIMALS))).unit("Units Per Day")
 }
 
 const MATRIX_LOOK: MatrixLook = MatrixLook {
