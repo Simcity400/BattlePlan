@@ -1,6 +1,6 @@
 use scene_style::{TableStyle, TypeRole};
 use widget_core::Ctx;
-use widget_core::fit::{longest_indices, use_alt_for_group_with};
+use widget_core::fit::longest_indices;
 use widget_core::format::widest_sample;
 use widget_core::value::Text;
 
@@ -19,7 +19,6 @@ pub struct Col {
     pub bars: bool,
     pub pinned: bool,
     pub country_who: bool,
-    pub use_tags: bool,
     pub names: bool,
     pub set: bool,
 }
@@ -432,37 +431,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
             pinned_w = x + width;
         }
         let country_who = shown_who == Some(c);
-        let use_tags = if country_who && names(c) {
-            let inner = (width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0);
-            let name_style = cx.ty(st.name_font);
-            let sample = cx.styles.frame.label_sample_count as usize;
-            let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
-            use_alt_for_group_with(
-                &rows,
-                sample,
-                |&row| match model.rows.cell(row, c) {
-                    TableCell::Who(who) if country_tag(model, row, who).is_some() => who.name.text().map_or(0, |t| t.as_str().len()),
-                    _ => 0,
-                },
-                |&row| {
-                    let TableCell::Who(who) = model.rows.cell(row, c) else { return None };
-                    let _ = country_tag(model, row, who)?;
-                    let text = who.name.text()?;
-                    let lead_w = if who.art.is_some() {
-                        st.flag_w + st.flag_gap
-                    } else if who.paint.is_some() {
-                        st.status_dot + st.flag_gap
-                    } else {
-                        0.0
-                    };
-                    let avail = (inner - lead_w).max(0.0);
-                    Some(cx.text.width(text.as_str(), &name_style) <= avail)
-                },
-            )
-        } else {
-            false
-        };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, use_tags, names: names(c), set: set(c).is_some() });
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c), set: set(c).is_some() });
         x += width;
     }
     Fit { cols, rank_w, markers, content: x, pinned_w, hidden }

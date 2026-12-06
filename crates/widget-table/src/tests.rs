@@ -3212,7 +3212,7 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
 }
 
 #[test]
-fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_keeps_full_accessible_name() {
+fn country_who_column_keeps_every_country_name_when_one_overflows_and_keeps_full_accessible_name() {
     let kit = Kit::new();
     let long = "Democratic Republic of the Very Long Federation Name";
     let mut t = TableBuilder::new(1);
@@ -3225,8 +3225,6 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
     let m = t.build().unwrap().into_model();
 
     let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
-    let col = d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
-    assert!(col.use_tags, "overflowing country should switch the country column to tags");
     let drawn_of = |key: &str| -> String {
         let row = d.layout.placed(&RowKey::from(key)).unwrap();
         let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
@@ -3238,23 +3236,14 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
             })
             .expect("country cell drawn")
     };
-    assert_eq!(drawn_of("ITA"), "ITA", "group consistency draws tags for every country in the column");
-    assert_eq!(drawn_of("DRC"), "DRC", "overflowing country draws tag, never ellipsis");
+    assert_eq!(drawn_of("ITA"), "Italy", "a country that fits keeps its name beside one that overflows");
+    let shortened = drawn_of("DRC");
+    assert!(shortened.ends_with('\u{2026}') && long.starts_with(shortened.trim_end_matches('\u{2026}')), "an overflowing country keeps the start of its name, never its tag: {shortened}");
     assert!(drawn_of("gun").starts_with("Infan") && drawn_of("gun") != "ITA", "a row that belongs to a country but names something else keeps its own label: {}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
     assert_eq!(tip.title, long);
-
-    let mut t = TableBuilder::new(1);
-    let who = t.who("country", "Country").pinned().id();
-    let score = t.figure("score", "Score", Format::Integer).keep().id();
-    t.sort(score, widget_core::Direction::Descending).top(1);
-    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).value(score, known(20)).country("ITA");
-    t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(10)).country("DRC");
-    let topped = t.build().unwrap().into_model();
-    let d = draw(&kit, &topped, None, &TableState::default(), body(240.0, 200.0));
-    assert!(!d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap().use_tags, "a long name outside the top N is not drawn, so it does not switch the drawn names to tags");
 }
 
 struct FamilyMeasure {

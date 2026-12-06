@@ -1571,7 +1571,7 @@ fn adding_a_partial_part_realigns_kept_list_values() {
 }
 
 #[test]
-fn parts_list_reclaims_value_slack_and_switches_country_group_to_tags_on_overflow() {
+fn parts_list_reclaims_value_slack_and_keeps_every_country_name_when_one_overflows() {
     let kit = Kit::new();
     let uk = "United Kingdom";
     let long = "Democratic Republic of the Very Long Federation Name";
@@ -1585,7 +1585,6 @@ fn parts_list_reclaims_value_slack_and_switches_country_group_to_tags_on_overflo
     let (name_w, _bar_w, value_w, _share_w) = list.columns;
     assert!(value_w < kit.styles.breakdown.parts_value_width, "short integer values should yield slack: {value_w}");
     assert!(name_w > 110.0, "name column should expand into reclaimed slack: {name_w}");
-    assert!(!list.use_tags, "when every country fits, keep full names");
     let uk_row = list.rows.iter().find(|r| r.piece == Piece::Row(RowKey::from("ENG#1"))).unwrap();
     let uk_name: String = uk_row
         .marks
@@ -1606,19 +1605,8 @@ fn parts_list_reclaims_value_slack_and_switches_country_group_to_tags_on_overflo
     b2.part("unheld", who("Extraordinarily Long Untagged Category Name", 2), known(15));
     let overflow = b2.build().unwrap();
 
-    let mut far = BreakdownBuilder::new(1, Form::Parts, "Controlled", Format::Integer);
-    far.whole(known(2400)).unit("states");
-    for i in 0..40 {
-        far.part(&format!("C{i:02}#{i}"), who(&format!("Land {i}"), 0), known(100 - i64::from(i))).country(&format!("C{i:02}"));
-    }
-    far.part("DRC#99", who(long, 1), known(1)).country("DRC");
-    let far = far.build().unwrap();
-    let top = draw(&kit, &far, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 408.0, 260.0));
-    assert!(!top.layout.list.as_ref().expect("parts list").use_tags, "a long name far below the rows in view does not switch the names in view to tags");
-
     let d2 = draw(&kit, &overflow, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 408.0, 260.0));
     let list2 = d2.layout.list.as_ref().expect("parts list");
-    assert!(list2.use_tags, "overflowing country triggers group tag fallback");
     let drawn_of = |key: &str| -> String {
         let row = list2.rows.iter().find(|r| r.piece == Piece::Row(RowKey::from(key))).unwrap();
         row.marks
@@ -1631,9 +1619,10 @@ fn parts_list_reclaims_value_slack_and_switches_country_group_to_tags_on_overflo
             })
             .expect("name drawn")
     };
-    assert_eq!(drawn_of("ENG#1"), "ENG", "group switches all tagged countries to tags");
-    assert_eq!(drawn_of("DRC#2"), "DRC", "overflowing country draws tag, never ellipsis");
-    assert!(drawn_of("unheld").ends_with('\u{2026}'), "untagged part keeps ellipsis fallback");
+    assert_eq!(drawn_of("ENG#1"), uk, "a country that fits keeps its name beside one that overflows");
+    let shortened = drawn_of("DRC#2");
+    assert!(shortened.ends_with('\u{2026}') && long.starts_with(shortened.trim_end_matches('\u{2026}')), "an overflowing country keeps the start of its name, never its tag: {shortened}");
+    assert!(drawn_of("unheld").ends_with('\u{2026}'), "a part with no tag shortens the same way");
 
     let node = d2
         .scene
