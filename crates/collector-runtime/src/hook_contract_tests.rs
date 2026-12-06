@@ -46,7 +46,7 @@ pub(super) fn expected_tables(family: Family) -> &'static [TableId] {
             LandDivisionDamage,
         ],
         Family::Construction => &[ConstructionLineOutput],
-        Family::LineOutput => &[ProductionLineOutput, RocketProductionOutput],
+        Family::LineOutput => &[ProductionLineOutput, RocketProductionOutput, ProductionLineConversions],
         Family::WorldInputs => &[
             DoctrineFolders,
             DoctrineTracks,
