@@ -705,7 +705,7 @@ impl Games {
             Err(GameWindowError::Refused(why)) => {
                 crate::missing::met("Game Window", &why, Some(reply.hour));
                 held.shown = None;
-                held.note = Some(crate::missing::DATA_MISSING.to_owned());
+                held.note = Some(crate::missing::NOT_RECORDED.to_owned());
             }
             Err(why) => {
                 held.shown = None;
@@ -1354,7 +1354,7 @@ mod tests {
         let unheld = Arc::new(unheld::Unheld::default());
         let _entered = unheld.enter();
         assert!(games.composed(reply(0, "Hour 10 is not recorded on this branch")));
-        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::DATA_MISSING), "a refused window says its data is missing");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::NOT_RECORDED), "a refused window says its data is missing");
         assert_eq!(
             unheld.groups(),
             [unheld::Group { cause: None, reason: "Hour 10 is not recorded on this branch".into(), data: vec![("Game Window".into(), Some(10))] }],
@@ -1368,7 +1368,7 @@ mod tests {
         held.asked = Some((1, 10, 1.0, Arc::new(AtomicBool::new(false))));
         assert!(held.show_view("traits"));
         assert!(games.composed(reply(1, "a reply for the policy tab")));
-        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::DATA_MISSING), "a reply for a replaced tab is rejected");
+        assert_eq!(games.get(id).unwrap().note(), Some(crate::missing::NOT_RECORDED), "a reply for a replaced tab is rejected");
         assert_eq!(games.get(id).unwrap().wanted(1.0), Some((2, 10, 1.0)), "and the newest view is asked for");
         assert_eq!(unheld.len(), 1, "a rejected reply names nothing: {:?}", unheld.groups());
     }

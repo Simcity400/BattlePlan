@@ -40,7 +40,7 @@ fn pairs(options: &Options, state: &State, population: &Population, _: &Beside<'
 pub static PAIRS_VIEW: View = View {
     kind: "who-spies-on-whom",
     view: "pairs",
-    title: "Who Spies on Whom",
+    title: "Who Spies On Whom",
     group: "Intelligence",
     label: "Top Pairs",
     family: Family::Bars,

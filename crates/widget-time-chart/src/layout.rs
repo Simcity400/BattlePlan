@@ -297,6 +297,15 @@ pub struct HoverPlace {
     pub dots: Vec<Dot>,
     pub chip: Option<DateChip>,
     pub exact: Option<Exactly>,
+    /// The last exact reading, of another hour, held while this hour's is still being read.
+    pub held: Option<Exactly>,
+}
+
+impl HoverPlace {
+    pub(crate) fn held(model: &TimeChartModel, state: &ChartState, hour: i32) -> Option<Exactly> {
+        let held = state.exact.as_ref().filter(|e| e.hour != hour && e.read.is_ok())?;
+        model.summarised(hour).then(|| held.clone())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -552,7 +561,7 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
             let spoken = said.span.map_or_else(|| spoken.clone(), |(a, z)| format!("{spoken}, {}", widget_core::date::format_date_range(a, z)));
             Spoken { name, printed, spoken, hour: Some(said.at), shown: Some(said.shown()) }
         }
-        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::DATA_MISSING.into(), hour: None, shown: None },
+        None => Spoken { name, printed: String::new(), spoken: widget_core::missing::NOT_RECORDED.into(), hour: None, shown: None },
     }
 }
 
@@ -1039,7 +1048,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let unread = none_read.then(|| {
         widget_core::missing::met(crate::facts::UNREAD, None, Some(model.hour()));
-        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::DATA_MISSING, TypeRole::Micro, None))
+        prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(widget_core::missing::NOT_RECORDED, TypeRole::Micro, None))
     });
     let log_refused = (log_asked && scale == Scale::Linear && data.is_some() && unread.is_none()).then(|| prior.as_ref().and_then(|p| p.layout.log_refused.clone()).unwrap_or_else(|| cx.shape(LOG_REFUSED, TypeRole::Micro, None)));
 
@@ -1056,7 +1065,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let z = z.max(a + min_w);
             let known = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.marker_gaps.iter().find(|x| x.key == g.key && x.reason == g.reason)).map(|x| x.words.clone());
             widget_core::missing::met(&g.reason, None, Some(g.first));
-            let words = known.unwrap_or_else(|| cx.shape(widget_core::missing::DATA_MISSING, TypeRole::Micro, None));
+            let words = known.unwrap_or_else(|| cx.shape(widget_core::missing::NOT_RECORDED, TypeRole::Micro, None));
             Some(GapPlace { key: g.key, x0: a, x1: z, reason: g.reason, label: None, words })
         })
         .collect();
@@ -1353,7 +1362,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     if let Some(m) = &l.months {
         let s = m.slot_of(hour)?;
         let hour = m.hour_of(s);
-        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), dots: Vec::new(), chip: None, exact: None });
+        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), dots: Vec::new(), chip: None, exact: None, held: None });
     }
     let exact = Exactly::at(state.exact.as_ref(), hour).cloned();
     let at = model.offset(hour)? as f32;
@@ -1377,5 +1386,6 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     dots.retain(|d| parted && Some(&d.key) == nearest.as_ref());
     let px = l.to_px(at);
     let chip = Some(date_chip(hour, px, l, prior, cx));
-    Some(HoverPlace { hour, at, px, nearest, dots, chip, exact })
+    let held = HoverPlace::held(model, state, hour);
+    Some(HoverPlace { hour, at, px, nearest, dots, chip, exact, held })
 }

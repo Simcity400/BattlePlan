@@ -68,6 +68,7 @@ struct PickerSession {
     scroll_target: Option<f32>,
     reveal_selected: bool,
     last_frame: u64,
+    widest: Option<(usize, f32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -198,9 +199,17 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     let mut state = ctx.data(|data| data.get_temp::<PickerSession>(session_key)).unwrap_or_default();
     let fresh = m.scope.just_opened || state.last_frame.saturating_add(1) < frame_nr;
     if fresh {
-        state = PickerSession { query: String::new(), active: None, list_focused: false, scroll_top: 0.0, scroll_target: None, reveal_selected: !config.multi, last_frame: frame_nr };
+        state = PickerSession { query: String::new(), active: None, list_focused: false, scroll_top: 0.0, scroll_target: None, reveal_selected: !config.multi, last_frame: frame_nr, widest: None };
     }
     state.last_frame = frame_nr;
+    let widest = match state.widest {
+        Some((count, width)) if count == entries.len() => width,
+        _ => {
+            let width = widest_row(m, entries);
+            state.widest = Some((entries.len(), width));
+            width
+        }
+    };
 
     let before_query = state.query.clone();
     let (search, cleared) = search_row(m, &mut state.query, config.search_placeholder, config.search_label, search_id);
@@ -317,29 +326,46 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
         let text = if state.query.trim().is_empty() { config.empty_message.to_owned() } else { (config.no_match)(state.query.trim()) };
         quiet(m, &text);
     } else if !filtered.is_empty() {
-        for (idx, entry) in filtered.iter().enumerate().take(lead) {
-            if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
-                picked = Some(action_of(entry));
+        m.boxed(Style { min_size: Size { width: length(widest), height: auto() }, ..build::column(0.0) }, |m| {
+            for (idx, entry) in filtered.iter().enumerate().take(lead) {
+                if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
+                    picked = Some(action_of(entry));
+                }
             }
-        }
-        if let Some(head) = config.head {
-            m.space(c.menu_separator_pad_y);
-            m.boxed(Style { padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(0.0) }, |m| m.group(head));
-        }
-        if let Some(target) = state.scroll_target.take() {
-            build::set_offset(&ctx, list_id, target.max(0.0));
-        }
-        m.list(list_id, listed, row_height, config.max_height, |m, at| {
-            let idx = at + lead;
-            let entry = filtered[idx];
-            if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
-                picked = Some(action_of(entry));
+            if let Some(head) = config.head {
+                m.space(c.menu_separator_pad_y);
+                m.boxed(Style { padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(0.0) }, |m| m.group(head));
             }
+            if let Some(target) = state.scroll_target.take() {
+                build::set_offset(&ctx, list_id, target.max(0.0));
+            }
+            m.list(list_id, listed, row_height, config.max_height, |m, at| {
+                let idx = at + lead;
+                let entry = filtered[idx];
+                if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
+                    picked = Some(action_of(entry));
+                }
+            });
         });
         state.scroll_top = build::offset_of(&ctx, list_id);
     }
     ctx.data_mut(|data| data.insert_temp(session_key, state));
     picked
+}
+
+/// The width a row needs to show every entry whole, so a picker fits its longest name: measured
+/// once per list, not per shown row, so the menu keeps one width while it scrolls.
+fn widest_row(m: &Menu<'_>, entries: &[PickerEntry<'_>]) -> f32 {
+    let c = m.kit.c;
+    let words = entries
+        .iter()
+        .map(|entry| match (entry.name, entry.tag) {
+            (Some(name), Some(tag)) => m.width(name, TypeRole::Body) + c.picker_row_gap + m.width(tag, TypeRole::LabelStrong),
+            (Some(name), None) => m.width(name, TypeRole::Body),
+            (None, tag) => m.width(tag.unwrap_or(entry.key), TypeRole::BodyStrong),
+        })
+        .fold(0.0, f32::max);
+    (c.picker_row_pad_x + c.picker_row_flag_width + c.picker_row_gap + words + c.picker_row_gap + c.picker_icon_size + c.picker_row_pad_x).ceil()
 }
 
 pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenCountry<'_>]) -> Option<String> {
@@ -488,7 +514,7 @@ mod tests {
     #[test]
     fn a_failed_country_read_offers_try_again_and_reports_it() {
         let (kit, ctx) = harness();
-        let entries = [unset_entry("Follow the Player", Icon::Globe, true)];
+        let entries = [unset_entry("Follow The Player", Icon::Globe, true)];
         let why = "Couldn’t read the recording’s countries: the file is busy";
         let pop = Id::new("failed picker");
         let run = |events: Vec<egui::Event>, retry: bool| {
@@ -518,7 +544,7 @@ mod tests {
             crate::header::Country { tag: "ZZB".into(), slot: 1, name: Some("Bexmark".into()), name_missing: None, art: None },
             crate::header::Country { tag: "ZZA".into(), slot: 2, name: Some("Zedland".into()), name_missing: None, art: None },
         ];
-        let entries: Vec<PickerEntry<'_>> = std::iter::once(unset_entry("Follow the Player", Icon::Globe, true)).chain(countries.iter().map(|c| country_entry(c, false))).collect();
+        let entries: Vec<PickerEntry<'_>> = std::iter::once(unset_entry("Follow The Player", Icon::Globe, true)).chain(countries.iter().map(|c| country_entry(c, false))).collect();
         let pop = Id::new("test_picker_pop");
         let run_in = |pop: Id, events: Vec<egui::Event>| shown(&ctx, &kit, pop, events, |m| picker(m, config(pop.with("body"), None, false, kit.c.picker_list_max_height), &entries)).0;
         let run = |events: Vec<egui::Event>| run_in(pop, events);

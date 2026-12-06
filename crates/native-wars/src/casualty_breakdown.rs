@@ -918,7 +918,7 @@ pub const FORM: OptionSpec = OptionSpec {
 
 pub const NAMES_IN_RING: OptionSpec = OptionSpec {
     name: "namesInRing",
-    label: "Names in Ring",
+    label: "Names In Ring",
     kind: OptionKind::Toggle { default: true },
 };
 

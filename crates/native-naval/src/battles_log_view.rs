@@ -239,9 +239,7 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
         }
     }
 
-    let noun = if page.total == 1 { "battle" } else { "battles" };
-    let note = format!("{} {noun}", page.total);
-    t.end_note(&note);
+    t.counted(page.total, "Battle", "Battles");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);
@@ -348,7 +346,7 @@ mod tests {
         let options = NAVAL_BATTLES.options([]).unwrap();
         let model = battles_table(&options, &page, &beside, 10).unwrap();
         assert_eq!(model.rows().len(), 1);
-        assert_eq!(model.spec().end_note.as_deref(), Some("1 battle"));
+        assert_eq!(model.spec().end_note.as_deref(), Some("1 Battle"));
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Aldenmark") && flags_text.contains("Bexholm"), "{flags_text}");

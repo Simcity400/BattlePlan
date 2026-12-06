@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use widget_core::date::format_hour_span;
-use widget_core::missing::{DATA_MISSING, RECORDING_GAP};
+use widget_core::missing::{NOT_RECORDED, RECORDING_GAP};
 use widget_core::model::{Cell, RowKey};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
@@ -269,7 +269,7 @@ pub fn missing_at(m: &LanesModel, hour: i32) -> Reason {
 }
 
 pub fn missing_word(m: &LanesModel, hour: i32) -> &'static str {
-    if gap_at(m, hour).is_some() { RECORDING_GAP } else { DATA_MISSING }
+    if gap_at(m, hour).is_some() { RECORDING_GAP } else { NOT_RECORDED }
 }
 
 pub fn at_hour<'a>(m: &LanesModel, runs: &[&'a Run], hour: i32) -> Option<&'a Run> {

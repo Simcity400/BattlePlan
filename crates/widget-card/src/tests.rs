@@ -327,7 +327,7 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
         let h = hero_of(&d.layout, "div");
         if value == Shown::Missing {
             assert!(!digits(&h.drawn.spoken.printed), "{what}: printed {}", h.drawn.spoken.printed);
-            assert!(h.drawn.spoken.spoken.contains("Data missing") && !h.drawn.spoken.spoken.contains("Not recorded at this hour"), "{what}: {}", h.drawn.spoken.spoken);
+            assert!(h.drawn.spoken.spoken.contains("Not recorded") && !h.drawn.spoken.spoken.contains("Not recorded at this hour"), "{what}: {}", h.drawn.spoken.spoken);
         }
         if change != Some(Shown::Exact) {
             let wedges = h.drawn.marks.iter().filter(|mk| matches!(mk, crate::Mark::Wedge { .. })).count();
@@ -438,7 +438,7 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
     }
     assert_eq!(shown_as(&m, &d.layout, "goal:2", "row figure"), Some(Shown::Missing), "an unrecorded expiry is a named stub, never blank");
     let said = &placed(&d.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("expiry was not recorded"), "a missing expiry is said as missing, never by its reason: {said}");
+    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "a missing expiry is said as missing, never by its reason: {said}");
     assert_eq!(shown_as(&m, &d.layout, "unread", "fill"), Some(Shown::Missing), "progress not read is not zero");
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "fill"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "place"), Some(Shown::Exact));
@@ -461,7 +461,7 @@ fn a_narrow_card_folds_the_place_under_the_title_and_keeps_the_state_word() {
     assert_eq!(shown_as(&m, &narrow.layout, "goal:1", "place"), Some(Shown::Exact), "the place is folded under the title, still drawn");
     assert_eq!(shown_as(&m, &narrow.layout, "goal:2", "row figure"), None, "a figure the narrow card does not draw is not claimed");
     let said = &placed(&narrow.layout, "goal:2").spoken.spoken;
-    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("expiry was not recorded"), "and is still spoken as missing: {said}");
+    assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and is still spoken as missing: {said}");
 }
 
 fn focus_card() -> CardModel {

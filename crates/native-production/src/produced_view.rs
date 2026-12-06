@@ -29,7 +29,7 @@ pub static TYPE_CHOICES: Choices = Choices {
     art: Some(dataset::ART.key),
     group: None,
     choose: "Choose equipment",
-    find: "Find an equipment type",
+    find: "Find An Equipment Type",
     every: None,
     unset: Unset::Every,
 };

@@ -281,6 +281,7 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     assert_eq!(keys[1..], ["country", "battalions", "part:infantry", "part:armour"]);
     let (total, armour) = (model.column("battalions").unwrap(), model.column("part:armour").unwrap());
     assert_eq!(model.spec().sort, Some((u16::try_from(total).unwrap(), widget_core::Direction::Descending)), "sorted by the total, and sortable by any column");
+    assert!(model.look(total).bars && model.look(armour).bars, "every figure column offers the thin share bar, which the table draws under the sorted column");
     let row = |tag: &str| model.rows().position(&RowKey::from(tag)).unwrap();
     assert_eq!(model.rows().cell(row("BBB"), total).value().and_then(Value::measured), Some(Fixed::integer(33)));
     assert!(model.rows().cell(row("AAA"), armour).value().is_some_and(|v| v.measured().is_none()), "a part the recording lacks is not recorded, never zero");
@@ -2713,10 +2714,10 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
 #[test]
 fn an_option_shown_by_another_reads_its_default_while_hidden_and_a_view_refuses_a_rule_it_cannot_keep() {
     use crate::{OptionKind, OptionSpec, Options, When};
-    const KIND: OptionSpec = OptionSpec { name: "kind", label: "Count", kind: OptionKind::Choice { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships and Convoys")], default: "both" } };
-    const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars by Kind", kind: OptionKind::Toggle { default: false }.shown_when(When::equal("kind", "both")) };
+    const KIND: OptionSpec = OptionSpec { name: "kind", label: "Count", kind: OptionKind::Choice { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships And Convoys")], default: "both" } };
+    const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Split Bars By Kind", kind: OptionKind::Toggle { default: false }.shown_when(When::equal("kind", "both")) };
     const NAMES: OptionSpec = OptionSpec { name: "names", label: "Names in bars", kind: OptionKind::Toggle { default: true }.shown_when(When::on("split")) };
-    const WINDOW: OptionSpec = OptionSpec { name: "days", label: "Window Length in Days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(14) }.shown_when(When::one_of("kind", &["ships", "convoys"])) };
+    const WINDOW: OptionSpec = OptionSpec { name: "days", label: "Window Length In Days", kind: OptionKind::Count { min: 7, max: 3650, default: Some(14) }.shown_when(When::one_of("kind", &["ships", "convoys"])) };
     const LEGEND: OptionSpec = OptionSpec { name: "legend", label: "Legend", kind: OptionKind::Toggle { default: true }.shown_when(When::off("split")) };
     static SCHEMA: [OptionSpec; 5] = [KIND, SPLIT, NAMES, WINDOW, LEGEND];
     let of = |given: &[(&str, OptionValue)]| Options::of(&SCHEMA, given.iter().map(|(name, value)| ((*name).to_owned(), value.clone()))).unwrap();

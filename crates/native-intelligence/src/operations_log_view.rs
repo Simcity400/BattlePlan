@@ -186,9 +186,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
             .text(outcome, text_of(&cells[OUTCOME]))
             .tips(dates(cells, when));
     }
-    let noun = if page.total == 1 { "operation" } else { "operations" };
-    let shown = format!("{} {noun}", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Operation", "Operations");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);

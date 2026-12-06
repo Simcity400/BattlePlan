@@ -41,7 +41,7 @@ pub const LOST_AT_CAP: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Cumulative power lost at the cap since the stretch's first covered hour, in hundred-thousandths of a point; populated on the owner's whole row",
 )
-.label("Lost at Cap")
+.label("Lost At Cap")
 .decimals(5)
 .unit("Points");
 

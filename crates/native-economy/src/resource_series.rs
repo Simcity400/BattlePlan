@@ -13,8 +13,8 @@ pub const NOT_RECORDED: &str = "The resource's figures after special projects or
 pub const OUT_OF_RANGE: &str = "The recorded resource balance is out of range";
 
 pub const NET: ColumnSpec = ColumnSpec::new("net", CellKind::Value, "Signed daily net units of the resource after special projects and production lines (recorded in hundred-thousandths)")
-    .label("Net a Day")
-    .unit("Units per Day")
+    .label("Net A Day")
+    .unit("Units Per Day")
     .decimals(DECIMALS);
 
 pub static RESOURCE_SERIES: Descriptor = Descriptor {
