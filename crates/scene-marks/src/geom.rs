@@ -201,13 +201,13 @@ impl<T: Copy> From<T> for Tween<T> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub const NUDGE_LANES: usize = 4;
 
 pub type Lanes = [f32; NUDGE_LANES];
 
 pub const AXIS_FIT_TOLERANCE: f32 = 1e-4;
 
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Nudge {
     pub by: Lanes,
     pub shade: f32,
