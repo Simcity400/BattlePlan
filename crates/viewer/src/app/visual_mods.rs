@@ -147,7 +147,7 @@ impl Viewer {
                 .filter(|mods| !mods.is_empty())?;
             Some((
                 selected,
-                recorded_mods(document.playback.recording().identity()),
+                recorded_mods(&document.playback.recording().recorded().identity),
                 document.visual_revision.clone(),
             ))
         });

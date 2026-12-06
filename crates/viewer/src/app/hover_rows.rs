@@ -1,5 +1,4 @@
 
-pub(crate) mod proof;
 #[cfg(test)]
 mod tests;
 

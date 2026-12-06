@@ -29,7 +29,7 @@ fn document_overlay_tables_withhold_older_raids() {
         &input.replay,
         &content_reader_layers::ResolveOptions { game_dir: input.game, user_dir: input.user, cache_dir: input.cache },
         false,
-        &crate::document::InitialHour { map_seed: false, branch: Some(input.branch), hour: Some(input.hour), hour_fraction: 0.0 },
+        &crate::document::InitialHour { branch: Some(input.branch), hour: Some(input.hour), hour_fraction: 0.0 },
         None,
         0,
     ).unwrap();
@@ -118,7 +118,7 @@ impl Fixture {
             },
             false,
             &crate::document::InitialHour {
-                map_seed: false,
+
                 branch: Some(input.branch),
                 hour: Some(input.hour),
                 hour_fraction: 0.,

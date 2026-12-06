@@ -1,6 +1,6 @@
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
-    GameWindowRender, GameWindowRequest, GameWindowTooltip, Made, NO_FRAMES, Prepared, RenderParams, Service,
+    GameWindowRender, GameWindowRequest, GameWindowTooltip, Made, Prepared, RenderParams, Service,
     Wanted, WindowCacheKey, container_holder, layout_window, strip_markup,
     facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
 };
@@ -19,14 +19,12 @@ use content_reader_script::equipment_stats::{
     STAT_COUNT, category_names, stat_index,
 };
 use dashboard_base::{
-    Source,
     products::{
         artwork::resolver::{ArtProvenance, NativeIconResolution, resolve_native_equipment_icon},
         equipment_icon::{Icon, IconHour, variant_icon},
     },
 };
 use dashboard_text::metadata::link_slot;
-use replay::campaign::SeekResult;
 use replay_data::rows::{
     IndustrialOrganisationRow, LexicalTokenRow, Recorded, TableId, TableSchema,
     VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
@@ -771,8 +769,7 @@ pub fn compute_read_hour(request_hour: i32, samples: &[(TableId, i32)]) -> (i32,
 }
 
 pub struct RenderContext<'a> {
-    pub source: Option<&'a Source>,
-    pub frames: Option<&'a viewer_playback::reader_frames::Frames>,
+    pub frames: &'a viewer_playback::reader_frames::Frames,
     pub content: &'a Arc<ResolvedContent>,
     pub layers: &'a ResolvedLayers,
     pub resolve: &'a ResolveOptions,
@@ -781,7 +778,7 @@ pub struct RenderContext<'a> {
     pub decode: Decode,
     pub admitted_gen: (u64, u64),
     pub extra_warnings: Vec<String>,
-    pub intelligence: Option<&'a std::sync::OnceLock<super::facts::Intelligence>>,
+    pub intelligence: &'a std::sync::OnceLock<super::facts::Intelligence>,
 }
 
 pub(super) fn script_tables() -> Result<(), String> {
@@ -990,7 +987,6 @@ fn made(
     wanted: Wanted,
 ) -> Result<Made, GameWindowError> {
     let RenderContext {
-        source,
         frames,
         content,
         layers,
@@ -1013,27 +1009,7 @@ fn made(
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
 
-    let frame = match (frames, source) {
-        (Some(frames), _) => service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
-        (None, None) => return Err(GameWindowError::refused(NO_FRAMES)),
-        (None, Some(source)) => match source
-            .replay_ref()
-            .seek_selected(branch_id, request.hour, Some(REQUIRED_TABLES))
-            .map_err(|error| {
-                GameWindowError::failed(format!(
-                    "Could not seek recording to hour {}: {error}",
-                    request.hour
-                ))
-            })? {
-            SeekResult::Frame(frame) => Arc::from(frame),
-            SeekResult::Gap { reason, .. } => {
-                return Err(GameWindowError::refused(format!(
-                    "Hour {} is not recorded on this branch: {reason}",
-                    request.hour
-                )));
-            }
-        },
-    };
+    let frame = service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?;
 
     let definition = witnessed_single_key::<tables::VariantDefinitions, _>(&frame, variant_id, |row| row.id)
         .map_err(|error| {

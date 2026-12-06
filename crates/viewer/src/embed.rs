@@ -526,7 +526,7 @@ impl Map {
     pub fn battle(&self, battle: crate::battle::Battle, target_format: wgpu::TextureFormat, wake: impl Fn() + Send + Sync + 'static) -> Result<crate::battle::View, String> {
         let held = self.0.as_ref().expect("held until dropped");
         let (content, replay) = held.viewer.battle_source().ok_or(BATTLE_WAITS)?;
-        Ok(crate::battle::View::open(content, replay, held.viewer.battle_frames(), battle, (held.state.device.clone(), held.state.queue.clone()), target_format, Arc::new(wake)))
+        Ok(crate::battle::View::open(content, replay, battle, (held.state.device.clone(), held.state.queue.clone()), target_format, Arc::new(wake)))
     }
 
     pub fn holds(&self, battle: &crate::battle::View) -> bool {
@@ -539,7 +539,6 @@ impl Map {
 }
 
 pub const NO_MAP_IN_FRAME: &str = "The frame places no map";
-pub const NO_MAP_EXPORT: &str = "The map exports only a recording in the new format";
 pub const ANOTHER_LINE: &str = "The map reads another line or revision than the frame's";
 pub const LINES_DISAGREE: &str = "The frame and the map's line disagree on what the hour holds";
 
@@ -598,9 +597,8 @@ impl Map {
         held.painting = None;
         match held.viewer.export_line(branch) {
             None => return picture(),
-            Some(None) => return refused(NO_MAP_EXPORT),
-            Some(Some((revision, line))) if revision != participant.revision || line != Some(participant.line) => return refused(ANOTHER_LINE),
-            Some(Some(_)) => {}
+            Some((revision, line)) if revision != participant.revision || line != Some(participant.line) => return refused(ANOTHER_LINE),
+            Some(_) => {}
         }
         let fraction = sample.pose_fraction;
         let generation = frame.key.generation;

@@ -1,6 +1,6 @@
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender,
-    GameWindowRequest, GameWindowTooltip, Made, NO_FRAMES, Prepared, RenderParams, Service, Wanted, WindowCacheKey,
+    GameWindowRequest, GameWindowTooltip, Made, Prepared, RenderParams, Service, Wanted, WindowCacheKey,
     facts::{Art as WindowArt, Facts, Intelligence, View as WindowView, Window, context_of, request_of, subject_of},
     compose::{
         collect_template_assets, disable_by_name, find_direct, hide_by_name, set_frame_by_name,
@@ -13,13 +13,11 @@ use super::{
 use content_reader_gui::gui::native::{self, Element};
 use content_reader_localisation::localisation::Localisation;
 use content_reader_military::intelligence::AgencyUpgrades;
-use dashboard_base::source::Work;
-use dashboard_core::config::LoadContext;
 use dashboard_intelligence::products::intelligence::{
     agencies::{self, Agency, Upgrades},
     agency_content::{self, Shown},
     espionage::{self, OperationUnderWay},
-    operative_content::{self, Art, OperativeContent},
+    operative_content::{Art, OperativeContent},
 };
 use dashboard_text::catalogue::View;
 use replay_data::rows::{TableId, tables};
@@ -255,7 +253,6 @@ fn made(
     wanted: Wanted,
 ) -> Result<Made, GameWindowError> {
     let RenderContext {
-        source,
         frames,
         content: recorded,
         layers,
@@ -273,19 +270,8 @@ fn made(
         .branch_id
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
-    let frame = match (frames, source) {
-        (Some(frames), _) => service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
-        (None, Some(source)) => service.frame_at(source.replay_ref(), &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
-        (None, None) => return Err(GameWindowError::refused(NO_FRAMES)),
-    };
-    let (content, operatives) = match (source, intelligence) {
-        (Some(source), _) => {
-            let load = LoadContext { content: source.admit_resolved(Work::Ahead) };
-            (agency_content::content(source, &load), operative_content::content(source, &load))
-        }
-        (None, Some(kept)) => kept.get_or_init(|| read_intelligence(recorded, language, decode)).clone(),
-        (None, None) => (Err(NO_FRAMES.to_owned()), Err(NO_FRAMES.to_owned())),
-    };
+    let frame = service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?;
+    let (content, operatives) = intelligence.get_or_init(|| read_intelligence(recorded, language, decode)).clone();
     match &content {
         Ok(content) => extra_warnings.extend(content.warnings.iter().cloned()),
         Err(why) => extra_warnings.push(why.clone()),

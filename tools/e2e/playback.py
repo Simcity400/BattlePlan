@@ -1,16 +1,16 @@
-"""The acceptance suite's playback phase: the map headless on the viewer's paced harness and proof tool, judged
+"""The acceptance suite's playback phase: the map headless on the viewer's paced harness, judged
 against the bars of "completely smooth", and the dashboard judged from a desktop app's perf log.
 
     python tools/e2e/playback.py map --viewer <viewer.exe> --recording <file> --from-hour H --hours N --out <dir>
         [--speed 1440] [--refresh-hz 60] [--seeks 10] [--cores 0x55] [--repeat 1]
-        [--only floor,layers,layers-seeks,proof] [--repeat-roles layers]
+        [--only floor,layers,layers-seeks] [--repeat-roles layers]
         [--oversized-recording <file> [--oversized-factor K]]
     python tools/e2e/playback.py harness --viewer <viewer.exe> --out <run dir> [--cores 0x55]
         [--minutes 30] [--stop-after S] [--label NAME] -- <viewer arguments, without --out>
     python tools/e2e/playback.py dashboard --perf-log <file> --out <dir> [--refresh-hz 60] [--page NAME]
         [--playing-seconds S] [--seeks N]
 
-`harness` runs one `viewer --playback-cost` or `--playhead-proof` with its process handle taken at spawn, pinned to
+`harness` runs one `viewer --playback-cost` with its process handle taken at spawn, pinned to
 `--cores`, its peak memory sampled, the machine's load recorded before and after, its exit code kept, and stops only
 that process (on `--minutes`, or deliberately after `--stop-after` seconds); then it says WHOLE or PARTIAL.
 `map` runs the phase's set of harness runs into <dir> and writes <dir>/verdicts.md. `dashboard` judges a perf log
@@ -41,7 +41,7 @@ MEMORY_TO_START = 8 << 30
 FLOOR_FRAMES = 600
 FLOOR_PAN = 8
 SEEK_FRAMES = 15
-ROLES = ("floor", "layers", "layers-seeks", "proof")
+ROLES = ("floor", "layers", "layers-seeks")
 DEFAULT_ROLES = "floor,layers,layers-seeks"
 
 k = machine.kernel32()
@@ -136,7 +136,7 @@ def harness_run(viewer, arguments, folder, *, cores=0, minutes=30, stop_after=No
     environment["BATTLEPLAN_CACHE"] = str(folder / "recorder-cache")
     check_shader_compiler(viewer)
     environment.pop("BATTLEPLAN_PERF_LOG", None)
-    kind = "proof" if "--playhead-proof" in arguments else "paced" if "--paced" in arguments else "step"
+    kind = "paced" if "--paced" in arguments else "step"
     command = [str(viewer), *arguments, "--out", str(folder / "harness")]
     waited = held = 0.0
     while True:
@@ -175,8 +175,6 @@ def phase_runs(args, recording, page):
     else:
         missing.append({"page": page, "run": "layers-seeks", "bar": "seek: sought hour on screen",
                         "why": f"the span plays {frames:.0f} frames; the harness seeks at least {SEEK_FRAMES} apart"})
-    runs.append(("proof", ["--playhead-proof", str(recording), "--timing", "--seeks", str(args.seeks),
-                           "--speed", str(args.speed), "--hours", str(args.hours)]))
     wanted = set((args.only or DEFAULT_ROLES).split(","))
     return [run for run in runs if run[0] in wanted], missing
 
@@ -232,7 +230,7 @@ def parse(argv):
     phase.add_argument("--oversized-factor")
     phase.add_argument("--minutes", type=float, default=30)
     phase.add_argument("--out", required=True)
-    one = commands.add_parser("harness", help="one viewer harness or proof run, pinned and checked whole")
+    one = commands.add_parser("harness", help="one viewer harness run, pinned and checked whole")
     one.add_argument("--viewer", required=True)
     one.add_argument("--out", required=True, help="a new folder for the run")
     one.add_argument("--cores", default="0x55")
