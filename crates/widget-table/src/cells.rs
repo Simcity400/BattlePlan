@@ -474,14 +474,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         cc.shown(Field::Note, facts::shown(&sub));
         return format!("{}, {}", f.drawn, sub.drawn);
     }
-    let end = if flag_only {
-        x
-    } else if tag.is_some() {
-        let t = cc.cx.fit_group_label(&f.drawn, tag, cc.col.use_tags, role, (right - x).max(0.0));
-        x + cc.text_at(x, t, ink)
-    } else {
-        cc.left_text(x, &f.drawn, role, ink, right - x)
-    };
+    let end = if flag_only { x } else { cc.left_text(x, &f.drawn, role, ink, right - x) };
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
         let ink = cc.secondary();

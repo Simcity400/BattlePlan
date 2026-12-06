@@ -215,6 +215,7 @@ pub struct Event {
     pub description_key: Result<Option<String>, String>,
     pub picture: Result<Option<String>, String>,
     pub option_keys: Vec<Result<Option<String>, String>>,
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1340,6 +1341,7 @@ mod tests {
                         description_key: Ok(Some("zz_ev.1.d".to_owned())),
                         picture: Ok(Some("GFX_zz_ev_pic".to_owned())),
                         option_keys: vec![Ok(Some("zz_ev.1.a".to_owned())), Ok(None)],
+                        hidden: false,
                     })),
                     "zz_ev.bad" => Err("event refused".to_owned()),
                     _ => Ok(None),

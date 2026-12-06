@@ -154,7 +154,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let bars = widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())?;
+    let bars = widget_bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())?;
     let Some(why) = zeroed(beside, by) else { return Ok(bars) };
     let mut model = bars.into_model();
     model.spec.0.empty = Some(Arc::from(why));

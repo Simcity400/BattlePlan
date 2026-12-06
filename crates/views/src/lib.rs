@@ -340,7 +340,8 @@ impl View {
     pub fn sides(&self) -> Vec<Read> {
         let mut sides = self.beside().to_vec();
         let chooses_countries = self.options.iter().any(|o| matches!(o.kind.plain(), OptionKind::Country | OptionKind::Countries));
-        if self.program.log().is_some() && chooses_countries && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
+        let names_followed = self.family == Family::Bars && self.options.iter().any(|o| o.name == common::FOLLOW.name);
+        if ((self.program.log().is_some() && chooses_countries) || names_followed) && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
             sides.push(series::HOLDERS);
         }
         sides

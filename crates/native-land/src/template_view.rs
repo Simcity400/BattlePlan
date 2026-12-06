@@ -87,7 +87,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty(&format!("{tag} has no division templates at this date."), None);
+        b.empty("No division templates at this date.", None);
     }
     let status = |row: usize| match t.cell(row, obsolete).value() {
         Some(Value::Known(_)) => Status::Obsolete,

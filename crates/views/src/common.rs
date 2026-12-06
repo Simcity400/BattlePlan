@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
-use widget_bars::Bind;
+use widget_bars::{Bind, Who};
 use widget_core::model::{RowKey, Table};
 
-use crate::{CountryScope, OptionKind, OptionSpec, Options, When};
+use crate::labels::Labels;
+use crate::{Beside, CountryScope, OptionKind, OptionSpec, Options, When};
 
 pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
 pub const TOP_CHOICES: &[u32] = &[5, 10, 15, 20];
@@ -68,6 +69,31 @@ pub fn mixed(bind: Bind, options: &Options) -> Bind {
     let counts = options.choice(crate::chart::SHOW_AS) == crate::chart::COUNT;
     let segment_labels = options.toggle(crate::chart::BAR_LABELS.name);
     Bind { counts, segment_labels, ..countries(bind, options) }
+}
+
+pub fn followed_who(options: &Options, beside: &Beside<'_>) -> Option<Who> {
+    let tag = options.country(FOLLOW.name)?;
+    let labels = Labels::of(beside);
+    let [slot] = labels.slots(tag)[..] else { return None };
+    let (name, paint, art) = labels.who(slot);
+    if !matches!(name, widget_core::TextValue::Known(_)) {
+        return None;
+    }
+    let who = match paint {
+        Some(paint) => Who::new(name, paint),
+        None => Who::unpainted(name),
+    };
+    Some(match art {
+        Some(art) => who.art(art),
+        None => who,
+    })
+}
+
+pub fn followed(bind: Bind, options: &Options, beside: &Beside<'_>) -> Bind {
+    if bind.followed.is_none() {
+        return bind;
+    }
+    Bind { followed_who: followed_who(options, beside), ..bind }
 }
 
 pub fn countries(mut bind: Bind, options: &Options) -> Bind {

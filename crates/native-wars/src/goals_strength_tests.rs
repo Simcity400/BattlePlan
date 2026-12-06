@@ -62,7 +62,7 @@ fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress()
     assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_core::Direction::Descending)), "the furthest goal first");
     assert_eq!(program(&view.options(country(&tag(4))).unwrap(), &state, &population, &beside, 10).unwrap().len(), 1);
     let alone = program(&view.options(country(&tag(8))).unwrap(), &state, &population, &beside, 10).unwrap();
-    assert_eq!((alone.len(), alone.spec().empty.as_ref().map(|e| &*e.message)), (0, Some(format!("{} is in no faction at this hour.", tag(8)).as_str())), "no faction is a known absence");
+    assert_eq!((alone.len(), alone.spec().empty.as_ref().map(|e| &*e.message)), (0, Some(crate::faction_goals_table::NO_FACTION)), "no faction is a known absence");
     assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
 }
 
