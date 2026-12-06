@@ -1,16 +1,87 @@
-use std::sync::Arc;
-
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::{Ctx, Drawn, Family, Format, Input, Intent, Nav, Out, Previous, Value};
 
-use crate::facts::{self, Cols, Tree};
-use crate::layout::{self, BreakdownLayout, BreakdownState, Mark, Piece, printed};
-use crate::marks;
-use crate::model::{BreakdownModel, Form};
+use crate::facts;
+use crate::layout::{self, BreakdownLayout, BreakdownState, Mark, Seen2};
+use crate::level::{self, Piece, Shown, Step, Tree};
+use crate::model::{BreakdownDelta, BreakdownModel, col};
+use widget_core::model::RowKey;
 
 pub struct Breakdown;
+
+const ROW: &str = "r:";
+const OTHER: &str = "o:";
+const LABEL: &str = "n:";
+
+fn token(step: &Step) -> String {
+    match step {
+        Step::Row(k) => format!("{ROW}{}", k.as_str()),
+        Step::Other { parent, from } => format!("{OTHER}{from}:{}", parent.as_ref().map_or("", |k| k.as_str())),
+    }
+}
+
+fn step(token: &str) -> Option<Step> {
+    if let Some(k) = token.strip_prefix(ROW) {
+        return Some(Step::Row(RowKey::from(k)));
+    }
+    let rest = token.strip_prefix(OTHER)?;
+    let (from, parent) = rest.split_once(':')?;
+    Some(Step::Other { parent: (!parent.is_empty()).then(|| RowKey::from(parent)), from: from.parse().ok()? })
+}
+
+pub fn drill_to(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownState, piece: &Piece) -> Option<Vec<Step>> {
+    let tree = Tree::of(&model.rows);
+    let t = &model.rows;
+    let current = l.level.parent;
+    let mut path = state.path.clone();
+    match piece {
+        Piece::Row(k) => {
+            let i = t.position(k)?;
+            if !level::drills(model, &tree, i) {
+                return None;
+            }
+            let mut chain = vec![i];
+            let mut x = i;
+            loop {
+                let up = tree.parent[x];
+                if up == current {
+                    break;
+                }
+                let u = up?;
+                chain.push(u);
+                x = u;
+            }
+            path.extend(chain.into_iter().rev().map(|r| Step::Row(t.rows()[r].key.clone())));
+        }
+        Piece::Other { parent, from } => {
+            let at = parent.as_ref().and_then(|k| t.position(k));
+            if at != current {
+                let dominant = at?;
+                if tree.parent[dominant] != current {
+                    return None;
+                }
+                path.push(Step::Row(t.rows()[dominant].key.clone()));
+            }
+            path.push(Step::Other { parent: parent.clone(), from: *from });
+        }
+        Piece::Unaccounted(_) | Piece::Whole | Piece::Foot | Piece::Crumb(_) => return None,
+    }
+    Some(path)
+}
+
+pub fn back(state: &BreakdownState) -> BreakdownState {
+    let mut s = state.clone();
+    if s.path.len() > s.root {
+        s.path.pop();
+    }
+    s.list.hover = None;
+    s.list.pinned = None;
+    s.list.focus = None;
+    s.list.scroll = 0.0;
+    s
+}
 
 impl Family for Breakdown {
     type Model = BreakdownModel;
@@ -19,8 +90,10 @@ impl Family for Breakdown {
     type Target = Piece;
     type Hover = Option<Piece>;
 
-    fn retime(_: &BreakdownModel, _: &BreakdownLayout, hour: i32) -> Option<crate::model::BreakdownDelta> {
-        Some(crate::model::BreakdownDelta { hour: Some(hour), ..crate::model::BreakdownDelta::default() })
+    const OWN_CRUMBS: bool = true;
+
+    fn retime(_: &BreakdownModel, _: &BreakdownLayout, hour: i32) -> Option<BreakdownDelta> {
+        Some(BreakdownDelta { hour: Some(hour), ..BreakdownDelta::default() })
     }
 
     fn layout(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> BreakdownLayout {
@@ -32,28 +105,31 @@ impl Family for Breakdown {
     }
 
     fn marks(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
-        marks::marks(model, layout, state, cx, out);
+        crate::marks::marks(model, layout, state, cx, out);
     }
 
     fn reduce(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState, input: &Input<Piece>, cx: &Ctx<'_>) -> (BreakdownState, Vec<Intent>) {
+        if let Input::Key { nav: Nav::Escape, .. } = input
+            && state.path.len() > state.root
+            && state.list.pinned.is_none()
+        {
+            return (back(state), Vec::new());
+        }
         let (list, events) = state.list.reduce(input, &layout.rows(), &ListRules::of(cx));
-        let mut next = BreakdownState { list, toggled: state.toggled.clone() };
+        let mut next = BreakdownState { list, ..state.clone() };
         let mut intents = Vec::new();
         for e in events {
             match e {
-                ListEvent::Activate(Piece::Row(k)) if layout.expandable.contains(&k) => {
-                    let open = layout.open.contains(&k);
-                    if model.spec.0.form == Form::Ring {
-                        next.toggled = vec![(k.clone(), !open)];
-                        if let Some(d) = layout.expandable.first().filter(|d| **d != k) {
-                            next.toggled.push((d.clone(), false));
-                        }
-                    } else {
-                        next.toggled.retain(|(t, _)| *t != k);
-                        next.toggled.push((k, !open));
+                ListEvent::Activate(Piece::Crumb(depth)) => {
+                    next.path.truncate(usize::from(depth).max(state.root));
+                    next.list = widget_core::ListState::default();
+                }
+                ListEvent::Activate(piece) => {
+                    if let Some(path) = drill_to(model, layout, state, &piece) {
+                        next.path = path;
+                        next.list = widget_core::ListState::default();
                     }
                 }
-                ListEvent::Activate(_) => {}
                 ListEvent::Menu { target, at } => {
                     let subject = match target {
                         Some(Piece::Row(k)) => Some(k.0.clone()),
@@ -81,29 +157,89 @@ impl Family for Breakdown {
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
-        state.list.pointed(&layout.rows())
+        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Crumb(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || matches!(t, Piece::Whole | Piece::Foot)));
+        held(&state.list.pinned).or_else(|| held(&state.list.hover)).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
     }
 
     fn settle(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState) -> BreakdownState {
-        let mut toggled = state.toggled.clone();
-        toggled.retain(|(k, _)| model.rows.position(k).is_some());
-        BreakdownState { list: state.list.settled(&layout.rows()), toggled }
+        let spec = &model.spec.0;
+        let mut s = state.clone();
+        if s.seen.as_ref().is_some_and(|seen| seen.hierarchy != spec.hierarchy) {
+            s.path.truncate(s.root);
+        }
+        let tree = Tree::of(&model.rows);
+        let resolved = level::resolve(model, &tree, &s.path);
+        s.path.truncate(resolved.depth.max(s.root));
+        if s.path != state.path {
+            s.list = widget_core::ListState::default();
+            return s;
+        }
+        let fresh = layout.fresh;
+        s.colours = if fresh { layout.level.assigned.clone() } else { level::merge(&state.colours, &layout.level.assigned) };
+        s.opened = layout.level.opened.clone();
+        s.seen = Some(Seen2 { hour: model.hour, basis: spec.basis.clone(), hierarchy: spec.hierarchy.clone(), form: spec.form, path: s.path.clone() });
+        s.list = s.list.settled(&layout.rows());
+        if let Some(h) = s.list.hover.clone()
+            && !layout.index.contains_key(&h)
+            && !layout.anchors.contains_key(&h)
+            && !matches!(h, Piece::Whole | Piece::Foot | Piece::Crumb(_))
+        {
+            s.list.hover = None;
+        }
+        s
     }
 
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
-        tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
+        let tip = tooltip(model, layout, target)?;
+        let anchor = match (model.spec.0.form, layout.dial) {
+            (crate::Form::Ring, Some(d)) if !matches!(target, Piece::Whole | Piece::Foot) => d,
+            _ => posed.unwrap_or(tip.anchor),
+        };
+        Some(Tooltip { anchor, ..tip })
     }
 
     fn pinned(state: &BreakdownState, target: &Piece) -> bool {
         state.list.pinned.as_ref() == Some(target)
     }
 
+    fn back(model: Option<&BreakdownModel>, state: &BreakdownState) -> Option<widget_core::frame::Drill> {
+        let model = model?;
+        let d = layout::drilled_of(model, state)?;
+        Some(widget_core::frame::Drill { title: Some(d.title), suffix: String::new(), parent: d.parent, path: d.path.into_iter().skip(1).collect() })
+    }
+
+    fn leave(state: &BreakdownState) -> BreakdownState {
+        back(state)
+    }
+
+    fn root_of(model: Option<&BreakdownModel>, state: &BreakdownState) -> Vec<String> {
+        let mut out: Vec<String> = state.path.iter().map(token).collect();
+        let label = model.and_then(|m| {
+            let tree = Tree::of(&m.rows);
+            level::crumbs(m, &tree, &state.path).last().map(|(name, _, _)| name.clone())
+        });
+        out.extend(label.map(|l| format!("{LABEL}{l}")));
+        out
+    }
+
+    fn rooted(state: &BreakdownState, root: &[String]) -> BreakdownState {
+        let steps: Vec<Step> = root.iter().filter_map(|t| step(t)).collect();
+        let label = root.iter().find_map(|t| t.strip_prefix(LABEL)).map(str::to_owned);
+        let mut s = state.clone();
+        if s.root == steps.len() && s.path.starts_with(&steps) && s.root_label == label {
+            return s;
+        }
+        let kept: Vec<Step> = if s.path.starts_with(&steps) { s.path[steps.len()..].to_vec() } else { Vec::new() };
+        s.path = steps.iter().cloned().chain(kept).collect();
+        s.root = steps.len();
+        s.root_label = label;
+        s
+    }
+
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
-        let rows = layout.list.iter().flat_map(|l| l.rows.iter().flat_map(|r| r.marks.iter()));
         layout
             .picture
             .iter()
-            .chain(rows)
             .filter_map(|m| match m {
                 Mark::Shown { subject, fact, shown } => Some(Drawn { subject: subject.clone(), fact: (*fact).to_owned(), shown: *shown }),
                 _ => None,
@@ -112,52 +248,119 @@ impl Family for Breakdown {
     }
 }
 
-pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
-    let t = &model.rows;
+fn verb_label(model: &BreakdownModel) -> String {
     let spec = &model.spec.0;
-    let cols = Cols::of(t);
-    let tree = Tree::of(t, &cols);
-    let whole = facts::whole(t, &cols, &tree, spec);
+    facts::measure_words(spec.unit.as_deref(), &spec.label)
+}
+
+fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
+    let f = facts::figure(v, &model.spec.0.format, false);
+    TipRow::of(verb_label(model), &f).strong()
+}
+
+fn share_row(label: String, share: Option<f64>) -> Option<TipRow> {
+    share.map(|s| TipRow::new(label, TipValue::Figure(facts::share_text(s))))
+}
+
+fn notes(model: &BreakdownModel, s: &Shown) -> Vec<String> {
+    let t = &model.rows;
+    let mut out = Vec::new();
+    if let Some(i) = s.row {
+        if let Some(r) = level::name_of(t, i).and_then(facts::partial_name) {
+            out.push(r.to_owned());
+        }
+        if let Some(n) = level::text_of(t, i, col::NOTE) {
+            out.push(n.to_owned());
+        }
+    }
+    if let Some(r) = facts::missing_reason(&s.value).or_else(|| facts::lower(&s.value)) {
+        out.push(r.to_owned());
+    }
+    if matches!(s.piece, Piece::Unaccounted(_)) {
+        out.push(level::UNACCOUNTED_REASON.to_owned());
+    }
+    out.dedup();
+    out
+}
+
+fn whole_share(model: &BreakdownModel, s: &Shown) -> Option<f64> {
+    let w = level::amount(&model.spec.0.whole).filter(|w| *w > 0.0)?;
+    let a = level::amount(&s.value)?;
+    (a >= 0.0).then(|| (a / w).min(1.0))
+}
+
+fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown> {
+    layout.level.parts.iter().find(|p| p.own.iter().any(|o| o.piece == *piece))
+}
+
+pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
+    let spec = &model.spec.0;
     let anchor = layout.anchor(target);
-    let unit = spec.unit.as_deref();
-    let (title, rows, note) = match target {
+    let hour = Some(model.hour);
+    match target {
         Piece::Whole => {
-            let mut rows = whole.tip_rows(spec.comparison.as_ref().and_then(|c| c.note.as_deref()));
-            if let Some(first) = rows.first_mut() {
-                first.value = first.value.clone().unit(unit);
+            let whole = layout::shown_whole(model, &layout.level);
+            let mut rows = vec![figure_row(model, whole)];
+            let note = facts::missing_reason(whole).or_else(|| facts::lower(whole)).map(str::to_owned);
+            if let Some(n) = note {
+                rows.push(TipRow::new("", TipValue::Text(n)));
             }
-            (spec.label.to_string(), rows, spec.period.as_ref().map(|p| facts::name_of(p).drawn))
+            Some(Tooltip::new(facts::TOTAL, hour, rows, anchor))
         }
-        Piece::Rest => {
-            let rest = whole.rest.as_ref()?;
-            (facts::REST.to_owned(), vec![TipRow::of(&*spec.label, &printed(rest, &spec.format)).unit(unit)], Some(facts::REST_REASON.to_owned()))
+        Piece::Crumb(_) => None,
+        Piece::Foot => {
+            let plan_left = layout.level.skipped.first().map(|&i| (level::plain_name(&model.rows, i), level::text_of(&model.rows, i, col::NOTE).map(str::to_owned)));
+            let (title, why) = match plan_left {
+                Some(x) => x,
+                None => spec.since.as_ref().map(|(d, w)| (format!("Since {d}"), Some(w.to_string())))?,
+            };
+            Some(Tooltip::new(title, hour, Vec::new(), anchor).note(why))
         }
-        Piece::Row(k) => {
-            let i = t.position(k)?;
-            let mut it = facts::item(t, &cols, &tree, spec, &whole, i);
-            let unshown = layout.picture.iter().chain(layout.list.iter().flat_map(|l| l.rows.iter().flat_map(|r| r.marks.iter()))).any(|m| matches!(m, Mark::Shown { subject, fact: "art", shown: widget_core::Shown::Missing } if **subject == *k.0));
-            it.art = facts::art_of(t, &cols, i).filter(|_| unshown).map(|a| Arc::clone(&a.short));
-            let mut rows = it.tip_rows(whole.withheld.as_ref());
-            if let Some(first) = rows.first_mut() {
-                first.value = first.value.clone().unit(unit);
-                first.strong = true;
-                first.swatch = t.cell(i, cols.paint).paint().filter(|_| tree.parent[i].is_none());
+        _ => {
+            let s = layout.shown(target)?;
+            let mut rows = vec![figure_row(model, &s.value)];
+            if let (Some(label), Some(i)) = (spec.count_label.as_deref(), s.row)
+                && let Some(units) = model.rows.column(col::COUNT).and_then(|k| model.rows.cell(i, k).value())
+            {
+                rows.push(TipRow::of(label, &facts::figure(units, &Format::Integer, false)));
+                if let Some(per) = spec.per_unit.as_deref() {
+                    let avg = match (level::amount(&s.value), level::amount(units)) {
+                        (Some(v), Some(u)) if u > 0.0 => TipValue::Figure(format!("{:.2} {}", v / u, spec.unit.as_deref().unwrap_or(""))),
+                        _ => TipValue::Text(facts::NOT_RECORDED.to_owned()),
+                    };
+                    rows.push(TipRow::new(per, avg));
+                }
             }
-            let kids = facts::shown_children(t, &cols, &tree, i);
-            for (n, &kid) in kids.iter().enumerate() {
-                let name = t.cell(kid, cols.name).text().map(|x| facts::name_of(x).drawn).unwrap_or_default();
-                let v = facts::cell_value(t, kid, cols.value);
-                let mut row = TipRow::of(name, &printed(&v, &spec.format)).unit(unit);
+            rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)));
+            let within = parent_of(layout, target).map(|p| (p.name.clone(), s.within));
+            let level_parent = layout.level.parent.map(|p| level::plain_name(&model.rows, p));
+            match within {
+                Some((name, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share)),
+                None => {
+                    if let Some(name) = level_parent.filter(|_| layout.level.depth > 0 || !layout.level.skipped.is_empty()) {
+                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share));
+                    }
+                }
+            }
+            let mut own: Vec<&Shown> = s.own.iter().filter(|o| o.amount.is_some()).collect();
+            own.sort_by(|a, b| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0)));
+            let more = own.len().saturating_sub(5);
+            for (n, o) in own.into_iter().take(5).enumerate() {
+                let f = facts::figure(&o.value, &spec.format, false);
+                let mut row = TipRow::of(o.name.clone(), &f);
                 row.indent = true;
                 row.divider = n == 0;
                 rows.push(row);
             }
-            let note = match &spec.whole {
-                widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, reason, .. } => Some(reason.as_str().to_owned()),
-                _ => tree.parent[i].and_then(|p| t.cell(p, cols.name).text()).map(|n| facts::name_of(n).drawn),
-            };
-            (facts::name_of(it.name).drawn, rows, note)
+            if more > 0 {
+                let mut row = TipRow::new(format!("{more} {}", facts::MORE), TipValue::Text(String::new()));
+                row.indent = true;
+                rows.push(row);
+            }
+            let said = notes(model, s);
+            let art = layout::art_of_row(model, s).filter(|(_, country)| *country).map(|(a, _)| a);
+            let note = (!said.is_empty()).then(|| said.join("\n"));
+            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note))
         }
-    };
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).note(note))
+    }
 }

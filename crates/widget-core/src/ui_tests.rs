@@ -41,6 +41,7 @@ fn content() -> FrameContent {
         busy: false,
         window: None,
         back: None,
+        exported: None,
     }
 }
 
@@ -72,13 +73,16 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     sorted.sort_unstable();
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
-    assert_eq!(stages.last(), Some(&8));
-    let tight = frame::layout(&c, 120.0, 300.0, true, &cx);
+    assert_eq!(stages.last(), Some(&frame::TIME_FOLDED));
+    let tight = frame::layout(&c, 240.0, 300.0, true, &cx);
     let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
-    assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last stage keeps the country and time icons and moves the view into the gear");
+    assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last full stage keeps the country and time icons and moves the view into the gear");
     assert_eq!(tight.folded, vec![FrameControl::ViewMenu], "the gear offers what the header folded away");
     assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
-    assert_eq!(tight.controls.last().unwrap().rect.x1, 120.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 240.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+    let tiny = frame::layout(&c, 200.0, 300.0, true, &cx);
+    assert_eq!(tiny.controls.iter().map(|p| p.control).collect::<Vec<_>>(), vec![FrameControl::Country, FrameControl::Menu], "below 230 px the time folds into the gear too");
+    assert_eq!((tiny.folded, tiny.icon), (vec![FrameControl::ViewMenu, FrameControl::Time], None), "and the widget icon goes");
 }
 
 #[test]
@@ -2828,4 +2832,38 @@ fn axis_ticks_drop_decimals_only_when_every_tick_is_whole() {
     assert_eq!(crate::paint::tick_labels(&at(&[0, 5, 10, 15, 20], 0), &two), ["0", "5", "10", "15", "20"], "5, not 5.00");
     let mixed = crate::paint::tick_labels(&at(&[0, 25, 50], 1), &two);
     assert!(mixed.iter().any(|l| l.contains('.')), "a fractional tick keeps every tick's decimals so they line up: {mixed:?}");
+}
+
+#[test]
+fn a_drilled_header_puts_back_in_the_icon_slot_takes_the_drilled_title_and_keeps_every_chip() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let drill = crate::frame::Drill { title: Some("Heavy Tank Spending".into()), suffix: String::new(), parent: Some("Land Spending".into()), path: vec!["Land".into(), "Heavy Tank".into()] };
+    let c = FrameContent { measure: Some("All".into()), back: Some(drill.clone()), ..content() };
+    let plain = frame::layout(&content(), 900.0, 300.0, true, &cx);
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    assert!(l.icon.is_none() && l.back.is_some_and(|b| plain.icon.is_some_and(|i| (b.centre().x - i.centre().x).abs() < 1.0)), "the back button takes the icon's slot");
+    assert_eq!(l.title.as_ref().map(|(x, _)| *x), plain.title.as_ref().map(|(x, _)| *x), "so the header gains no width");
+    let controls: Vec<FrameControl> = l.controls.iter().map(|p| p.control).collect();
+    assert_eq!(controls, [FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "country, view, time and gear all stay");
+    assert!(l.measure.is_some(), "the measure stays");
+    assert_eq!((drill.back("Army size"), drill.path("Army size")), ("Back To Land Spending".to_owned(), "Army size \u{203a} Land \u{203a} Heavy Tank".to_owned()));
+    let narrow = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let country = narrow.controls.iter().find(|p| p.control == FrameControl::Country).expect("country");
+    assert!(matches!(&country.look, frame::Look::Chip { text: None, flag: Some(_), .. }), "below 680 px a drilled header shows the country by its flag");
+}
+
+#[test]
+fn an_exported_header_draws_no_controls_and_only_the_parts_the_export_keeps() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let shown = |title: bool, country: bool| frame::layout(&FrameContent { exported: Some(crate::Exported { title, country }), ..content() }, 900.0, 300.0, true, &cx);
+    let both = shown(true, true);
+    assert_eq!(both.controls.iter().map(|p| p.control).collect::<Vec<_>>(), [FrameControl::Country], "no back, chips or gear: the country alone, right-aligned");
+    assert!(both.icon.is_some() && both.title.is_some() && both.measure.is_none());
+    assert!(matches!(&both.controls[0].look, frame::Look::Chip { chevron: false, .. }), "the country is named, not a menu");
+    let none = shown(false, false);
+    assert!(none.title.is_none() && none.controls.is_empty() && none.icon.is_none(), "with Title and Country off there is no header");
+    assert!(none.body.y0 < both.body.y0, "and the body takes its room");
+    assert!(shown(true, false).controls.is_empty());
 }

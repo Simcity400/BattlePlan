@@ -8,8 +8,8 @@ use dataset::{COMPOSITION, Facts, Identities, Identity, Names, Registration, Sta
 use native_world::territory_breakdown;
 use replay_data::rows::{Recorded, TableId, TagNameRow, TerritoryRegionTotalRow, TerritoryTotalRow};
 use timeline::Span;
-use views::{Beside, Options, Population, Program};
-use widget_breakdown::{Form, child_key, col};
+use views::{Beside, Side, Options, Population, Program};
+use widget_breakdown::{child_key, col};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -235,36 +235,31 @@ fn territory_regions_splits_world_by_country_and_strategic_region_reconciles_unr
     assert!(matches!(name(bare_h0, "world/KAA#0/10"), TextValue::Partial { text, reason, .. } if text.as_str() == "Region 10" && reason.as_str().contains("definitions")));
 }
 
+fn parts_state(rows: &[(Option<&str>, Option<&str>, &str, i64)]) -> State {
+    let columns = dataset::parts::columns(dataset::ColumnSpec::new(dataset::parts::VALUE, dataset::CellKind::Value, "test")).iter().map(|c| widget_core::model::Column::new(c.key, c.label)).collect();
+    let mut table = widget_core::model::Table::new(columns);
+    for &(parent, part, name, value) in rows {
+        let row = dataset::parts::Row { owner: "world", parent, part, name: TextValue::Known(widget_core::Text::new(name).unwrap()), paint: None, art: None, value: Value::known(Fixed::integer(i128::from(value))), composition: None };
+        table.push(row.key(), row.cells()).unwrap();
+    }
+    State { table, missing: None, population: Population::default() }
+}
+
 #[test]
-fn territory_breakdown_view_projects_world_countries_and_regions_through_shared_mapping() {
-    let view = &territory_breakdown::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("territory-breakdown", "default", "Territory Breakdown", "Diplomacy", "Parts"));
-    assert!(native_world::VIEWS.iter().any(|v| v.id() == view.id()), "territory-breakdown/default is registered");
-    assert_eq!(view.hosted(), Ok(()));
-
-    let campaign = campaign();
-    let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
-    let inst = territory_breakdown::TERRITORY_REGIONS.instance(territory_breakdown::TERRITORY_REGIONS.defaults());
-    let by_hour = dataset_fixtures::states(&campaign, reg_ds, &inst);
-
-    let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("territory-breakdown is a breakdown") };
-    let model = program(&Options::defaults(view.options), &by_hour[&0], &Population::default(), &Beside::NONE, 0).unwrap();
-    assert_eq!(model.spec.0.form, Form::Parts, "parts until another layout is chosen");
-    let ring = Options::of(view.options, [("form".to_owned(), views::OptionValue::Choice("ring".into()))]).unwrap();
-    assert_eq!(program(&ring, &by_hour[&0], &Population::default(), &Beside::NONE, 0).unwrap().spec.0.form, Form::Ring);
-    assert_eq!(model.spec.0.label.as_ref(), "Controlled");
-    assert_eq!(model.spec.0.unit.as_deref(), Some("States"));
-    assert_eq!(model.spec.0.whole, Value::known(Fixed::from_i64(85, 1).unwrap()));
-    let val_col = model.rows.column(col::VALUE).unwrap();
-    let at = |key: &str| {
-        let row = model.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("row {key:?} missing"));
-        model.rows.cell(row, val_col).value().unwrap().clone()
-    };
-    assert_eq!(at("KAA#0"), Value::known(Fixed::integer(4)));
-    assert_eq!(at(&child_key("KAA#0", "10")), Value::known(Fixed::from_i64(25, 1).unwrap()));
-    assert_eq!(at(&child_key("KAA#0", "~region")), Value::known(Fixed::integer(1)));
-    assert_eq!(at("~unheld"), Value::known(Fixed::from_i64(15, 1).unwrap()));
-    assert_eq!(at(&child_key("~unheld", "11")), Value::known(Fixed::from_i64(15, 1).unwrap()));
+fn territory_share_drills_from_a_country_into_its_strategic_regions_except_under_occupied() {
+    assert!(!native_world::VIEWS.iter().any(|v| v.kind == "territory-breakdown"), "Territory Breakdown is gone: its saved widgets become Territory's Share view");
+    let view = &native_world::territory_share::SHARE;
+    let share = parts_state(&[(None, None, "World", 10), (None, Some("KAA#0"), "Kaaland", 6), (None, Some("KBB#1"), "Kbbland", 4)]);
+    let regions = parts_state(&[(None, None, "World", 10), (None, Some("KAA#0"), "Kaaland", 6), (Some("KAA#0"), Some("10"), "North Sea", 4), (Some("KAA#0"), Some("11"), "Baltic", 2), (None, Some("KBB#1"), "Kbbland", 4)]);
+    let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("territory/share is a breakdown") };
+    let sides = [Side::Read(Arc::new(regions))];
+    let model = program(&Options::defaults(view.options), &share, &Population::default(), &Beside::new(view.beside(), &sides), 0).unwrap();
+    assert!(model.rows.position(&RowKey::from(child_key("KAA#0", "10").as_str())).is_some(), "a country holds its regions");
+    let title = model.rows.position(&RowKey::from("KAA#0")).and_then(|i| model.rows.cell(i, model.rows.column(col::TITLE).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
+    assert_eq!(title.as_deref(), Some("Kaaland Territory"));
+    let occupied = Options::of(view.options, [("rule".to_owned(), views::OptionValue::Choice(Arc::from("occupied")))]).unwrap();
+    let model = program(&occupied, &share, &Population::default(), &Beside::new(view.beside(), &sides), 0).unwrap();
+    assert!(model.rows.position(&RowKey::from(child_key("KAA#0", "10").as_str())).is_none(), "the regions dataset has no Occupied rule, so countries do not drill");
 }
 
 fn measure_breakdown_campaign() -> Campaign {
@@ -371,64 +366,15 @@ fn measure_breakdown_campaign() -> Campaign {
     }
 }
 
-#[test]
-fn territory_breakdown_supports_all_measures_owned_rule_parts_and_mosaic_forms_and_country_filter() {
-    use views::OptionValue;
 
+#[test]
+fn territory_regions_read_every_measure_and_the_owned_rule() {
     let camp = measure_breakdown_campaign();
     let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
-    let view = &territory_breakdown::DEFAULT;
-    let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("territory-breakdown is a breakdown") };
-
-    for (measure, rule, form_key, expected_form, expected_label, expected_unit, expected_whole, expected_kaa) in [
-        ("provinces", "owned", "parts", Form::Parts, "Owned", "Provinces", 63i64, 28i64),
-        ("victoryPoints", "controlled", "mosaic", Form::Mosaic, "Controlled", "VP", 140, 50),
-        ("area", "owned", "ring", Form::Ring, "Owned", "Map Cells", 2300, 900),
-        ("states", "owned", "parts", Form::Parts, "Owned", "States", 6, 2),
-    ] {
+    for (measure, rule, whole, kaa) in [("provinces", "owned", 63i64, 28i64), ("victoryPoints", "controlled", 140, 50), ("area", "owned", 2300, 900), ("states", "owned", 6, 2)] {
         let params = territory_breakdown::TERRITORY_REGIONS.params([("measure", measure), ("rule", rule)]).unwrap();
-        let inst = territory_breakdown::TERRITORY_REGIONS.instance(params);
-        let states = dataset_fixtures::states(&camp, reg_ds, &inst);
-        let opts = view
-            .options([
-                ("measure".to_owned(), OptionValue::Choice(Arc::from(measure))),
-                ("rule".to_owned(), OptionValue::Choice(Arc::from(rule))),
-                ("form".to_owned(), OptionValue::Choice(Arc::from(form_key))),
-            ])
-            .unwrap();
-        let model = program(&opts, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
-        assert_eq!(model.spec.0.form, expected_form, "{measure}/{rule}");
-        assert_eq!(model.spec.0.label.as_ref(), expected_label, "{measure}/{rule}");
-        assert_eq!(model.spec.0.unit.as_deref(), Some(expected_unit), "{measure}/{rule}");
-        assert_eq!(model.spec.0.whole, Value::known(Fixed::integer(i128::from(expected_whole))), "{measure}/{rule}");
-        let val_col = model.rows.column(col::VALUE).unwrap();
-        let kaa = model.rows.position(&RowKey::from("KAA#0")).unwrap();
-        assert_eq!(model.rows.cell(kaa, val_col).value(), Some(&Value::known(Fixed::integer(i128::from(expected_kaa)))), "{measure}/{rule}");
-
-        let only_kaa = view
-            .options([
-                ("measure".to_owned(), OptionValue::Choice(Arc::from(measure))),
-                ("rule".to_owned(), OptionValue::Choice(Arc::from(rule))),
-                ("form".to_owned(), OptionValue::Choice(Arc::from(form_key))),
-                ("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KAA")])),
-            ])
-            .unwrap();
-        let filtered = program(&only_kaa, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
-        assert_eq!(filtered.spec.0.whole, Value::known(Fixed::integer(i128::from(expected_kaa))), "{measure}/{rule} filtered whole");
-        assert!(filtered.rows.position(&RowKey::from("KAA#0")).is_some());
-        assert!(filtered.rows.position(&RowKey::from("KBB#1")).is_none());
-        assert!(filtered.rows.position(&RowKey::from(child_key("KAA#0", "10").as_str())).is_some());
-        assert!(model.spec.0.names_in_ring, "{measure}/{rule}: names stay in the ring by default");
-
-        let unnamed = view
-            .options([
-                ("measure".to_owned(), OptionValue::Choice(Arc::from(measure))),
-                ("rule".to_owned(), OptionValue::Choice(Arc::from(rule))),
-                ("form".to_owned(), OptionValue::Choice(Arc::from(form_key))),
-                ("namesInRing".to_owned(), OptionValue::Toggle(false)),
-            ])
-            .unwrap();
-        let unnamed = program(&unnamed, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
-        assert_eq!(unnamed.spec.0.names_in_ring, expected_form != Form::Ring, "{measure}/{rule}: Names in ring takes names out of a ring only");
+        let states = dataset_fixtures::states(&camp, reg_ds, &territory_breakdown::TERRITORY_REGIONS.instance(params));
+        assert_eq!(value(&states[&0], "world"), &Value::known(Fixed::integer(i128::from(whole))), "{measure}/{rule}");
+        assert_eq!(value(&states[&0], "world/KAA#0"), &Value::known(Fixed::integer(i128::from(kaa))), "{measure}/{rule}");
     }
 }

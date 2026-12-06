@@ -1,7 +1,7 @@
 use scene_marks::{Fades, Patch};
 use scene_style::{Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
-use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Tint, Who, child_key};
+use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, BreakdownState, Form, Step, Who, child_key};
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::value::{Bound, Reason};
@@ -18,9 +18,11 @@ pub enum Shape {
     DockyardLowerBound,
     TerritoryMissing,
     NarrowRing,
+    DrilledParts,
+    TinyParts,
 }
 
-pub const SHAPES: [Shape; 7] = [Shape::SpendingRing, Shape::TerritoryRing, Shape::TerritoryMosaic, Shape::CasualtyParts, Shape::DockyardLowerBound, Shape::TerritoryMissing, Shape::NarrowRing];
+pub const SHAPES: [Shape; 9] = [Shape::SpendingRing, Shape::TerritoryRing, Shape::TerritoryMosaic, Shape::CasualtyParts, Shape::DockyardLowerBound, Shape::TerritoryMissing, Shape::NarrowRing, Shape::DrilledParts, Shape::TinyParts];
 
 impl Shape {
     pub fn name(self) -> &'static str {
@@ -32,12 +34,15 @@ impl Shape {
             Shape::DockyardLowerBound => "lower_bound",
             Shape::TerritoryMissing => "missing_part",
             Shape::NarrowRing => "narrow",
+            Shape::DrilledParts => "drilled",
+            Shape::TinyParts => "tiny",
         }
     }
 
     pub fn size(self) -> (f32, f32) {
         match self {
             Shape::NarrowRing => (300.0, 240.0),
+            Shape::TinyParts => (220.0, 240.0),
             _ => (560.0, 300.0),
         }
     }
@@ -79,17 +84,14 @@ pub fn power_spending(reply: &PowerSpendingReply, form: Form) -> Result<Valid<Br
         (Some(t), n) => Value::partial(Fixed::integer(i128::from(t)), reason(&format!("Spending was not recorded for {n} hours.")), Bound::Partial),
         (None, _) => Value::NotRecorded(reason("Spending was not recorded.")),
     };
-    b.whole(whole).unit("PP").period(text(&format!("Spent since {}", reply.from)));
-    if reply.unrecorded_hours > 0 {
-        b.unrecorded(&format!("{} hours not recorded", reply.unrecorded_hours));
-    }
-    b.comparison("Gained", reply.gained.map_or_else(|| Value::NotRecorded(reason("Some gains were not recorded.")), known), Some("1 PP lost at the cap."));
+    b.title("Political Power Spending").whole(whole).unit("PP").since(&reply.from, "Power spending is counted from the last load.");
+    let _ = reply.gained;
     for it in &reply.items {
         let value = it.amount.map_or_else(|| Value::NotRecorded(reason(&format!("{} was not recorded.", it.name))), known);
         let who = if it.key == "other" { Who::unpainted(text(&it.name)) } else { Who::named(&it.name, Paint::Series(it.ordinal)) };
-        b.part(&it.key, who, value);
-        for (k, n, o, v) in &it.children {
-            b.child(&it.key, k, Who::unpainted(text(n)), Tint::Of(*o), known(*v));
+        b.part(&it.key, who, value).title(&format!("{} \u{b7} Political Power", it.name));
+        for (k, n, _, v) in &it.children {
+            b.child(&it.key, k, Who::unpainted(text(n)), known(*v));
         }
     }
     b.build()
@@ -104,15 +106,15 @@ pub struct TerritoryReply {
 
 pub fn territory(reply: &TerritoryReply, form: Form) -> Result<Valid<BreakdownModel>, Refusal> {
     let mut b = BreakdownBuilder::new(reply.hour, form, "Controlled", Format::Integer);
-    b.whole(known(reply.total)).unit("states").period(text("Controlled by every country"));
+    b.title("Territory").whole(known(reply.total)).unit("States");
     for &(e, states) in &reply.holders {
         let value = states.map_or_else(|| Value::NotRecorded(reason(&format!("{} was not read at this hour.", NAMES[e]))), known);
         let who = Who::named(NAMES[e], Paint::Series(e as u8));
         let who = if e % 5 == 4 { who } else { who.art(Art::new(format!("flag:{e}"), TAGS[e])) };
-        b.part(&format!("slot:{e}"), who, value);
+        b.part(&format!("slot:{e}"), who, value).country(TAGS[e]).title(&format!("{} Territory", NAMES[e]));
     }
     if reply.unheld > 0 {
-        b.part("~unheld", Who::unpainted(text("Held by no country")), known(reply.unheld));
+        b.part("~unheld", Who::unpainted(text("Held By No Country")), known(reply.unheld)).rest();
     }
     b.build()
 }
@@ -130,13 +132,13 @@ pub fn casualties(reply: &CasualtyReply, form: Form) -> Result<Valid<BreakdownMo
         Some(w) => Value::partial(Fixed::integer(i128::from(read)), reason(&format!("{w} was not read."), ), Bound::AtLeast),
         None => known(read),
     };
-    b.whole(whole).unit("casualties").period(text("Lost since 1 Jan 1936"));
+    b.title("Casualties Breakdown").whole(whole).unit("Casualties");
     for (i, (war, enemies)) in reply.wars.iter().enumerate() {
         let key = format!("war:{i}");
         let sum: i64 = enemies.iter().map(|(_, v)| v).sum();
-        b.part(&key, Who::named(war, Paint::Series((i * 3) as u8)), known(sum));
+        b.part(&key, Who::unpainted(text(war)), known(sum)).title(&format!("{war} Casualties"));
         for &(e, v) in enemies {
-            b.child(&key, &format!("slot:{e}"), Who::named(NAMES[e], Paint::Series(e as u8)).art(Art::new(format!("flag:{e}"), TAGS[e])), Tint::Of(e as u8), known(v));
+            b.child(&key, &format!("slot:{e}"), Who::named(NAMES[e], Paint::Series(e as u8)).art(Art::new(format!("flag:{e}"), TAGS[e])), known(v)).country(TAGS[e]);
         }
     }
     if let Some(w) = &reply.unread_war {
@@ -177,9 +179,9 @@ fn casualty_reply(hour: i32) -> CasualtyReply {
 }
 
 fn dockyard(hour: i32) -> Result<Valid<BreakdownModel>, Refusal> {
-    let mut b = BreakdownBuilder::ring(hour, "Used", Format::Integer);
+    let mut b = BreakdownBuilder::new(hour, Form::Ring, "Used", Format::Integer);
     let repairs = wave(2, hour, 211.0);
-    b.whole(Value::partial(Fixed::integer(i128::from(repairs)), reason("New ships and refits were not recorded."), Bound::AtLeast)).unit("IC").period(text("Used since 1 Jan 1936"));
+    b.title("Dockyard Spending").whole(Value::partial(Fixed::integer(i128::from(repairs)), reason("New ships and refits were not recorded."), Bound::AtLeast)).unit("IC");
     b.part("repair", Who::named("Repairs", Paint::Series(2)), known(repairs));
     b.part("new", Who::named("New ships", Paint::Series(0)), Value::NotRecorded(reason("Spending on new ships was not recorded.")));
     b.part("refit", Who::named("Refits", Paint::Series(1)), Value::NotRecorded(reason("Spending on refits was not recorded.")));
@@ -191,7 +193,7 @@ pub fn model(shape: Shape, hour: i32) -> Valid<BreakdownModel> {
         Shape::SpendingRing | Shape::NarrowRing => power_spending(&spending_reply(hour, false), Form::Ring),
         Shape::TerritoryRing => territory(&territory_reply(hour, None), Form::Ring),
         Shape::TerritoryMosaic => territory(&territory_reply(hour, None), Form::Mosaic),
-        Shape::CasualtyParts => casualties(&casualty_reply(hour), Form::Parts),
+        Shape::CasualtyParts | Shape::DrilledParts | Shape::TinyParts => casualties(&casualty_reply(hour), Form::Parts),
         Shape::DockyardLowerBound => dockyard(hour),
         Shape::TerritoryMissing => territory(&territory_reply(hour, Some(1)), Form::Mosaic),
     };
@@ -199,16 +201,16 @@ pub fn model(shape: Shape, hour: i32) -> Valid<BreakdownModel> {
 }
 
 pub fn frame(shape: Shape, playing: bool) -> FrameContent {
-    let (title, summary, icon) = match shape {
-        Shape::SpendingRing | Shape::NarrowRing => ("Political power spending", "By purpose", widget_core::Icon::Sunburst),
-        Shape::TerritoryRing | Shape::TerritoryMosaic | Shape::TerritoryMissing => ("Territory breakdown", "States", widget_core::Icon::Sunburst),
-        Shape::CasualtyParts => ("Casualties", "By war", widget_core::Icon::Sunburst),
-        Shape::DockyardLowerBound => ("Dockyard spending", "By purpose", widget_core::Icon::Sunburst),
+    let (title, _summary, icon) = match shape {
+        Shape::SpendingRing | Shape::NarrowRing => ("Political Power Spending", "By purpose", widget_core::Icon::Sunburst),
+        Shape::TerritoryRing | Shape::TerritoryMosaic | Shape::TerritoryMissing => ("Territory", "States", widget_core::Icon::Sunburst),
+        Shape::CasualtyParts | Shape::DrilledParts | Shape::TinyParts => ("Casualties Breakdown", "By war", widget_core::Icon::Sunburst),
+        Shape::DockyardLowerBound => ("Dockyard Spending", "By purpose", widget_core::Icon::Sunburst),
     };
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
-        summary: Some(summary.into()),
+        summary: None,
         country: None,
         views: None,
         time: Some(TimeChip::Live { playing }),
@@ -217,6 +219,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         busy: false,
         window: None,
         back: None,
+        exported: None,
     }
 }
 
@@ -232,7 +235,11 @@ pub struct BreakdownLive {
 
 impl BreakdownLive {
     pub fn new(shape: Shape, size: (f32, f32)) -> Self {
-        Self { shape, panel: Panel::new(frame(shape, true), subject(), size), reading: i32::MIN }
+        let mut panel = Panel::new(frame(shape, true), subject(), size);
+        if shape == Shape::DrilledParts {
+            panel.set_state(BreakdownState { path: vec![Step::Row(widget_core::model::RowKey::from("war:0"))], ..BreakdownState::default() });
+        }
+        Self { shape, panel, reading: i32::MIN }
     }
 
     pub fn step(&mut self, cx: &Ctx<'_>, hour: f64, clock: &Clock, fades: Fades, playing: bool) -> (Patch, bool) {

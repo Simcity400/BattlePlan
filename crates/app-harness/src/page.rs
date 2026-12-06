@@ -789,13 +789,13 @@ impl Widget {
         let body = frame(&mut b, c, self, "Share of total");
         let st = &c.s.breakdown;
         let members = self.members(8);
-        let r_out = (body.height().min(body.width() * 0.45) * 0.5).min(st.ring_radius_max).floor();
-        let r_in = r_out * (1.0 - st.inner_width_ratio);
+        let r_out = (body.height().min(body.width() * 0.45) * 0.5).min(st.ring_wide * 0.5).floor();
+        let r_in = r_out * (1.0 - st.ring_thickness);
         let centre = Point::new(body.x0 + r_out, body.y0 + body.height() * 0.5);
         let totals = |kk: f64| members.iter().map(|&e| c.e[e].value(kk)).sum::<f64>();
         let (s0, s1) = (totals(k as f64), totals(k as f64 + 1.0));
         let mut a0 = (-std::f64::consts::FRAC_PI_2, -std::f64::consts::FRAC_PI_2);
-        let legend_x = body.x0 + 2.0 * r_out + st.list_gap;
+        let legend_x = body.x0 + 2.0 * r_out + st.ring_list_gap;
         for (i, &e) in members.iter().enumerate() {
             let ent = &c.e[e];
             let d0 = c.e[e].value(k as f64) / s0 * std::f64::consts::TAU;
@@ -806,7 +806,7 @@ impl Widget {
                 centre,
                 (r_in, r_out),
                 Tween::new((a0.0 as f32, a1.0 as f32), (a0.1 as f32, a1.1 as f32)),
-                st.sector_gap_px,
+                st.sector_gap,
                 ent.colour,
             );
             a0 = a1;
@@ -821,7 +821,7 @@ impl Widget {
             let share = c.shape(&format!("{:.1}%", c.e[e].value(fig as f64) / totals(fig as f64) * 100.0), TypeRole::Data, None);
             b.text(Key::of(("share", e)), Point::new((body.x1 - share.width).round(), baseline(ly, st.legend_row_height, &share)), &share, c.ink(ColourRole::TextSecondary));
         }
-        let total = c.shape(&compact(totals(fig as f64)), st.centre_figure, None);
+        let total = c.shape(&compact(totals(fig as f64)), st.hole_figure_font, None);
         b.text(Key::of("total"), Point::new((centre.x - total.width * 0.5).round(), (centre.y + total.ascent * 0.35).round()), &total, c.ink(ColourRole::TextPrimary));
         b.finish()
     }

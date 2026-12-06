@@ -313,7 +313,7 @@ fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_
     let tip = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1941, 6, 1, 1))).expect("a year has a hover");
     assert_eq!(tip.title, "1941");
     assert_eq!(tip_rows(&tip), [("Total", "Not Recorded"), ("Ground", "1,200"), ("Air", "Not Recorded"), ("Navy", "0")].map(|(a, b)| (a.to_owned(), b.to_owned())), "Total first, a recorded zero shows 0");
-    assert_eq!(tip.note.as_deref(), Some(crate::months::DRILL_HINT));
+    assert_eq!(tip.note, None, "a hover says no more than the data");
     let open = crate::tooltip(&m, &l, &ChartTarget::Hour(head)).unwrap();
     assert_eq!(open.title, "1942 \u{b7} So Far");
     assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "440".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 110");
@@ -343,8 +343,11 @@ fn a_click_on_a_year_drills_into_its_months_and_the_back_chip_or_escape_returns_
     assert_eq!(months.columns, crate::months::Columns::Year(1941));
     assert_eq!(months.cols.iter().map(|c| game_base::calendar::month_year(c.month)).collect::<Vec<_>>(), (1..=12).map(|mo| (1941, mo)).collect::<Vec<_>>(), "the drilled year shows its twelve months");
     assert_eq!(labels(panel.layout().unwrap())[..3], ["Jan", "Feb", "Mar"]);
-    assert_eq!(TimeChart::back(panel.state()).map(|b| b.label), Some("1941".to_owned()));
-    let back = panel.semantics().into_iter().find(|n| n.name == "V: Back To All Years, 1941").expect("the back chip takes the time chip's place");
+    let drill = TimeChart::back(panel.model().map(|m| &**m), panel.state()).expect("a drilled year");
+    assert_eq!((drill.title("V"), drill.back("V"), drill.path("V")), ("V In 1941".to_owned(), "Back To V".to_owned(), "V \u{203a} 1941".to_owned()), "the drilled title names the year and the back button steps back to the widget");
+    let crumbs: Vec<String> = panel.semantics().into_iter().filter(|n| n.name == "Back To V").map(|n| n.name).collect();
+    assert_eq!(crumbs.len(), 2, "the back button and the foot's first crumb both step back to all years");
+    let back = panel.semantics().into_iter().find(|n| n.name == "Back To V").expect("the back button takes the icon's slot");
     let _ = panel.activate(&cx, back.key);
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!((panel.state().drill, panel.layout().unwrap().months.as_ref().unwrap().columns), (None, crate::months::Columns::Years));
