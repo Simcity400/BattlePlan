@@ -23,7 +23,7 @@ pub static KIND_CHOICES: Choices = Choices {
     label: dataset::NAME.key,
     art: None,
     group: None,
-    choose: "Choose kinds",
+    choose: "Choose Kinds",
     find: "Find An Agreement Kind",
     every: None,
     unset: Unset::Every,

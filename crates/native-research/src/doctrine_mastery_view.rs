@@ -28,7 +28,7 @@ pub static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
     label: NAME.key,
     art: Some(ART.key),
     group: None,
-    choose: "Choose doctrine folders",
+    choose: "Choose Doctrine Folders",
     find: "Find A Doctrine Folder",
     every: None,
     unset: Unset::Every,

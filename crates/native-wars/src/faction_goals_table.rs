@@ -32,7 +32,7 @@ pub static FACTION_CHOICES: Choices = Choices {
     label: FACTION_NAME.key,
     art: None,
     group: None,
-    choose: "Choose a faction",
+    choose: "Choose A Faction",
     find: "Find A Faction",
     every: None,
     unset: Unset::Follow(faction_of),

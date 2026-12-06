@@ -282,7 +282,7 @@ pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Category(CODES), decimals:
 
 const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset: &WEATHER, params: &[] }];
 
-pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose regions", find: "Find A Region", every: None, unset: Unset::Every };
+pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Regions", find: "Find A Region", every: None, unset: Unset::Every };
 pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
 const OPTIONS: &[OptionSpec] = &[REGIONS, views::chart::follow(true), views::chart::days(7)];
 
@@ -631,10 +631,10 @@ mod tests {
         let beside = Beside::new(MODIFIERS_VIEW.beside(), &sides);
 
         let unset = MODIFIERS_VIEW.options([]).unwrap();
-        assert_eq!(wm::project(&unset, &slice, &beside, 7).unwrap_err(), "Choose a modifier");
+        assert_eq!(wm::project(&unset, &slice, &beside, 7).unwrap_err(), "Choose A Modifier");
         assert_eq!(
             MODIFIERS_VIEW.prompt(&unset),
-            Some(widget_core::body::Choice::Row { prompt: "Choose a modifier".to_owned(), action: "Choose a modifier" }),
+            Some(widget_core::body::Choice::Row { prompt: "Choose A Modifier".to_owned(), action: "Choose A Modifier" }),
             "with no modifier chosen the widget asks for one, rather than saying nothing was recorded"
         );
         let detection = MODIFIERS_VIEW.options([("modifier".to_owned(), OptionValue::Row(Some(Arc::from("0"))))]).unwrap();

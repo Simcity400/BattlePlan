@@ -76,7 +76,7 @@ pub static COMMANDER_CHOICES: Choices = Choices {
     label: NAME.key,
     art: Some(ART.key),
     group: Some(COUNTRY.key),
-    choose: "Choose a commander",
+    choose: "Choose A Commander",
     find: "Find A Commander",
     every: None,
     unset: Unset::Follow(top_commander_of),
