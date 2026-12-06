@@ -66,7 +66,7 @@ static DEFS: [Def; 16] = {
         def(Factories, "Factories", "factories", ("country-factories", "free7")),
         Def {
             note: Some("Manpower in the field, attributed to each division's owner, as in the Army size widget's default."),
-            ..def(ArmySize, "Fielded manpower", "people", ("army-totals", "ownerManpower"))
+            ..def(ArmySize, "Fielded Manpower", "people", ("army-totals", "ownerManpower"))
         },
         def(Territory, "States", "states", ("territory", "ownedStates")),
         Def {
@@ -76,20 +76,20 @@ static DEFS: [Def; 16] = {
             unit: "people",
             measure: None,
             partial: None,
-            reason: Some("Choose Casualties dealt or Casualties taken in settings."),
+            reason: Some("Choose Casualties Dealt or Casualties Taken in settings."),
             note: None,
         },
-        Def { partial: PARTIAL, note: Some(DEALT_NOTE), ..def(CasualtiesDealt, "Casualties dealt", "people", ("casualty-totals", "dealt")) },
-        Def { partial: PARTIAL, note: Some(TAKEN_NOTE), ..def(CasualtiesTaken, "Casualties taken", "people", ("casualty-totals", "taken")) },
+        Def { partial: PARTIAL, note: Some(DEALT_NOTE), ..def(CasualtiesDealt, "Casualties Dealt", "people", ("casualty-totals", "dealt")) },
+        Def { partial: PARTIAL, note: Some(TAKEN_NOTE), ..def(CasualtiesTaken, "Casualties Taken", "people", ("casualty-totals", "taken")) },
         def(Planes, "Aircraft", "planes", ("air-force-totals", "rosterPlanes")),
         def(Ships, "Ships", "ships", ("navy-totals", "rosterShips")),
-        def(FactoriesBuilt, "Factories built", "factories", ("country-factories", "built7")),
-        def(FactoriesTopbar, "Factories in top bar", "factories", ("country-factories", "topBar7")),
-        def(EquipmentProduced, "Equipment produced", "units", ("production-country-totals", "unitsWithoutRefits")),
-        Def { localised: Some("POLITICAL_POWER"), ..def(PoliticalPower, "Political power", "points", ("country-measure", "politicalPower")) },
-        Def { localised: Some("COMMAND_POWER"), ..def(CommandPower, "Command power", "points", ("country-measure", "commandPower")) },
+        def(FactoriesBuilt, "Factories Built", "factories", ("country-factories", "built7")),
+        def(FactoriesTopbar, "Factories in Top Bar", "factories", ("country-factories", "topBar7")),
+        def(EquipmentProduced, "Equipment Produced", "units", ("production-country-totals", "unitsWithoutRefits")),
+        Def { localised: Some("POLITICAL_POWER"), ..def(PoliticalPower, "Political Power", "points", ("country-measure", "politicalPower")) },
+        Def { localised: Some("COMMAND_POWER"), ..def(CommandPower, "Command Power", "points", ("country-measure", "commandPower")) },
         Def { localised: Some("STABILITY"), ..def(Stability, "Stability", "percent", ("country-stability", "stability")) },
-        Def { localised: Some("WAR_SUPPORT"), ..def(WarSupport, "War support", "percent", ("country-stability", "warSupport")) },
+        Def { localised: Some("WAR_SUPPORT"), ..def(WarSupport, "War Support", "percent", ("country-stability", "warSupport")) },
         def(Nukes, "Nukes", "nukes", ("country-nuke-totals", "total")),
     ]
 };
