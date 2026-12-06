@@ -3405,7 +3405,7 @@ fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_
     assert!(second.fresh.is_some(), "a New Events pill offers the newer rows");
     let cx = kit.cx();
     let mut p = table_panel();
-    p.set_model(widget_core::model::Valid::new(before.clone()).unwrap(), None);
+    p.set_model(widget_core::model::Valid::new(before).unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 200.0));
     p.rebuild(&cx, Fades::NONE);
