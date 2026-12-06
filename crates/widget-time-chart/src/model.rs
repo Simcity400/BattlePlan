@@ -41,6 +41,7 @@ const ROLES: &[Role] = &[Role::Primary, Role::Comparison, Role::Ceiling, Role::T
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Months {
     pub fold: bool,
+    pub yearly: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -1430,10 +1431,17 @@ impl TimeChartBuilder {
     }
 
     pub fn months(&mut self, fold: bool) -> &mut Self {
-        self.spec.months = Some(Months { fold });
+        self.spec.months = Some(Months { fold, yearly: false });
         self.spec.interpolation = Interpolation::Step;
         self.spec.end_labels = false;
         self.spec.legend = true;
+        self
+    }
+
+    pub fn by_year(&mut self, on: bool) -> &mut Self {
+        if let Some(m) = &mut self.spec.months {
+            m.yearly = on;
+        }
         self
     }
 
@@ -1884,7 +1892,10 @@ impl Codec for ChartSpec {
             w.str(&f.label);
             f.format.encode(w);
         });
-        w.opt(&self.months, |w, m| w.bool(m.fold));
+        w.opt(&self.months, |w, m| {
+            w.bool(m.fold);
+            w.bool(m.yearly);
+        });
         w.opt(&self.detail, |w, s| w.str(s));
         w.opt(&self.subject, |w, s| w.str(s));
         w.bool(self.ruled);
@@ -1915,7 +1926,7 @@ impl Codec for ChartSpec {
         let bands = r.list(RangeBand::decode)?;
         let thresholds = r.list(Threshold::decode)?;
         let facts = r.list(|r| Ok(FactSpec { label: r.str()?, format: Format::decode(r)? }))?;
-        let months = r.opt(|r| Ok(Months { fold: r.bool()? }))?;
+        let months = r.opt(|r| Ok(Months { fold: r.bool()?, yearly: r.bool()? }))?;
         let detail = r.opt(Reader::str)?;
         let subject = r.opt(Reader::str)?;
         let ruled = r.bool()?;

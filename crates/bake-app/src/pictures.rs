@@ -37,7 +37,7 @@ fn options(view: &'static View, country: Option<Arc<str>>) -> io::Result<Options
 }
 
 fn expected_frame(view: &View) -> FrameContent {
-    FrameContent { title: view.title.to_owned(), icon: None, summary: None, country: None, views: None, time: Some(TimeChip::Live { playing: false }), editing: false, measure: None, busy: false, window: None }
+    FrameContent { title: view.title.to_owned(), icon: None, summary: None, country: None, views: None, time: Some(TimeChip::Live { playing: false }), editing: false, measure: None, busy: false, window: None, back: None }
 }
 
 fn expected_subject(view: &View) -> Subject {
