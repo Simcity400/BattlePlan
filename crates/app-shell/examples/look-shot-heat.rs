@@ -249,7 +249,7 @@ fn frame(spec: &Spec) -> FrameContent {
         title: spec.title.clone(),
         summary: spec.summary.clone(),
         icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-        views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
+        views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
         time: Some(TimeChip::Live { playing: false }),
         ..FrameContent::default()
     }

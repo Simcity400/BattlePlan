@@ -1672,7 +1672,7 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
     let segmented = catalogue.views.iter().filter(usable).find(|entry| (2..=3).contains(&app_shell::catalogue::kin(&entry.view.kind).len()) && app_shell::catalogue::kin(&entry.view.kind).iter().all(|view| !unavailable.contains_key(&app_shell::catalogue::view_ref(view)))).expect("a widget with two or three views the dashboard can host");
     let single = catalogue.views.iter().filter(usable).find(|entry| app_shell::catalogue::kin(&entry.view.kind).len() == 1).expect("a widget with one view the dashboard can host");
     let before = [1];
-    let labels: Vec<String> = app_shell::arrange::own_views(&segmented.view.kind).into_iter().map(|(_, label)| label).collect();
+    let labels: Vec<String> = app_shell::arrange::own_views(&segmented.view.kind).into_iter().map(|(_, label, _)| label).collect();
     let current = app_shell::catalogue::view_label(app_shell::catalogue::find(&segmented.view).unwrap());
     let other = labels.iter().find(|label| *label != current).unwrap().clone();
     let select_all = json!({ "key": { "name": "A", "ctrl": true } });
@@ -1705,7 +1705,7 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
     let mut clicked = steps(&recording);
     clicked.push(vec![json!({ "click": { "x": (at[0] + at[2]) / 2.0, "y": (at[1] + at[3]) / 2.0 } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]);
     let flipped = again.play(script(clicked), &[]);
-    let other_view = app_shell::arrange::own_views(&segmented.view.kind).into_iter().find(|(_, label)| *label == other).unwrap().0;
+    let other_view = app_shell::arrange::own_views(&segmented.view.kind).into_iter().find(|(_, label, _)| *label == other).unwrap().0;
     assert_eq!(entry(&flipped, tile)["view"], other_view.view.as_str(), "the switch changed the tile's view: {:#}", entry(&flipped, tile));
     assert_eq!(switch_of(&flipped, tile, &label).iter().filter(|(_, selected, _)| *selected).map(|(name, ..)| *name).collect::<Vec<_>>(), [other.as_str()], "and the switch shows the other view selected");
 }

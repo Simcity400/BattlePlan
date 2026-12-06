@@ -183,7 +183,7 @@ fn frame(spec: &Spec, state: &State) -> FrameContent {
         title: spec.title.clone(),
         summary,
         icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-        views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
+        views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), current }),
         time: Some(TimeChip::Live { playing: false }),
         ..FrameContent::default()
     }
@@ -926,7 +926,7 @@ mod time_chart {
         FrameContent {
             title: spec.title.clone(),
             icon: spec.icon.as_ref().map(|_| Art::new("look:icon", spec.title.chars().next().map(String::from).unwrap_or_default())),
-            views: (!spec.views.is_empty()).then(|| ViewSwitch { label: format!("{} view", spec.title), choices: spec.views.clone(), current: 1.min(u16::try_from(spec.views.len()).unwrap_or(u16::MAX) - 1) }),
+            views: (!spec.views.is_empty()).then(|| ViewSwitch { icon: widget_core::Icon::ChartBars, label: format!("{} view", spec.title), choices: spec.views.clone(), current: 1.min(u16::try_from(spec.views.len()).unwrap_or(u16::MAX) - 1) }),
             time: Some(TimeChip::Live { playing: false }),
             ..FrameContent::default()
         }
