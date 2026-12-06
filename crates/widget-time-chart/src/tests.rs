@@ -1386,6 +1386,7 @@ pub(crate) struct Script {
     hour: i32,
     origin: i32,
     legend: Option<bool>,
+    end_labels: bool,
 }
 
 impl Script {
@@ -1398,6 +1399,7 @@ impl Script {
         if let Some(on) = self.legend {
             b.legend(on);
         }
+        b.end_labels(self.end_labels);
         if self.step {
             b.step();
         }
@@ -1428,7 +1430,7 @@ fn arb_script() -> impl Strategy<Value = Script> {
         let mut readings: Vec<(i32, String, Value)> = raw.into_iter().filter(|(h, l, _)| *h <= span && *l < lines).map(|(h, l, g)| (H1936 + h, keys[l].clone(), g.value())).collect();
         readings.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         readings.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-        Script { form, step, days, keys, born: lines, readings, gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None }
+        Script { form, step, days, keys, born: lines, readings, gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None, end_labels: true }
     })
 }
 
@@ -1669,7 +1671,7 @@ proptest! {
 #[test]
 fn a_seam_an_hour_and_a_second_seam_keep_the_scene_a_full_rebuild_draws() {
     let kit = Kit::new();
-    let script = Script { form: 0, step: false, days: None, keys: vec!["L0".into()], born: 1, readings: vec![(H1936, "L0".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 2048, origin: H1936, legend: None };
+    let script = Script { form: 0, step: false, days: None, keys: vec!["L0".into()], born: 1, readings: vec![(H1936, "L0".into(), Value::Zero)], gaps: Vec::new(), markers: Vec::new(), hour: H1936 + 2048, origin: H1936, legend: None, end_labels: true };
     let edits = [(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::GapEnd, Vec::new()), (Edit::Seam(vec![None; 4]), Vec::new())];
     let steps = script_steps(script, &edits, false, (200.0, 140.0));
     let check = widget_core::testing::KeptKit::<TimeChart> {
@@ -1753,7 +1755,7 @@ fn a_kept_chunk_redraws_when_the_column_it_joins_across_its_seam_changes() {
     let kit = Kit::new();
     let cx = kit.cx();
     let size = (700.0, 300.0);
-    let base = |hour: i32| Script { form: 1, step: false, days: None, keys: vec!["L0".into(), "L1".into()], born: 2, readings: vec![(H1936, "L0".into(), known(100)), (H1936, "L1".into(), known(50)), (H1936 + 100, "L0".into(), known(-200)), (H1936 + 101, "L0".into(), known(100))], gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None };
+    let base = |hour: i32| Script { form: 1, step: false, days: None, keys: vec!["L0".into(), "L1".into()], born: 2, readings: vec![(H1936, "L0".into(), known(100)), (H1936, "L1".into(), known(50)), (H1936 + 100, "L0".into(), known(-200)), (H1936 + 101, "L0".into(), known(100))], gaps: Vec::new(), markers: Vec::new(), hour, origin: H1936, legend: None, end_labels: false };
     let laid = |hour: i32| TimeChart::layout(&base(hour).build(), None, &ChartState::default(), Rect::new(0.0, 0.0, size.0, size.1), &cx);
     let probe = laid(H1936 + 2000);
     let span = i32::try_from(probe.chunk << probe.shift).unwrap();
@@ -3086,7 +3088,7 @@ fn a_held_stack_or_share_column_draws_the_composition_recorded_at_its_end_hour()
 #[test]
 fn a_dropped_gap_redraws_the_kept_stacked_columns_it_darkened() {
     let kit = Kit::new();
-    let script = Script { form: 1, step: false, days: None, keys: vec!["L0".to_owned()], born: 1, readings: Vec::new(), gaps: Vec::new(), markers: Vec::new(), hour: 60_759_384, origin: 60_759_360, legend: None };
+    let script = Script { form: 1, step: false, days: None, keys: vec!["L0".to_owned()], born: 1, readings: Vec::new(), gaps: Vec::new(), markers: Vec::new(), hour: 60_759_384, origin: 60_759_360, legend: None, end_labels: true };
     let edits = vec![(Edit::Seam(vec![None; 4]), Vec::new()), (Edit::Late(Some(G::V(-2))), Vec::new()), (Edit::GapBegin, Vec::new()), (Edit::DropGap, Vec::new())];
     let steps = script_steps(script, &edits, false, (200.0, 140.0));
     let check = widget_core::testing::KeptKit::<TimeChart> {
