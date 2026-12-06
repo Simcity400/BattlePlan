@@ -1,7 +1,7 @@
-use std::hash::Hash;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use scene_marks::motion::Decimal;
-use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, Shadow, ShapedText};
+use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, Shadow, ShapedText, Stamp};
 use scene_style::{ColourRole, RadiusRole, RampKind, ShadowLayer, StrokeRole};
 
 use crate::ctx::{Ctx, baseline};
@@ -38,6 +38,40 @@ pub fn shadow<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f
     for (i, layer) in layers.iter().enumerate() {
         out.b.shadow(key.child(i), rect, radius, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() });
     }
+}
+
+pub fn lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    let st = &cx.styles.bars;
+    let radius = cx.radius(st.lift_radius);
+    let layers = cx.tokens.elevation.get(st.lift_shadow);
+    let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
+    let shadows = layers.map(|s| ([s.x, s.y, s.blur, s.spread].map(f32::to_bits), Color::from(s.colour)));
+    out.group(key.child("group"), drawn_stamp((rect_bits(rect), radius.to_bits(), fill, shadows)), |out| {
+        shadow(out, key.child("shadow"), rect, radius, &layers);
+        out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
+    });
+}
+
+pub fn rank_cues<T: Hash + Clone>(out: &mut Out<T>, key: Key, (up, down): (Key, Key), mark: Rect, cx: &Ctx<'_>) {
+    let st = &cx.styles.bars;
+    let (up_ink, down_ink) = (cx.ink(st.rank_up_mark), cx.ink(st.rank_down_mark));
+    out.group(key, drawn_stamp((rect_bits(mark), up_ink, down_ink)), |out| {
+        for (cue, rising, ink) in [(up, true, up_ink), (down, false, down_ink)] {
+            let slot = out.b.select_slot(cue);
+            out.b.set_slot(slot);
+            triangle(out, cue.child("mark"), mark, rising, ink);
+        }
+    });
+}
+
+fn rect_bits(r: Rect) -> impl Hash {
+    [r.x0, r.y0, r.x1, r.y1].map(f32::to_bits)
+}
+
+fn drawn_stamp(drawn: impl Hash) -> Stamp {
+    let mut h = DefaultHasher::new();
+    drawn.hash(&mut h);
+    Stamp::of(h.finish())
 }
 
 pub fn triangle<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, up: bool, colour: Color) {

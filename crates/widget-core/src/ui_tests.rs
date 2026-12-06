@@ -943,7 +943,7 @@ fn ranked_rows_all_glide_to_their_places_crossing_on_the_better_rows_plate_enter
         for &(name, place) in places {
             let key = row(name);
             let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, plate: key.child("plate"), up: key.child("up"), down: key.child("down") });
-            for slot in slots {
+            for slot in [slots.plate, slots.up, slots.down] {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
             }

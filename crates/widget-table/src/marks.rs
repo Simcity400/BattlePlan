@@ -4,7 +4,7 @@ use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Eased, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, hatch, shadow, triangle};
+use widget_core::paint::{band, focus_ring, hatch, lift_plate, rank_cues};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
@@ -146,26 +146,20 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
         let base = Key::of(("table", "line", &p.id));
         let cue = ranked(p).then(|| {
             let (lift, up, down) = (base.child("lift"), base.child("up"), base.child("down"));
-            let [plate, up_slot, down_slot] = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down });
-            out.b.set_slot(plate);
+            let slots = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, reach: p.height, plate: lift, up, down });
+            out.b.set_slot(slots.plate);
             let pane = &l.panes[p.pane];
-            let rect = Rect::new(pane.x, 0.0, pane.x + pane.width, p.height);
-            let radius = cx.radius(bars.lift_radius);
-            shadow(out, lift.child("shadow"), rect, radius, &cx.tokens.elevation.get(bars.lift_shadow));
-            out.b.rect(lift.child("plate"), rect, &RectStyle::fill(cx.tokens.colour(bars.lift_plate).with_alpha(1.0).into()).radius(radius));
-            (up, down, (up_slot, down_slot))
+            lift_plate(out, lift, Rect::new(pane.x, 0.0, pane.x + pane.width, p.height), cx);
+            (up, down)
         });
         out.b.set_slot(slots[i]);
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
         out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
-        if let Some((up_key, down_key, (up, down))) = cue.filter(|_| l.fit.markers) {
+        if let Some(keys) = cue.filter(|_| l.fit.markers) {
             let size = bars.rank_cue_size;
             let x = l.panes[p.pane].x + cx.styles.table.rank_width + f32::midpoint(cx.styles.table.marker_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
-            out.b.set_slot(up);
-            triangle(out, up_key.child("mark"), mark, true, cx.ink(bars.rank_up_mark));
-            out.b.set_slot(down);
-            triangle(out, down_key.child("mark"), mark, false, cx.ink(bars.rank_down_mark));
+            rank_cues(out, base.child("cues"), keys, mark, cx);
         }
     }
     out.b.set_clip(clip);
