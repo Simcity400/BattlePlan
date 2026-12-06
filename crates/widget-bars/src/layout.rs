@@ -648,6 +648,7 @@ struct Prior<'a> {
     bar_height: f32,
     rows_top: f32,
     viewport: f32,
+    extent: f32,
     shown: usize,
     name_widths: Vec<(TextValue, f32)>,
 }
@@ -674,7 +675,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
-            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, foot, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, shown, name_widths, .. } = pl;
+            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, foot, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, extent, shown, name_widths, .. } = pl;
             tops.clear();
             fresh.clear();
             old.reverse();
@@ -695,6 +696,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 bar_height,
                 rows_top,
                 viewport,
+                extent,
                 shown,
                 name_widths,
             });
@@ -974,6 +976,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 && p.geo == geo
                 && p.rows_top == rows_top
                 && p.viewport == viewport
+                && p.extent.min(p.viewport) == extent.min(viewport)
                 && p.axes.len() == axes.len()
                 && p.axes.iter().zip(&axes).all(|(a, b)| scale_of(a) == scale_of(b))
                 && match (&p.ticks, &ticks) {
