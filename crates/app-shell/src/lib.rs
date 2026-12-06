@@ -14,6 +14,7 @@ pub mod groups;
 pub mod details;
 pub mod export;
 pub mod export_nv12;
+pub mod frame;
 pub mod header;
 pub mod headless;
 pub mod icons;

@@ -395,6 +395,10 @@ impl Art {
         fresh
     }
 
+    pub fn reserve(&mut self) -> ArtId {
+        self.id()
+    }
+
     fn id(&mut self) -> ArtId {
         self.free.pop().unwrap_or_else(|| {
             let id = ArtId(self.next);
