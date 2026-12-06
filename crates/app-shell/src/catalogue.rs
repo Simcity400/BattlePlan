@@ -618,6 +618,7 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
             OptionValue::Count(count) => views::OptionValue::Count(*count),
             OptionValue::Number(number) => views::OptionValue::Number(*number),
             OptionValue::Country(country) => views::OptionValue::Country(country.as_deref().map(Arc::from)),
+            OptionValue::NoCountry => views::OptionValue::Country(None),
             OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
             OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
             OptionValue::Rows(keys) => views::OptionValue::Rows(keys.iter().map(|key| Arc::from(key.as_str())).collect()),
