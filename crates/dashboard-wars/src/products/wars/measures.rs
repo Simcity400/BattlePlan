@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn shares_match_the_projection_vectors() {
         let vectors: Vec<(String, String, Option<u32>)> =
-            serde_json::from_str(include_str!("../../../../../ui/src/widgets/war-contribution/permyriad.test.json")).unwrap();
+            serde_json::from_str(include_str!("permyriad.test.json")).unwrap();
         for (amount, total, expected) in vectors {
             assert_eq!(permyriad(amount.parse().unwrap(), total.parse().unwrap()), expected, "{amount} of {total}");
         }

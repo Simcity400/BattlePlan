@@ -13,11 +13,3 @@ mod strip;
 
 pub use service::Service;
 pub use strip::patch;
-
-#[cfg(any(test, feature = "export-types"))]
-mod contract;
-#[cfg(any(test, feature = "export-types"))]
-pub use contract::{request_fields, request_paths, series_walk, typescript_contract};
-
-#[cfg(test)]
-mod contract_tests;
