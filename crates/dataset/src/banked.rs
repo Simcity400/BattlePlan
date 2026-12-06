@@ -65,11 +65,7 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         }
         self.fresh();
         if table.whole {
-            self.held.clear();
-            for (slot, at) in table.rows() {
-                self.held.insert(key(at), counts(slot));
-            }
-            return;
+            return self.hold_all(table.rows().into_iter().map(|(slot, at)| (key(at), counts(slot))));
         }
         for &(_, at) in table.deleted() {
             self.held.remove(&key(at));
