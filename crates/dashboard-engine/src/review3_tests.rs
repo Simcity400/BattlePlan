@@ -11,7 +11,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Format, Reason, TextValue, TimeChip, Value};
 
 use crate::cadence::{Clock, cadence, on_grid};
-use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Request};
 use crate::page::{Page, Placement};
 
 fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
@@ -20,10 +20,6 @@ fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
 
 fn army() -> Instance {
     catalogue::ARMY.instance(catalogue::ARMY.defaults())
-}
-
-fn cover(baked: u64, total: u64) -> Progress {
-    Progress { hours_baked: baked, hours: total, days_baked: 1, days: 1, revision: 0 }
 }
 
 fn hours(requests: &[Request]) -> Vec<i32> {
@@ -131,24 +127,12 @@ fn r3_2_a_lookahead_still_outstanding_is_the_current_request_when_the_clock_gets
 #[test]
 fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
     let mut engine = Engine::new();
-    let source = engine.source(army(), None);
+    engine.source(army(), None);
     engine.frame(&clock(500.0, 0.0, false, 0));
-    engine.set_progress(&engine.instance(source).clone(), cover(1, 2));
     let sought = engine.frame(&clock(600.0, 0.0, false, 1)).requests;
     assert_eq!(hours(&sought), [600]);
     engine.deliver(Delivery { request: sought[0].clone(), found: Found::Nothing });
     assert!(engine.frame(&clock(600.0, 0.0, false, 1)).requests.is_empty(), "coverage has not moved since 600 was asked, so it is not asked again");
-}
-
-#[test]
-fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
-    let mut engine = Engine::new();
-    let source = engine.source(army(), None);
-    engine.set_progress(&engine.instance(source).clone(), cover(33_554_431, 33_554_432));
-    let first = engine.frame(&clock(500.0, 0.0, false, 0)).requests;
-    engine.deliver(Delivery { request: first[0].clone(), found: Found::Nothing });
-    engine.set_progress(&engine.instance(source).clone(), cover(33_554_432, 33_554_432));
-    assert_eq!(hours(&engine.frame(&clock(500.0, 0.0, false, 0)).requests), [500], "the last hour baked is a coverage change");
 }
 
 #[test]

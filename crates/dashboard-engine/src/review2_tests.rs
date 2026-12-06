@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, Value};
 
 use crate::cadence::Clock;
-use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Request};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -69,28 +69,11 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
         Delivery { request: request.clone(), found: (self.answer)(request) }
     }
 
-    fn progress(&mut self, _: &Instance) -> Progress {
-        Progress::default()
-    }
 }
 
 fn race_page() -> Page {
     let race = ::catalogue::view("army-size", "race").unwrap();
     Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
-}
-
-#[test]
-fn item_3_coverage_that_grows_while_a_read_is_outstanding_retries_it_once() {
-    let mut engine = Engine::new();
-    let source = engine.source(army(), None);
-    let paused = clock(500.0, 0.0, false, 0);
-    let first = engine.frame(&paused).requests.remove(0);
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    engine.deliver(Delivery { request: first, found: Found::Nothing });
-    let again = engine.frame(&paused).requests;
-    assert_eq!(again.len(), 1, "the answer predates the final coverage, so it is asked once more");
-    engine.deliver(Delivery { request: again[0].clone(), found: Found::Nothing });
-    assert!(engine.frame(&paused).requests.is_empty(), "the retry is once, not for ever");
 }
 
 fn factories(tags: &[&str]) -> Arc<State> {
@@ -179,14 +162,12 @@ fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current(
 #[test]
 fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
     let mut engine = Engine::new();
-    let source = engine.source(army(), None);
+    engine.source(army(), None);
     let first = engine.frame(&clock(700.0, 0.0, false, 0)).requests.remove(0);
     engine.deliver(exact(&first));
     let outside = engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.remove(0);
     engine.deliver(Delivery { request: outside, found: Found::Outside });
     assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.is_empty(), "unchanged progress keeps the delivered outside verdict beside the older held reading");
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 5, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    assert_eq!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.len(), 1, "a changed revision asks again, since no answer is final");
 }
 
 #[test]

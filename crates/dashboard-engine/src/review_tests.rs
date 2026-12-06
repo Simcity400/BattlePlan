@@ -10,7 +10,7 @@ use widget_core::testing::MonoMeasure;
 use widget_core::{Body, Ctx, Fixed, Reason, TextValue, Value};
 
 use crate::cadence::Clock;
-use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
+use crate::core::{Content, Delivery, Engine, Found, Request};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
@@ -68,9 +68,6 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
         Delivery { request: request.clone(), found: (self.answer)(request) }
     }
 
-    fn progress(&mut self, _: &Instance) -> Progress {
-        Progress::default()
-    }
 }
 
 #[test]
@@ -102,27 +99,6 @@ fn item_2_a_slow_clock_reads_each_new_hour_once_and_promotes_the_next_reading() 
         }
     }
     assert_eq!(requests, 4, "hours 100, 101 and 102 plus the first next reading");
-}
-
-#[test]
-fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
-    let mut engine = Engine::new();
-    let source = engine.source(army(), None);
-    let paused = clock(500.0, 0.0, false, 0);
-    let first = engine.frame(&paused).requests.remove(0);
-    engine.deliver(Delivery { request: first, found: Found::Nothing });
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10, revision: 0 });
-    let again = engine.frame(&paused).requests;
-    assert_eq!(again.len(), 1, "a waiting widget asks again once coverage grows");
-    engine.deliver(Delivery { request: again[0].clone(), found: Found::Reading { shows: 479, quality: Quality::Coarse, content: Content::Table(state(479)) } });
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    let exact_now = engine.frame(&paused).requests;
-    assert_eq!(exact_now.len(), 1, "a coarse reading is not final either");
-    engine.deliver(exact(&exact_now[0]));
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    assert!(engine.frame(&paused).requests.is_empty(), "unchanged progress does not ask again");
-    engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 9, hours: 10, days_baked: 10, days: 10, revision: 0 });
-    assert_eq!(engine.frame(&paused).requests.len(), 1, "a changed revision asks again even after an exact reading");
 }
 
 #[test]

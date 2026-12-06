@@ -184,7 +184,7 @@ enum Today {
     Folded,
     Walked,
     Charted,
-    Baked,
+    Hourly,
     Named,
     Refused,
 }
@@ -195,8 +195,8 @@ fn today(registration: Registration) -> Today {
         (Route::Rows, Registration::Stream(stream)) if stream.kind == Kind::Series => Today::Walked,
         (Route::Form(_), Registration::Stream(stream)) if stream.kind == Kind::Series => Today::Charted,
         (Route::Form(_), _) if registration.chain() && recorder_forms::named::naming_of(registration.name()).is_some() => Today::Named,
-        (Route::Form(decl), _) if registration.chain() && back::names_resolve(decl, registration).is_ok() => Today::Baked,
-        (Route::Walked, _) => Today::Baked,
+        (Route::Form(decl), _) if registration.chain() && back::names_resolve(decl, registration).is_ok() => Today::Hourly,
+        (Route::Walked, _) => Today::Hourly,
         _ => Today::Refused,
     }
 }
@@ -233,7 +233,7 @@ fn union(prior: &dataset_fixtures::shapes::Rows, local: &dataset_fixtures::shape
     dataset_fixtures::shapes::Rows { attrs: local.attrs.clone(), rows: rows.into_iter().collect() }
 }
 
-fn baked(old: &Campaign, registration: Registration, instance: &Instance, carried_join: bool) -> BTreeMap<i32, State> {
+fn hourly_states(old: &Campaign, registration: Registration, instance: &Instance, carried_join: bool) -> BTreeMap<i32, State> {
     let decl = match back::route(registration) {
         Route::Form(decl) => Some(decl),
         Route::Rows | Route::Walked | Route::Unwritten(_) => None,
@@ -328,7 +328,6 @@ fn handed(found: Option<&Found>) -> String {
         Some(Found::NotShown(why)) => format!("not shown: {why}"),
         Some(Found::Outside) => "outside the recording".to_owned(),
         Some(Found::Nothing) => "nothing".to_owned(),
-        Some(Found::Damaged { why, .. }) => format!("damage: {why}"),
         None => "no answer".to_owned(),
     }
 }
@@ -410,7 +409,7 @@ fn named_where_today_did_not(old: &Answer, new: &Answer) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum WindowToday {
     Charted,
-    Baked,
+    Hourly,
     Paged,
     Spanned,
     Refused,
@@ -492,7 +491,7 @@ fn window_today(registration: Registration, instance: &Instance) -> WindowToday 
     let scope = if logged(registration) { page_scope() } else { chart_scopes()[0].clone() };
     match crate::reader_windows::windowed(catalogue::dataset, catalogue::recorded_series, instance, &scope) {
         Ok(crate::reader_windows::Windowed::Chart(_)) => WindowToday::Charted,
-        Ok(crate::reader_windows::Windowed::Form(_) | crate::reader_windows::Windowed::Walked(_)) => WindowToday::Baked,
+        Ok(crate::reader_windows::Windowed::Form(_) | crate::reader_windows::Windowed::Walked(_)) => WindowToday::Hourly,
         Ok(crate::reader_windows::Windowed::Log(decl, held)) if back::names_resolve(decl, held).is_ok() => WindowToday::Paged,
         Ok(crate::reader_windows::Windowed::Raw(_)) => WindowToday::Paged,
         Ok(crate::reader_windows::Windowed::Spans(_)) => WindowToday::Spanned,
@@ -525,25 +524,25 @@ impl Held {
     }
 }
 
-fn same_baked(answer: &WindowAnswer, baked: &dataset::chart_read::Read, shape: (i32, i32, u32)) -> Option<String> {
+fn same_window(answer: &WindowAnswer, reference: &dataset::chart_read::Read, shape: (i32, i32, u32)) -> Option<String> {
     if (answer.first, answer.last, answer.shift) != shape {
         return Some(format!("the window's hours differ: {:?} against {shape:?}", (answer.first, answer.last, answer.shift)));
     }
     let Base::Series(read) = &answer.slice.window.base else { return Some("a window is not a series".to_owned()) };
-    if (read.shift, read.first, read.closed.len()) != (baked.shift, baked.first, baked.closed.len()) {
-        return Some(format!("the buckets differ: {:?} against {:?}", (read.shift, read.first, read.closed.len()), (baked.shift, baked.first, baked.closed.len())));
+    if (read.shift, read.first, read.closed.len()) != (reference.shift, reference.first, reference.closed.len()) {
+        return Some(format!("the buckets differ: {:?} against {:?}", (read.shift, read.first, read.closed.len()), (reference.shift, reference.first, reference.closed.len())));
     }
     if answer.coverage.len() != read.closed.len() || answer.coverage.iter().any(|covered| covered.hours != covered.recorded + covered.unrecorded + covered.gap) {
         return Some(format!("a closed bucket does not say what each of its hours was: {:?}", answer.coverage));
     }
-    if let Some(at) = read.closed.iter().zip(&baked.closed).position(|(got, want)| **got != crate::windows::shown((**want).clone())) {
-        return Some(format!("bucket {} differs: {:?} against today's {:?}", baked.first + at as i64, read.closed[at], baked.closed[at]));
+    if let Some(at) = read.closed.iter().zip(&reference.closed).position(|(got, want)| **got != crate::windows::shown((**want).clone())) {
+        return Some(format!("bucket {} differs: {:?} against today's {:?}", reference.first + at as i64, read.closed[at], reference.closed[at]));
     }
-    if read.entered != baked.entered {
-        return Some(format!("the window enters its open bucket with {:?} where today's enters with {:?}", read.entered, baked.entered));
+    if read.entered != reference.entered {
+        return Some(format!("the window enters its open bucket with {:?} where today's enters with {:?}", read.entered, reference.entered));
     }
     let gains = answer.slice.window.gains(None, answer.slice.through, <[(i32, Gain)]>::to_vec);
-    let today: Vec<(i32, Gain)> = baked
+    let today: Vec<(i32, Gain)> = reference
         .gains
         .iter()
         .filter_map(|gain| match gain {
@@ -642,8 +641,8 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
         let kind = window_today(registration, instance);
         *compared.entry(kind).or_default() += 1;
         match kind {
-            WindowToday::Charted | WindowToday::Baked => {
-                let baked = dataset_fixtures::charts(old, registration, instance);
+            WindowToday::Charted | WindowToday::Hourly => {
+                let reference = dataset_fixtures::charts(old, registration, instance);
                 let across = match back::route(registration) {
                     Route::Form(decl) => !recorder_forms::carried(decl, registration) || carried,
                     Route::Rows | Route::Walked | Route::Unwritten(_) => true,
@@ -656,7 +655,7 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                             Ok(read) => {
                                 let counts = if kind == WindowToday::Charted { &mut *shown } else { &mut *held };
                                 counts.entry(instance.to_string()).or_default().add(&read);
-                                same_baked(&read, &baked.read(shape.0, shape.1, shape.2), shape)
+                                same_window(&read, &reference.read(shape.0, shape.1, shape.2), shape)
                             }
                             Err(refusal) => Some(format!("refused {refusal:?}")),
                         };
@@ -776,7 +775,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
             dataset::testing::hour_states(&entries).unwrap().into_iter().map(|(hour, held)| (hour, views::series::state(instance.descriptor, &held))).collect::<BTreeMap<_, _>>()
         })).collect();
         let charts: Vec<Option<dataset_fixtures::Charts>> = listed.iter().map(|(registration, instance, how)| (*how == Today::Charted).then(|| dataset_fixtures::charts(old, *registration, instance))).collect();
-        let baked: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| matches!(how, Today::Baked | Today::Named).then(|| baked(old, *registration, instance, carried))).collect();
+        let reference: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| matches!(how, Today::Hourly | Today::Named).then(|| hourly_states(old, *registration, instance, carried))).collect();
         let mut note = |name: String, hour: i32, what: String| {
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
             held.0 += 1;
@@ -831,7 +830,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                         (Some(state), Ok(answer)) if *state == *answer.state => None,
                         (want, got) => Some(format!("charted today {:?}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
-                    Today::Baked => match (baked[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
+                    Today::Hourly => match (reference[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
                         (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) if *state == *answer.state => {
                             if matches!(back::route(*registration), Route::Walked) {
@@ -842,7 +841,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                         (Some(_), Ok(_)) => Some("the form read back differs from today's fold".to_owned()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
-                    Today::Named => match (baked[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
+                    Today::Named => match (reference[at].as_ref().and_then(|states| states.get(&hour)).inspect(|state| fill(&mut filled, &name, Some(*state))), new) {
                         (None, Err(Refusal::Gap(got))) if same_gap(got) => None,
                         (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state, resolved.entry(registration.name().to_owned()).or_default()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
@@ -895,9 +894,9 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     assert!(["players.apm", "players.clock"].iter().all(|name| walked_rows.get(*name).copied().unwrap_or(0) > 0), "the walked datasets were compared at hours holding rows: {walked_rows:?}");
     assert!(gap_hours > 0, "no generated case held an hour inside a recording gap, so no gap was compared");
     println!("{FEED}: its page compared at {feed_gap_hours} hours inside a recording gap");
-    assert!([Today::Folded, Today::Baked, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
+    assert!([Today::Folded, Today::Hourly, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
     assert!(
-        [WindowToday::Charted, WindowToday::Baked, WindowToday::Paged, WindowToday::Spanned, WindowToday::Refused].iter().all(|kind| windows_compared.get(kind).copied().unwrap_or(0) > 0),
+        [WindowToday::Charted, WindowToday::Hourly, WindowToday::Paged, WindowToday::Spanned, WindowToday::Refused].iter().all(|kind| windows_compared.get(kind).copied().unwrap_or(0) > 0),
         "every kind of window was compared: {windows_compared:?}"
     );
     let mut by_kind: BTreeMap<WindowToday, Vec<String>> = BTreeMap::new();
@@ -918,10 +917,10 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     }
     println!("PAGED: occurrences compared per log {paged:?}");
     for (name, held) in &held {
-        println!("BAKED {name}: closed buckets compared holding a value {}, missing with a reason {}, dark with a reason {}", held.values, held.missing, held.dark);
+        println!("HOURLY {name}: closed buckets compared holding a value {}, missing with a reason {}, dark with a reason {}", held.values, held.missing, held.dark);
     }
     let (unvalued, valued): (Vec<(&String, &Held)>, Vec<(&String, &Held)>) = held.iter().partition(|(name, _)| NEVER_CHARTED.contains(&name.as_str()));
-    assert!(valued.iter().all(|(_, held)| held.values > 0 && held.dark > 0), "every chart compared with the bake compared buckets holding a value and buckets dark with a reason");
+    assert!(valued.iter().all(|(_, held)| held.values > 0 && held.dark > 0), "every chart checked against the hourly fold compared buckets holding a value and buckets dark with a reason");
     assert!(unvalued.iter().all(|(_, held)| held.values == 0), "a chart the generated campaign was held never to fill now holds values, so remove it from NEVER_CHARTED");
     assert!(held.values().any(|held| held.missing > 0), "a bucket whose reading is missing with its reason is kept and compared, never dropped as one holding no reading");
     println!("FILTERED: occurrences compared on pages filtered by one value {}, by two values {}", sifted[0], sifted[1]);
@@ -976,7 +975,7 @@ fn a_late_answer_never_reaches_a_widget_as_a_reading() {
     let mut runner = TestRunner::deterministic();
     let plan = plans().prop_map(recorded_whole).new_tree(&mut runner).expect("a generated plan").current();
     let dual = dual(&plan, 5, false);
-    let listed: Vec<(Registration, Instance, Today)> = listed().into_iter().filter(|(_, _, how)| matches!(how, Today::Folded | Today::Baked | Today::Named)).collect();
+    let listed: Vec<(Registration, Instance, Today)> = listed().into_iter().filter(|(_, _, how)| matches!(how, Today::Folded | Today::Hourly | Today::Named)).collect();
     let (_, calm) = dual.on_reader(None);
     let clock = Arc::new(Stepping { origin: recording::Wall.now(), step: Duration::from_millis(1), calls: AtomicU32::new(0) });
     let deadline = clock.origin;
@@ -1019,10 +1018,10 @@ fn a_year_wide_chart_window_folds_no_hour() {
     let edge = i32::try_from(bucket_start(bucket_of(hour, shift), shift)).expect("an hour").max(span.first());
     assert!(hour > edge, "the window holds an open bucket of {} hours", hour - edge + 1);
     let fed = after.hours_fed - before.hours_fed;
-    assert_eq!(fed, 0, "today's bake folds every one of the window's {window} hours; through the reader the window, its open bucket included, is built from change points and folds none");
+    assert_eq!(fed, 0, "the reader builds the {window}-hour window and its open bucket from change points");
     assert_eq!(after.batches - before.batches, 4, "the closed buckets and the open bucket are two batches each, whatever the window's width");
     let reference = dataset_fixtures::chart(&dual.old, registration, &instance, first, hour, shift);
-    assert_eq!(same_baked(&read, &reference, (first, hour, shift)), None);
+    assert_eq!(same_window(&read, &reference, (first, hour, shift)), None);
 }
 #[test]
 fn the_hours_of_a_recording_still_written_past_its_newest_command_packet_read_as_not_reached() {
@@ -1156,7 +1155,7 @@ fn a_dataset_whose_read_stops_in_a_batch_leaves_every_other_answer_as_it_is_alon
     let dual = dual(&plan, 7, false);
     let (reader, line) = dual.reader(None);
     let live = Live::on_reader(Arc::new(OnReader::new(reader, line, dual.old.facts.clone())), stopping, catalogue::recorded_series);
-    let listed: Vec<(Registration, Instance, Today)> = listed().into_iter().filter(|(_, _, how)| matches!(how, Today::Folded | Today::Baked | Today::Named)).collect();
+    let listed: Vec<(Registration, Instance, Today)> = listed().into_iter().filter(|(_, _, how)| matches!(how, Today::Folded | Today::Hourly | Today::Named)).collect();
     assert!(listed.iter().any(|(registration, ..)| registration.name() == dataset::factories::DATASET.descriptor.name), "the dataset that stops is asked in the batch");
     let span = dual.old.span;
     let mut compared = 0usize;
