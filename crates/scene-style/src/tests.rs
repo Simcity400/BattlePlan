@@ -1084,7 +1084,7 @@ fn the_reference_appearance_resolves_today_s_tokens_field_for_field() {
     for theme in appearance_themes() {
         let same = theme.with_appearance(&Appearance::REFERENCE);
         assert_eq!(same, theme, "{:?}", theme.inputs());
-        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, radius: 3.0, chart_motion: ChartMotion::Cinematic }).with_appearance(&Appearance::default());
+        let glazed_and_back = theme.with_appearance(&Appearance { glass: 50.0, chrome_glass: 95.0, corners: Corners { scale: 30.0, ..Appearance::REFERENCE.corners }, chart_motion: ChartMotion::Cinematic, ..Appearance::REFERENCE }).with_appearance(&Appearance::default());
         assert_eq!(glazed_and_back, theme, "{:?}", theme.inputs());
         for scale in scales() {
             assert_eq!(Tokens::resolve(&same, scale), Tokens::resolve(&theme, scale), "{:?} at {scale:?}", theme.inputs());
@@ -1160,11 +1160,11 @@ fn a_flat_tint_changed_in_the_design_changes_what_chrome_glass_is_held_at() {
 }
 
 #[test]
-fn radius_scales_every_radius_role_but_the_round_one() {
+fn the_corner_scale_scales_every_radius_role_but_a_round_one() {
     for scale in scales() {
         let plain = Tokens::resolve(Theme::light(), scale);
-        let at = |radius: f32| Tokens::resolve(&Theme::light().with_appearance(&Appearance { radius, ..Appearance::REFERENCE }), scale);
-        let (double, square) = (at(16.0), at(0.0));
+        let at = |by: f32| Tokens::resolve(&Theme::light().with_appearance(&Appearance { corners: Corners { scale: by, ..Appearance::REFERENCE.corners }, ..Appearance::REFERENCE }), scale);
+        let (double, square) = (at(200.0), at(0.0));
         for role in RadiusRole::ALL {
             let (want_double, want_square) = if role == RadiusRole::Round { (plain.radius.get(role), plain.radius.get(role)) } else { (plain.radius.get(role) * 2.0, 0.0) };
             assert_eq!(double.radius.get(role), want_double, "{role:?} at {scale:?}");
@@ -1207,8 +1207,10 @@ fn glass_is_held_where_the_gate_still_passes_and_never_below_it() {
 
 #[test]
 fn an_appearance_outside_its_ranges_is_clamped_into_them() {
-    let wild = Theme::dark().with_appearance(&Appearance { glass: 500.0, chrome_glass: f32::NAN, radius: -3.0, ..Appearance::REFERENCE });
-    assert_eq!(*wild.appearance(), Appearance { glass: 100.0, chrome_glass: Appearance::REFERENCE.chrome_glass, radius: 0.0, ..Appearance::REFERENCE });
+    let corners = Corners { scale: 900.0, radii: Radii { panel: -3.0, chip: f32::NAN, overlay: 40.0, ..Appearance::REFERENCE.corners.radii } };
+    let wild = Theme::dark().with_appearance(&Appearance { glass: 500.0, chrome_glass: f32::NAN, corners, ..Appearance::REFERENCE });
+    let held = Corners { scale: *Corners::SCALE.end(), radii: Radii { panel: 0.0, chip: 0.0, overlay: crate::ROUND, ..Appearance::REFERENCE.corners.radii } };
+    assert_eq!(*wild.appearance(), Appearance { glass: 100.0, chrome_glass: Appearance::REFERENCE.chrome_glass, corners: held, ..Appearance::REFERENCE });
 }
 
 #[test]
@@ -1315,14 +1317,6 @@ fn spring_step_preserves_zero_dt_and_lands_after_complete_decay() {
 }
 
 #[test]
-fn accepted_radius_bounds_include_the_rounded_runtime_factor() {
-    let reference = 1.322_431_2e-36_f32;
-    let scaled = crate::appearance::scaled_radius(25.0, 18.0, reference);
-    assert!(scaled.is_finite(), "a radius the generator accepts resolves finite: {scaled}");
-    assert_eq!(crate::appearance::scaled_radius(7.0, 12.0, 8.0), 10.5);
-}
-
-#[test]
 fn returning_to_reference_restores_a_contrast_faded_chrome_tint() {
     let live = ModeDesign::live(Mode::Dark);
     let mut sources = *live.sources;
@@ -1403,8 +1397,11 @@ fn typography_scales_each_role_by_its_own_size_and_the_defaults_are_exactly_toda
     let plain = Tokens::resolve(Theme::dark(), scale);
     assert_eq!(plain.clone().typed(Typography::default()), plain, "the default typography is the resolved tokens, bit for bit");
     assert_eq!(plain.type_scale.title.family, TypeFamily::Display);
-    assert!(TypeRole::ALL.iter().filter(|&&r| r != TypeRole::Title).all(|&r| plain.type_scale.get(r).family == TypeFamily::Interface));
-    let typed = plain.clone().typed(Typography { interface: 20.0 / 16.0, display: 12.0 / 14.0, diagnostics: 8.0 / 12.0, own: [true, false, false, true] });
+    for role in TypeRole::ALL.into_iter().filter(|&r| r != TypeRole::Title) {
+        let spec = plain.type_scale.get(role);
+        assert_eq!(spec.family, if spec.tabular { TypeFamily::Figures } else { TypeFamily::Interface }, "{role:?}: figures draw in the Figures family, the rest in the interface family");
+    }
+    let typed = plain.clone().typed(Typography { interface: 20.0 / 16.0, display: 12.0 / 14.0, diagnostics: 8.0 / 12.0, own: [true, false, false, true, false] });
     for role in TypeRole::ALL {
         let (at, was) = (typed.type_scale.get(role), plain.type_scale.get(role));
         let by = if role == TypeRole::Title { 12.0 / 14.0 } else { 20.0 / 16.0 };
@@ -1458,4 +1455,64 @@ fn a_custom_accent_reaches_the_tinted_glass_its_ink_and_its_shadow() {
         assert!(apart(hue(prominent.fill.srgb), hue(inputs.accent)) < 12.0, "{mode:?}: the prominent fill follows the accent: {prominent:?}");
         assert!(contrast_ratio(prominent.ink.srgb, theme.colour().get(ColourRole::LensProminent).srgb) >= 4.5, "{mode:?}");
     }
+}
+
+#[test]
+fn every_built_in_theme_derives_and_clears_the_gate_in_both_modes_with_its_style() {
+    use crate::library::BuiltInTheme;
+    let mut failed = Vec::new();
+    for built_in in BuiltInTheme::all() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let half = built_in.half(mode);
+            match Theme::overridden(half.inputs, &built_in.overrides(mode)) {
+                Ok(theme) => {
+                    let styled = theme.with_appearance(&Appearance::of(&built_in.style, crate::ChartMotion::Smooth));
+                    assert_eq!(styled.appearance().corners, built_in.style.corners.within(), "{} {mode:?} keeps its corners", built_in.id);
+                    for &(role, colour) in half.colours {
+                        let drawn = styled.colour().get(role);
+                        if !crate::GlassSurface::ALL.iter().any(|surface| surface.spec().tint == role || surface.spec().flat_tint == role) {
+                            assert_eq!(drawn, colour, "{} {mode:?} draws its own {}", built_in.id, role.name());
+                        }
+                    }
+                    for (slot, &colour) in half.series.iter().enumerate() {
+                        assert_eq!(styled.series().slot(slot).map(|c| c.srgb), Some(colour), "{} {mode:?} series slot {}", built_in.id, slot + 1);
+                    }
+                }
+                Err(error) => failed.push(format!("{} {mode:?}: {error}", built_in.id)),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "every built-in theme clears the gate:\n{}", failed.join("\n"));
+    assert_eq!(BuiltInTheme::all().iter().filter(|theme| theme.kind != crate::ThemeKind::BuiltIn).count(), 14);
+    let reference = BuiltInTheme::reference();
+    assert_eq!(Appearance::of(&reference.style, crate::ChartMotion::Smooth), Appearance::REFERENCE);
+    assert_eq!(Theme::overridden(reference.half(Mode::Dark).inputs, &reference.overrides(Mode::Dark)).as_ref(), Ok(Theme::dark()));
+}
+
+#[test]
+fn an_overridden_role_is_kept_and_what_derives_from_it_follows_while_back_to_derived_restores_it() {
+    use crate::library::Overrides;
+    let inputs = ThemeInputs::DARK;
+    let plain = Theme::custom(inputs).unwrap();
+    let negative = Colour::opaque(Srgb8::new(230, 60, 160));
+    let changed = Theme::overridden(inputs, &Overrides { colours: vec![(ColourRole::Negative, negative)], series: vec![] }).unwrap();
+    assert_eq!(changed.colour().get(ColourRole::Negative), negative);
+    assert_ne!(changed.colour().get(ColourRole::TextNegative), plain.colour().get(ColourRole::TextNegative), "text-negative derives from the edited negative");
+    assert_eq!(Theme::overridden(inputs, &Overrides::default()).unwrap(), plain);
+    let past = Theme::overridden(inputs, &Overrides { colours: vec![], series: vec![(crate::SERIES_SLOTS, Srgb8::new(1, 2, 3))] });
+    assert_eq!(past.err(), Some(ThemeError::NoSeriesSlot { slot: crate::SERIES_SLOTS, slots: crate::SERIES_SLOTS }));
+    let grey = Theme::overridden(inputs, &Overrides { colours: vec![], series: vec![(0, Srgb8::new(128, 128, 128))] });
+    assert!(matches!(grey, Err(ThemeError::SeriesBelowChroma { slot: 0, .. })), "a grey chart colour is refused by the colour-blind gate: {grey:?}");
+}
+
+#[test]
+fn a_colour_survives_hsv_and_back_and_the_corners_of_hsv_are_the_primaries() {
+    for hex_text in ["#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#3a55b8", "#9aaef0", "#c58d04", "#808080", "#123456"] {
+        let colour = hex(hex_text);
+        assert_eq!(Hsv::of(colour).srgb(), colour, "{hex_text}");
+    }
+    assert_eq!(Hsv { h: 0.0, s: 1.0, v: 1.0 }.srgb(), hex("#ff0000"));
+    assert_eq!(Hsv { h: 1.0 / 3.0, s: 1.0, v: 1.0 }.srgb(), hex("#00ff00"));
+    assert_eq!(Hsv { h: 1.0, s: 1.0, v: 1.0 }.srgb(), hex("#ff0000"), "hue wraps");
+    assert_eq!(Hsv { h: 0.4, s: 0.0, v: 1.0 }.srgb(), hex("#ffffff"));
 }
