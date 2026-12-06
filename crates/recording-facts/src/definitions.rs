@@ -1180,7 +1180,7 @@ impl Decoded {
             .enumerate()
             .map(|(ordinal, bytes)| if bytes.is_empty() { Ok(None) } else { text_of(bytes, &format!("Event {token} option {ordinal} localisation key")).map(Some) })
             .collect();
-        Ok(Some(Event { title_key, description_key, picture, option_keys }))
+        Ok(Some(Event { title_key, description_key, picture, option_keys, hidden: found.hidden }))
     }
 
     pub fn medal(&self, from: &dyn Holder, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
