@@ -1392,6 +1392,9 @@ fn declarations() -> Vec<(&'static str, Declare)> {
             out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, plate: Key::of("plate"), up: Key::of("up"), down: Key::of("down") });
         }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
+        ("eased", |out| {
+            out.eased(crate::out::Eased::rect(Key::of("eased"), Key::of("m"), Tween::new(Rect::new(0.0, 0.0, 10.0, 5.0), Rect::new(0.0, 0.0, 20.0, 5.0))));
+        }),
         ("ticks", |out| {
             let labels = vec![crate::out::TickLabel { key: Key::of("tick"), at: 25.0, width: 20.0 }];
             out.ticks(crate::out::Ticks { axis: AxisKey(Key::of("x")), origin: 0.0, sign: 1.0, gap: 4.0, reach: 0.0, labels, opacity: 1.0 }, 4.0, 50.0);
@@ -1451,6 +1454,7 @@ fn every_declaration_through_out_survives_a_kept_group() {
     assert_eq!(a.wants, b.wants, "want_art, wake_after");
     assert_eq!(a.ranked, b.ranked, "ranked");
     assert_eq!(a.lengths, b.lengths, "length");
+    assert_eq!(a.eased, b.eased, "eased");
     assert_eq!(a.ticks, b.ticks, "ticks");
     assert_eq!(a.hour, b.hour, "clock");
     scene.reconcile_from(&mut kept.b, Fades::NONE);
@@ -1462,7 +1466,7 @@ fn every_declaration_through_out_survives_a_kept_group() {
     let (mut pk, mut pf) = (Pose::new(), Pose::new());
     pk.apply(kept.picture(), &Clock::still(1.0), &tokens, &mut scene);
     pf.apply(fresh.picture(), &Clock::still(1.0), &tokens, &mut full);
-    for key in ["m", "p", "series", "label", "tick"] {
+    for key in ["m", "p", "series", "label", "tick", "eased"] {
         assert_eq!(scene.transform(Key::of(key)), full.transform(Key::of(key)), "slot {key}");
     }
     assert!(scene.transform(Key::of("m")).is_some_and(|t| t.scale.x > 0.0), "the axis-scaled slot keeps its scale");
