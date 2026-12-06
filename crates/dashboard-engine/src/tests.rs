@@ -14,6 +14,14 @@ use crate::core::{Content, Delivery, Engine, Found, Request, SourceId};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
+/// The catalogue view without its Always Show option: these tests model a widget reading one
+/// source, and Always Show reads the holders beside every bars view that offers it.
+pub(crate) fn view(kind: &str, view: &str) -> &'static views::View {
+    let view = ::catalogue::view(kind, view).unwrap();
+    let options: Vec<views::OptionSpec> = view.options.iter().filter(|o| o.name != views::common::FOLLOW.name).cloned().collect();
+    Box::leak(Box::new(views::View { options: Box::leak(options.into_boxed_slice()), ..*view }))
+}
+
 fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
     Clock { position, speed, frame_rate: 60.0, playing, generation }
 }
@@ -311,12 +319,12 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
     let styles = FamilyStyles::at(Scale::ONE);
     let text = MonoMeasure { em: 0.55 };
     let cx = Ctx::new(&tokens, &styles, &text, 0);
-    let race = ::catalogue::view("army-size", "race").unwrap();
-    let mix = ::catalogue::view("army-size", "mix").unwrap();
+    let race = crate::tests::view("army-size", "race");
+    let table = crate::tests::view("army-size", "table");
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
     let placements = vec![
         Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect },
-        Placement { key: 1, view: mix, options: mix.options(Vec::new()).unwrap(), rect },
+        Placement { key: 1, view: table, options: table.options(Vec::new()).unwrap(), rect },
     ];
     let mut page = Page::new(placements, timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     assert_eq!(page.engine().sources(), 1);
@@ -347,7 +355,7 @@ fn a_page_plays_reads_once_per_reading_and_shows_the_same_picture_as_a_direct_bu
         page.update(&cx, &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     }
     assert_eq!(store.reads, 1 + 47, "the first playing frame is the paused hour, already read exactly");
-    assert_eq!(*page.panel(1).body(), Body::Held { since: 1_000 });
+    assert_eq!(*page.hosted(1).body(), Body::Held { since: 1_000 });
 }
 
 struct Kit {
@@ -374,13 +382,13 @@ fn key(view: &views::View, options: &views::Options) -> u64 {
 }
 
 fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
-    let view = ::catalogue::view(kind, view).unwrap();
+    let view = crate::tests::view(kind, view);
     let options = view.options(Vec::new()).unwrap();
     Placement { key: key(view, &options), view, options, rect }
 }
 
 fn hosted(rect: Rect) -> Placement {
-    let view = ::catalogue::view("army-size", "race").unwrap();
+    let view = crate::tests::view("army-size", "race");
     let options = view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap();
     Placement { key: key(view, &options), view, options, rect }
 }
@@ -410,16 +418,16 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     assert_eq!((page.rect(0), page.panel(0).size(), page.panel(0).body()), (wide, (900.0, 400.0), &Body::Picture));
     assert_eq!(page.panel(0).model().cloned(), model, "the reading is kept and laid out again");
 
-    page.arrange(vec![placement("army-size", "mix", small), hosted(wide), placement("army-size", "race", small)]).unwrap();
+    page.arrange(vec![placement("army-size", "table", small), hosted(wide), placement("army-size", "race", small)]).unwrap();
     assert_eq!(page.len(), 3);
     assert_eq!(page.requests(&paused), [], "the new widget reads a source already answered for this hour");
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(2).model().cloned(), model, "the army race moved to the end with its reading");
     assert_eq!((page.rect(1), page.panel(1).body()), (wide, &Body::Picture));
-    assert_eq!(page.panel(0).body(), &Body::Picture, "a new widget on a source in hand draws at once");
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "a new widget on a source in hand draws at once");
 
     page.arrange(vec![placement("army-size", "race", small)]).unwrap();
-    assert_eq!(page.sources().map(|(_, i)| i.to_string()).collect::<Vec<_>>(), ["land.army?count=owner"]);
+    assert_eq!(page.sources().map(|(_, i)| i.to_string()).collect::<Vec<_>>(), ["land.army?count=owner&parts=none"]);
     let later = clock(800.0, 0.0, false, 0);
     assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
     page.arrange(vec![hosted(small)]).unwrap();
@@ -675,7 +683,7 @@ fn a_widget_is_matched_by_the_key_its_host_gives_so_identical_widgets_keep_their
     use widget_core::{Button, Target};
     use widget_table::{TableFamily, TableTarget};
     let kit = Kit::new();
-    let table = ::catalogue::view("army-size", "table").unwrap();
+    let table = crate::tests::view("army-size", "table");
     let at = |key: u64, x: f32| Placement { key, view: table, options: table.options(Vec::new()).unwrap(), rect: Rect::new(x, 0.0, x + 640.0, 360.0) };
     let mut page = Page::new(vec![at(1, 0.0), at(2, 700.0), at(3, 1_400.0)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
@@ -843,7 +851,7 @@ fn the_army_table_and_the_race_agree_that_a_chosen_country_without_a_reading_is_
     let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
     let chosen = || vec![("countries".to_owned(), views::OptionValue::Countries(vec![Arc::from("AAA"), Arc::from("BBB")]))];
     let at = |key: u64, view: &str| {
-        let view = ::catalogue::view("army-size", view).unwrap();
+        let view = crate::tests::view("army-size", view);
         Placement { key, view, options: view.options(chosen()).unwrap(), rect }
     };
     let mut page = Page::new(vec![at(1, "race"), at(2, "table")], timeline::Span::new(0, 5_000).unwrap()).unwrap();
