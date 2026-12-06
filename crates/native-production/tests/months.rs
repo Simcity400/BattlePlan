@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bake::testing::{Dark, Held};
-use dataset::level::LEVELS;
-use dataset::stream::Reading;
-use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Registration, State};
-use native_production::months::{self, ABSENT, CONVERTED, DATASET, MONTHS, NEW, REFIT, REPAIR, UNRECORDED};
+use game_model::calendar::{month_index, month_last_hour};
+use native_production::month_totals::{self, MONTH_TOTALS};
+use native_production::months::{self, CONVERTED, DATASET, MONTHS, NEW, REFIT, REPAIR, UNRECORDED};
 use native_production::months_view::{DOCKYARD_MONTHS, FACTORY_MONTHS};
 use replay_data::rows::{
     CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow, ProductionTotalRow, Recorded, TableId, TagNameRow,
@@ -191,31 +190,6 @@ fn production_spending_months_holds_the_bakes_property_and_its_pins() {
     }
 }
 
-struct Hours {
-    chunks: Vec<Span>,
-    hours: Vec<(i32, Vec<u8>)>,
-    levels: [Vec<(i32, Vec<u8>)>; LEVELS.len()],
-}
-
-impl dataset::chart_read::Source for Hours {
-    fn chunks(&self) -> &[Span] {
-        &self.chunks
-    }
-
-    fn hours(&mut self, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
-        let shows = through.min(self.chunks[0].last());
-        self.hours.iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
-        Ok(shows)
-    }
-
-    fn level(&mut self, level: usize, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
-        let span = dataset::level::level_span(self.chunks[0], LEVELS[level]);
-        let shows = through.min(span.last());
-        self.levels[level].iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
-        Ok(shows)
-    }
-}
-
 fn country_labels() -> Arc<State> {
     let known = |text: &str| TextValue::from_option(Some(text), Reason::new("not recorded").unwrap());
     let mut t = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
@@ -223,29 +197,107 @@ fn country_labels() -> Arc<State> {
     Arc::new(State::new(t))
 }
 
-fn slice() -> Slice {
-    let mut out = SeriesOut::new(ABSENT);
-    let hours: Vec<(i32, Vec<u8>)> = (0..=10)
-        .map(|hour| {
-            out.begin(hour);
-            out.lit();
-            for part in [NEW, REFIT, REPAIR, UNRECORDED, CONVERTED] {
-                out.set(part_key(0, part), Reading::Value(i64::from(hour) * 100_000 + i64::from(part)));
-            }
-            let mut bytes = Vec::new();
-            if hour == 0 {
-                out.take(&mut Vec::new());
-                out.seed(&mut bytes);
-            } else {
-                out.take(&mut bytes);
-            }
-            (hour, bytes)
-        })
-        .collect();
-    let chunk = Span::new(0, 10).unwrap();
-    let levels = dataset::level::build(chunk, &hours).unwrap();
-    let mut source = Hours { chunks: vec![chunk], hours, levels };
-    let mut read = dataset::chart_read::read(&mut source, None, 0, 10, 0).unwrap();
+const JAN_LAST: i32 = FEB - 1;
+const FEB_LAST: i32 = MAR - 1;
+const APR: i32 = 2160;
+const TOTALS_DARK: i32 = 1000;
+const TOTALS_STRETCHES: [(u32, i32, i32); 2] = [(0, 735, 1430), (0, 2170, 2190)];
+const TOTALS_CUTS: [i32; 3] = [TOTALS_DARK, FEB_LAST, 2175];
+
+fn totals_campaign() -> Campaign {
+    let recording = recording(4, |s, ordinal| {
+        let h = ordinal as i32;
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air)]);
+        if h != TOTALS_DARK {
+            let spent = i64::from(h + 1) * 1_000;
+            snapshot(s, TableId::ProductionTotals, &[line(KRR, SKIFF, OutputPurpose::New, spent), line(KRR, FIGHTER, OutputPurpose::New, 2 * spent)]);
+        }
+        snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
+        snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(0), ..Default::default() }]);
+        snapshot(s, TableId::DockyardRepairRates, &[DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }]);
+    });
+    Campaign { recording, stretches: TOTALS_STRETCHES.to_vec(), span: Span::new(735, 2190).unwrap(), facts: Facts::default(), witnessed: BTreeMap::new() }
+}
+
+fn totals_instance(scope: &str) -> dataset::Instance {
+    MONTH_TOTALS.instance(MONTH_TOTALS.params(vec![("scope", scope)]).unwrap())
+}
+
+fn amount(state: &State, key: &str) -> Option<widget_core::Value> {
+    let at = state.table.column("amount")?;
+    state.table.row(&RowKey::new(key.to_owned()))?.cells[at].value().cloned()
+}
+
+fn ic(state: &State, key: &str) -> Option<i128> {
+    let exact = amount(state, key)?.exact()?;
+    Some(exact.units() * 10i128.pow(u32::from(5 - exact.scale())))
+}
+
+fn unknown(state: &State, key: &str) -> Option<String> {
+    match amount(state, key)? {
+        widget_core::Value::NotRecorded(why) => Some(why.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+#[test]
+fn spending_month_totals_keep_each_closed_month_at_its_last_hour_and_name_a_month_they_cannot_know() {
+    let campaign = totals_campaign();
+    let (jan, feb, mar, apr) = (month_index(0), month_index(FEB), month_index(MAR), month_index(APR));
+    assert_eq!((month_last_hour(jan), month_last_hour(feb)), (JAN_LAST, FEB_LAST));
+    let states = bake::testing::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+    let running = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
+    let key = |part| part_key(0, part);
+
+    let closed = &states[&1420];
+    assert_eq!(closed.missing, None);
+    assert_eq!(running.at(FEB_LAST, key(NEW)), Held::Value(672_000));
+    assert_eq!(ic(closed, &format!("s0/m{feb}/new")), Some(672_000), "a closed month's total is the running value at its last hour");
+    assert_eq!(running.at(FEB_LAST, key(REPAIR)), Held::Value(6_720_000));
+    assert_eq!(ic(closed, &format!("s0/m{feb}/repair")), Some(6_720_000), "repairs close with the month too");
+    assert_eq!(ic(closed, &format!("s0/m{feb}/")), Some(0), "the whole month is recorded, so a part with no row spent nothing");
+    assert_eq!(ic(closed, &format!("s1/m{feb}/")), Some(0), "a held country that spent nothing has its month, never a gap");
+    assert_eq!(amount(closed, &format!("s0/m{feb}/refit")), None, "a part with no spending has no row");
+    assert!(states[&TOTALS_DARK].missing.is_some(), "an hour whose totals are not complete is refused");
+    assert_eq!(ic(&states[&FEB_LAST], &format!("s0/m{feb}/new")), Some(672_000), "a dark hour inside the month leaves its total exact");
+
+    assert!(unknown(closed, &format!("s0/m{jan}/")).is_some_and(|why| why.contains("after the month began")), "a stretch that began mid-month leaves the month not recorded: {:?}", amount(closed, &format!("s0/m{jan}/")));
+    assert_eq!(amount(closed, &format!("s0/m{jan}/new")), None, "a month not recorded keeps no partial sum");
+    assert_eq!(amount(&states[&JAN_LAST], &format!("s0/m{jan}/new")), None);
+
+    assert_eq!(ic(closed, &format!("s0/m{mar}/new")), Some(5_000), "the month in progress holds its running value");
+    assert_eq!(ic(closed, &format!("s0/m{mar}/repair")), Some(50_000));
+    assert_eq!(ic(&states[&1430], &format!("s0/m{mar}/new")), Some(15_000));
+
+    let after = &states[&2175];
+    assert!(unknown(after, &format!("s0/m{mar}/")).is_some_and(|why| why.contains("last hour")), "a month whose last hour fell in a gap is not recorded: {:?}", amount(after, &format!("s0/m{mar}/")));
+    assert_eq!(amount(after, &format!("s0/m{mar}/new")), None);
+    assert!(unknown(after, &format!("s0/m{apr}/")).is_some_and(|why| why.contains("after the month began")));
+    assert_eq!(ic(after, &format!("s0/m{feb}/new")), Some(672_000), "a closed month is carried across the gap");
+
+    let air = bake::testing::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("air"));
+    assert_eq!(ic(&air[&1420], &format!("s0/m{feb}/new")), Some(1_344_000), "air takes the fighter only");
+    assert_eq!(amount(&air[&1420], &format!("s0/m{feb}/repair")), None, "repairs are a dockyard part");
+}
+
+#[test]
+fn production_spending_month_totals_holds_the_bakes_property_its_handover_and_its_pins() {
+    let campaign = totals_campaign();
+    let registration = Registration::Chain(&month_totals::DATASET);
+    for (scope, digest) in [("dockyards", "25915 bytes 1aa52e0f4ffa52e60f320d1d8c9c16531d213c5a230755d80466e754b137f2c0"), ("air", "18598 bytes 8e071cad7e17199038b2e66d1322e8688010f8b1416e685be6448f9c68dc686a")] {
+        let instance = totals_instance(scope);
+        bake::testing::check_dataset(&campaign, registration, &instance, &TOTALS_CUTS).unwrap();
+        bake::carried::check_dataset(&campaign, registration, &instance, &TOTALS_CUTS).unwrap();
+        bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
+        bake::testing::assert_pin(&campaign, registration, &instance, &TOTALS_CUTS, 1, digest);
+    }
+}
+
+fn totals_slice(campaign: &Campaign, through: i32) -> Slice {
+    let mut read = bake::testing::chart(campaign, Registration::Stream(&DATASET), &instance("dockyards"), 735, through, 0);
     let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains)
         .into_iter()
         .map(|g| {
@@ -256,40 +308,72 @@ fn slice() -> Slice {
             (at, views::Gain::Series(g))
         })
         .collect();
-    Slice { window: Window::new(views::Base::Series(Box::new(read)), 0, 10, gains), through: 10 }
+    Slice { window: Window::new(views::Base::Series(Box::new(read)), 735, through, gains), through }
 }
 
-fn named_parts(view: &'static View, pairs: Vec<(String, OptionValue)>) -> Vec<String> {
-    let Program::TimeChart(stepping) = view.program else { panic!("{} is a time chart", view.id()) };
-    let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0)))];
-    let beside = Beside::new(view.beside(), &sides);
-    let options = view.options(pairs).unwrap();
-    let model = (stepping.project)(&options, &slice(), &beside, 10).unwrap();
-    model.keys().map(|k| model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()).unwrap_or_default()).collect()
+type Chart = widget_core::model::Valid<widget_time_chart::TimeChartModel>;
+
+fn bar(model: &Chart, key: &str, at: i32) -> Option<i128> {
+    match model.answer(&RowKey::new(key.to_owned()), at) {
+        Some(widget_time_chart::Answer::At { value, .. } | widget_time_chart::Answer::Listed { value, .. }) => value.exact().map(|f| f.units() * 10i128.pow(u32::from(5 - f.scale()))),
+        other => panic!("{key} at {at}: {other:?}"),
+    }
 }
 
 #[test]
-fn the_months_views_are_stepped_stacked_charts_of_one_countrys_parts() {
+fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_month_totals() {
     for (view, kind) in [(&DOCKYARD_MONTHS, "dockyard-spending"), (&FACTORY_MONTHS, "military-factory-spending")] {
         assert_eq!((view.kind, view.view, view.group, view.label), (kind, "months", "Economy", "Over Time"));
         assert_eq!(view.hosted(), Ok(()));
     }
     assert_eq!((DOCKYARD_MONTHS.title, FACTORY_MONTHS.title), ("Dockyard Spending", "Military Factory Spending"));
-    let options = |view: &'static View, pairs: Vec<(String, OptionValue)>| view.options(pairs).unwrap();
-    assert_eq!(DOCKYARD_MONTHS.sources(&options(&DOCKYARD_MONTHS, Vec::new())).unwrap()[0].to_string(), "production.spending-months?scope=dockyards");
-    assert_eq!(FACTORY_MONTHS.sources(&options(&FACTORY_MONTHS, vec![("equipment".to_owned(), OptionValue::Choice(Arc::from("land")))])).unwrap()[0].to_string(), "production.spending-months?scope=land");
-
-    let Program::TimeChart(stepping) = DOCKYARD_MONTHS.program else { panic!("a time chart") };
-    let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0)))];
-    let beside = Beside::new(DOCKYARD_MONTHS.beside(), &sides);
-    assert!((stepping.project)(&options(&DOCKYARD_MONTHS, Vec::new()), &slice(), &beside, 10).is_err(), "a country must be chosen");
-
-    let krr = || vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))];
-    let model = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice(), &beside, 10).unwrap();
-    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_time_chart::Form::Stacked, true, None), "a coarse series read holds no exact month closing, so spending stays the running area until a month-closing source exists");
-    let last_year = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("window".to_owned(), OptionValue::Choice(Arc::from("year")))];
-    assert_eq!((stepping.trailing)(&options(&DOCKYARD_MONTHS, last_year)), Some(365 * 24), "the Lines time menu's windows reach the spending chart");
+    let options = |view: &'static View, pairs: Vec<(&str, OptionValue)>| view.options(pairs.into_iter().map(|(k, v)| (k.to_owned(), v))).unwrap();
+    let names = |sources: Vec<dataset::Instance>| sources.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(names(DOCKYARD_MONTHS.sources(&options(&DOCKYARD_MONTHS, Vec::new())).unwrap()), ["production.spending-months?scope=dockyards", "world.holders", "production.spending-month-totals?scope=dockyards"]);
+    let land = vec![("equipment", OptionValue::Choice(Arc::from("land")))];
+    assert_eq!(names(FACTORY_MONTHS.sources(&options(&FACTORY_MONTHS, land)).unwrap())[2], "production.spending-month-totals?scope=land");
     assert_eq!(FACTORY_MONTHS.measure().map(|m| m.name), Some("equipment"), "Air and Land are the factory widget's measure");
-    assert_eq!(named_parts(&DOCKYARD_MONTHS, krr()), ["New", "Refits", "Repairs", "Purpose not recorded", "Converted"]);
-    assert_eq!(named_parts(&FACTORY_MONTHS, krr()), ["New", "Refits", "Purpose not recorded", "Converted"], "the factory view draws no repairs");
+
+    let campaign = totals_campaign();
+    let hour = 1420;
+    let (jan, feb) = (month_index(0), month_index(FEB));
+    let slice = totals_slice(&campaign, hour);
+    let table = |scope: &str| Side::Read(Arc::new(bake::testing::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance(scope))[&hour].clone()));
+    let holders = Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0)));
+    let sides = [holders.clone(), table("dockyards")];
+    let beside = Beside::new(DOCKYARD_MONTHS.beside(), &sides);
+    let Program::TimeChart(stepping) = DOCKYARD_MONTHS.program else { panic!("a time chart") };
+    assert!((stepping.project)(&options(&DOCKYARD_MONTHS, Vec::new()), &slice, &beside, hour).is_err(), "a country must be chosen");
+
+    let krr = || vec![("country", OptionValue::Country(Some(Arc::from("KRR"))))];
+    let model = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice, &beside, hour).unwrap();
+    assert_eq!((model.spec().form, model.spec().area, model.spec().months), (widget_time_chart::Form::Stacked, false, Some(widget_time_chart::Months { fold: true, yearly: true })), "spending is month columns, By Year by default, never an area");
+    let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
+    assert_eq!(keys, ["new", "repair"], "the parts the country spent on, in the dataset's order");
+    let named: Vec<Option<&str>> = model.keys().map(|k| model.name(k).and_then(TextValue::text).map(|t| t.as_str())).collect();
+    assert_eq!(named, [Some("New"), Some("Repairs")]);
+    assert_eq!((bar(&model, "new", FEB_LAST), bar(&model, "repair", FEB_LAST)), (Some(672_000), Some(6_720_000)), "February's column is its closing total");
+    assert_eq!(bar(&model, "new", hour), Some(5_000), "the month in progress reads its running value at the chart's hour");
+    assert_eq!((bar(&model, "new", JAN_LAST), bar(&model, "repair", JAN_LAST)), (None, None), "January is not recorded for every part, so its year is not recorded for every part");
+    assert!(month_last_hour(jan) < month_last_hour(feb));
+
+    let monthly = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("columns", OptionValue::Choice(Arc::from("month"))), ("time", OptionValue::Choice(Arc::from("true")))];
+    assert_eq!((stepping.project)(&options(&DOCKYARD_MONTHS, monthly), &slice, &beside, hour).unwrap().spec().months, Some(widget_time_chart::Months { fold: false, yearly: false }));
+    let last_year = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("window", OptionValue::Choice(Arc::from("year")))];
+    assert_eq!((stepping.trailing)(&options(&DOCKYARD_MONTHS, last_year)), Some(365 * 24), "the Lines time menu's windows reach the spending chart");
+    let mut stepped = (stepping.project)(&options(&DOCKYARD_MONTHS, krr()), &slice, &beside, FEB_LAST).unwrap();
+    (stepping.step)(&options(&DOCKYARD_MONTHS, krr()), &slice, &beside, &mut stepped, &[], hour).unwrap();
+    assert_eq!(stepped, model, "a step draws what a projection at the hour draws");
+
+    let sides = [holders.clone(), table("air")];
+    let beside = Beside::new(FACTORY_MONTHS.beside(), &sides);
+    let Program::TimeChart(factory) = FACTORY_MONTHS.program else { panic!("a time chart") };
+    let air = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("equipment", OptionValue::Choice(Arc::from("air")))];
+    let model = (factory.project)(&options(&FACTORY_MONTHS, air.clone()), &slice, &beside, hour).unwrap();
+    assert_eq!(model.keys().map(RowKey::as_str).collect::<Vec<_>>(), ["new"]);
+    assert_eq!(bar(&model, "new", FEB_LAST), Some(1_344_000));
+
+    let without = [holders, Side::Without(Arc::from("production.spending-month-totals is not in this recording"))];
+    let beside = Beside::new(FACTORY_MONTHS.beside(), &without);
+    assert_eq!((factory.project)(&options(&FACTORY_MONTHS, air), &slice, &beside, hour).err().as_deref(), Some("production.spending-month-totals is not in this recording"), "a recording made before the month totals refuses the chart by name");
 }

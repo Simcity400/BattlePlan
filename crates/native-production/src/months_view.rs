@@ -1,45 +1,56 @@
+use views::chart::{COLUMNS, MONTH_AXIS, WINDOW};
 use views::common::COUNTRY;
-use views::chart::WINDOW;
-use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
+use views::months::{MonthTable, month_bars};
+use views::series::HOLDERS;
 use views::{Beside, Choose, Family, Gain, Options, Param, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
-use widget_time_chart::{Form, Role, TimeChartModel};
+use widget_time_chart::TimeChartModel;
 
-use crate::months::{ABSENT, CONVERTED, MONTHS, NEW, REFIT, REPAIR, UNRECORDED};
+use crate::month_totals::MONTH_TOTALS;
+use crate::months::{ABSENT, MONTHS};
 use crate::rings::EQUIPMENT;
 
-const DOCKYARD_LOOK: Look = Look { measure: "Dockyard IC per Month", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
-const FACTORY_LOOK: Look = Look { measure: "Military Factory IC per Month", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
+const DOCKYARD_PROMPT: &str = "Choose a country to see its dockyard spending over time.";
+const FACTORY_PROMPT: &str = "Choose a country to see its military factory spending over time.";
 
-const DOCKYARD_PARTS: Parts = Parts {
-    names: Names::Columns(&MONTHS),
-    form: Form::Stacked,
-    area: true,
-    drawn: &[(NEW, Role::Primary), (REFIT, Role::Primary), (REPAIR, Role::Primary), (UNRECORDED, Role::Primary), (CONVERTED, Role::Primary)],
+const DOCKYARD: MonthTable<'static> = MonthTable {
+    table: &MONTH_TOTALS,
+    prompt: DOCKYARD_PROMPT,
+    measure: "Dockyard IC Spent",
+    nothing: "No dockyard spending at this date.",
+    absent: ABSENT,
+    fixed: Some(&["new", "refit", "repair", "unrecorded", "converted"]),
+    names: Some(&MONTHS),
+    format: Format::Integer,
+    decimals: 5,
+    wrap: false,
 };
 
-const FACTORY_PARTS: Parts = Parts {
-    names: Names::Columns(&MONTHS),
-    form: Form::Stacked,
-    area: true,
-    drawn: &[(NEW, Role::Primary), (CONVERTED, Role::Primary), (UNRECORDED, Role::Primary), (REFIT, Role::Primary)],
+const FACTORY: MonthTable<'static> = MonthTable {
+    prompt: FACTORY_PROMPT,
+    measure: "Military Factory IC Spent",
+    nothing: "No military factory spending at this date.",
+    fixed: Some(&["new", "refit", "unrecorded", "converted"]),
+    ..DOCKYARD
 };
 
 fn dockyard(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&DOCKYARD_LOOK, &Lines::parts(options, beside, &DOCKYARD_PARTS), slice, hour)
+    month_bars(&DOCKYARD, options, slice, beside, hour)
 }
 
-fn dockyard_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&DOCKYARD_LOOK, &Lines::parts(options, beside, &DOCKYARD_PARTS), slice, model, gains, hour)
+fn dockyard_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    *model = dockyard(options, slice, beside, hour)?;
+    Ok(())
 }
 
 fn factory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&FACTORY_LOOK, &Lines::parts(options, beside, &FACTORY_PARTS), slice, hour)
+    month_bars(&FACTORY, options, slice, beside, hour)
 }
 
-fn factory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&FACTORY_LOOK, &Lines::parts(options, beside, &FACTORY_PARTS), slice, model, gains, hour)
+fn factory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    *model = factory(options, slice, beside, hour)?;
+    Ok(())
 }
 
 pub static DOCKYARD_MONTHS: View = View {
@@ -49,9 +60,9 @@ pub static DOCKYARD_MONTHS: View = View {
     group: "Economy",
     label: "Over Time",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Fixed("dockyards"))] }, HOLDERS],
-    options: &[COUNTRY, WINDOW],
-    choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its dockyard spending over time." }),
+    reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Fixed("dockyards"))] }, HOLDERS, Read { dataset: &MONTH_TOTALS, params: &[("scope", Param::Fixed("dockyards"))] }],
+    options: &[COUNTRY, WINDOW, COLUMNS, MONTH_AXIS],
+    choose: Some(Choose { option: COUNTRY.name, prompt: DOCKYARD_PROMPT }),
     program: Program::TimeChart(Stepping { project: dockyard, step: dockyard_step, trailing: views::chart::trailing }),
 };
 
@@ -62,8 +73,8 @@ pub static FACTORY_MONTHS: View = View {
     group: "Economy",
     label: "Over Time",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Option("equipment"))] }, HOLDERS],
-    options: &[COUNTRY, EQUIPMENT, WINDOW],
-    choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its military factory spending over time." }),
+    reads: &[Read { dataset: &MONTHS, params: &[("scope", Param::Option("equipment"))] }, HOLDERS, Read { dataset: &MONTH_TOTALS, params: &[("scope", Param::Option("equipment"))] }],
+    options: &[COUNTRY, EQUIPMENT, WINDOW, COLUMNS, MONTH_AXIS],
+    choose: Some(Choose { option: COUNTRY.name, prompt: FACTORY_PROMPT }),
     program: Program::TimeChart(Stepping { project: factory, step: factory_step, trailing: views::chart::trailing }),
 };
