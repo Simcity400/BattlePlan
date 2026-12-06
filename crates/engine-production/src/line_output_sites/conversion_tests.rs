@@ -44,6 +44,45 @@ fn conversion_needs_the_control_and_a_conversion_target() {
     assert_eq!(converting_in(&bytes), Ok(false));
 }
 
+const SOURCES: usize = 0x800;
+const RECORD: usize = 0x900;
+const SOURCE: u64 = 0x2a_0000_0000 | engine_executable::native_values::equipment_variant::REFERENCE_TYPE as u64;
+
+fn with_sources(mut bytes: Vec<u8>, count: i32) -> Vec<u8> {
+    bytes[LINE + LINE_CONVERSION_SOURCES..][..8].copy_from_slice(&(SOURCES as u64).to_le_bytes());
+    bytes[LINE + LINE_CONVERSION_SOURCE_COUNT..][..4].copy_from_slice(&count.to_le_bytes());
+    bytes[SOURCES..][..8].copy_from_slice(&(RECORD as u64).to_le_bytes());
+    bytes[RECORD + SOURCE_VARIANT..][..8].copy_from_slice(&SOURCE.to_le_bytes());
+    bytes
+}
+
+fn source_in(bytes: &[u8]) -> Result<Option<u64>, &'static str> {
+    conversion_source(&SliceMemory { base: 0, bytes }, LINE)
+}
+
+#[test]
+fn the_source_converted_from_is_the_first_ordered_record() {
+    assert_eq!(source_in(&with_sources(fixture(), 2)), Ok(Some(SOURCE)));
+    assert_eq!(source_in(&with_sources(fixture(), 0)), Ok(None));
+    let mut null_first = with_sources(fixture(), 1);
+    null_first[SOURCES..][..8].fill(0);
+    assert_eq!(source_in(&null_first), Ok(None));
+    let mut unresolved = with_sources(fixture(), 1);
+    unresolved[RECORD + SOURCE_VARIANT..][..8].fill(0);
+    assert_eq!(source_in(&unresolved), Ok(None));
+}
+
+#[test]
+fn an_unreadable_or_foreign_source_is_refused_not_absent() {
+    let bytes = with_sources(fixture(), 1);
+    assert!(source_in(&bytes[..LINE + LINE_CONVERSION_SOURCE_COUNT]).is_err());
+    assert!(source_in(&bytes[..RECORD]).is_err());
+    assert!(source_in(&with_sources(fixture(), -1)).is_err());
+    let mut foreign = with_sources(fixture(), 1);
+    foreign[RECORD + SOURCE_VARIANT..][..4].copy_from_slice(&0x99_u32.to_le_bytes());
+    assert_eq!(source_in(&foreign), Err("production line conversion source is not an equipment variant"));
+}
+
 #[test]
 fn unreadable_conversion_operands_are_refused_not_new() {
     let mut bytes = fixture();
