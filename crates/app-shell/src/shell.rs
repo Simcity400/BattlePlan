@@ -320,6 +320,7 @@ struct Routing {
     drag: Option<(app_state::details::DetailId, egui::Pos2)>,
     pressed: Option<(app_state::details::DetailId, crate::details::Part)>,
     typed_key: Option<char>,
+    shortcut_text: Option<char>,
     copied_key: bool,
 }
 
@@ -1255,6 +1256,7 @@ impl Shell {
         self.drain([rested].into());
         self.drain(input.app.into());
         self.routing.typed_key = None;
+        self.routing.shortcut_text = None;
         self.routing.copied_key = false;
         for event in input.events {
             self.route(event);
@@ -3946,6 +3948,12 @@ impl Shell {
     }
 
     fn route(&mut self, event: egui::Event) {
+        if let egui::Event::Text(text) = &event
+            && let Some(typed) = self.routing.shortcut_text.take()
+            && text.chars().eq([typed])
+        {
+            return;
+        }
         crate::components::note_input(self.chrome.context(), std::slice::from_ref(&event));
         if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = &event {
             self.routing.pointer = Some(*at);
@@ -4934,7 +4942,10 @@ impl Shell {
                     self.map.release_input();
                 }
             }
-            AppEffect::Input(InputEffect::Shortcut(Shortcut::FindCampaign)) => self.chrome.focus_search(),
+            AppEffect::Input(InputEffect::Shortcut(Shortcut::FindCampaign)) => {
+                self.routing.shortcut_text = Some('/');
+                self.chrome.focus_search();
+            }
             AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics)) => {}
             AppEffect::Exit => self.exit = true,
         }
