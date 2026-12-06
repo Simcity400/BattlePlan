@@ -99,7 +99,7 @@ mod fuel {
         same_on_both_paths::<FuelBranches>(&source, params.clone());
         let at = asked::<FuelBranches>(&source, params.clone(), 115).unwrap();
         assert_eq!(at["consumers"], json!([
-            { "index": 0, "requested": "1100000", "received": "550000", "priority": 1 },
+            { "index": 0, "requested": "26400000", "received": "13200000", "priority": 1 },
             { "index": 2, "requested": "0", "received": "0", "priority": 1 },
         ]));
         assert!(at["missing"].is_null());

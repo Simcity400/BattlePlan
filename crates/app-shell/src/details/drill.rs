@@ -565,8 +565,8 @@ mod tests {
             let branch = read(&window, BRANCH, "7/0", hour).unwrap();
             assert_eq!(values(&branch), values(&read(&window, BRANCH, "ZZA/part0", hour).unwrap()), "a point of the branch chart opens the bar's window");
             assert_eq!(branch.title, "Zedland · Land forces fuel");
-            assert_eq!(value_of(&branch, REQUESTED_LABEL), units(200_000, g));
-            assert_eq!(value_of(&branch, RECEIVED_LABEL), units(150_000, g));
+            assert_eq!(value_of(&branch, REQUESTED_LABEL), units(200_000 * 24, g), "the hourly request over 24 hours, as the game shows it a day");
+            assert_eq!(value_of(&branch, RECEIVED_LABEL), units(150_000 * 24, g));
             assert_eq!(value_of(&branch, SHARE_LABEL), "75.00%", "received over requested by the dataset's rule");
             assert_eq!(value_of(&branch, DEMAND_LABEL), units(native_army, g));
             assert_eq!(value_of(&branch, KNOWN_LABEL), units(native_army, g), "known demand sums the units whose rate is recorded");
