@@ -28,7 +28,18 @@ pub const NO_FACTS: &str = "this recording carries no game facts, so its map can
 pub const UNRECORDED: &str = "hour was not recorded";
 
 impl OnReader {
+    pub fn open(path: &std::path::Path, branch: Option<BranchId>) -> io::Result<Arc<Self>> {
+        let recorded = Arc::new(Recorded::open_path(path)?);
+        Self::select(recorded, recording::Choices::default(), branch)
+            .map(Arc::new)
+            .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))
+    }
+
     pub fn new(recorded: Arc<Recorded>, choices: recording::Choices, main: BranchId) -> Result<Self, String> {
+        Self::select(recorded, choices, Some(main))
+    }
+
+    fn select(recorded: Arc<Recorded>, choices: recording::Choices, main: Option<BranchId>) -> Result<Self, String> {
         let reader = recorded.reader();
         let mut lines = Vec::new();
         for branch in &reader.branches().tips(&choices) {
@@ -37,6 +48,14 @@ impl OnReader {
                 lines.push((branch.id, line));
             }
         }
+        let main = match main {
+            Some(main) => main,
+            None => {
+                let latest = reader.branches().runs.iter().filter(|run| run.first <= run.last).map(|run| run.id).max();
+                lines.iter().find(|(_, line)| line.stretches.iter().any(|stretch| Some(stretch.run) == latest))
+                    .or(lines.first()).map(|(id, _)| *id).ok_or("The recording holds no recorded history")?
+            }
+        };
         if !lines.iter().any(|(id, _)| *id == main) {
             return Err(format!("branch {main} is not one of this recording's histories"));
         }

@@ -95,7 +95,7 @@ impl Map {
         let styles = tokens.styles();
         map.restyle(&tokens, &styles);
         let showing = app_state::map::Showing { recording: job.recording.clone(), path: run.reader.path(), branch: job.branch, revision: run.reader.revision(), joins: app_state::session::Joins::new() };
-        let source = (embed::on_reader::Held::Reader(native.map_reader(job.branch)?), run.reader.revision());
+        let source = (native.map_reader(job.branch)?, run.reader.revision());
         let token = app_state::machine::Mint::default().next();
         let kept = Kept { place: job.framed.place, options: None };
         map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;

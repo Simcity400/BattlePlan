@@ -5,7 +5,7 @@ use crate::{
     host::{self, Lost},
 };
 use dashboard_core::config::Config;
-use dashboard_query::timeline::{Join, Timeline};
+use viewer_playback::on_reader::OnReader;
 use eframe::{egui, egui_wgpu, wgpu};
 use replay_data::{BranchId, Hour};
 use serde::{Deserialize, Serialize};
@@ -243,23 +243,14 @@ pub enum MapVideoOutcome {
     },
 }
 
-pub fn branch_schedule_inputs(
-    path: &Path,
-    branch: BranchId,
-) -> Result<Vec<Piece>, String> {
-    let replay = replay::campaign::Replay::open_timelines(path)
-        .map_err(|e| format!("Couldn’t open recording for export: {e}"))?;
-    let timeline = dashboard_query::timeline::resolve(&replay, branch)
-        .map_err(|e| format!("Couldn’t read branch timeline: {e}"))?;
-    Ok(timeline_to_schedule_inputs(&timeline))
-}
-
-pub fn timeline_to_schedule_inputs(timeline: &Timeline) -> Vec<Piece> {
-    timeline
-        .stretches
-        .iter()
-        .map(|s| Piece { first: s.first, last: s.last, joined: matches!(s.join, Join::Load { .. }) })
-        .collect()
+fn schedule_inputs(reader: &OnReader) -> Vec<Piece> {
+    let line = reader.line(reader.main()).expect("the selected history is open");
+    let mut previous = None;
+    line.stretches.iter().map(|stretch| Piece {
+        first: stretch.first,
+        last: stretch.last,
+        joined: previous.replace(stretch.run).is_some_and(|run| run != stretch.run),
+    }).collect()
 }
 
 fn gap_card(kind: GapKind, first: Hour, last: Hour) -> (&'static str, String) {
@@ -1481,14 +1472,8 @@ fn run_map_video_on_thread(
         );
     }
 
-    let replay = Arc::new(
-        replay::campaign::Replay::open_timelines(source_path)
-            .map_err(|e| format!("Couldn’t open recording for export: {e}"))?,
-    );
-    let timeline = dashboard_query::timeline::resolve(&replay, request.branch)
-        .map_err(|e| format!("Couldn’t read branch timeline: {e}"))?;
-    let (map_stretches, map_unheld) =
-        cover(&[timeline_to_schedule_inputs(&timeline)], request.from_hour, request.to_hour);
+    let reader = OnReader::open(source_path, Some(request.branch)).map_err(|error| error.to_string())?;
+    let (map_stretches, map_unheld) = cover(&[schedule_inputs(&reader)], request.from_hour, request.to_hour);
     let (schedule, mode) = match target {
         VideoTarget::File {
             staged_path,
@@ -1665,7 +1650,7 @@ fn run_map_video_on_thread(
             config,
             options,
             reported,
-            Arc::clone(&replay),
+            Arc::clone(&reader),
             initial_revision.clone(),
             map_settings.clone(),
         );
@@ -1831,17 +1816,9 @@ fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
         config.user_dir = dir;
     }
 
-    let opened = replay::campaign::Replay::open_timelines(&canonical_in)?;
-    let branch_id = branch.unwrap_or_else(|| {
-        opened
-            .timelines()
-            .map(|t| t.main)
-            .unwrap_or_else(|| opened.branches.first().map_or(0, |b| b.id))
-    });
-    let timeline = dashboard_query::timeline::resolve(&opened, branch_id)
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let first_default = timeline.stretches.first().map_or(0, |s| s.first);
-    let last_default = timeline.stretches.last().map_or(first_default, |s| s.last);
+    let opened = OnReader::open(&canonical_in, branch)?;
+    let branch_id = opened.main();
+    let (first_default, last_default) = opened.range(branch_id).expect("the selected history holds recorded hours");
     drop(opened);
 
     let req = MapVideoRequest {

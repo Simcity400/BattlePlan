@@ -435,37 +435,7 @@ pub struct View<'a> {
 
 const CANCELLED: &str = "Aircraft catalogue cancelled";
 
-#[expect(clippy::too_many_arguments, reason = "off-frame aircraft catalogue loader takes recording path, revision, join choices, shared replay, folders, cache, reusable index and cancel flag")]
 pub fn load_catalogue(
-    path: &Path,
-    revision: &str,
-    choices: &BTreeMap<u64, u64>,
-    replay: Option<Arc<replay::campaign::Replay>>,
-    game: &Path,
-    user: &Path,
-    cache_dir: &Path,
-    cached_recording: Option<Arc<RecordingIndex>>,
-    cancel: &AtomicBool,
-) -> Result<LoadedCatalogue, String> {
-    crate::pool::off_frame();
-    if cancel.load(Ordering::Acquire) {
-        return Err(CANCELLED.to_owned());
-    }
-    let key = dashboard_base::SourceKey { source_id: "battleplan-aircraft".into(), revision: revision.to_owned() };
-    let source = match replay {
-        Some(replay) => dashboard_base::Source::from_replay(key, path.to_owned(), replay, cancel),
-        None => dashboard_base::Source::open_choosing(key, path.to_owned(), choices, cancel),
-    }
-    .map_err(|error| format!("Couldn’t open the recording for aircraft: {error}"))?;
-    let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache_dir.to_owned() };
-    let content = dashboard_base::products::ContentOptions { options, allow_unverified: true, presentation: Default::default() };
-    source.in_scope(|| {
-        let catalogue = dashboard_base::catalogue::catalogue(&source, &content).map_err(|error| format!("Couldn’t read aircraft from the current game installation: {error}"))?;
-        presented(&catalogue, revision, cached_recording, || native_air::aircraft_catalogue::scan_recording(source.replay_ref().recording(), revision, cancel), cancel)
-    })
-}
-
-pub fn load_reader_catalogue(
     recorded: &Recorded,
     revision: &str,
     game: &Path,

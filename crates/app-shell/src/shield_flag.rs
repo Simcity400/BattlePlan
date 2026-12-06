@@ -124,7 +124,6 @@ impl HeaderShield {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use super::*;
@@ -224,26 +223,17 @@ mod tests {
             }
             let mut files = vec![("interface/zz_shield.gfx", gfx.as_str()), ("common/defines/00_graphics.lua", defines)];
             files.extend(gui.map(|gui| ("interface/topbar.gui", gui)));
-            let (path, options) = dashboard_base::test_fixtures::recording_with_facts(&folder, &files);
             let native = dashboard_base::test_fixtures::native_recording_with_facts(&folder, &files);
             for (file, bytes) in [("gfx/flags/ZZA.tga", flag_tga.to_vec()), ("gfx/interface/zz_mask.png", png_bytes(&mask)), ("gfx/interface/zz_overlay.png", png_bytes(&overlay))] {
                 let file = folder.join(file);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(file, bytes).unwrap();
             }
-            let loader = crate::art::read(&path, &BTreeMap::new(), &options.options.game_dir, &options.options.user_dir, &folder.join("art-cache")).unwrap();
+            let recorded = replay::campaign::recorded::Recorded::open_path(&native).unwrap();
+            let loader = crate::art::read_native(&recorded, &folder, &folder.join("user"), &folder.join("art-cache"));
             let small = crate::art::dispatch(&*loader, &handle, [2, 1]).expect("the plain flag never goes through the shield");
             assert_eq!((small.width, small.height, small.rgba.as_slice()), (2, 1, &[200, 0, 0, 90, 0, 0, 200, 90][..]), "{case}");
             let composed = loader.shield(&handle);
-            let recorded = replay::campaign::recorded::Recorded::open_path(&native).unwrap();
-            let on_reader = crate::art::read_native(&recorded, &options.options.game_dir, &options.options.user_dir, &folder.join("art-cache"));
-            let native_small = crate::art::dispatch(&*on_reader, &handle, [2, 1]).expect("the plain flag never goes through the shield on a new-format recording");
-            assert_eq!((native_small.name, native_small.width, native_small.height, native_small.rgba), (small.name.clone(), small.width, small.height, small.rgba.clone()), "{case}: the small flag is the same on both formats");
-            match (&composed, on_reader.shield(&handle)) {
-                (Ok(old), Ok(new)) => assert_eq!((&new.name, new.width, new.height, &new.rgba), (&old.name, old.width, old.height, &old.rgba), "{case}: the new format composes the old format's shield"),
-                (Err(old), Err(new)) => assert_eq!(new.reason, old.reason, "{case}: the new format names the old format's refusal"),
-                (old, new) => panic!("{case}: the old format gives {:?}, the new {:?}", old.as_ref().map(|image| &image.name), new.map(|image| image.name)),
-            }
             match refused {
                 Some(names) => {
                     let why = composed.expect_err(case).reason;

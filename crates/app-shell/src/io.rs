@@ -73,8 +73,8 @@ impl Reader {
         self.native.live(branch)
     }
 
-    pub fn map_source(&self) -> Result<(viewer::embed::on_reader::Held, String), String> {
-        self.native.on_reader().map(|on| (viewer::embed::on_reader::Held::Reader(on), self.revision()))
+    pub fn map_source(&self) -> Result<(Arc<viewer::embed::on_reader::OnReader>, String), String> {
+        self.native.on_reader().map(|on| (on, self.revision()))
     }
 
     pub fn repoint(&self, path: PathBuf) {

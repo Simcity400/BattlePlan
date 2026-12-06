@@ -75,7 +75,7 @@ fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what
     let on = Arc::new(embed::on_reader::OnReader::new(Arc::clone(&recorded), recording::Choices::default(), branch).unwrap());
     let showing = Showing { recording: RecordingId("campaign".to_owned()), path, branch, revision: "rev".to_owned(), joins: Default::default() };
     let token = app_state::machine::Mint::default().next();
-    map.create((token, 1), (Camera::default(), &Kept::default()), &showing, Some((embed::on_reader::Held::Reader(on), "rev".to_owned())), &gpu.map, gpu.format, (&Folders { game: None, user: None }, &Default::default(), Host::default())).unwrap();
+    map.create((token, 1), (Camera::default(), &Kept::default()), &showing, Some((on, "rev".to_owned())), &gpu.map, gpu.format, (&Folders { game: None, user: None }, &Default::default(), Host::default())).unwrap();
 
     let half = frame(1, 10, 0.5, vec![participant(&recorded, branch, 10, Some(11), 0.5)]);
     let mut accepted = 0;

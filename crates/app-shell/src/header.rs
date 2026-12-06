@@ -3,8 +3,6 @@ use std::sync::Arc;
 
 use widget_core::TextValue;
 
-use crate::pool::off_frame;
-
 pub const FOLLOW_PLAYER: &str = "Follow the Player";
 pub const FIND_COUNTRY: &str = "Find a country";
 pub const SEARCH_COUNTRIES: &str = "Search countries or tags";
@@ -65,21 +63,6 @@ fn split_name(tag: &str, value: TextValue) -> (Option<String>, Option<String>) {
 }
 
 impl Countries {
-    pub fn read(source: &dashboard_base::Source, branch: u64, identities: Arc<dataset::Identities>, idea_presets: Vec<app_state::layout::PresetEntry>) -> Result<Self, String> {
-        off_frame();
-        let query = dashboard_base::queries::query(source, branch).map_err(|error| format!("Couldn’t read the recording’s countries: {error}"))?;
-        let mut holders: BTreeMap<u32, Vec<(String, i32, i32)>> = BTreeMap::new();
-        for (tag, runs) in &query.holders.tags {
-            for run in runs {
-                if let dashboard_query::identity::Holder::Found { slot, .. } = run.holder {
-                    holders.entry(slot).or_default().push((tag.clone(), run.first, run.last));
-                }
-            }
-        }
-        drop(query);
-        Ok(Self { holders, identities, idea_presets })
-    }
-
     pub fn of_tenures(tenures: &dataset::tenures::Tenures, identities: Arc<dataset::Identities>, idea_presets: Vec<app_state::layout::PresetEntry>) -> Result<Self, String> {
         if let Some(why) = tenures.why() {
             return Err(format!("Couldn’t read the recording’s countries: {why}"));

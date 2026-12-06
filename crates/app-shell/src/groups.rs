@@ -5,7 +5,6 @@ use app_state::layout::{Catalogue, Countries, Group, OptionKind, OptionValue, Pl
 use playback_clock::Extent;
 use recording_facts::memberships::{Counted, Memberships, Of, UNAVAILABLE};
 
-pub const OLD_FORMAT: &str = "This widget was saved showing only a group of countries, which the native app can’t apply to a recording in the older format, so it shows nothing rather than every country. Its saved settings are retained.";
 pub const HUMANS: &str = "Human Players";
 pub const WAR: &str = "At War With a Country";
 pub const AT_HOUR: &str = "At Each Hour";
