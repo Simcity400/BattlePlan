@@ -373,7 +373,16 @@ fn a_narrow_window_refuses_editing_by_name_and_draws_the_stacked_arrangement() {
     app.step(AppEvent::Width(700));
     assert_eq!(app.arrangement().columns, 6);
     assert_eq!(app.step(AppEvent::Pages(PagesEvent::Edit)), Outcome::refuse(crate::layout::WIDEN_TO_EDIT));
+    assert!(app.narrow());
+    let before = app.pages().placements().len();
+    assert!(app.step(AppEvent::Pages(PagesEvent::Picker)).applied(), "Add Widget opens the catalogue from a narrow, stacked page");
+    let view = app.pages().catalogue().views[0].view.clone();
+    assert!(app.step(AppEvent::Pages(PagesEvent::Add(view))).applied());
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert!(app.step(AppEvent::Pages(PagesEvent::Done)).applied());
+    assert_eq!(app.pages().placements().len(), before + 1, "and what it adds is kept");
     app.step(AppEvent::Width(1400));
+    assert!(!app.narrow());
     assert!(app.step(AppEvent::Pages(PagesEvent::Edit)).applied());
     app.step(AppEvent::Width(500));
     let id = app.pages().placements()[0].id;

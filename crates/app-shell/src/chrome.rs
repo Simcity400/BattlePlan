@@ -1381,7 +1381,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         transport,
         page_actions: match (analytics, crate::arrange::editing(app)) {
             (false, _) => PageActions::None,
-            (true, None) => PageActions::View,
+            (true, None) => PageActions::View { narrow: app.narrow() },
             (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice() },
         },
         aircraft: aircraft_chip(shown),
@@ -1752,9 +1752,6 @@ fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, editing: bool, acts: &mut 
             dashed: editing,
         },
     ) {
-        if !editing {
-            acts.push(Act::app(AppEvent::Pages(PagesEvent::Edit)));
-        }
         acts.push(Act::app(AppEvent::Pages(PagesEvent::Picker)));
     }
 }

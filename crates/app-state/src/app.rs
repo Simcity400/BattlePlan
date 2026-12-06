@@ -574,6 +574,10 @@ impl App {
         crate::layout::arranged(self.pages.placements(), self.width, self.grid)
     }
 
+    pub fn narrow(&self) -> bool {
+        crate::layout::narrow(self.width)
+    }
+
     pub fn unsaved(&self) -> Unsaved {
         use crate::leaving::{Item, Pending};
         let pending = |status: WriteStatus| match status {
@@ -1021,7 +1025,7 @@ impl App {
             }
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
+            AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if self.narrow() => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),
             AppEvent::Frames(FramesEvent::Reset { .. } | FramesEvent::Gone(_) | FramesEvent::Chosen(..) | FramesEvent::Shown(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Frames(FramesEvent::Set(id, change)) => {
