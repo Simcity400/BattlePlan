@@ -298,6 +298,15 @@ pub struct HoverPlace {
     pub dots: Vec<Dot>,
     pub chip: Option<DateChip>,
     pub exact: Option<Exactly>,
+    /// The last exact reading, of another hour, held while this hour's is still being read.
+    pub held: Option<Exactly>,
+}
+
+impl HoverPlace {
+    pub(crate) fn held(model: &TimeChartModel, state: &ChartState, hour: i32) -> Option<Exactly> {
+        let held = state.exact.as_ref().filter(|e| e.hour != hour && e.read.is_ok())?;
+        model.summarised(hour).then(|| held.clone())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1354,7 +1363,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     if let Some(m) = &l.months {
         let s = m.slot_of(hour)?;
         let hour = m.hour_of(s);
-        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), dots: Vec::new(), chip: None, exact: None });
+        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), dots: Vec::new(), chip: None, exact: None, held: None });
     }
     let exact = Exactly::at(state.exact.as_ref(), hour).cloned();
     let at = model.offset(hour)? as f32;
@@ -1378,5 +1387,6 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     dots.retain(|d| parted && Some(&d.key) == nearest.as_ref());
     let px = l.to_px(at);
     let chip = Some(date_chip(hour, px, l, prior, cx));
-    Some(HoverPlace { hour, at, px, nearest, dots, chip, exact })
+    let held = HoverPlace::held(model, state, hour);
+    Some(HoverPlace { hour, at, px, nearest, dots, chip, exact, held })
 }
