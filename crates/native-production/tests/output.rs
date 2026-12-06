@@ -100,9 +100,11 @@ fn names() -> Names {
     names.insert("zq_cannon_arch", "Zeqq Cannons");
     names.insert("zq_skiff_arch", "Zeqq Skiffs");
     names.insert("zq_glider_arch", "Zeqq Gliders");
-    names.insert("LEDGER_CHART_DAMAGED_CONVOYS", "Convoys Sunk");
-    names.insert("LEND_LEASE_DETAILS_EQUIPMENT_SUNK", "Lend-lease sunk");
-    names.insert("COMBAT_LOG_EQ_LOST_ATTR_OTHER", "Attrition (other)");
+    names.insert("LEDGER_CHART_DAMAGED_CONVOYS", "Lost Convoys: $NUM|H$ (until today $UNTIL_TODAY|H$)");
+    names.insert("LEND_LEASE_DETAILS_EQUIPMENT_SUNK", "Equipment sunk since $DATE|Y$:");
+    names.insert("COMBAT_LOG_EQ_LOST_ATTR_OTHER", "Lost for other reasons: $NUM|R$");
+    names.insert("COMBAT_LOG_LOSS_REASON_COMBAT", "Zeqq In Combat");
+    names.insert("COMBAT_LOG_LOSS_REASON_ATTRITION", "Zeqq By Attrition");
     names
 }
 
@@ -688,6 +690,17 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
     assert_eq!(m2.spec.0.form, Form::Ring);
     assert_eq!(m2.spec.0.unit.as_deref(), Some("Units"));
     assert_eq!(m2.spec.0.whole, Value::known(Fixed::new(15_900_000, 5).unwrap()), "120 land + 30 air + 5 convoys + 2 lend-lease + 2 ships (deduped) = 159 units");
+    let row_name = |model: &BreakdownModel, key: &str| -> TextValue {
+        let at = model.rows.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing breakdown row {key}"));
+        model.rows.cell(at, model.rows.column("name").unwrap()).text().unwrap().clone()
+    };
+    assert_eq!(row_name(&m2, "destruction-land_combat"), TextValue::Known(Text::new("Zeqq In Combat").unwrap()), "land combat is named as the game's combat log names it");
+    for key in ["sunk-convoys", "lend-lease-sunk"] {
+        let name = row_name(&m2, key);
+        assert!(matches!(&name, TextValue::Known(text) if !text.as_str().contains('$') && !text.as_str().contains(':')), "{key} is named without an unfilled game template: {name:?}");
+    }
+    let kqb2 = project(&dest_states[&(BASE_HOUR + 2)], Some("KQB"), "destruction", BASE_HOUR + 2).unwrap();
+    assert_eq!(row_name(&kqb2, "destruction-attrition"), TextValue::Known(Text::new("Zeqq By Attrition").unwrap()), "attrition is named as the game's combat log names it");
     let ship_design = child_key(&child_key("sunk-ships", "t43"), "v14");
     assert_eq!(row_val(&m2, &ship_design), Value::known(Fixed::new(200_000, 5).unwrap()), "larger ship listing replaces smaller, never adds");
 
@@ -704,6 +717,7 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
     let cl_states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &cl_inst);
     let mc2 = project(&cl_states[&(BASE_HOUR + 2)], Some("KQA"), "combat-log", BASE_HOUR + 2).unwrap();
     assert_eq!(row_val(&mc2, "combat-log-0"), Value::known(Fixed::new(9_000_000, 5).unwrap()), "combat-log mode uses CombatLog(0) instead of Destruction(LandCombat)");
+    assert_eq!(row_name(&mc2, "combat-log-0"), TextValue::Known(Text::new("Zeqq In Combat").unwrap()), "and names it as the combat log's In Combat column");
     assert_eq!(row_val(&mc2, "destruction-air_mission_aa"), Value::known(Fixed::new(3_000_000, 5).unwrap()), "air destruction remains shown in combat-log mode");
     assert!(mc2.rows.position(&RowKey::new("destruction-land_combat")).is_none(), "land destruction is excluded in combat-log mode");
 }

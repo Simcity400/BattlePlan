@@ -9,6 +9,7 @@ use timeline::Quality;
 use views::{Scope, Slice};
 
 use crate::core::{Content, Delivery, Found, Request, Wanted};
+use crate::given;
 pub use crate::on_reader::{Counts, OnReader};
 pub use crate::windows::{Buckets, Coverage, Shut};
 use crate::windows::Stock;
@@ -135,7 +136,7 @@ impl Live {
     }
 
     pub fn answer_by(&self, asks: &[Ask], generation: &Generation, deadline: Option<Instant>) -> Vec<Result<Answer, Refusal>> {
-        self.on.scoped(|| self.on.answer(asks, generation, deadline, self.registered).into_iter().map(|(answer, _)| answer).collect())
+        self.on.scoped(|| self.on.answer(asks, generation, deadline, self.registered).into_iter().zip(asks).map(|((answer, _), ask)| given::table(&ask.instance, answer)).collect())
     }
 
     fn take_stock(&self, instance: &Instance, shift: u32, _span_first: i32) -> Stock {
@@ -339,10 +340,10 @@ impl Live {
     pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
         let (at, generation) = (self.at(request.hour), Generation::new(request.generation));
         self.on.scoped(|| match &request.window {
-            Some(scope) => windowed_found(self.windowed(&[WindowAsk { instance: instance.clone(), at, scope: scope.clone() }], &generation).remove(0), request.hour),
+            Some(scope) => windowed_found(instance, self.windowed(&[WindowAsk { instance: instance.clone(), at, scope: scope.clone() }], &generation).remove(0), request.hour),
             None => {
                 let (answer, gapped) = self.on.answer(&[Ask { instance: instance.clone(), at, sort: None, rows: None }], &generation, None, self.registered).remove(0);
-                found(answer, gapped, request.hour)
+                found(instance, answer, gapped, request.hour)
             }
         })
     }
@@ -354,8 +355,8 @@ impl Live {
             questions
                 .iter()
                 .map(|q| match &q.request.window {
-                    None => Reply::Table(tables.next().unwrap_or(Err(Refusal::Cancelled))),
-                    Some(scope) => Reply::Window(self.windowed(&[WindowAsk { instance: q.instance.clone(), at: q.at, scope: scope.clone() }], generation).remove(0)),
+                    None => Reply::Table(given::table(&q.instance, tables.next().unwrap_or(Err(Refusal::Cancelled)))),
+                    Some(scope) => Reply::Window(given::window(&q.instance, self.windowed(&[WindowAsk { instance: q.instance.clone(), at: q.at, scope: scope.clone() }], generation).remove(0))),
                 })
                 .collect()
         })
@@ -382,7 +383,7 @@ impl Live {
             if !at_hour.is_empty() {
                 let questions: Vec<Ask> = at_hour.iter().map(|(instance, _)| Ask { instance: instance.clone(), at: self.at(hour), sort: None, rows: None }).collect();
                 let answered = self.on.answer(&questions, &Generation::new(generation), None, self.registered);
-                out.extend(at_hour.into_iter().zip(answered).filter_map(|((_, request), (answer, gapped))| found(answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
+                out.extend(at_hour.into_iter().zip(answered).filter_map(|((instance, request), (answer, gapped))| found(instance, answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
             if windowed.len() > 1 {
                 let mut groups: Vec<(Instance, Vec<&(Instance, Request)>)> = Vec::new();
@@ -398,7 +399,7 @@ impl Live {
                     for (instance, request) in items {
                         let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
                         let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
-                        if let Some(found) = windowed_found(answer, request.hour) {
+                        if let Some(found) = windowed_found(instance, answer, request.hour) {
                             local.push(Delivery { request: request.clone(), found });
                         }
                     }
@@ -411,7 +412,7 @@ impl Live {
                 for (instance, request) in windowed {
                     let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
                     let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
-                    out.extend(windowed_found(answer, request.hour).map(|found| Delivery { request: request.clone(), found }));
+                    out.extend(windowed_found(instance, answer, request.hour).map(|found| Delivery { request: request.clone(), found }));
                 }
             }
         }
@@ -419,8 +420,12 @@ impl Live {
     }
 }
 
-fn found(answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32) -> Option<Found> {
-    match answer {
+fn found(instance: &Instance, answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32) -> Option<Found> {
+    let gapped = match given::gapped(instance, gapped) {
+        Ok(gapped) => gapped,
+        Err(refusal) => return refusal_found(refusal),
+    };
+    match given::table(instance, answer) {
         Ok(Answer { at, state, .. }) => Some(Found::Reading { shows: at.hour, quality: Quality::Exact, content: Content::Table(state) }),
         Err(Refusal::Gap(gap)) => Some(match gapped {
             Some(state) => Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Table(state) },
@@ -430,8 +435,8 @@ fn found(answer: Result<Answer, Refusal>, gapped: Option<Arc<State>>, hour: i32)
     }
 }
 
-fn windowed_found(answer: Result<WindowAnswer, Refusal>, hour: i32) -> Option<Found> {
-    match answer {
+fn windowed_found(instance: &Instance, answer: Result<WindowAnswer, Refusal>, hour: i32) -> Option<Found> {
+    match given::window(instance, answer) {
         Ok(answer) => Some(Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Window(answer.slice) }),
         Err(refusal) => refusal_found(refusal),
     }
