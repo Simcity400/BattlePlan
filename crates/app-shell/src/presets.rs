@@ -12,9 +12,6 @@ struct StaticPreset {
 }
 
 const STATIC_PRESETS: &[StaticPreset] = &[
-    StaticPreset { id: "game-score:view=race", kind: "game-score", view: "race", title: "Game Score Race", category: "Overview", choices: &[] },
-    StaticPreset { id: "game-score:view=lines", kind: "game-score", view: "lines", title: "Game Score: Lines Over Time", category: "Overview", choices: &[] },
-    StaticPreset { id: "wars:view=countries", kind: "wars", view: "countries", title: "Wars by Country", category: "Diplomacy", choices: &[] },
     StaticPreset {
         id: "world-tension:values=recorded",
         kind: "world-tension",
@@ -23,10 +20,6 @@ const STATIC_PRESETS: &[StaticPreset] = &[
         category: "Diplomacy",
         choices: &[("values", "recorded")],
     },
-    StaticPreset { id: "world-tension:view=race", kind: "world-tension", view: "race", title: "World Tension: Contributions Race", category: "Diplomacy", choices: &[] },
-    StaticPreset { id: "world-tension:view=lines", kind: "world-tension", view: "lines", title: "World Tension: Contributions Over Time", category: "Diplomacy", choices: &[] },
-    StaticPreset { id: "world-tension:view=events", kind: "world-tension", view: "events", title: "World Tension: Threat Events", category: "Diplomacy", choices: &[] },
-    StaticPreset { id: "faction-strength:view=lines", kind: "faction-strength", view: "lines", title: "Faction Strength Over Time", category: "Diplomacy", choices: &[] },
     StaticPreset {
         id: "faction-strength:measure=territory",
         kind: "faction-strength",
@@ -35,9 +28,6 @@ const STATIC_PRESETS: &[StaticPreset] = &[
         category: "Diplomacy",
         choices: &[("measure", "territory")],
     },
-    StaticPreset { id: "factories:view=lines", kind: "factories", view: "lines", title: "Factories Over Time", category: "Economy", choices: &[] },
-    StaticPreset { id: "factories:view=mix", kind: "factories", view: "mix", title: "Factories: By Type", category: "Economy", choices: &[] },
-    StaticPreset { id: "equipment-produced:view=lines", kind: "equipment-produced", view: "lines", title: "Equipment Produced Over Time", category: "Economy", choices: &[] },
     StaticPreset {
         id: "production-spending:factories=dockyards",
         kind: "production-spending",
@@ -46,12 +36,6 @@ const STATIC_PRESETS: &[StaticPreset] = &[
         category: "Economy",
         choices: &[("factories", "dockyards")],
     },
-    StaticPreset { id: "equipment-stockpile:view=time", kind: "equipment-stockpile", view: "time", title: "Stockpile Over Time", category: "Economy", choices: &[] },
-    StaticPreset { id: "resource-balance:view=time", kind: "resource-balance", view: "time", title: "Resources Over Time", category: "Economy", choices: &[] },
-    StaticPreset { id: "fuel-branches:view=time", kind: "fuel-branches", view: "time", title: "Fuel by Branch Over Time", category: "Economy", choices: &[] },
-    StaticPreset { id: "international-market:view=requests", kind: "international-market", view: "requests", title: "Market Requests", category: "Economy", choices: &[] },
-    StaticPreset { id: "international-market:view=inventory", kind: "international-market", view: "inventory", title: "Market Inventory", category: "Economy", choices: &[] },
-    StaticPreset { id: "dockyard-spending:view=months", kind: "dockyard-spending", view: "months", title: "Dockyard Spending Over Time", category: "Economy", choices: &[] },
     StaticPreset {
         id: "military-factory-spending:equipment=land",
         kind: "military-factory-spending",
@@ -76,39 +60,9 @@ const STATIC_PRESETS: &[StaticPreset] = &[
         category: "Economy",
         choices: &[("equipment", "land")],
     },
-    StaticPreset { id: "special-projects:view=history", kind: "special-projects", view: "history", title: "Special Project History", category: "Research", choices: &[] },
-    StaticPreset { id: "nuclear-arsenal:view=lines", kind: "nuclear-arsenal", view: "lines", title: "Nuclear Arsenal Over Time", category: "Research", choices: &[] },
-    StaticPreset { id: "nuclear-arsenal:view=mix", kind: "nuclear-arsenal", view: "mix", title: "Nuclear Arsenal: By Nuke Type", category: "Research", choices: &[] },
-    StaticPreset { id: "army-size:view=lines", kind: "army-size", view: "lines", title: "Army Size Over Time", category: "Army", choices: &[] },
-    StaticPreset { id: "army-size:view=mix", kind: "army-size", view: "mix", title: "Army Composition", category: "Army", choices: &[] },
-    StaticPreset { id: "army-size:view=breakdown", kind: "army-size", view: "breakdown", title: "Army Breakdown", category: "Army", choices: &[] },
-    StaticPreset { id: "general-career:view=dossier", kind: "general-career", view: "dossier", title: "General Career: Dossier", category: "Army", choices: &[] },
-    StaticPreset { id: "division-equipment:view=template", kind: "division-equipment", view: "template", title: "Division Equipment by Template", category: "Army", choices: &[] },
-    StaticPreset { id: "air-force-size:view=lines", kind: "air-force-size", view: "lines", title: "Air Force Size Over Time", category: "Air", choices: &[] },
-    StaticPreset { id: "air-force-size:view=mix", kind: "air-force-size", view: "mix", title: "Air Force Size: By Type", category: "Air", choices: &[] },
-    StaticPreset { id: "air-kills-losses:view=lines", kind: "air-kills-losses", view: "lines", title: "Air Kills & Losses Over Time", category: "Air", choices: &[] },
-    StaticPreset { id: "air-kills-losses:view=breakdown", kind: "air-kills-losses", view: "breakdown", title: "Aircraft Loss Causes", category: "Air", choices: &[] },
-    StaticPreset { id: "navy-size:view=lines", kind: "navy-size", view: "lines", title: "Navy Size Over Time", category: "Navy", choices: &[] },
-    StaticPreset { id: "navy-size:view=mix", kind: "navy-size", view: "mix", title: "Navy Size: By Class", category: "Navy", choices: &[] },
-    StaticPreset { id: "naval-losses:view=lines", kind: "naval-losses", view: "lines", title: "Naval Losses Over Time", category: "Navy", choices: &[] },
-    StaticPreset { id: "naval-losses:view=mix", kind: "naval-losses", view: "mix", title: "Naval Losses: By Kind", category: "Navy", choices: &[] },
     StaticPreset { id: "generals:leaders=navy", kind: "generals", view: "default", title: "Admirals", category: "Navy", choices: &[("leaders", "navy")] },
-    StaticPreset { id: "territory:view=lines", kind: "territory", view: "lines", title: "Territory Over Time", category: "Occupation", choices: &[] },
-    StaticPreset { id: "territory:view=share", kind: "territory", view: "share", title: "Territory Share", category: "Occupation", choices: &[] },
     StaticPreset { id: "territory:rule=occupied", kind: "territory", view: "race", title: "Occupied Territory", category: "Occupation", choices: &[("rule", "occupied")] },
     StaticPreset { id: "territory:rule=occupied,view=lines", kind: "territory", view: "lines", title: "Occupied Territory Over Time", category: "Occupation", choices: &[("rule", "occupied")] },
-    StaticPreset { id: "occupation-trend:view=race", kind: "occupation-trend", view: "race", title: "Occupation Trend Race", category: "Occupation", choices: &[] },
-    StaticPreset { id: "occupation-trend:view=mix", kind: "occupation-trend", view: "mix", title: "Occupation Trend of One Country", category: "Occupation", choices: &[] },
-    StaticPreset {
-        id: "occupation-reserve-manpower:show=breakdown",
-        kind: "occupation-reserve-manpower",
-        view: "breakdown",
-        title: "Occupation Reserve Manpower: Holder Breakdown",
-        category: "Occupation",
-        choices: &[],
-    },
-    StaticPreset { id: "decryption:who-reads-whom", kind: "decryption", view: "matrix", title: "Who Reads Whom", category: "Intelligence", choices: &[] },
-    StaticPreset { id: "raid-tally:view=lines", kind: "raid-tally", view: "lines", title: "Raid Tally Over Time", category: "Intelligence", choices: &[] },
     StaticPreset {
         id: "intel-network-coverage:measure=strength",
         kind: "intel-network-coverage",
@@ -171,7 +125,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use app_state::layout::{OptionValue, PlacementId, PresetId};
+    use app_state::layout::{OptionValue, PlacementId, PresetId, ViewRef};
     use app_state::pages::Pages;
     use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, IdeaCategories, IdeaCategory, IdeaSlot, LeaderTrait, Operation, TokenOf};
 
@@ -231,6 +185,7 @@ mod tests {
         for preset in &built.presets {
             assert!(seen.insert(preset.id.0.as_str()), "duplicate preset id {}", preset.id.0);
             assert!(!preset.title.trim().is_empty(), "preset {} has a title", preset.id.0);
+            assert!(!preset.options.is_empty(), "ready-made {} sets an option, since choosing a view is the catalogue's own control", preset.id.0);
             assert!(built.pages.iter().any(|page| page.label == preset.category), "preset {} targets a known category {}", preset.id.0, preset.category);
 
             let view = crate::catalogue::find(&preset.view).unwrap_or_else(|| panic!("preset {} targets registered view {}/{}", preset.id.0, preset.view.kind, preset.view.view));
@@ -244,6 +199,23 @@ mod tests {
             let resolved = crate::catalogue::options(view, &placement.options).unwrap_or_else(|why| panic!("preset {} options parse for view: {why}", preset.id.0));
             view.sources(&resolved).unwrap_or_else(|why| panic!("preset {} sources resolve: {why}", preset.id.0));
         }
+    }
+
+    #[test]
+    fn a_page_saved_from_a_retired_view_only_preset_still_loads_as_that_widget() {
+        let built = crate::catalogue::build();
+        let view = ViewRef { kind: "army-size".to_owned(), view: "lines".to_owned() };
+        let mut retired = built.placement(&view, PlacementId(900), None).expect("army size has a lines view");
+        retired.title = Some("Army Size Over Time".to_owned());
+        assert!(built.presets.iter().all(|preset| preset.title != "Army Size Over Time"), "the view-only preset is gone");
+        let mut document = built.document();
+        let placements = std::mem::take(&mut document.pages[0].layouts[0].placements);
+        document.pages[0].layouts[0].placements = app_state::layout::add(placements, retired.clone());
+        let saved: app_state::layout::PagesDocument = serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+        let pages = Pages::new(built, Some(saved));
+        let loaded = pages.document().pages[0].layout().placements.iter().find(|placement| placement.id == retired.id).expect("the saved widget loads with its page");
+        assert_eq!((&loaded.view, &loaded.title, &loaded.options), (&retired.view, &retired.title, &retired.options));
+        assert_eq!(pages.catalogue().unavailable(loaded), None, "it is an ordinary widget the dashboard can host");
     }
 
     #[test]
