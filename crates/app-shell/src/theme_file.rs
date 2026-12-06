@@ -307,13 +307,45 @@ pub fn store_image(published: &Published, data: &Path, from: &Path, stopped: &st
     Ok((name, warning))
 }
 
-pub fn image_state(data: &Path, name: &str, largest: u32) -> Result<(), String> {
+#[derive(Clone, Debug)]
+pub struct Pixels {
+    pub name: String,
+    pub size: [u32; 2],
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+pub fn backdrop_image(data: &Path, name: &str, largest: u32) -> Result<Pixels, String> {
     off_frame();
     let path = data.join(IMAGES).join(name);
     if !path.is_file() {
         return Err(format!("The backdrop image {name} is missing from BattlePlan’s images, so the backdrop is solid."));
     }
-    decoded(&path, largest).map_err(|why| format!("The backdrop image {name} can’t be drawn ({why}), so the backdrop is solid."))
+    let (size, rgba) = rgba(&path, largest).map_err(|why| format!("The backdrop image {name} can’t be drawn ({why}), so the backdrop is solid."))?;
+    Ok(Pixels { name: name.to_owned(), size, rgba: rgba.into() })
+}
+
+fn rgba(path: &Path, largest: u32) -> Result<([u32; 2], Vec<u8>), String> {
+    let mut decoder = png::Decoder::new(opened(path)?);
+    let side = u64::from(largest);
+    decoder.set_limits(png::Limits { bytes: usize::try_from(side * side * 4).unwrap_or(usize::MAX) });
+    decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
+    let header = decoder.read_header_info().map_err(|error| format!("{NOT_A_PNG} ({error})"))?;
+    let (width, height) = (header.width, header.height);
+    if width > largest || height > largest {
+        return Err(format!("{NOT_DRAWABLE}: it is {width} × {height}, and the largest is {largest} × {largest}."));
+    }
+    let mut reader = decoder.read_info().map_err(|error| format!("{NOT_A_PNG} ({error})"))?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or_else(|| format!("{NOT_DRAWABLE}: it is {width} × {height}."))?];
+    let info = reader.next_frame(&mut buf).map_err(|error| format!("{NOT_A_PNG} ({error})"))?;
+    buf.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], u8::MAX]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, u8::MAX]).collect(),
+        png::ColorType::Indexed => return Err(format!("{NOT_A_PNG} (its palette did not expand)")),
+    };
+    Ok(([info.width, info.height], rgba))
 }
 
 #[cfg(test)]
@@ -356,5 +388,30 @@ mod tests {
         let old = r##"{"name":"Dusk","themeInputs":{"dark":{"mode":"dark","canvas":"#101010","accent":"#ff8800","glow":"#ff8800"},"light":{"mode":"light","canvas":"#fafafa","accent":"#aa5500","glow":"#aa5500"}}}"##;
         let read = parse(old.as_bytes(), "dusk").unwrap();
         assert_eq!((read.name.as_str(), read.dark.accent.as_str(), *read.style.clone()), ("Dusk", "#ff8800", ThemeStyle::default()));
+    }
+
+    #[test]
+    fn a_stored_backdrop_image_reads_as_rgba_whatever_its_colours_and_a_missing_one_is_named() {
+        let data = std::env::temp_dir().join(format!("battleplan-backdrop-{}", std::process::id()));
+        std::fs::create_dir_all(data.join(IMAGES)).unwrap();
+        let write = |name: &str, colour: png::ColorType, pixels: &[u8], palette: Option<&[u8]>| {
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::new(&mut out, 2, 1);
+            encoder.set_color(colour);
+            encoder.set_depth(png::BitDepth::Eight);
+            if let Some(palette) = palette {
+                encoder.set_palette(palette);
+            }
+            encoder.write_header().unwrap().write_image_data(pixels).unwrap();
+            std::fs::write(data.join(IMAGES).join(name), out).unwrap();
+            backdrop_image(&data, name, 64).map(|pixels| (pixels.size, pixels.rgba.to_vec()))
+        };
+        assert_eq!(write("rgb.png", png::ColorType::Rgb, &[10, 20, 30, 40, 50, 60], None), Ok(([2, 1], vec![10, 20, 30, 255, 40, 50, 60, 255])));
+        assert_eq!(write("grey.png", png::ColorType::Grayscale, &[7, 200], None), Ok(([2, 1], vec![7, 7, 7, 255, 200, 200, 200, 255])));
+        assert_eq!(write("ga.png", png::ColorType::GrayscaleAlpha, &[9, 128, 90, 0], None), Ok(([2, 1], vec![9, 9, 9, 128, 90, 90, 90, 0])));
+        assert_eq!(write("indexed.png", png::ColorType::Indexed, &[1, 0], Some(&[1, 2, 3, 4, 5, 6])), Ok(([2, 1], vec![4, 5, 6, 255, 1, 2, 3, 255])));
+        assert!(backdrop_image(&data, "gone.png", 64).unwrap_err().contains("missing"), "a missing image is named and the backdrop is solid");
+        assert!(write("wide.png", png::ColorType::Rgb, &[0; 6], None).is_ok_and(|_| backdrop_image(&data, "wide.png", 1).is_err()), "an image wider than the GPU can hold is refused");
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

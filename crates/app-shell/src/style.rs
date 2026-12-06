@@ -6,6 +6,12 @@ use scene_style::{ChromeStyle, ColourRole, FamilyStyles, Mode, Scale, SpaceRole,
 
 pub use crate::components::colour;
 
+pub fn backdrop_veil(c: &ChromeStyle, contrast: u8, glass: u8) -> f32 {
+    let along = |value: u8, range: std::ops::RangeInclusive<u8>| f32::from(value.clamp(*range.start(), *range.end()) - range.start()) / f32::from((range.end() - range.start()).max(1));
+    let reach = f32::midpoint(along(contrast, app_state::look::CONTRAST), along(glass, app_state::look::GLASS));
+    c.backdrop_image_veil_min + (c.backdrop_image_veil_max - c.backdrop_image_veil_min) * reach
+}
+
 fn radius(tokens: &Tokens, role: scene_style::RadiusRole) -> CornerRadius {
     CornerRadius::same(tokens.radius.get(role).round().clamp(0.0, f32::from(u8::MAX)) as u8)
 }
@@ -301,6 +307,18 @@ impl Styled {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_backdrop_is_veiled_more_as_contrast_and_glass_rise() {
+        let c = FamilyStyles::at(Scale::new(1.0).expect("a unit scale")).chrome;
+        let (low, high) = (*app_state::look::CONTRAST.start(), *app_state::look::CONTRAST.end());
+        let (clear, frosted) = (*app_state::look::GLASS.start(), *app_state::look::GLASS.end());
+        assert_eq!(backdrop_veil(&c, low, clear), c.backdrop_image_veil_min);
+        assert_eq!(backdrop_veil(&c, high, frosted), c.backdrop_image_veil_max);
+        let reference = backdrop_veil(&c, app_state::look::REFERENCE_CONTRAST, 78);
+        assert!(c.backdrop_image_veil_min < reference && reference < c.backdrop_image_veil_max, "{reference}");
+        assert!(backdrop_veil(&c, high, clear) > backdrop_veil(&c, low, clear) && backdrop_veil(&c, low, frosted) > backdrop_veil(&c, low, clear));
+    }
 
     fn catalogue() -> scene_text::Catalogue {
         let tabular = scene_text::tabular_primary_font().expect("a tabular Inter");

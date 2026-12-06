@@ -40,7 +40,6 @@ pub const FLAGS: &str = "flags";
 pub const DETECT: &str = "folder detection";
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
 pub const BACKDROP_IMAGE: &str = "backdrop image";
-pub const NO_IMAGE_BACKDROP: &str = "The backdrop image is stored, but the renderer can’t draw an image backdrop yet, so the backdrop is solid.";
 pub const BACKDROP_CLEAR: &str = "clear backdrop";
 pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
@@ -189,7 +188,7 @@ pub enum Done {
     PickedRecording(Option<PathBuf>),
     Detected(crate::detect::Detected),
     Chosen { job: Option<app_state::files::Job> },
-    Backdrop { name: String, result: Result<(), String> },
+    Backdrop { name: String, result: Result<crate::theme_file::Pixels, String> },
     Art(crate::art::Done),
     Held,
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
@@ -399,6 +398,7 @@ pub struct Shell {
     export_held: Option<(Token, Box<crate::export::Held>)>,
     export_shot: Option<(Token, app_capture::Shot, u64, f64)>,
     export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
+    backdrop_pixels: Option<crate::theme_file::Pixels>,
     export_encoder: Option<Option<String>>,
     export_jobs: u64,
     export_counts: Option<(u64, f64)>,
@@ -711,6 +711,7 @@ impl Shell {
             export_held: None,
             export_shot: None,
             export_texture: None,
+            backdrop_pixels: None,
             export_encoder: None,
             export_jobs: 0,
             export_counts: None,
@@ -823,8 +824,19 @@ impl Shell {
 
     fn dress(&mut self) {
         let mut look = app_capture::look(&self.tokens);
-        if matches!(self.look.theme.style.backdrop, app_state::settings::Backdrop::Solid) {
-            look.backdrop.lights.clear();
+        let theme = &self.look.theme;
+        match &theme.style.backdrop {
+            app_state::settings::Backdrop::Solid => look.backdrop.lights.clear(),
+            app_state::settings::Backdrop::Image(name) => {
+                let half = theme.half(if self.look.mode == scene_style::Mode::Dark { app_state::settings::Half::Dark } else { app_state::settings::Half::Light });
+                look.backdrop.image = self.backdrop_pixels.as_ref().filter(|held| held.name == *name).map(|held| scene_render::BackdropImage {
+                    name: held.name.clone(),
+                    size: held.size,
+                    rgba: Arc::clone(&held.rgba),
+                    veil: crate::style::backdrop_veil(&self.chrome.kit().c, half.contrast, theme.style.glass),
+                });
+            }
+            app_state::settings::Backdrop::Ambient | app_state::settings::Backdrop::Clear => {}
         }
         look.dress(&mut self.renderer);
         load_ramps(&mut self.renderer, &self.tokens);
@@ -1202,7 +1214,10 @@ impl Shell {
             }
             match &look.theme.style.backdrop {
                 app_state::settings::Backdrop::Image(name) => self.check_backdrop(name.clone()),
-                _ => self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into()),
+                _ => {
+                    self.backdrop_pixels = None;
+                    self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into());
+                }
             }
         }
         let theme = match crate::style::theme(&settings, look.mode) {
@@ -4419,7 +4434,7 @@ impl Shell {
 
     fn check_backdrop(&mut self, name: String) {
         let (data, largest, failed) = (self.folders.data.clone(), self.largest_image(), name.clone());
-        self.pool.run(move || Done::Backdrop { result: crate::theme_file::image_state(&data, &name, largest), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
+        self.pool.run(move || Done::Backdrop { result: crate::theme_file::backdrop_image(&data, &name, largest), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
     }
 
     fn export_inputs(&self, job: &app_state::export::Job) -> Result<crate::export::Inputs, String> {
@@ -5056,7 +5071,12 @@ impl Shell {
                 match result {
                     _ if !shown => {}
                     Err(why) => self.post(about, why, Dismissal::BySender),
-                    Ok(()) => self.post(about, NO_IMAGE_BACKDROP.into(), Dismissal::BySender),
+                    Ok(pixels) => {
+                        self.backdrop_pixels = Some(pixels);
+                        self.drain([AppEvent::Notice(NoticeEvent::End(about))].into());
+                        self.dress();
+                        self.redraw = true;
+                    }
                 }
             }
             Done::Written { doc, token, destination, result } => {
