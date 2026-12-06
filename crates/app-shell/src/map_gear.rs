@@ -538,7 +538,7 @@ pub fn popover_id() -> egui::Id {
 pub(crate) fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, id: egui::Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let height = (ctx.content_rect().height() - anchor.rect.bottom() - c.popover_edge - c.popover_edge).max(c.popover_min_size);
-    let config = PopoverConfig::new(id, anchor, MAP_SETTINGS).align(PopoverAlign::End).width(c.widget_settings_width).max_height(height).opener(kit_ui::popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, MAP_SETTINGS).align(PopoverAlign::End).width(c.popover_width).max_height(height).opener(kit_ui::popover_opener(ctx, id));
     let out = crate::menu::popover(ctx, kit, config, |m| {
         m.caption(MAP_SETTINGS);
         let c = m.kit.c;
