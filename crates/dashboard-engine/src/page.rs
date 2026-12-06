@@ -314,6 +314,7 @@ impl Page {
         let mut old: Vec<Option<(Box<dyn Hosted>, TimeBind)>> = std::mem::take(&mut self.widgets).into_iter().zip(old_times).map(Some).collect();
         for (placement, (instance, scope, beside)) in placements.into_iter().zip(sources) {
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
+            let carried = same.as_ref().map(|(w, _)| w.drilling());
             let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
             let (mut widget, time) = match kept {
                 Some((mut widget, time)) => {
@@ -333,6 +334,9 @@ impl Page {
                     let source = self.engine.source_bound(instance, scope, time);
                     let hidden = self.hidden.contains(&placement.key);
                     let mut widget = host(placement, source);
+                    if let Some(drilling) = carried.filter(|d| !d.steps.is_empty() || d.is_rooted()) {
+                        widget.set_drilling(drilling);
+                    }
                     widget.set_spawn(self.spawn.clone());
                     widget.set_measure(self.measure.clone());
                     if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {

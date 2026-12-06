@@ -5549,6 +5549,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::ShowCountry { tag } => IntentAction::ShowCountry(tag),
         Intent::OpenDetail(open) => IntentAction::OpenDetail(open),
         Intent::Announce(text) => IntentAction::Announce(text),
+        Intent::Drill(_) => IntentAction::ChromeOnly,
         Intent::Menu { at, subject, .. } if subject.as_deref() == Some("icon") => IntentAction::OpenIconMenu { at },
         Intent::Menu { at, hour, .. } => IntentAction::Menu { at, hour },
         Intent::Control(control) => match control {
