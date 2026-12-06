@@ -307,3 +307,21 @@ fn a_modal_sheet_lifts_with_the_modal_elevation_and_a_full_window_one_has_square
     assert!(sheet.scrim.is_some());
     assert_eq!(run(None).radius, None, "a full-window modal keeps square corners");
 }
+
+#[test]
+fn a_modal_that_asks_for_the_whole_window_gets_it_and_a_popover_keeps_its_edges() {
+    let (ctx, kit) = (ctx(), kit());
+    let mut rects = Vec::new();
+    for time in [0.0, 1.0] {
+        let mut out = ctx.run_ui(input(time, Vec::new()), |ui| {
+            let filled = modal(ui.ctx(), &kit, &Modal { id: Id::new("full modal"), label: "Full Modal", width: 1200.0, height: Some(800.0), radius: None }, |m| m.space(10.0));
+            rects.push(filled.rect);
+        });
+        out.textures_delta.clear();
+    }
+    let last = rects.last().copied().expect("the modal was shown");
+    assert_eq!((last.min.x, last.width()), (0.0, 1200.0), "a full-window modal meets both window edges: {last:?}");
+    let (sheets, _) = show(&ctx, &kit, Vec::new(), 2.0, true);
+    let menu = sheets.iter().find(|sheet| sheet.id == Id::new("test menu")).expect("the menu is a sheet");
+    assert!(menu.laid.size.0 <= 1200.0 - kit.c.popover_edge - kit.c.popover_edge, "a sized-to-content popover still stays off the edges");
+}

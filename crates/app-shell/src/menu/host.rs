@@ -169,7 +169,7 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
         overflow: taffy::Point { x: taffy::Overflow::Clip, y: taffy::Overflow::Clip },
         ..Default::default()
     };
-    let max_w = (viewport.width() - c.popover_edge - c.popover_edge).max(c.popover_min_size);
+    let max_w = if surface.width.is_some() { viewport.width() } else { (viewport.width() - c.popover_edge - c.popover_edge).max(c.popover_min_size) };
     let max_h = surface.max_height.unwrap_or_else(|| (viewport.height() - c.popover_edge - c.popover_edge).max(c.popover_min_size));
     let bounds = Bounds { width: surface.width.map(|w| w.min(max_w)), min_width: surface.min_width, max: (max_w, max_h) };
     let area = egui::Area::new(surface.id).order(surface.order).fixed_pos(origin).constrain(false).interactable(surface.interactable).show(ctx, |ui| {
