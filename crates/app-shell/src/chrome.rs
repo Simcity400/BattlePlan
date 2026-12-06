@@ -495,7 +495,16 @@ impl Chrome {
         let width = preferred.clamp(least, most).min((screen.width() - self.kit.c.min_content_width).max(0.0));
         let model = frame_model(&self.ctx, shown, &FrameInputs { peeking: peek, width, search: &self.search });
         let rule = matches!(shown.app.page(), Location::Map | Location::Analytics) && shown.app.campaigns().shown().is_some();
-        let laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
+        let mut laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
+        let current = model.side.as_ref().and_then(|side| side.pages.iter().position(|page| page.current));
+        if current != self.frame.current_page {
+            self.frame.current_page = current;
+            if let Some(at) = current
+                && crate::frame::input::reveal_page(&mut self.frame, &laid, &self.kit.c, at)
+            {
+                laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
+            }
+        }
         self.frame.laid = Some(Arc::new(laid));
         self.model = Some(model);
     }
