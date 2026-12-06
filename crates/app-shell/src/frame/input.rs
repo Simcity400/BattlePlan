@@ -506,8 +506,11 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             }
             if kit_ui::popover_is_open(&ctx, recording_details_id()) {
                 let notices = app_ref.campaigns().shown().map(|(recording, _)| recording.notices.as_slice()).unwrap_or_default();
-                let config = kit_ui::PopoverConfig::new(recording_details_id(), AnchorRect::of(response.rect), crate::chrome::RECORDING_DETAILS).align(kit_ui::PopoverAlign::Start).width(c.notice_max_width).opener(kit_ui::popover_opener(&ctx, recording_details_id()));
-                let out = kit_ui::popover(&ctx, kit, config, |ui, _, kit| crate::chrome::recording_details_body(ui, kit, notices, shown.recording));
+                let config = kit_ui::PopoverConfig::new(recording_details_id(), AnchorRect::of(response.rect), crate::chrome::RECORDING_DETAILS).align(kit_ui::PopoverAlign::Start).width(c.notice_max_width).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(&ctx, recording_details_id()));
+                let out = crate::menu::popover(&ctx, kit, config, |m| {
+                    let most = c.picker_height;
+                    m.scroll(recording_details_id().with("scroll"), most, |m| crate::chrome::recording_details_body(m, notices, shown.recording));
+                });
                 if out.closed {
                     kit_ui::popover_close(&ctx, recording_details_id(), false);
                 }
@@ -545,7 +548,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 kit_ui::popover_toggle(&ctx, crate::chrome::header_country_popover_id(header.role), Some(response.id));
             }
             if let Some(header) = shown.header {
-                crate::chrome::country_popover(&ctx, kit, header, shown.country_flags, response.rect, acts);
+                crate::chrome::country_popover(&ctx, kit, header, response.rect, acts);
             }
         }
         Ctl::History => {
@@ -1081,9 +1084,9 @@ fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: 
         }
     }
     if let Some(header) = shown.header.filter(|_| model.side.is_some()) {
-        crate::library_controls::menus(ui.ctx(), kit, app_ref, &header.list, shown.country_flags, acts);
+        crate::library_controls::menus(ui.ctx(), kit, app_ref, &header.list, acts);
     } else if model.side.is_some() {
-        crate::library_controls::menus(ui.ctx(), kit, app_ref, &[], shown.country_flags, acts);
+        crate::library_controls::menus(ui.ctx(), kit, app_ref, &[], acts);
     }
 }
 

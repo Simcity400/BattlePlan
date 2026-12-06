@@ -60,7 +60,7 @@ pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
 }
 
 pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> PopoverResponse<R> {
-    let kit = kit.floating();
+    let kit = kit.floating().compact();
     let c = kit.c;
     let frame_nr = ctx.cumulative_frame_nr();
     let now = ctx.input(|input| input.time);

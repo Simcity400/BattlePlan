@@ -152,6 +152,11 @@ impl Sheeted<'_> {
                     self.ring(b, key, rect, chip, true);
                 }
             }
+            Look::Slider => {
+                if live.focused {
+                    self.ring(b, key, rect, f32::midpoint(rect.height(), 0.0), false);
+                }
+            }
             Look::Bare => {}
         }
     }
@@ -248,17 +253,24 @@ impl Painter<'_> {
                     }
                 }
                 Kind::Swatch { colour, radius } => out.b.rect(key, rect, &RectStyle::fill(faded(*colour, at.opacity)).radius(radius * self.s)),
+                Kind::Span { from, to, height, role, round } => {
+                    let (x0, x1) = (rect.x0 + rect.width() * from.clamp(0.0, 1.0), rect.x0 + rect.width() * to.clamp(0.0, 1.0));
+                    let half = f32::midpoint(height * self.s, 0.0);
+                    let y = f32::midpoint(rect.y0, rect.y1);
+                    let radius = if *round { half } else { 0.0 };
+                    out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
+                }
                 Kind::Thumb { at: position } => {
-                    let thumb = f32::midpoint(rect.height(), 0.0);
+                    let thumb = f32::midpoint(c.bar_zoom_thumb_size * self.s, 0.0);
                     let x = rect.x0 + thumb + (rect.width() - thumb - thumb) * position.clamp(0.0, 1.0);
                     let y = f32::midpoint(rect.y0, rect.y1);
                     let track = f32::midpoint(c.bar_zoom_track_height * self.s, 0.0);
-                    out.b.rect(key.child("track"), Rect::new(rect.x0, y - track, rect.x1, y + track), &RectStyle::fill(at.ink(c.shell_track)).radius(track));
-                    out.b.rect(key.child("fill"), Rect::new(rect.x0, y - track, x, y + track), &RectStyle::fill(at.ink(c.shell_quiet_ink)).radius(track));
+                    out.b.rect(key.child("track"), Rect::new(rect.x0, y - track, rect.x1, y + track), &RectStyle::fill(at.ink(c.tab_track_band)).radius(track));
+                    out.b.rect(key.child("fill"), Rect::new(rect.x0, y - track, x, y + track), &RectStyle::fill(at.ink(c.primary_band)).radius(track));
                     for (i, layer) in at.p.cx.tokens.lens.face(scene_style::LensFaceRole::Plain).shadow.iter().enumerate() {
                         out.b.shadow(key.child(("thumb shadow", i)), Rect::new(x - thumb, y - thumb, x + thumb, y + thumb), thumb, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: faded(layer.colour.into(), at.opacity) });
                     }
-                    out.b.rect(key.child("thumb"), Rect::new(x - thumb, y - thumb, x + thumb, y + thumb), &RectStyle::fill(at.ink(c.shell_thumb_tint)).radius(thumb));
+                    out.b.rect(key.child("thumb"), Rect::new(x - thumb, y - thumb, x + thumb, y + thumb), &RectStyle::fill(at.ink(c.switch_knob_tint)).radius(thumb));
                 }
             }
             if clip.is_some() {
