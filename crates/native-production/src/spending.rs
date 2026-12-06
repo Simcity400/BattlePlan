@@ -464,6 +464,7 @@ pub struct Spending {
     lines_unknown: Option<&'static str>,
     refused: bool,
     reread: bool,
+    kept_held: bool,
 }
 
 impl Spending {
@@ -490,6 +491,7 @@ impl Spending {
             lines_unknown: None,
             refused: true,
             reread: false,
+            kept_held: false,
         }
     }
 
@@ -956,6 +958,37 @@ impl Fold for Spending {
         let missed = self.missed.changed(MISSED, out, put_missed);
         let keyed = self.keyed.changed(out);
         shown && held && countries && banked && banked_countries && missed && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let held = !self.missed.contains_key(&STALE) || (self.held.export_listed(HELD, out, put_line) && self.held_countries.export_listed(HELD_COUNTRIES, out, put_spent));
+        held && self.banked.export_listed(BANKED, out, put_line) && self.banked_countries.export_listed(BANKED_COUNTRIES, out, put_spent) && self.missed.export_listed(MISSED, out, put_missed) && self.keyed.export_listed(out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[HELD, HELD_COUNTRIES, BANKED, BANKED_COUNTRIES, MISSED, handover::KEYS])?;
+        self.held.import_listed(HELD, records, line_of)?;
+        self.held_countries.import_listed(HELD_COUNTRIES, records, spent_of)?;
+        self.banked.import_listed(BANKED, records, line_of)?;
+        self.banked_countries.import_listed(BANKED_COUNTRIES, records, spent_of)?;
+        self.missed.import_listed(MISSED, records, missed_of)?;
+        self.keyed.import_listed(records)?;
+        self.kept_held = self.missed.contains_key(&STALE);
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let banked = self.banked.changed_listed(BANKED, out, put_line);
+        let banked_countries = self.banked_countries.changed_listed(BANKED_COUNTRIES, out, put_spent);
+        let missed = self.missed.changed_listed(MISSED, out, put_missed);
+        let keyed = self.keyed.changed_listed(out);
+        let held = self.missed.contains_key(&STALE);
+        let was = std::mem::replace(&mut self.kept_held, held);
+        banked && banked_countries && missed && keyed && !held && !was
     }
 
     fn keys(&self) -> Option<&Keyed> {

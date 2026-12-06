@@ -14,7 +14,7 @@ use proptest::test_runner::TestRunner;
 use recording_format::forms::{total_number, total_status};
 use recording_format::scan::{column_at, log_at, spans_at};
 use recording_format::{Carry, Evidence, Field, FileWriter, FormId, Hour, Join, Key, Lexicon, OwnedCell, RecordingFile, RunDir, RunId, RunStart, Standing, StartReason, StringId, TableId};
-use recording_writer::{FormTables, Forms, HourIn, RunBegin};
+use recording_writer::{FormTables, Forms, HourIn, Recorded as RecordedTable, RunBegin, Transposer};
 use widget_core::model::{Cell, Column, RowKey, Table};
 
 use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
@@ -58,6 +58,8 @@ fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried
 fn record_with(facts: &Facts, plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
     let mut forms = RecordedForms::new(facts.clone());
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
+    let raw: Vec<RecordedTable> = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut transposer: Option<Transposer> = None;
     let mut stretches: Vec<Stretch> = Vec::new();
     let mut open: Option<(RunId, Hour, u32)> = None;
     let mut failed: Option<io::Error> = None;
@@ -84,12 +86,16 @@ fn record_with(facts: &Facts, plan: &Plan, covering: &Covering, stop: Option<(us
                 begun.join = parent.zip(carried).map(|(parent, carried)| Join { parent, hour, evidence: Evidence::Only, carried });
                 let committed = begun.join.is_some().then(|| RecordingFile::open(Arc::new(writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
                 writer.begin_run(id, begun.clone())?;
-                forms.begin_run(&RunBegin { run: id, branch: 1, start: &begun, committed: committed.as_ref() }, &mut tables(&mut writer, id))?;
+                let (mut registry, run_writer) = writer.run_with_forms(id).expect("the run is open");
+                transposer = Some(Transposer::declare(&mut registry, run_writer, &raw)?);
+                forms.begin_run(&RunBegin { run: id, branch: 1, start: &begun, committed: committed.as_ref() }, &mut FormTables::new(registry, run_writer))?;
                 stretches.push(Stretch { run: id, campaign: run, first: hour, last: hour });
             }
             let stretch = stretches.last_mut().expect("a stretch is open");
             stretch.last = hour;
             let id = stretch.run;
+            let (_, run_writer) = writer.run_with_forms(id).expect("the run is open");
+            transposer.as_mut().expect("a run declares its raw tables").hour(store, run_writer, hour)?;
             forms.hour(&HourIn { run: id, branch: 1, hour, first, store }, &mut tables(&mut writer, id))?;
             writer.end_hour(id, hour)?;
             open = Some((id, hour, run));
@@ -858,6 +864,59 @@ fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_t
     assert!(never.is_empty(), "in no generated case did these carried folds hold anything at the first hour of a seeded run, so their seeding was compared on empty state only: {never:?}");
 }
 
+const BANKING: [&str; 6] = [
+    "production.produced",
+    "production.produced-types",
+    "production.produced-models",
+    "production.spending",
+    "production.losses",
+    "wars.scoreboard",
+];
+
+fn banked_sizes(hours: usize) -> BTreeMap<&'static str, [u64; 2]> {
+    let runs = (0..4).map(|_| RunPlan::new(recorded_hours(hours))).collect();
+    let plan = Plan { start: 3, begin: Begin::Held, content: None, runs };
+    let forms = RecordedForms::new(Facts::default());
+    let inputs = forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).flat_map(|dataset| dataset.registration.inputs().iter().map(|input| input.table));
+    let events = [replay_data::rows::TableId::ShipLosses, replay_data::rows::TableId::EquipmentLossCoverage];
+    let covering = Covering::of(inputs.filter(|table| !events.contains(table)), 7_310_221_904_118_337_502).quiet();
+    let recorded = record(&plan, &covering, None, Some(true));
+    let file = RecordingFile::open(Arc::new(recorded.bytes)).expect("the recording opens");
+    let census = file.census().expect("the file's census");
+    let mut sizes: BTreeMap<&'static str, [u64; 2]> = BTreeMap::new();
+    for counted in &census.parts {
+        let (form, carry) = match counted.place.table {
+            Some(TableId::Form(form)) => (form, 0),
+            Some(TableId::Carry(form)) => (form, 1),
+            _ => continue,
+        };
+        let name = &file.root().forms[usize::from(form.0)].name;
+        let dataset = name.split(['?', '#']).next().unwrap_or(name);
+        if let Some(&banking) = BANKING.iter().find(|&&banking| banking == dataset) {
+            sizes.entry(banking).or_default()[carry] += counted.bytes;
+        }
+    }
+    sizes
+}
+
+#[test]
+fn carrying_banked_totals_across_loads_costs_by_the_load_not_by_the_hour() {
+    let (short, long) = (banked_sizes(120), banked_sizes(360));
+    let grown = |dataset: &str| {
+        let ([readings_short, carry_short], [readings_long, carry_long]) = (short.get(dataset).copied().unwrap_or_default(), long.get(dataset).copied().unwrap_or_default());
+        (readings_long.saturating_sub(readings_short), carry_long.saturating_sub(carry_short))
+    };
+    let heavy: Vec<String> = BANKING
+        .iter()
+        .map(|&dataset| (dataset, grown(dataset)))
+        .filter(|&(_, (readings, carry))| readings == 0 || carry * 2 > readings)
+        .map(|(dataset, (readings, carry))| format!("{dataset}: carry tables grew {carry} bytes while readings grew {readings} bytes"))
+        .collect();
+    assert!(heavy.is_empty(), "two hundred and forty more hours in each of four runs grew these carry tables by more than half as much as their readings:
+{}", heavy.join("
+"));
+}
+
 #[test]
 fn a_form_written_before_its_fold_carried_across_a_load_says_it_counts_from_the_load() {
     let (case, plan) = cases(plans().prop_filter("a load needs a second run", |plan| plan.runs.len() > 1)).next().expect("a case with a load");
@@ -1610,7 +1669,6 @@ fn every_live_fold_hands_over_its_state() {
     }
     assert!(silent.is_empty(), "{} live folds keep no state they can hand over: {silent:?}", silent.len());
 }
-
 
 #[test]
 fn a_form_written_before_its_resolved_columns_existed_reads_with_them_after_its_stored_columns() {

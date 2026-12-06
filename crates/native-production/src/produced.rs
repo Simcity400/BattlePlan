@@ -129,6 +129,16 @@ impl Measure {
             Measure::Total => None,
         }
     }
+
+    pub fn reach(self) -> u32 {
+        const UNREAD: u32 = 7 * 24;
+        match self {
+            Measure::Day => 24 + UNREAD + 1,
+            Measure::Week => 7 * 24 + UNREAD + 1,
+            Measure::Month => 31 * 24 + UNREAD + 1,
+            Measure::Total => 1,
+        }
+    }
 }
 
 pub fn month_before(hour: i32) -> Option<i32> {
@@ -419,6 +429,7 @@ impl Stream for Produced {
             return;
         }
         if let Some(why) = self.holding.refused() {
+            self.bank.unread();
             self.out.dark(Dark::Blind(Arc::from(why)));
             self.settle();
             return;
@@ -564,6 +575,23 @@ impl Stream for Produced {
         let holders = self.holders.changed(HOLDERS, out, put_holder);
         let bank = self.bank.changed(BANK, out);
         series && reads && points && holders && bank
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(self.measure.reach())
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.bank.export_kept(BANK, out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[BANK, BANK + 1, BANK + 2])?;
+        self.bank.import_kept(BANK, records)
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.bank.changed_kept(BANK, out)
     }
 }
 

@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use recording_format::scan::{column_at, spans_at};
-use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, Standing, TableId};
+use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, RunDir, RunId, Standing, TableId};
 use recording_writer::FormTables;
 
 pub const RECORD: u16 = 0;
 pub const NO_STATE: &str = "This dataset's fold keeps no state it can hand over, so a later session cannot carry it";
 pub const NOT_CARRIED: &str = "This session's value is its own: the session that came before it was not known for certain when it began";
+const KEPT: u128 = u128::MAX;
+const KEPT_LAW: u8 = 1;
 
 fn digest(record: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -19,15 +21,24 @@ pub(crate) struct CarryWriter {
     table: u32,
     held: HashMap<u128, u64>,
     blind: bool,
+    reach: Option<u32>,
 }
 
 impl CarryWriter {
     pub(crate) fn new(table: u32) -> CarryWriter {
-        CarryWriter { table, held: HashMap::new(), blind: false }
+        CarryWriter { table, held: HashMap::new(), blind: false, reach: None }
+    }
+
+    pub(crate) fn reaches(&mut self, reach: Option<u32>) {
+        self.reach = reach;
     }
 
     pub(crate) fn table(&self) -> u32 {
         self.table
+    }
+
+    pub(crate) fn kept(&self) -> bool {
+        self.reach.is_some()
     }
 
     pub(crate) fn is_blind(&self) -> bool {
@@ -43,6 +54,9 @@ impl CarryWriter {
             }
             return;
         };
+        if self.kept() {
+            records.push((KEPT, vec![KEPT_LAW]));
+        }
         records.sort_unstable_by_key(|&(key, _)| key);
         let table = tables.state(self.table);
         let mut now: HashMap<u128, u64> = HashMap::with_capacity(records.len());
@@ -68,7 +82,10 @@ impl CarryWriter {
         for (key, record) in changed {
             match record {
                 Some(record) => {
-                    self.held.insert(key, digest(&record));
+                    let sum = digest(&record);
+                    if self.held.insert(key, sum) == Some(sum) {
+                        continue;
+                    }
                     let ordinal = table.born(key);
                     table.set(ordinal, RECORD, FileCell::bytes(&record));
                 }
@@ -96,46 +113,11 @@ impl CarryWriter {
     }
 }
 
-pub fn parent_records(file: &RecordingFile, join: &Join, name: &str) -> Result<(Vec<(u128, Vec<u8>)>, Hour), String> {
-    let refused = |why: Refused| format!("the earlier session's carried state does not read: {why}");
-    let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
-    let dir = file.run_dir(join.parent).map_err(refused)?;
-    let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no carried state of {name}"))?;
-    let hour = (join.hour - 1).min(dir.through);
-    if dir.tables[table].standings.at(hour) != Some(Standing::Complete) {
-        return Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"));
-    }
-    if hour < dir.start.first {
-        return Err(format!("the earlier session began after hour {hour}"));
-    }
+fn records_at(file: &RecordingFile, dir: &RunDir, table: usize, hour: Hour, name: &str) -> Result<Vec<(u128, Vec<u8>)>, String> {
+    let refused = |why: Refused| format!("{name}'s carried state does not read at hour {hour}: {why}");
     let column = dir.tables[table].spec.column(Field::Value(RECORD)).ok_or_else(|| "a carry table lacks its record".to_owned())?;
-    let alive = column_at(file, &dir, table, 0, hour).map_err(refused)?.unwrap_or_default();
-    let records = column_at(file, &dir, table, column, hour).map_err(refused)?.unwrap_or_default();
-    let keys = file.keys(&dir.tables[table]).map_err(refused)?;
-    let mut out = Vec::new();
-    for (ordinal, living) in alive.iter().enumerate() {
-        if !matches!(living, OwnedCell::Number(_)) {
-            continue;
-        }
-        let key = keys.key(ordinal as u32).ok_or_else(|| "a carry table lacks a key".to_owned())?;
-        match records.get(ordinal) {
-            Some(OwnedCell::Bytes(record)) => out.push((key, record.clone())),
-            _ => return Err(format!("{name}'s carried record {key} is not recorded")),
-        }
-    }
-    Ok((out, hour))
-}
-
-pub fn open_records(file: &RecordingFile, table: u32, name: &str) -> Result<Vec<(u128, Vec<u8>)>, String> {
-    let refused = |why: Refused| format!("the open session's carried state for {name} does not read: {why}");
-    let open = file.root().open.first().ok_or_else(|| format!("{name}: no open run holds carried state"))?;
-    let dir = file.run_dir(open.run).map_err(refused)?;
-    let table = table as usize;
-    let spec = &dir.tables.get(table).ok_or_else(|| format!("{name}: carry table {table} is missing"))?.spec;
-    let column = spec.column(Field::Value(RECORD)).ok_or_else(|| "a carry table lacks its record".to_owned())?;
-    let hour = open.through;
-    let alive = column_at(file, &dir, table, 0, hour).map_err(refused)?.unwrap_or_default();
-    let records = column_at(file, &dir, table, column, hour).map_err(refused)?.unwrap_or_default();
+    let alive = column_at(file, dir, table, 0, hour).map_err(refused)?.unwrap_or_default();
+    let records = column_at(file, dir, table, column, hour).map_err(refused)?.unwrap_or_default();
     let keys = file.keys(&dir.tables[table]).map_err(refused)?;
     let mut out = Vec::new();
     for (ordinal, living) in alive.iter().enumerate() {
@@ -149,6 +131,71 @@ pub fn open_records(file: &RecordingFile, table: u32, name: &str) -> Result<Vec<
         }
     }
     Ok(out)
+}
+
+fn kept_of(mut records: Vec<(u128, Vec<u8>)>, name: &str) -> Result<Vec<(u128, Vec<u8>)>, String> {
+    let law = records.iter().position(|(key, _)| *key == KEPT).map(|at| records.swap_remove(at).1);
+    match law.as_deref() {
+        Some([KEPT_LAW]) => Ok(records),
+        _ => Err(format!("{name} was carried by an older recorder, which kept its whole state every hour instead of what a load needs; this recorder does not read it")),
+    }
+}
+
+pub struct Kept {
+    pub records: Vec<(u128, Vec<u8>)>,
+    pub from: Hour,
+}
+
+pub enum Handed {
+    Whole(Vec<(u128, Vec<u8>)>),
+    Kept(Kept),
+}
+
+pub fn parent_records(file: &RecordingFile, join: &Join, name: &str, reach: Option<u32>) -> Result<(Handed, Hour), String> {
+    let refused = |why: Refused| format!("the earlier session's carried state does not read: {why}");
+    let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
+    let dir = file.run_dir(join.parent).map_err(refused)?;
+    let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no carried state of {name}"))?;
+    let hour = (join.hour - 1).min(dir.through);
+    if dir.tables[table].standings.at(hour) != Some(Standing::Complete) {
+        return Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"));
+    }
+    if hour < dir.start.first {
+        return Err(format!("the earlier session began after hour {hour}"));
+    }
+    let records = records_at(file, &dir, table, hour, name)?;
+    let handed = match reach {
+        None => Handed::Whole(records),
+        Some(reach) => Handed::Kept(Kept { records: kept_of(records, name)?, from: reached(dir.start.first, hour, reach) }),
+    };
+    Ok((handed, hour))
+}
+
+fn reached(first: Hour, hour: Hour, reach: u32) -> Hour {
+    hour.saturating_sub(i32::try_from(reach.max(1) - 1).unwrap_or(i32::MAX)).max(first)
+}
+
+pub struct Open {
+    pub run: RunId,
+    pub through: Hour,
+    pub handed: Handed,
+    pub written: Vec<(u128, Vec<u8>)>,
+}
+
+pub fn open_records(file: &RecordingFile, table: u32, name: &str, reach: Option<u32>) -> Result<Open, String> {
+    let refused = |why: Refused| format!("the open session's carried state for {name} does not read: {why}");
+    let open = file.root().open.first().ok_or_else(|| format!("{name}: no open run holds carried state"))?;
+    let dir = file.run_dir(open.run).map_err(refused)?;
+    let table = table as usize;
+    if dir.tables.get(table).is_none() {
+        return Err(format!("{name}: carry table {table} is missing"));
+    }
+    let written = records_at(file, &dir, table, open.through, name)?;
+    let handed = match reach {
+        None => Handed::Whole(written.clone()),
+        Some(reach) => Handed::Kept(Kept { records: kept_of(written.clone(), name)?, from: reached(dir.start.first, open.through, reach) }),
+    };
+    Ok(Open { run: open.run, through: open.through, handed, written })
 }
 
 pub fn gaps(read: Hour, first: Hour) -> std::ops::Range<Hour> {

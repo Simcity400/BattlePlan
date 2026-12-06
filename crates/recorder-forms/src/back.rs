@@ -325,6 +325,12 @@ impl Followed {
     }
 
     fn build(registration: Registration, instance: Instance, facts: &Facts, (revision, run): (Revision, RunId), hour: i32, read: &[Took<'_>], work: &mut Work) -> io::Result<Followed> {
+        let fold = Folding::open(registration, &instance, facts);
+        Followed::build_with((fold, true), registration, instance, facts, (revision, run), hour, read, work)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the fold it begins from and whether its first hour begins a run, the dataset it folds, the facts, where it reads, the hour, its rows and the work it counts")]
+    fn build_with((fold, fresh): (Folding, bool), registration: Registration, instance: Instance, facts: &Facts, (revision, run): (Revision, RunId), hour: i32, read: &[Took<'_>], work: &mut Work) -> io::Result<Followed> {
         let driver = Driver::new(&[registration], facts);
         let tables = driver.tables().len();
         let mut store = store()?;
@@ -333,7 +339,7 @@ impl Followed {
             store.index(table.index());
         }
         let mut followed = Followed {
-            fold: Folding::open(registration, &instance, facts),
+            fold,
             settled: Settled { log: registration.streams() == Some(Kind::Log), ..Settled::default() },
             registration,
             instance,
@@ -350,13 +356,17 @@ impl Followed {
             steppable: true,
             standing: Standing::Complete,
         };
-        followed.fill_hour(hour, read, true, work)?;
+        followed.fill_hour_fed(hour, read, (true, fresh), work)?;
         followed.store.clear_run_first();
         work.built += 1;
         Ok(followed)
     }
 
     fn fill_hour(&mut self, hour: i32, read: &[Took<'_>], whole: bool, work: &mut Work) -> io::Result<()> {
+        self.fill_hour_fed(hour, read, (whole, whole), work)
+    }
+
+    fn fill_hour_fed(&mut self, hour: i32, read: &[Took<'_>], (whole, fresh): (bool, bool), work: &mut Work) -> io::Result<()> {
         let tables = self.driver.tables().to_vec();
         self.store.begin_hour(hour, &[])?;
         for (at, ((table, declared, _), took)) in tables.iter().zip(read).enumerate() {
@@ -367,7 +377,7 @@ impl Followed {
             }
             self.steppable &= filled.exact;
         }
-        self.feed(hour, whole, work)?;
+        self.feed(hour, fresh, work)?;
         self.hour = hour;
         self.standing = standing_at(self.registration, &tables, read);
         self.rows = read.iter().map(has_rows).collect();
@@ -1367,5 +1377,44 @@ pub fn place_run(reader: &Reader, line: &recording::Line, hour: i32) -> Option<R
     match reader.place(line, hour) {
         recording::Place::Recorded { run, .. } => Some(RunId(run)),
         _ => None,
+    }
+}
+
+pub(crate) struct Replayer {
+    reader: Reader,
+    line: recording::Line,
+    run: RunId,
+}
+
+impl Replayer {
+    pub(crate) fn open(file: &recording_format::RecordingFile, run: recording_format::RunId) -> Result<Replayer, String> {
+        let (reader, line) = crate::logs::opened(file, run)?;
+        Ok(Replayer { reader, line, run: RunId(run.0) })
+    }
+
+    pub(crate) fn replay(&self, (registration, instance): (Registration, &Instance), facts: &Facts, fold: Folding, hours: std::ops::RangeInclusive<i32>) -> Result<Folding, String> {
+        let tables = Driver::new(&[registration], facts).tables().to_vec();
+        let generation = Generation::new(0);
+        let mut work = Work::default();
+        let mut start = Some(fold);
+        let mut followed: Option<Followed> = None;
+        for hour in hours {
+            let at = At { revision: self.reader.revision(), line: self.line.id, hour };
+            let mut batch = self.reader.batch(&generation);
+            let asks = ask_tables(&mut batch, &at, &tables);
+            let mut answers = batch.run(None);
+            let read = took(&mut answers, asks).map_err(|why| format!("the earlier hour {hour} does not read: {why:?}"))?;
+            let failed = |error: io::Error| format!("the earlier hour {hour} could not be folded again: {error}");
+            match (followed.as_mut(), start.take()) {
+                (None, Some(fold)) => followed = Some(Followed::build_with((fold, false), registration, instance.clone(), facts, (at.revision, self.run), hour, &read, &mut work).map_err(failed)?),
+                (Some(held), _) => {
+                    if !held.step_to(hour, &read, false, &mut work).map_err(failed)? {
+                        held.fill_hour(hour, &read, false, &mut work).map_err(failed)?;
+                    }
+                }
+                (None, None) => return Err("a replay lost the fold it began from".to_owned()),
+            }
+        }
+        followed.map(|held| held.fold).or(start).ok_or_else(|| "a replay lost the fold it began from".to_owned())
     }
 }

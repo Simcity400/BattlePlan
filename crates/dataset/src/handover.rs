@@ -274,6 +274,61 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         true
     }
 
+    fn listed(&self, put: &impl Fn(&V, &mut Writer)) -> Vec<u8> {
+        bytes(|w| {
+            w.usize(self.map.len());
+            for (key, (_, value)) in &self.map {
+                key.put(w);
+                put(value, w);
+            }
+        })
+    }
+
+    pub fn export_listed(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        out(self::key(part, 0), &self.listed(&put));
+        true
+    }
+
+    pub fn import_listed(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
+        if !self.map.is_empty() || self.next != 1 {
+            return Err("a kept map is handed over only into a freshly opened fold".to_owned());
+        }
+        for (low, record) in of(records, part) {
+            if low != 0 {
+                return Err(format!("a listed map holds a record {low} besides its list"));
+            }
+            let entries = read("listed map", record, |r| {
+                let count = r.usize()?;
+                let mut entries = Vec::with_capacity(count.min(1 << 16));
+                for _ in 0..count {
+                    entries.push((K::take(r)?, take(r)?));
+                }
+                Ok(entries)
+            })?;
+            for (key, value) in entries {
+                self.insert(key, value);
+            }
+        }
+        self.settle();
+        Ok(())
+    }
+
+    pub fn changed_listed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let Some(told) = self.told.replace(KeptTold { next: self.next, was: BTreeMap::new() }) else {
+            return false;
+        };
+        if told.was.iter().any(|(key, was)| was.as_ref().map(|(_, value)| value) != self.map.get(key).map(|(_, value)| value)) {
+            out(self::key(part, 0), Some(&self.listed(&put)));
+        }
+        true
+    }
+
     pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
         if !self.map.is_empty() || self.next != 1 {
             return Err("a kept map is handed over only into a freshly opened fold".to_owned());
