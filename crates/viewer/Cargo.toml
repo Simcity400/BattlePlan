@@ -34,7 +34,7 @@ viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 dashboard-core.workspace = true
 dashboard-text.workspace = true
-dashboard-intelligence.workspace = true
+engine-native-intelligence.workspace = true
 dashboard-effects.workspace = true
 viewer-aircraft.workspace = true
 viewer-borders.workspace = true
@@ -168,9 +168,6 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-intelligence = { workspace = true, features = ["export-types"] }
-dashboard-world = { workspace = true, features = ["export-types"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
@@ -198,9 +195,6 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
-dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-intelligence = { workspace = true, features = ["export-types"] }
-dashboard-world = { workspace = true, features = ["export-types"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
 engagement-fold = { workspace = true, features = ["test-support"] }

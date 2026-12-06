@@ -104,10 +104,7 @@ pub struct View {
     pub scroll: BTreeMap<String, f32>,
 }
 
-pub type Intelligence = (
-    Result<Arc<dashboard_intelligence::products::intelligence::agency_content::AgencyContent>, String>,
-    Result<Arc<dashboard_intelligence::products::intelligence::operative_content::OperativeContent>, String>,
-);
+pub type Intelligence = Result<super::intelligence_agency::AgencyContent, String>;
 
 pub struct Art {
     pub intelligence: std::sync::OnceLock<Intelligence>,

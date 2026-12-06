@@ -123,9 +123,6 @@ content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-intelligence = { workspace = true, features = ["export-types"] }
-dashboard-world = { workspace = true, features = ["export-types"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -149,9 +146,6 @@ content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-intelligence = { workspace = true, features = ["export-types"] }
-dashboard-world = { workspace = true, features = ["export-types"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

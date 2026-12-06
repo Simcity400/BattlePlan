@@ -39,5 +39,3 @@ Unit leader products identify a leader by the full handle. They select roster en
 Career totals read the last applicable sample of each run and subtract the previous totals where the branch enters that run partway. A battle participation joins to the first result of the same combat read at or after it. A subsequent held-before or first observation leaves an earlier trait-gain date intact. A new gain moves that date. A partial battle log leaves lower-bound counts. The career and picker retain recorded command lifetimes and last service hours across recorded stretches. An absent row or missing career operand ends its run. The head view keeps the chosen leader's experience and training as live cells keyed by commander reference or training key. Formation names without content keys stay in their recorded language.
 
 Names and portraits come from the leader's recorded character and the content for the selected role. Conditional skill requirements without enough recorded inputs yield an unavailable ceiling.
-
-[Unit leaders](../../crates/dashboard-land/src/products/leaders.rs) · [Leader career](../../crates/dashboard-land/src/products/leaders/career.rs)
