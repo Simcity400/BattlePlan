@@ -2490,6 +2490,8 @@
   "settingsThemeCardMinWidth": 184,
   "settingsThemeCardHeight": 54,
   "settingsThemeDotSize": 28,
+  "backdropImageVeilMin": 0.45,
+  "backdropImageVeilMax": 0.85,
   "settingsThemeDotStep": 22,
   "settingsSelectedStroke": 2,
   "settingsSelectWidth": 180,
