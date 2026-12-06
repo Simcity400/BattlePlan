@@ -50,6 +50,20 @@ fn module_slot_rules_follow_skipped_duplicates_aliases_inheritance_and_generated
 }
 
 #[test]
+fn equipment_types_keep_the_types_they_convert_from_in_written_order() {
+    let database = read(&[(
+        "conversion.txt",
+        "equipments={hull_heavy={} hull_cruiser={} carrier={can_convert_from={hull_heavy hull_cruiser} } plain={}}",
+    )]);
+    assert!(database.lost.is_none(), "{:?}", database.lost);
+    assert_eq!(
+        database.named("carrier").unwrap().can_convert_from,
+        [b"hull_heavy".to_vec(), b"hull_cruiser".to_vec()]
+    );
+    assert!(database.named("plain").unwrap().can_convert_from.is_empty());
+}
+
+#[test]
 fn category_names_invert_the_table_and_refuse_unknown_bits() {
     content_reader_script::test_game::enter();
     for &(name, bit) in engine_executable::executable_tables::get()

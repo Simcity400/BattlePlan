@@ -2211,6 +2211,18 @@ impl Fixture for ProductionLineOutputRow {
         }
     }
 }
+impl Fixture for ProductionLineConversionRow {
+    fn fixture(key: u128, tick: usize) -> Self {
+        let state = (tick % 4) as u8;
+        Self {
+            line: (key >> 32) as u64,
+            ordinal: key as u32,
+            source: if state == 0 { u64::sample(tick) | 1 } else { 0 },
+            state,
+            latest_hour: i32::sample(tick),
+        }
+    }
+}
 fixture!(CombatLogEquipmentRow, |key| {country: (key >> 88) as u32, group: (key >> 56) as u32, kind: (key >> 48) as u8, month: (key >> 32) as u16, variant: key as u32}, {date: i32, amount_raw: i64});
 fixture!(DivisionCensusRow, |key| {country: key as u32}, {grouped: u32, ungrouped: u32});
 fixture!(CombatLogStateRow, |_key| {}, {viewing_country_raw: i32, prune_observed: u8});
@@ -3761,6 +3773,9 @@ pub fn sample_extended_table(table: TableId, tick: usize) -> Option<TableRows> {
         }
         TableId::ProductionLineOutput => {
             TableRows::ProductionLineOutput(rows::<ProductionLineOutputRow>(tick))
+        }
+        TableId::ProductionLineConversions => {
+            TableRows::ProductionLineConversions(rows::<ProductionLineConversionRow>(tick))
         }
         TableId::CombatLogEquipment => {
             TableRows::CombatLogEquipment(rows::<CombatLogEquipmentRow>(tick))
@@ -6429,6 +6444,7 @@ fn every_extended_table_round_trips_extremes_nested_records_and_deltas() {
     check_table::<IndustrialOrganisationPoliciesRow>(TableId::IndustrialOrganisationPolicies);
     check_table::<IndustrialOrganisationDetailsRow>(TableId::IndustrialOrganisationDetails);
     check_table::<ProductionLineOutputRow>(TableId::ProductionLineOutput);
+    check_table::<ProductionLineConversionRow>(TableId::ProductionLineConversions);
     check_table::<ConstructionLineOutputRow>(TableId::ConstructionLineOutput);
     check_table::<CombatLogEquipmentRow>(TableId::CombatLogEquipment);
     check_table::<CombatLogStateRow>(TableId::CombatLogState);

@@ -1031,6 +1031,9 @@ DivisionKills = 526 => DivisionKill(DivisionKillsRow),
 PowerSpendPayments = 527 => PowerSpendPayment(PowerSpendPaymentRow),
 PowerSpendGains = 528 => PowerSpendGain(PowerSpendGainRow),
 }
+recorded {
+ProductionLineConversions = 529 => ProductionLineConversion(ProductionLineConversionRow),
+}
 }
 const VARIANT_STATS_PRE_WITNESS_SCHEMA: [Kind; 13] = [
     Kind::I64,
