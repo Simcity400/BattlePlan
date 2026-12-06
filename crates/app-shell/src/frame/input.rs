@@ -411,7 +411,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     }
     let mut hover_owner: Option<Ctl> = None;
     for (ctl, response) in responses {
-        let tip = if ctl == Ctl::Aircraft { model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()) } else { tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label) };
+        let opened = (ctl == Ctl::More && kit_ui::popover_is_open(&ctx, more_id())) || (ctl == Ctl::Aircraft && model.bar.aircraft.as_ref().is_some_and(|chip| chip.open));
+        let tip = if ctl == Ctl::Aircraft { model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()) } else { tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label) }.filter(|_| !opened);
         let response = match tip {
             Some(tip) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,

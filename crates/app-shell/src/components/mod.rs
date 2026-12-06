@@ -1025,35 +1025,6 @@ pub fn menu_keys(ctx: &egui::Context, enabled_ids: &[egui::Id]) {
     }
 }
 
-pub fn confirm_step(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, confirmation: Confirmation<'_>, just_entered: bool) -> ConfirmChoice {
-    let c = &kit.c;
-    let mut choice = ConfirmChoice::Pending;
-    ui.allocate_ui(Vec2::new(c.confirm_width, 0.0), |ui| {
-        ui.set_min_width(c.confirm_width);
-        ui.set_max_width(c.confirm_width);
-        ui.spacing_mut().item_spacing.y = c.popover_compact_pad;
-        ui.add(egui::Label::new(kit.text(confirmation.title, TypeRole::BodyStrong, c.overlay_ink)).wrap());
-        ui.add(egui::Label::new(kit.text(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink)).wrap());
-        ui.add_space(c.popover_compact_pad);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = c.popover_gap;
-            if button(ui, kit, Kind::Danger, Size::Small, confirmation.action).clicked() {
-                choice = ConfirmChoice::Confirm;
-            }
-            let cancel = button(ui, kit, Kind::Quiet, Size::Small, "Cancel");
-            if just_entered {
-                cancel.request_focus();
-            } else {
-                scope.autofocus(&cancel);
-            }
-            if cancel.clicked() {
-                choice = ConfirmChoice::Cancel;
-            }
-        });
-    });
-    choice
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct ContextConfirmState {
     confirming: Option<usize>,
