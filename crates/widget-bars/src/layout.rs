@@ -1351,21 +1351,29 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
         Form::Shares => {
             let narrow = w < st.share_narrow_below;
             g.short = narrow;
-            g.show_readout = !(narrow && any_readout);
-            g.readout_w = match (g.show_readout, any_readout) {
-                (false, _) => 0.0,
-                (true, true) => st.share_readout,
-                (true, false) => sample_total_width(t, cols.whole, shown, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout),
+            let readout_w = match (narrow && any_readout, any_readout) {
+                (true, _) => None,
+                (false, true) => Some(st.share_readout),
+                (false, false) => Some(sample_total_width(t, cols.whole, shown, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout)),
             };
-            g.readout_x = right - g.readout_w;
-            let plot_end = g.readout_x - if g.show_readout { st.name_gap } else { 0.0 };
             let widest = sample_name_width(t, cols.name, shown, sample, st.name_font, cx, name_widths);
-            let avail = (plot_end - name_x - st.name_gap).max(0.0);
             let min = if narrow { st.share_name_narrow } else { st.share_name_min };
             let name_max = st.share_name_max.min(ratio(st.ordered_name_room_ratio).max(min));
             let desired = if widest > 0.0 { (widest + st.ordered_name_pad).ceil() } else { ratio(st.share_name_ratio) };
-            g.name_w = fit_name_plot(avail, min.min(name_max), desired, name_max, st.min_plot);
-            g.plot_left = name_x + g.name_w + st.name_gap;
+            let fit = |readout_w: Option<f32>| {
+                let plot_end = readout_w.map_or(right, |w| right - w - st.name_gap);
+                let name_w = fit_name_plot((plot_end - name_x - st.name_gap).max(0.0), min.min(name_max), desired, name_max, st.min_plot);
+                (readout_w, plot_end, name_w, name_x + name_w + st.name_gap)
+            };
+            let (readout_w, plot_end, name_w, plot_left) = match fit(readout_w) {
+                (Some(_), plot_end, _, plot_left) if plot_left + st.min_plot > plot_end => fit(None),
+                laid => laid,
+            };
+            g.show_readout = readout_w.is_some();
+            g.readout_w = readout_w.unwrap_or(0.0);
+            g.readout_x = right - g.readout_w;
+            g.name_w = name_w;
+            g.plot_left = plot_left;
             g.plot_right = plot_end.max(g.plot_left + st.min_plot);
         }
         Form::Stacked => {
