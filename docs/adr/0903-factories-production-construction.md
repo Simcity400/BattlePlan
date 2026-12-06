@@ -44,6 +44,25 @@ A conversion line holds an ordered list of conversion-source records, one per de
 
 Where an observation began after the branch's start, a row's IC is at least its amount, with the date, as `production.spending` marks it. The game spends a refit line's IC on the line as a whole, not per ship. So a refit line with ships of several designs shows its IC on the line, and one row per source design with the ships read on it.
 
+## Group equipment by the production screen's categories, read from recorded content
+
+The production screen groups equipment by a fixed executable enum. Six of its values name equipment, in the game's order: `interface_category_land`, `_armor`, `_air`, `_capital_ships`, `_screen_ships` and `_other_ships`. That order and the same twelve values hold in every pinned build and the installed one, so the order lives in code, not in an executable table. Mods only assign these values, so a category outside the six is refused by name. A design's category follows the game's getters:
+- A capital-classified design (classifier bit 6) is a capital ship, whatever its type.
+- Otherwise it takes its type's `interface_category`.
+- A type with none that is not an archetype takes its archetype's.
+- A type with no category at all has none, shown as not applicable.
+
+The category comes from the recorded equipment files and the design's recorded type and classifier flags, so older recordings get it too, with no format change.
+
+Each category is named by the game's own filter heading, read from the recording's localisation:
+- `PRODUCTION_EQUIPMENT_FILTER`, `_ARMOR_`, `_AIR_`, `_CAPITAL_SHIPS_`, `_SCREEN_SHIPS_` and `_OTHER_SHIPS_FILTER`.
+- The production view pairs each heading with its category token.
+- Its icon is the screen's checkbox sprite, from the installed game, with the named placeholder when missing.
+
+"Military Factories" (infantry and artillery, armour, air) and "Dockyards" (the three ship categories) are app labels for the two kinds of production line, not game text.
+
+Datasets that name a design or an equipment type carry `factory`, `category`, `category-art` and `category-key` columns, the key being the game token for grouping in any language. Type rows give the type's own category; design rows give the design's, so a capital-classified design may sit under a type of another category. Stored forms keep these as display columns, rebuilt on read from the kept type spelling or design key, so their stored layout and versions are unchanged.
+
 ## Preserve production credit and settled fuel observations
 
 Production classifies applied credit by its actual recipient and keeps conversion distinct from new build and refit. An unknown purpose does not count as new production. Rocket totals retain signed fixed5 spending and whole deliveries independently of ready inventory and site removal. A variant-zero row is a scope witness, not a design to sum. World scope establishes owner coverage and local scope also covers unclassified designs. A design under country zero has an unknown producer. Preserve known subtotals separately from exactness; loss or overflow cannot restore exactness.
@@ -56,4 +75,4 @@ Design lineage, attribution, roles and bonuses are independent of the saved expl
 
 Fuel status includes raw quantities and native ring sums, which are independent of the observed awards. A prefilled ring or loaded countdown alone cannot prove a day of fuel production. Capture sums 24 consecutive native updates ending at the supplied read. Keep the source categories and receipt ordering, convert each update's own gain before summing quantities, and keep native fixed5 or Q15 as required by the lane. A consumer's receipt identity includes the native reference, owner, host and observed name or refusal. A country/base award does not identify a wing name. Each update belongs to the interval ending at its settled sample. The fresh native source witness maps to the ring slot when the countdown was one. The current day's sum omits that oracle-only witness and individual update details; older formats retain their update-by-update window. After a gap or reset establish the first authenticated update independently of country identity. A short interval or overflow leaves the day unavailable with its reason and keeps the status prefix, current demand and other countries usable.
 
-[Production inputs](../../crates/replay-rows-economy/src/economy_construction.rs) · [Conversion sources](../../crates/engine-production/src/line_output_sites.rs) · [Conversions](../../crates/native-production/src/conversions.rs) · [Refit history](../../crates/native-naval/src/refit_history.rs) · [Fuel demand parts](../../crates/replay-rows-economy/src/fuel_demand.rs) · [Icon selection](../../crates/dashboard-base/src/products/equipment_icon.rs)
+[Production inputs](../../crates/replay-rows-economy/src/economy_construction.rs) · [Conversion sources](../../crates/engine-production/src/line_output_sites.rs) · [Production categories](../../crates/dataset/src/categories.rs) · [Conversions](../../crates/native-production/src/conversions.rs) · [Refit history](../../crates/native-naval/src/refit_history.rs) · [Fuel demand parts](../../crates/replay-rows-economy/src/fuel_demand.rs) · [Icon selection](../../crates/dashboard-base/src/products/equipment_icon.rs)

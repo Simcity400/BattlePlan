@@ -20,7 +20,7 @@ const REPAIRED: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Doc
     .decimals(5)
     .unit("IC");
 
-const COLUMNS: [ColumnSpec; 8] = parts::columns(REPAIRED);
+const COLUMNS: [ColumnSpec; 12] = tree::categorised(REPAIRED);
 
 pub static REPAIRS: Descriptor = Descriptor {
     name: "production.repairs",
@@ -79,7 +79,7 @@ pub(crate) fn repair_ic(raw: i128) -> Value {
 }
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    tree::part_cells(facts, key?).map(Named::Cells)
+    tree::categorised_cells(facts, key?).map(Named::Cells)
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -92,6 +92,7 @@ struct Held {
 
 pub struct Repairs {
     names: Arc<Names>,
+    definitions: Arc<dataset::definitions::Definitions>,
     designs: Designs,
     kinds: Kinds,
     rate: usize,
@@ -131,7 +132,8 @@ fn gap_all(held: &mut Kept<u32, Held>, why: &str) {
 impl Repairs {
     fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
         Repairs {
-            designs: Designs::new(Arc::clone(&names), definitions, FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
+            definitions,
             names,
             kinds: Kinds::new(),
             rate: fold::column(TableId::DockyardRepairRates, "rate"),
@@ -237,9 +239,9 @@ impl Repairs {
                     (_, value) => value,
                 }
             };
-            let mut tree = Tree::default();
+            let mut tree = Tree::categorised(Arc::clone(&self.names));
             for (&design, &raw) in designs.iter().filter(|(_, raw)| **raw != 0) {
-                let kind = self.kinds.part(&self.names, &lexical, self.kinds.archetype(&definitions, 0, design));
+                let kind = self.kinds.part(&self.names, &self.definitions, &lexical, self.kinds.archetype(&definitions, 0, design));
                 let part = design_part(&mut self.designs, at, holders, design);
                 tree.add(&[kind, part], &qualified(repair_ic(raw), true));
             }

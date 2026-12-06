@@ -1060,6 +1060,22 @@ impl Decoded {
         }
     }
 
+    pub fn equipment_category(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
+        let equipment = self.equipment(from)?;
+        let Some(mut at) = equipment.get(token) else { return Err(format!("Equipment type {token} is not in the recording's equipment definitions")) };
+        for _ in 0..=equipment.equipment.len() {
+            let kind = &equipment.equipment[at];
+            if !kind.interface_category.is_empty() {
+                return text_of(&kind.interface_category, "The equipment type's production category").map(Some);
+            }
+            match kind.archetype {
+                Some(archetype) if !kind.is_archetype && archetype != at => at = archetype,
+                _ => return Ok(None),
+            }
+        }
+        Err(format!("Equipment type {token}'s archetypes form a loop"))
+    }
+
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
         use content_reader_key_names::unit_leader::AirWings as _;
         let orders = loaded(&self.air_orders, || {
@@ -1479,6 +1495,10 @@ mod source {
 
         fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
             self.decoded.equipment_archetype(&*self.content, token)
+        }
+
+        fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+            self.decoded.equipment_category(&*self.content, token)
         }
 
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {

@@ -507,6 +507,7 @@ pub struct Equipment {
     pub module_count_limits: Vec<ModuleCountLimit>,
     pub upgrades: Vec<Vec<u8>>,
     pub can_convert_from: Vec<Vec<u8>>,
+    pub interface_category: Vec<u8>,
     pub sprite: Vec<u8>,
     pub model: Vec<u8>,
     pub variant_name: Vec<u8>,
@@ -565,6 +566,7 @@ impl Equipment {
             module_count_limits: Vec::new(),
             upgrades: Vec::new(),
             can_convert_from: Vec::new(),
+            interface_category: Vec::new(),
             sprite: Vec::new(),
             model: Vec::new(),
             variant_name: Vec::new(),
@@ -914,6 +916,7 @@ impl Database {
                 equipment.module_count_limits.clear();
                 equipment.upgrades.clear();
                 equipment.can_convert_from.clear();
+                equipment.interface_category.clear();
                 equipment.sprite.clear();
                 equipment.air_map_icon_frame = 0;
                 equipment.carrier_capable = false;
@@ -1019,6 +1022,7 @@ impl Database {
                     )),
                 },
                 b"sprite" => self.equipment[at].sprite = string.to_vec(),
+                b"interface_category" => self.equipment[at].interface_category = string.to_vec(),
                 b"model" => self.equipment[at].model = string.to_vec(),
                 b"variant_name" => self.equipment[at].variant_name = string.to_vec(),
                 b"derived_variant_name" => {
