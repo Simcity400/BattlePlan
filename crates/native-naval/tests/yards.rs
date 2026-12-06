@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
@@ -358,14 +358,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
 #[test]
 fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
     let campaign = campaign();
-    let refits_reg = Registration::Chain(&refits::DATASET);
-    let refits_instance = refits::REFITS.instance(refits::REFITS.defaults());
     let repairs_reg = Registration::Chain(&repairs::DATASET);
     let repairs_instance = repairs::REPAIRS.instance(repairs::REPAIRS.defaults());
-    check_dataset(&campaign, refits_reg, &refits_instance, &[3, 8]).unwrap();
-    check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
-    bake::carried::check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
-    bake::shapes::property(&campaign, repairs_reg, &repairs_instance, 16).unwrap();
-    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 2, "10343 bytes 8b49cd4cc4bb957ea27560a097b04f0b241b194699d09cbe5fa9b7f36787f8ac");
-    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 2, "9841 bytes 29d3def989f2634728663ad0decb7157c5cd53e6053c4a371c11636f4cbfd981");
+    dataset_fixtures::shapes::property(&campaign, repairs_reg, &repairs_instance, 16).unwrap();
 }

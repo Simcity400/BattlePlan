@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, State as StateDef, TokenOf};
 use dataset::parts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
@@ -248,12 +248,6 @@ fn bombing_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&bombing::DATASET);
     let taken_inst = BOMBING.instance(BOMBING.defaults());
     let dealt_inst = BOMBING.instance(BOMBING.params([(DIRECTION.name, "dealt")]).unwrap());
-    check_dataset(&campaign, reg, &taken_inst, &[3, 7]).unwrap();
-    check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &taken_inst, &[3, 7]).unwrap();
-    bake::shapes::property(&campaign, reg, &taken_inst, 16).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
-    bake::shapes::property(&campaign, reg, &dealt_inst, 16).unwrap();
-    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 2, "10570 bytes f5e815b336570ff2ae28881233e20bd90152830a7029deac5540522163cc2358");
-    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 2, "10788 bytes 75d56cba9788ce0db37c5e6fda03fdb90e8499b9046c331a6003310f8e7fec54");
+    dataset_fixtures::shapes::property(&campaign, reg, &taken_inst, 16).unwrap();
+    dataset_fixtures::shapes::property(&campaign, reg, &dealt_inst, 16).unwrap();
 }

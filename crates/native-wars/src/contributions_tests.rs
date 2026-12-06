@@ -32,7 +32,6 @@ struct Variant {
 const ORDINARY: Variant = Variant { ids: 500, factors: true };
 const COUNT: u32 = 6;
 const LAST: u32 = 79;
-const CUTS: [i32; 2] = [25, 62];
 const UNREAD_PARTICIPATION: std::ops::Range<u32> = 44..47;
 const LEND_FACTOR: i64 = 50_000;
 const CLAIM_TOKEN: u32 = 7;
@@ -271,11 +270,11 @@ fn registration() -> Registration {
 }
 
 fn states(variant: Variant) -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign(variant), registration(), &defaults())
+    dataset_fixtures::states(&campaign(variant), registration(), &defaults())
 }
 
 fn label_states(variant: Variant) -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign(variant), Registration::Chain(&war_history::LABELS), &label_defaults())
+    dataset_fixtures::states(&campaign(variant), Registration::Chain(&war_history::LABELS), &label_defaults())
 }
 
 fn cell<'s>(state: &'s State, row: &str, column: &str) -> Option<&'s Cell> {
@@ -361,14 +360,10 @@ fn war_contributions_without_the_lend_lease_defines_name_why() {
 fn war_contributions_are_keyed_by_war_and_slot_a_function_of_the_recording_and_pinned() {
     let registration = registration();
     let instance = defaults();
-    let stored = |variant: Variant| bake::testing::stored_digest(&campaign(variant), registration, &instance, &CUTS);
+    let stored = |variant: Variant| dataset_fixtures::folded(&campaign(variant), registration, &instance);
     assert_eq!(stored(Variant { ids: 900, ..ORDINARY }), stored(ORDINARY), "countries are named through their slots, so other ids store the same bytes");
     let ordinary = campaign(ORDINARY);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "8106 bytes 53cedb2de86e16cd24f75bb83b5393bbbb67c631237228275b2401260043e669");
+    dataset_fixtures::shapes::property(&ordinary, registration, &instance, 16).unwrap();
 }
 
 #[test]

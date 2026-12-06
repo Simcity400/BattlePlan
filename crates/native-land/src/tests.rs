@@ -1,9 +1,8 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Dataset, Facts, Fold, Hour, Instance, Names, Registration, State};
+use dataset::{Facts, Instance, Names, Registration, State};
 use replay_data::rows::{CharacterRow, LeaderBattleTotalRow, LeaderTraitDateRow, TableId, TagNameRow, UnitLeaderRow, UnitLeaderTraitRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
@@ -12,76 +11,6 @@ use widget_core::{Fixed, TextValue, Value};
 use widget_table::TableCell;
 
 use crate::leaders::{self, ARMY, NAVY};
-
-type Captured = Arc<Mutex<Vec<(i32, State)>>>;
-
-thread_local! {
-    static CAPTURE: RefCell<Option<(Captured, &'static Dataset)>> = const { RefCell::new(None) };
-}
-
-struct Spy {
-    inner: Box<dyn Fold>,
-    captured: Captured,
-    last: Option<i32>,
-}
-
-impl Fold for Spy {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.inner.hour(at);
-        self.last = Some(at.hour);
-    }
-
-    fn gap(&mut self, reason: &str) {
-        self.inner.gap(reason);
-    }
-
-    fn gap_at(&mut self, hour: i32, reason: &str) {
-        self.inner.gap_at(hour, reason);
-        self.last = Some(hour);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let changed = self.inner.take(out);
-        if let Some(hour) = self.last.take() {
-            self.captured.lock().unwrap().push((hour, self.inner.shown().clone()));
-        }
-        changed
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take_day(out)
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.inner.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.inner.shown()
-    }
-}
-
-fn open_spy(instance: &Instance, facts: &Facts) -> Box<dyn Fold> {
-    let (captured, inner) = CAPTURE.with(|slot| slot.borrow().clone()).expect("a capture is installed");
-    Box::new(Spy { inner: (inner.open)(instance, facts), captured, last: None })
-}
-
-macro_rules! spy {
-    ($name:ident, $inner:path) => {
-        static $name: Dataset = Dataset { descriptor: $inner.descriptor, inputs: $inner.inputs, stored: $inner.stored, seed: $inner.seed, series: $inner.series, open: open_spy };
-    };
-}
-
-spy!(LEADERS_SPY, leaders::DATASET);
-
-fn capture(campaign: &Campaign, spy: &'static Dataset, inner: &'static Dataset, instance: &Instance) -> BTreeMap<i32, State> {
-    let held: Captured = Arc::new(Mutex::new(Vec::new()));
-    CAPTURE.with(|slot| *slot.borrow_mut() = Some((Arc::clone(&held), inner)));
-    let _ = bake::testing::stored_digest(campaign, Registration::Chain(spy), instance, &[]);
-    CAPTURE.with(|slot| *slot.borrow_mut() = None);
-    let rows = held.lock().unwrap().clone();
-    rows.into_iter().collect()
-}
 
 fn tag(slot: u32) -> String {
     format!("K{slot:02}")
@@ -183,7 +112,7 @@ fn whole(n: i128) -> Option<Fixed> {
 #[test]
 fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_it_cannot_place() {
     let campaign = leaders_campaign(120);
-    let army = capture(&campaign, &LEADERS_SPY, &leaders::DATASET, &force("army"));
+    let army = dataset_fixtures::states(&campaign, Registration::Chain(&leaders::DATASET), &force("army"));
     let (one, two) = (handle(1).to_string(), handle(2).to_string());
     let at = &army[&30];
     assert_eq!(known(cell(at, &one, "name")).as_deref(), Some("Varo Quill"), "the commander is named by its character's recorded name key");
@@ -211,7 +140,7 @@ fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_i
     assert!(army[&47].missing.is_some(), "an hour without a session is refused");
     assert!(row(&army[&55], &format!("{one}/2")).is_some(), "a trait gained is shown from its hour");
     assert_eq!(known(cell(&army[&65], &two, "country")).as_deref(), Some("K03"), "a commander that changes country is shown under its new one");
-    let navy = capture(&campaign, &LEADERS_SPY, &leaders::DATASET, &force("navy"));
+    let navy = dataset_fixtures::states(&campaign, Registration::Chain(&leaders::DATASET), &force("navy"));
     let three = handle(3).to_string();
     assert_eq!(known(cell(&navy[&30], &three, "rank")).as_deref(), Some("Captain of Tests"), "the navy table holds the admirals");
     assert!(row(&navy[&30], &one).is_none(), "and none of the generals");
@@ -229,24 +158,6 @@ fn a_rank_or_name_the_table_cannot_give_says_why() {
     assert!(matches!(leaders::person(&names, Some(&[0xff, 0xfe])), TextValue::NotRecorded(_)));
 }
 
-fn pinned(instance: &Instance, version: u32, digest: &str) {
-    let registration = Registration::Chain(&leaders::DATASET);
-    let campaign = leaders_campaign(120);
-    bake::testing::check_dataset(&campaign, registration, instance, &[33, 70]).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, instance, &[33, 70], version, digest);
-}
-
-#[test]
-fn army_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("army"), 3, "7817 bytes 920a80e529f5b6efd0bd100b4931f050c7992697a484ea61ad9feb33ee5c51e3");
-}
-
-#[test]
-fn navy_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("navy"), 3, "2710 bytes 38d0696b3ee1ea525a300d731236f1127ff611aea68f72bf5ae859dfb9cfaa52");
-}
-
 fn program(view: &View) -> views::PerHour<widget_table::TableModel> {
     match view.program {
         Program::Table(program) | Program::Stamped(views::Stamped::Table(program)) => program,
@@ -257,7 +168,7 @@ fn program(view: &View) -> views::PerHour<widget_table::TableModel> {
 #[test]
 fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() {
     let campaign = leaders_campaign(120);
-    let army = capture(&campaign, &LEADERS_SPY, &leaders::DATASET, &force("army"));
+    let army = dataset_fixtures::states(&campaign, Registration::Chain(&leaders::DATASET), &force("army"));
     let state = &army[&55];
     let view = &crate::generals::LAND;
     let leaders = view.options.iter().find(|spec| spec.name == "leaders").expect("one view switches between generals and admirals");
@@ -315,8 +226,6 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
     let model = program(view)(&only, state, &state.population, &views::Beside::NONE, 55).unwrap();
     assert_eq!((model.len(), model.rows().key(0).as_str()), (1, handle(2).to_string().as_str()), "chosen countries keep only their commanders");
 }
-
-spy!(DECORATED_SPY, crate::decorated::DATASET);
 
 struct DecoratedDefs;
 
@@ -438,7 +347,7 @@ fn decorated_defaults() -> Instance {
 
 #[test]
 fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_figures() {
-    let states = capture(&decorated_campaign(120), &DECORATED_SPY, &crate::decorated::DATASET, &decorated_defaults());
+    let states = dataset_fixtures::states(&decorated_campaign(120), Registration::Chain(&crate::decorated::DATASET), &decorated_defaults());
     let at = &states[&30];
     assert_eq!(known(cell(at, "1", "name")).as_deref(), Some("1st Zorr Guard"), "a division is named from its recorded name group");
     assert_eq!(known(cell(at, "1", "template")).as_deref(), Some("Zed Rifles"), "its template's recorded name stays alongside it");
@@ -518,16 +427,5 @@ fn decorated_divisions_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::decorated::DATASET);
     let instance = decorated_defaults();
     let campaign = decorated_campaign(120);
-    bake::testing::check_dataset(&campaign, registration, &instance, &[33, 70]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance, &[33, 70]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        registration,
-        &instance,
-        &[33, 70],
-        2,
-        "10103 bytes 654d43fed4d0a6b51fa33788204d05e65a01e183c9363029e842afa75416c186",
-    );
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }

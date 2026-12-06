@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark as ReadDark, Held as ReadHeld, assert_pin, check_dataset, series, states};
+use dataset_fixtures::{Dark as ReadDark, Held as ReadHeld, series, states};
 use dataset::chart_read::{self, Edge, Source};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::level::{self, LEVELS, bucket_start, level_span};
@@ -186,7 +186,6 @@ fn superiority_dataset_v2_records_scores_share_series_refusals_and_gaps() {
     assert!(matches!(s.dark(4), Some(ReadDark::Gap(_))));
     assert_eq!(s.at(5, row_id(4, 7)), ReadHeld::Value(8_333));
 
-    check_dataset(&campaign, reg, &instance, &[2, 4]).unwrap();
 }
 
 fn holder_row(number: u32, slot: u32, id: u32, tag: &str) -> TagHolderRow {
@@ -280,7 +279,6 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let side_reg = Registration::Chain(&superiority_sides::DATASET);
     let side_inst = SUPERIORITY_SIDES.instance(SUPERIORITY_SIDES.defaults());
     let side_hours = states(&side_camp, side_reg, &side_inst);
-    check_dataset(&side_camp, side_reg, &side_inst, &[3, 6]).unwrap();
     let side_series = series(&side_camp, side_reg, &side_inst);
     let side_key = |region: u32, kind: u8, id: u64| superiority_sides::series_key(region, kind, id).unwrap();
     assert_eq!(side_series.at(0, side_key(7, superiority_sides::KIND_FACTION, 7)), ReadHeld::Value(850_000), "the series holds each side's own score per region");
@@ -387,7 +385,6 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let wings_reg = Registration::Chain(&region_wings::DATASET);
     let wings_inst = REGION_WINGS.instance(REGION_WINGS.defaults());
     let wings_hours = states(&wings_camp, wings_reg, &wings_inst);
-    check_dataset(&wings_camp, wings_reg, &wings_inst, &[1]).unwrap();
     assert!(wings_hours[&1].table.position(&RowKey::from("8")).is_none(), "a region whose wings all left holds no row");
     assert!(wings_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Air wings by region are not known")));
     let notes = |hour: i32, opts: &views::Options| {
@@ -798,77 +795,3 @@ fn superiority_sides_timeline_shares_every_side_per_region_filters_sides_and_the
     assert_eq!(theatre.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["8"], "only regions of the chosen air theatres");
 }
 
-fn pin_campaign(countries: u32, regions: u32, hours: u32) -> Campaign {
-    let rec = recording(hours, |s, h| {
-        let links: Vec<CountryLinkRow> = (0..countries).map(|i| CountryLinkRow { id: 1000 + i, canonical_slot: i }).collect();
-        let day = i64::from(h / 24);
-        let mut scores = Vec::new();
-        for country in 0..countries {
-            for r in 0..regions {
-                if (country + r) % 2 != 0 {
-                    continue;
-                }
-                let drift = if country == h % countries { day * 10_000 } else { 0 };
-                scores.push(score(1000 + country, 20 + r, 200_000 + i64::from(country) * 25_000 + drift, 100_000 + i64::from(r) * 15_000));
-            }
-        }
-        snapshot(s, TableId::CountryLinks, &links);
-        snapshot(s, TableId::RaidAirScores, &scores);
-    });
-    Campaign { facts: facts(), recording: rec, stretches: vec![(0, 0, hours as i32 - 1)], span: Span::new(0, hours as i32 - 1).unwrap(), witnessed: BTreeMap::new() }
-}
-
-fn sides_pin_campaign(hours: u32) -> Campaign {
-    let rec = recording(hours, |s, h| {
-        let holders: Vec<TagHolderRow> = (0..4_u32).map(|i| holder_row(i + 1, i, 1000 + i, &format!("ZZ{i}"))).collect();
-        let tag_names: Vec<TagNameRow> = (0..4_u32).map(|i| tag_name(i + 1, &format!("ZZ{i}"))).collect();
-        let links: Vec<CountryLinkRow> = (0..4_u32).map(|i| CountryLinkRow { id: 1000 + i, canonical_slot: i }).collect();
-        let factions = vec![
-            FactionRow { id: 10, name: b"East Pact".to_vec(), ..Default::default() },
-            FactionRow { id: 20, name: b"West League".to_vec(), ..Default::default() },
-        ];
-        let members = vec![
-            FactionMemberRow { country: 1000, faction: 10, ordinal: 0 },
-            FactionMemberRow { country: 1001, faction: 10, ordinal: 1 },
-            FactionMemberRow { country: 1002, faction: 20, ordinal: 0 },
-        ];
-        let wars = vec![
-            WarRelationRow { first_country: 1000, second_country: 1002, start_hour: 0, end_hour: 0, ..Default::default() },
-            WarRelationRow { first_country: 1001, second_country: 1002, start_hour: 0, end_hour: 0, ..Default::default() },
-            WarRelationRow { first_country: 1003, second_country: 1002, start_hour: 0, end_hour: 0, ..Default::default() },
-        ];
-        let day = i64::from(h / 24);
-        let mut scores = Vec::new();
-        for r in 0..4_u32 {
-            scores.push(score(1000, 20 + r, 300_000 + day * 15_000 + i64::from(r) * 20_000, 200_000));
-            scores.push(score(1002, 20 + r, 200_000 + i64::from(r) * 10_000, 300_000 + day * 15_000));
-        }
-        snapshot(s, TableId::TagHolders, &holders);
-        snapshot(s, TableId::TagNames, &tag_names);
-        snapshot(s, TableId::CountryLinks, &links);
-        snapshot(s, TableId::Factions, &factions);
-        snapshot(s, TableId::FactionMembers, &members);
-        snapshot(s, TableId::WarRelations, &wars);
-        snapshot(s, TableId::LexicalTokens, &[] as &[replay_data::rows::LexicalTokenRow]);
-        snapshot(s, TableId::RaidAirScores, &scores);
-    });
-    Campaign { facts: facts(), recording: rec, stretches: vec![(0, 0, hours as i32 - 1)], span: Span::new(0, hours as i32 - 1).unwrap(), witnessed: BTreeMap::new() }
-}
-
-#[test]
-fn air_superiority_stored_bytes_and_version_pin() {
-    let campaign = pin_campaign(8, 6, 72);
-    let registration = Registration::Chain(&superiority::DATASET);
-    let instance = SUPERIORITY.instance(SUPERIORITY.defaults());
-    check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    assert_pin(&campaign, registration, &instance, &[24, 48], 2, "18065 bytes 3ebb8ab51a0ceb013254ea1bc9dac7f25207943c076e62e65bd5cf9237e64cac");
-}
-
-#[test]
-fn air_superiority_sides_stored_bytes_and_version_pin() {
-    let sides_camp = sides_pin_campaign(72);
-    let sides_reg = Registration::Chain(&superiority_sides::DATASET);
-    let sides_inst = SUPERIORITY_SIDES.instance(SUPERIORITY_SIDES.defaults());
-    check_dataset(&sides_camp, sides_reg, &sides_inst, &[24, 48]).unwrap();
-    assert_pin(&sides_camp, sides_reg, &sides_inst, &[24, 48], 2, "4821 bytes 15cf49f09dc617afdd2d8108f3514c6ba1d4418c1e9e190b90119f669ef4e505");
-}

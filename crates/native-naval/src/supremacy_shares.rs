@@ -342,7 +342,7 @@ mod tests {
             witnessed: BTreeMap::new(),
         };
         let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &instance);
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &instance);
         let col = states[&0].table.column(dataset::PAINT.key).unwrap();
         states[&0].table.cell(0, col).paint().expect("dual-tag slot carries Paint::Role")
     }

@@ -1706,7 +1706,7 @@ pub(crate) mod tests {
     #[test]
     fn project_history_carries_each_projects_progress_and_pause_as_a_run_from_where_they_changed() {
         let campaign = projects_campaign();
-        let baked = bake::testing::history(&campaign, dataset::Registration::Stream(&HISTORY_DATASET), &PROJECT_HISTORY.instance(PROJECT_HISTORY.defaults()));
+        let baked = dataset_fixtures::history(&campaign, dataset::Registration::Stream(&HISTORY_DATASET), &PROJECT_HISTORY.instance(PROJECT_HISTORY.defaults()));
         let readings = |local: u32| baked.runs().iter().filter(|run| Some(run.key) == reading_key(100, local)).copied().collect::<Vec<_>>();
         let turbine = readings(2);
         assert_eq!(turbine.len(), 1, "an unchanged reading is one run however often it is read again: {turbine:?}");
@@ -1723,7 +1723,7 @@ pub(crate) mod tests {
     #[test]
     fn projects_fold_resolves_running_paused_completed_scientist_art_and_refusals() {
         let campaign = projects_campaign();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &PROJECTS.instance(PROJECTS.defaults()));
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &PROJECTS.instance(PROJECTS.defaults()));
         let col = |s: &State, name: &str| s.table.column(name).unwrap();
 
         let s10 = &states[&10];

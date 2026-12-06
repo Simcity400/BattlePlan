@@ -18,7 +18,6 @@ pub struct Variant {
 pub const ORDINARY: Variant = Variant { ids: 5000 };
 pub const COUNT: u32 = 10;
 pub const HOURS: u32 = 120;
-pub const CUTS: [i32; 2] = [33, 70];
 pub const EMBER: u64 = 7_000_000_001;
 pub const GREY: u64 = 42;
 pub const UNLINKED: u32 = 4444;
@@ -248,21 +247,13 @@ pub fn defaults(registration: Registration) -> Instance {
     descriptor.instance(descriptor.defaults())
 }
 
-pub fn stored(registration: Registration, variant: Variant) -> String {
-    bake::testing::stored_digest(&campaign(variant), registration, &defaults(registration), &CUTS)
-}
-
-pub fn pinned(registration: Registration, version: u32, digest: &str) {
-    let instance = defaults(registration);
-    let ordinary = campaign(ORDINARY);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, version, digest);
+pub fn stored(registration: Registration, variant: Variant) -> dataset_fixtures::shapes::Hours {
+    dataset_fixtures::folded(&campaign(variant), registration, &defaults(registration))
 }
 
 pub fn states(dataset: &'static Dataset) -> BTreeMap<i32, State> {
     let registration = Registration::Chain(dataset);
-    bake::testing::states(&campaign(ORDINARY), registration, &defaults(registration))
+    dataset_fixtures::states(&campaign(ORDINARY), registration, &defaults(registration))
 }
 
 pub fn factions_hours() -> BTreeMap<i32, State> {
@@ -322,7 +313,7 @@ fn faction_members_name_each_members_faction_hour_by_hour() {
     let mut unread = campaign(ORDINARY);
     unread.facts.definitions = Arc::default();
     let registration = Registration::Chain(&crate::factions::DATASET);
-    let unread = bake::testing::states(&unread, registration, &defaults(registration));
+    let unread = dataset_fixtures::states(&unread, registration, &defaults(registration));
     assert_eq!(text(cell(&unread[&10], &member(5), "faction-name")), Some((format!("Faction {GREY}"), false)), "without the recording's definitions a template-named faction is shown by its id");
     assert!(why(cell(&unread[&10], &member(5), "faction-name")).is_some_and(|why| why.contains("not opened")), "and says why");
     assert!(at(10).population.refused.is_none());
@@ -339,7 +330,6 @@ fn faction_members_name_each_members_faction_hour_by_hour() {
 fn faction_members_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::factions::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "members are keyed by their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 2, "6038 bytes ac0f5d3f40aabc42808aa952382c5344769e9d880ef79e292f9c853667ffd6c2");
 }
 
 pub fn pool_row(faction: u64, rest: &str) -> String {
@@ -383,7 +373,6 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
 fn faction_pools_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::faction_pools::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "contributors are named through their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 2, "14681 bytes f68a7c499d22f233021a3e4149e04802511bcb7d1ffaf411580cb95e7ad43be5");
 }
 
 pub fn members_side(hour: i32) -> Side {

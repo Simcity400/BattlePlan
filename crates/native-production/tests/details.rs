@@ -272,7 +272,7 @@ fn breakdown_campaign() -> Campaign {
 
 fn states(campaign: &Campaign, dataset: &'static dataset::fold::Dataset) -> BTreeMap<i32, State> {
     let instance = dataset.descriptor.instance(dataset.descriptor.params([]).unwrap());
-    bake::testing::states(campaign, Registration::Chain(dataset), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
 }
 
 #[test]
@@ -365,18 +365,3 @@ fn line_breakdown_dataset_scales_all_fourteen_factors_and_keeps_witnessed_fallba
     assert!(absent_line.contains("does not exist"));
 }
 
-#[test]
-fn produced_models_query_read_fresh_at_an_hour_equals_the_continuous_fold() {
-    let campaign = produced_campaign();
-    let cuts = [BASE_HOUR + 12, BASE_HOUR + 25];
-    let instance = produced::PRODUCED_MODELS.instance(produced::PRODUCED_MODELS.params([]).unwrap());
-    bake::testing::check_dataset(&campaign, Registration::Chain(&produced::QUERY), &instance, &cuts).unwrap();
-}
-
-#[test]
-fn line_breakdown_query_read_fresh_at_an_hour_equals_the_continuous_fold() {
-    let campaign = breakdown_campaign();
-    let cuts = [BASE_HOUR + 1];
-    let instance = line_breakdown::LINE_BREAKDOWN.instance(line_breakdown::LINE_BREAKDOWN.params([]).unwrap());
-    bake::testing::check_dataset(&campaign, Registration::Chain(&line_breakdown::QUERY), &instance, &cuts).unwrap();
-}

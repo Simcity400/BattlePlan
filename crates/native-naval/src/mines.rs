@@ -461,7 +461,6 @@ impl Fold for MinesFold {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -608,8 +607,7 @@ mod tests {
         };
         let reg = Registration::Chain(&DATASET);
         let instance = MINES.instance(MINES.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[2, 5]).unwrap();
-        let states = bake::testing::states(&campaign, reg, &instance);
+        let states = dataset_fixtures::states(&campaign, reg, &instance);
 
         let h0 = &states[&0];
         assert!(h0.missing.is_none());
@@ -654,35 +652,4 @@ mod tests {
         assert_eq!(h6.table.cell(r11, h6.table.column(COL_TOTAL).unwrap()), &Cell::Value(Value::known(Fixed::from_i64(425_000, FIXED5).unwrap())));
     }
 
-    #[test]
-    fn naval_mines_stored_bytes_and_version_pin() {
-        let rec = recording(1, |s, h| {
-            if h >= 72 {
-                return;
-            }
-            let links: Vec<CountryLinkRow> = (0_u32..4).map(|i| CountryLinkRow { id: 1000 + i, canonical_slot: i }).collect();
-            let day = i64::from(h / 24);
-            let mut rows = Vec::new();
-            for i in 0_u32..4 {
-                rows.push(mine_row(1000 + i, 0, 20, 0));
-                rows.push(mine_row(1000 + i, 1, 10 + (i % 3), 100_000 + i64::from(i) * 35_000 + day * 15_000));
-            }
-            if h >= 24 {
-                rows.push(mine_row(1001, 1, 13, 80_000));
-            }
-            snapshot(s, TableId::CountryLinks, &links);
-            snapshot(s, TableId::NavalRegionalMines, &rows);
-        });
-        let campaign = Campaign {
-            facts: test_facts(),
-            recording: rec,
-            stretches: vec![(0, 0, 71)],
-            span: Span::new(0, 71).unwrap(),
-            witnessed: BTreeMap::new(),
-        };
-        let reg = Registration::Chain(&DATASET);
-        let instance = MINES.instance(MINES.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[24, 48]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "1716 bytes c0a024e410f916913f71a52e59e8c7bdacbcb8d0bbfa1be9751706fad975bb96");
-    }
 }

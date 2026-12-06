@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn a_doctrine_track_reads_every_figure_and_step_from_the_doctrine_dataset_at_the_hour() {
         let campaign = crate::doctrine::tests::doctrine_campaign();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &instance());
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &instance());
         let mut tracks = 0;
         for (hour, state) in &states {
             for row in state.table.rows() {

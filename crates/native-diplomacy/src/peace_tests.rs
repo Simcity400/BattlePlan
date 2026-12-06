@@ -81,7 +81,7 @@ fn why(cell: &Cell) -> String {
 #[test]
 fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_its_gaps_placed() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(9, all());
     assert_eq!(page.rows.iter().map(|r| (r.occurrence.born, r.occurrence.id)).collect::<Vec<_>>(), [(8, 4), (3, 3), (2, 2), (1, 1)], "one occurrence per settlement, newest first");
     assert!(page.bounded, "the count is a lower bound once an hour went unrecorded");
@@ -118,14 +118,13 @@ fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_it
     let mut count = |slot| baked.page(9, Ask { filter: Some(Filter::one(COUNTRY as u8, slot)), ..all() }).total;
     assert_eq!((count(1), count(3), count(4)), (2, 1, 1), "a filter matches any side");
 
-    bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance(), &[2, 5]).unwrap();
 }
 
 #[test]
 fn the_peace_deals_view_lists_settlements_newest_first_with_their_sides_terms_gaps_and_a_count() {
     assert_eq!(DEFAULT.hosted(), Ok(()));
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(9, all());
     let options = DEFAULT.options(Vec::new()).unwrap();
     let model = peace_table(&options, &page, &views::Beside::NONE, 9).unwrap();

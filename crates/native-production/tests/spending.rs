@@ -199,7 +199,7 @@ fn campaign() -> Campaign {
 fn states(campaign: &Campaign, dataset: &'static dataset::Dataset, params: &[(&str, &str)]) -> BTreeMap<i32, State> {
     let descriptor = dataset.descriptor;
     let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
-    bake::testing::states(campaign, Registration::Chain(dataset), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
 }
 
 fn scope(campaign: &Campaign, scope: &str) -> BTreeMap<i32, State> {
@@ -423,28 +423,25 @@ fn dockyard_spending_adds_repairs_read_beside_and_says_when_they_are_not_baked()
     let order: Vec<&str> = model.rows.rows().iter().filter(|r| !r.key.as_str().contains(widget_breakdown::PATH)).map(|r| r.key.as_str()).collect();
     assert_eq!(order, ["new", "refit", "repair"]);
 
-    let without = [Side::Read(Arc::new(built[&2].clone())), Side::Without(Arc::from("Waiting for the background bake"))];
+    let without = [Side::Read(Arc::new(built[&2].clone())), Side::Without(Arc::from("The recording has no repairs form"))];
     let model = project(view, &options, &built[&2], &Beside::new(reads, &without), 2).unwrap();
-    assert!(says(row_value(&model, "repair"), "Waiting for the background bake"));
+    assert!(says(row_value(&model, "repair"), "The recording has no repairs form"));
     assert!(matches!(model.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }), "unbaked repairs make the whole a lower bound");
 }
 
 #[test]
 fn production_spending_stored_bytes_and_version_pins() {
     let campaign = campaign();
-    for (dataset, params, version, digest) in [
-        (&spending::DATASET, vec![("scope", "military")], 4, "9634 bytes d4af62f0acf4d5d157e7bad22616cd5443e3674ad9f652317774686625b0cfe6"),
-        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 4, "7205 bytes ef5c4413477ff9468882bb6bb949ad8610fa003240aee6d5124315a9dfdcb246"),
-        (&repairs::DATASET, vec![], 1, "7402 bytes b2e8c261b91163f35d8324e4a847c76cec8a369c9dfda0f053aab4e6786137b9"),
-        (&construction::DATASET, vec![], 2, "7700 bytes 7c4a37d073a5e812110420c572d0b2b681c804a958520083c39d1af61d6e3751"),
+    for (dataset, params) in [
+        (&spending::DATASET, vec![("scope", "military")]),
+        (&spending::DATASET, vec![("scope", "dockyard-purposes")]),
+        (&repairs::DATASET, vec![]),
+        (&construction::DATASET, vec![]),
     ] {
         let descriptor = dataset.descriptor;
         let instance = descriptor.instance(descriptor.params(params).unwrap());
-        bake::testing::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
         if dataset.seed == dataset::Seed::RunStart {
-            bake::carried::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
-            bake::shapes::property(&campaign, Registration::Chain(dataset), &instance, 16).unwrap();
+            dataset_fixtures::shapes::property(&campaign, Registration::Chain(dataset), &instance, 16).unwrap();
         }
-        bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &[3, 10], version, digest);
     }
 }

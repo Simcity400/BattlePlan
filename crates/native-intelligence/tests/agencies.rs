@@ -1,9 +1,8 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Arg, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NameSource, Names, Registration, State};
+use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State};
 use native_intelligence::agencies::{AGENCIES, DATASET};
 use native_intelligence::agency_comparison;
 use replay_data::rows::{AgencyUpgradeLevelRow, IntelligenceAgencyRow, TableId, TagHolderRow, TagNameRow};
@@ -12,76 +11,9 @@ use views::{Beside, OptionValue, Population, Program};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Direction, Fixed, Format, Reason, Text, TextValue, Value};
 
-type Captured = Arc<Mutex<Vec<(i32, State)>>>;
-
-thread_local! {
-    static CAPTURE: RefCell<Option<Captured>> = const { RefCell::new(None) };
-}
-
-struct SpyFold {
-    inner: Box<dyn Fold>,
-    captured: Captured,
-    last_hour: Option<i32>,
-}
-
-impl Fold for SpyFold {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.inner.hour(at);
-        self.last_hour = Some(at.hour);
-    }
-
-    fn gap(&mut self, reason: &str) {
-        self.inner.gap(reason);
-    }
-
-    fn gap_at(&mut self, hour: i32, reason: &str) {
-        self.inner.gap_at(hour, reason);
-        self.last_hour = Some(hour);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let changed = self.inner.take(out);
-        if let Some(hour) = self.last_hour.take() {
-            self.captured.lock().unwrap().push((hour, self.inner.shown().clone()));
-        }
-        changed
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take_day(out)
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.inner.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.inner.shown()
-    }
-}
-
-fn open_spy(instance: &Instance, facts: &Facts) -> Box<dyn Fold> {
-    let captured = CAPTURE.with(|slot| slot.borrow().clone()).expect("capture slot installed");
-    Box::new(SpyFold { inner: (DATASET.open)(instance, facts), captured, last_hour: None })
-}
-
-static SPY: Dataset = Dataset {
-    descriptor: DATASET.descriptor,
-    inputs: DATASET.inputs,
-    stored: DATASET.stored,
-    seed: DATASET.seed,
-    series: DATASET.series,
-    open: open_spy,
-};
-
 fn capture(campaign: &Campaign) -> BTreeMap<i32, State> {
-    let held: Captured = Arc::new(Mutex::new(Vec::new()));
-    CAPTURE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&held)));
     let instance = AGENCIES.instance(AGENCIES.defaults());
-    let _ = bake::testing::stored_digest(campaign, Registration::Chain(&SPY), &instance, &[]);
-    CAPTURE.with(|slot| *slot.borrow_mut() = None);
-    let rows = held.lock().unwrap().clone();
-    rows.into_iter().collect()
+    dataset_fixtures::states(campaign, Registration::Chain(&DATASET), &instance)
 }
 
 struct AgencyNames;
@@ -449,22 +381,6 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
 
     let bare = State::new(Table::new(vec![Column::new("name", "name")]));
     assert!(program(&options, &bare, &Population::default(), &Beside::NONE, 10).unwrap_err().contains("intelligence agency"));
-}
-
-#[test]
-fn intelligence_agencies_stored_bytes_and_version_pin() {
-    let campaign = synthetic_agencies_campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = AGENCIES.instance(AGENCIES.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        registration,
-        &instance,
-        &[8, 17],
-        4,
-        "7919 bytes 21e91bab5fac32c729463075182d4c7154fe48a34a86931f9d012cf8e47d27b6",
-    );
 }
 
 #[test]

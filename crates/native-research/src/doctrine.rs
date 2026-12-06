@@ -718,7 +718,6 @@ impl Fold for Doctrine {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -811,7 +810,6 @@ impl Fold for DoctrineFolders {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
     }
-
 
     fn settle(&mut self) -> bool {
 
@@ -1019,7 +1017,7 @@ pub(crate) mod tests {
     #[test]
     fn doctrine_fold_resolves_names_tracks_unplaced_slots_and_refusals() {
         let campaign = doctrine_campaign();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &DOCTRINE.instance(DOCTRINE.defaults()));
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &DOCTRINE.instance(DOCTRINE.defaults()));
         let s0 = &states[&0];
         assert!(s0.missing.is_none());
         assert_eq!(s0.population.unplaced, 1, "unheld slot 9 counted as unplaced");

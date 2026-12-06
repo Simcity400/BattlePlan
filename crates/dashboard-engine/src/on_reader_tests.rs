@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicU32, Ordering as Counted};
 use std::time::{Duration, Instant};
 
-use bake::shapes::{HistoryState, Hours, LogState, OpenRun};
+use dataset_fixtures::shapes::{HistoryState, Hours, LogState, OpenRun};
 use dataset::level::{bucket_of, bucket_start};
 use dataset::stream::Kind;
 use dataset::stream_replay::HistoryReplay;
@@ -82,7 +82,7 @@ fn commanded(plan: &Plan, campaign: &mut Campaign) -> Arc<recording_facts::comma
     let (Some(&(_, first, _)), Some(&(_, _, last))) = (campaign.stretches.first(), campaign.stretches.last()) else { return records };
     let pieces = [recording_facts::commands::LinePiece { segment: dataset::testing::COMMANDS_BRANCH, first_hour: first, last_hour: last, declared: first }];
     let index = recording_facts::commands::index(&records, &pieces, dataset::testing::COMMANDS_BRANCH, &recording_facts::commands::Scanned::default()).expect("the generated packets index");
-    campaign.facts.commands = Arc::new(bake::commands::from_index(&campaign.recording, &campaign.stretches, &index));
+    campaign.facts.commands = Arc::new(dataset_fixtures::commands::from_index(&campaign.recording, &campaign.stretches, &index));
     records
 }
 
@@ -230,7 +230,7 @@ fn today(registration: Registration) -> Today {
 }
 
 fn listed() -> Vec<(Registration, Instance, Today)> {
-    catalogue::datasets().flat_map(|registration| bake::instances_of(registration.descriptor()).into_iter().map(move |instance| (registration, instance, today(registration)))).collect()
+    catalogue::datasets().flat_map(|registration| recorder_forms::instances(registration.descriptor()).into_iter().map(move |instance| (registration, instance, today(registration)))).collect()
 }
 
 fn asks(live: &Live, listed: &[(Registration, Instance, Today)], hour: i32) -> Vec<Ask> {
@@ -242,7 +242,7 @@ fn walked(old: &Campaign, registration: Registration, instance: &Instance, hour:
     dataset::live::walk(&old.recording, &old.stretches, &old.facts, stream, instance, hour, hour).ok().map(|walked| views::series::state(instance.descriptor, &walked.state))
 }
 
-fn charted_at(charts: &bake::testing::Charts, instance: &Instance, hour: i32) -> Arc<State> {
+fn charted_at(charts: &dataset_fixtures::Charts, instance: &Instance, hour: i32) -> Arc<State> {
     let read = charts.read(hour, hour, 0);
     let mut held = read.entered.clone();
     for gain in &read.gains {
@@ -260,10 +260,10 @@ fn charted_at(charts: &bake::testing::Charts, instance: &Instance, hour: i32) ->
     views::series::state(instance.descriptor, &held)
 }
 
-fn union(prior: &bake::shapes::Rows, local: &bake::shapes::Rows) -> bake::shapes::Rows {
-    let mut rows: BTreeMap<String, Vec<bake::shapes::V>> = prior.rows.iter().cloned().collect();
+fn union(prior: &dataset_fixtures::shapes::Rows, local: &dataset_fixtures::shapes::Rows) -> dataset_fixtures::shapes::Rows {
+    let mut rows: BTreeMap<String, Vec<dataset_fixtures::shapes::V>> = prior.rows.iter().cloned().collect();
     rows.extend(local.rows.iter().cloned());
-    bake::shapes::Rows { attrs: local.attrs.clone(), rows: rows.into_iter().collect() }
+    dataset_fixtures::shapes::Rows { attrs: local.attrs.clone(), rows: rows.into_iter().collect() }
 }
 
 fn baked(old: &Campaign, registration: Registration, instance: &Instance, carried_join: bool) -> BTreeMap<i32, State> {
@@ -274,17 +274,17 @@ fn baked(old: &Campaign, registration: Registration, instance: &Instance, carrie
     let seeded = carried_join && decl.is_some_and(|decl| recorder_forms::carried(decl, registration));
     let unites = decl.is_some_and(|decl| decl.carry == recording_format::Carry::Union);
     let mut out = BTreeMap::new();
-    let mut prior: Option<bake::shapes::Rows> = None;
+    let mut prior: Option<dataset_fixtures::shapes::Rows> = None;
     for (at, &(_, first, last)) in old.stretches.iter().enumerate() {
         let (from, earlier) = if seeded { (old.stretches[0].1, &old.stretches[..=at]) } else { (first, &old.stretches[at..=at]) };
-        let Hours::Chain(states) = bake::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
+        let Hours::Chain(states) = dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
         let own = &states[usize::try_from(first - from).expect("a stretch starts at or after the line")..];
         match prior.as_ref().filter(|_| unites) {
-            Some(earlier_rows) => out.extend((first..=last).zip(own).map(|(hour, state)| (hour, bake::shapes::state_of(&union(earlier_rows, &bake::shapes::table_of(state)))))),
+            Some(earlier_rows) => out.extend((first..=last).zip(own).map(|(hour, state)| (hour, dataset_fixtures::shapes::state_of(&union(earlier_rows, &dataset_fixtures::shapes::table_of(state)))))),
             None => out.extend((first..=last).zip(own.iter().cloned())),
         }
         if let Some(state) = own.last().filter(|_| unites) {
-            let local = bake::shapes::table_of(state);
+            let local = dataset_fixtures::shapes::table_of(state);
             prior = Some(match &prior {
                 Some(earlier_rows) => union(earlier_rows, &local),
                 None => local,
@@ -676,7 +676,7 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
         *compared.entry(kind).or_default() += 1;
         match kind {
             WindowToday::Charted | WindowToday::Baked => {
-                let baked = bake::testing::charts(old, registration, instance);
+                let baked = dataset_fixtures::charts(old, registration, instance);
                 let across = match back::route(registration) {
                     Route::Form(decl) => !recorder_forms::carried(decl, registration) || carried,
                     Route::Rows | Route::Walked | Route::Unwritten(_) => true,
@@ -710,7 +710,7 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                 for (at, &(run, first, last)) in old.stretches.iter().enumerate() {
                     let earlier = if whole_line { &old.stretches[..=at] } else { &old.stretches[at..=at] };
                     let from = earlier[0].1;
-                    let Hours::Log(states, _) = bake::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
+                    let Hours::Log(states, _) = dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
                     if at == 0 && formed {
                         filters = states.last().map(|(_, _, state)| filters_of(state)).unwrap_or_default();
                     }
@@ -739,7 +739,7 @@ fn windows_differ(dual: &Dual, carried: bool, new_live: &Live, listed: &[(Regist
                 }
             }
             WindowToday::Spanned => {
-                let Hours::History(states) = bake::shapes::fold(old, registration, instance, &[first_stretch], first..=last) else { continue };
+                let Hours::History(states) = dataset_fixtures::shapes::fold(old, registration, instance, &[first_stretch], first..=last) else { continue };
                 for (hour, state) in (first..=last).zip(&states) {
                     shown.entry(instance.to_string()).or_default().values += usize::from(!state.open.is_empty());
                     let found = match ask_window(new_live, instance, &chart_scopes()[0], hour) {
@@ -793,7 +793,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
         joined += usize::from(old.stretches.len() > 1);
         let (on, new_live) = dual.on_reader(None);
         let mut states = dataset::live::States::new(old.stretches.clone(), old.facts.clone());
-        let charts: Vec<Option<bake::testing::Charts>> = listed.iter().map(|(registration, instance, how)| (*how == Today::Charted).then(|| bake::testing::charts(old, *registration, instance))).collect();
+        let charts: Vec<Option<dataset_fixtures::Charts>> = listed.iter().map(|(registration, instance, how)| (*how == Today::Charted).then(|| dataset_fixtures::charts(old, *registration, instance))).collect();
         let baked: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| matches!(how, Today::Baked | Today::Named).then(|| baked(old, *registration, instance, carried))).collect();
         let mut note = |name: String, hour: i32, what: String| {
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
@@ -1041,7 +1041,7 @@ fn a_year_wide_chart_window_folds_no_hour() {
     let fed = after.hours_fed - before.hours_fed;
     assert_eq!(fed, 0, "today's bake folds every one of the window's {window} hours; through the reader the window, its open bucket included, is built from change points and folds none");
     assert_eq!(after.batches - before.batches, 4, "the closed buckets and the open bucket are two batches each, whatever the window's width");
-    let reference = bake::testing::chart(&dual.old.0, registration, &instance, first, hour, shift);
+    let reference = dataset_fixtures::chart(&dual.old.0, registration, &instance, first, hour, shift);
     assert_eq!(same_baked(&read, &reference, (first, hour, shift)), None);
 }
 #[test]
@@ -1079,7 +1079,6 @@ fn stopping(name: &str) -> Option<Registration> {
         false => catalogue::dataset(name),
     }
 }
-
 
 struct Followed {
     bytes: Arc<Vec<u8>>,

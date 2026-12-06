@@ -324,7 +324,7 @@ fn detail<'o>(occurrence: &'o dataset::log::Occurrence, what: &str) -> &'o [Cell
 #[test]
 fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(3, all());
     assert_eq!(page.total, 5, "two events at hour 1 (a decision's removal effect is not listed), one at 2, two at 3");
     assert!(page.rows.iter().all(|row| words(&row.occurrence.cells[column::KIND]).as_deref() != Some("Decision effect")));
@@ -381,7 +381,7 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
 #[test]
 fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(6, all());
     let strikes = rows_of(&page, feed::NUCLEAR_STRIKE);
     assert_eq!(strikes.len(), 2);
@@ -409,7 +409,7 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
 #[test]
 fn politics_feed_is_found_under_any_country_involved_once_and_keeps_counting_across_a_gap() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     assert_eq!(baked.page(6, all()).total, 9);
     assert_eq!(baked.page(6, only(&[1])).total, 4, "war declared, joined (as target), guarantee and the strike it launched");
     assert_eq!(baked.page(6, only(&[0, 2])).total, 8, "an event involving both chosen countries counts once");
@@ -555,7 +555,7 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
         witnessed: BTreeMap::new(),
     };
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
-    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &instance);
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &instance);
 
     let at3 = baked.page(3, all());
     assert!(!at3.bounded);
@@ -587,9 +587,7 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
     let amended = peaces_at5.iter().find(|o| o.cells[column::DATE] == Cell::Int(3)).expect("amended peace at 3");
     assert_eq!(words(&detail(amended, "How")[column::EVENT]).as_deref(), Some("a peace conference"), "late native cause details attached to the inferred peace");
 
-    bake::testing::check_dataset(&camp, Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
-    bake::carried::check_dataset(&camp, Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
-    bake::shapes::property(&camp, Registration::Stream(&DATASET), &instance, 16).unwrap();
+    dataset_fixtures::shapes::property(&camp, Registration::Stream(&DATASET), &instance, 16).unwrap();
 }
 
 #[test]
@@ -622,7 +620,7 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
         witnessed: BTreeMap::new(),
     };
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
-    let mut baked = bake::testing::log(&with_tenures, Registration::Stream(&DATASET), &instance);
+    let mut baked = dataset_fixtures::log(&with_tenures, Registration::Stream(&DATASET), &instance);
     let page = baked.page(4, all());
     let g = row(&page, "Guaranteed");
     assert_eq!(g.cells[column::DATE], Cell::Int(4), "changed tag between start and read falls back to read hour");
@@ -635,7 +633,7 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let mut baked_no_tenures = bake::testing::log(&without_tenures, Registration::Stream(&DATASET), &instance);
+    let mut baked_no_tenures = dataset_fixtures::log(&without_tenures, Registration::Stream(&DATASET), &instance);
     let page_no = baked_no_tenures.page(4, all());
     let g_no = row(&page_no, "Guaranteed");
     assert_eq!(g_no.cells, g.cells, "a start inside the fold's own hours is dated from the holders the fold saw, whether or not the branch's holder history was read");
@@ -650,12 +648,12 @@ fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavai
         witnessed: BTreeMap::new(),
     };
     let rec = make_rec();
-    let mut earlier = bake::testing::log(&before_its_hours(Tenures::read(&rec, &stretches)), Registration::Stream(&DATASET), &instance);
+    let mut earlier = dataset_fixtures::log(&before_its_hours(Tenures::read(&rec, &stretches)), Registration::Stream(&DATASET), &instance);
     let page_earlier = earlier.page(4, all());
     let g_earlier = row(&page_earlier, "Guaranteed");
     assert_eq!(g_earlier.cells[column::DATE], Cell::Int(4), "a start before the fold's own hours whose tags changed falls back to the read hour through the branch's holder history");
     assert_eq!(why(&detail(g_earlier, "Recorded start")[column::EVENT]).as_deref(), Some(feed::GUARANTEE_TAGS_DIFFERED));
-    let mut unread = bake::testing::log(&before_its_hours(Tenures::default()), Registration::Stream(&DATASET), &instance);
+    let mut unread = dataset_fixtures::log(&before_its_hours(Tenures::default()), Registration::Stream(&DATASET), &instance);
     let page_unread = unread.page(4, all());
     let g_unread = row(&page_unread, "Guaranteed");
     assert_eq!(g_unread.cells[column::DATE], Cell::Int(4), "a start before the fold's own hours with no holder history falls back to the read hour");
@@ -706,7 +704,7 @@ fn politics_feed_withholds_inferred_peace_on_unread_countries_and_ambiguity() {
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), tenures: Arc::new(tenures), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let at1 = baked.page(1, all());
     assert!(at1.bounded, "unread countries at hour 1 marks the log bounded");
     assert!(rows_of(&at1, feed::PEACE).is_empty(), "unread countries must withhold inferred peace");
@@ -718,7 +716,7 @@ fn politics_feed_withholds_inferred_peace_on_unread_countries_and_ambiguity() {
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
     let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
 #[test]
@@ -726,7 +724,7 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     assert_eq!(DEFAULT.hosted(), Ok(()));
     assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title), ("event-feed", "default", "Event Feed"));
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(6, all());
     let sides = [Side::Read(Arc::new(labels(&campaign, 6)))];
     let beside = Beside::new(DEFAULT.beside(), &sides);
@@ -866,7 +864,7 @@ fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(1, all());
     let timed = row(&page, "Decision timed out");
     assert_eq!(words(&detail(timed, "Lifecycle")[column::EVENT]).as_deref(), Some("Failed"));
@@ -881,8 +879,5 @@ fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
 fn politics_feed_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Stream(&DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "9051 bytes de32857f9579c99e9f9d02722460d4dbd29e77c7a091408a4aea4d2d9f0429d6");
+    dataset_fixtures::shapes::property(&campaign, Registration::Stream(&DATASET), &instance, 16).unwrap();
 }

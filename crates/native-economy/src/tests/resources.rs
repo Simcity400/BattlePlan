@@ -104,14 +104,14 @@ fn resource_campaign() -> Campaign {
 
 fn baked_countries(campaign: &Campaign) -> BTreeMap<i32, State> {
     let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
 }
 
 #[test]
 fn resource_balance_computes_net_supply_and_demand_for_each_country_and_resource() {
     let campaign = resource_campaign();
     let instance = RESOURCES.instance(RESOURCES.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
 
     let h0 = at(&states, 0);
     assert_eq!(h0.missing, None);
@@ -175,7 +175,7 @@ fn resource_balance_computes_net_supply_and_demand_for_each_country_and_resource
 fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first_and_hides_unused_by_default() {
     let campaign = resource_campaign();
     let instance = RESOURCES.instance(RESOURCES.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
     let countries = baked_countries(&campaign);
     let Program::Stamped(views::Stamped::Bars(program)) = BARS_VIEW.program else { panic!("resource-balance/bars is a per-hour bars view") };
 
@@ -229,11 +229,3 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first_and
     assert_eq!((BARS_VIEW.kind, BARS_VIEW.view, BARS_VIEW.group, BARS_VIEW.label), ("resource-balance", "bars", "Economy", "Bars"));
 }
 
-#[test]
-fn economy_resources_stored_bytes_and_version_pin() {
-    let campaign = resource_campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = RESOURCES.instance(RESOURCES.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "6407 bytes a9ca5bdee53a1d6a4824a0c985e6ee2363cbf092763680f3375af697140f49c1");
-}

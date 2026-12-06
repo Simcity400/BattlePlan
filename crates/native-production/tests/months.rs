@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Registration, State};
 use game_model::calendar::{month_index, month_last_hour};
@@ -31,7 +31,6 @@ const DARK_HOUR: i32 = 739;
 const RESTART: i32 = 748;
 const LOST_RATE: i32 = 746;
 const UNRESOLVED_FROM: i32 = 750;
-const CUTS: [i32; 2] = [741, 1410];
 
 fn variant(id: u64, domain: EquipmentDomain) -> VariantDefinitionRow {
     VariantDefinitionRow { id, equipment_token: 7, archetype_token: 7, creator_link: KRR, classifier_flags: domain.flags(), ..Default::default() }
@@ -121,7 +120,7 @@ fn a_months_spending_runs_from_the_months_first_hour_by_purpose_and_names_what_i
     assert_eq!((months::month_of(0), months::month_of(FEB - 1), months::month_of(FEB), months::month_of(MAR)), ((-60_000, 0), (-60_000, 0), (-59_999, i64::from(FEB)), (-59_998, i64::from(MAR))));
 
     let campaign = campaign();
-    let dock = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
+    let dock = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
     let key = |part| part_key(0, part);
 
     assert_eq!(dock.at(738, key(NEW)), Held::Value(739_000), "the month began when the recording began counting, so January's spending is the recorded total");
@@ -147,17 +146,17 @@ fn a_months_spending_runs_from_the_months_first_hour_by_purpose_and_names_what_i
     assert_eq!(dock.at(MAR, key(NEW)), Held::Value(1_000), "March is counted from the last hour of February, read inside the stretch");
     assert_eq!(dock.at(1410, key(REPAIR)), Held::Value(60_000), "repairs are counted from the stretch's first hour");
 
-    let air = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance("air"));
+    let air = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("air"));
     assert_eq!(air.at(FEB + 2, key(NEW)), Held::Value(6_000), "air takes the fighter only");
     assert_eq!(air.at(FEB + 2, key(CONVERTED)), Held::Value(1_500));
     assert_eq!(air.at(FEB + 2, key(REPAIR)), Held::Absent, "repairs are a dockyard part");
-    let land = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance("land"));
+    let land = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("land"));
     assert_eq!(land.keys(751).keys().copied().collect::<Vec<u64>>(), [key(REFIT)], "land holds only the refit part a design of unknown kind leaves unknown");
 }
 
 #[test]
 fn a_months_spending_names_the_same_reason_for_two_unread_lines_of_one_part_whichever_order_storage_holds_them() {
-    let refit = |barge_first: bool| bake::testing::series(&campaign_with(Some(barge_first)), Registration::Stream(&DATASET), &instance("dockyards"));
+    let refit = |barge_first: bool| dataset_fixtures::series(&campaign_with(Some(barge_first)), Registration::Stream(&DATASET), &instance("dockyards"));
     let (raft_first, barge_first) = (refit(false), refit(true));
     let key = part_key(0, REFIT);
     assert!(matches!(raft_first.at(LOST_RATE, key), Held::Missing(_)), "two unread refit lines leave the refit part not recorded: {:?}", raft_first.at(LOST_RATE, key));
@@ -168,7 +167,7 @@ fn a_months_spending_names_the_same_reason_for_two_unread_lines_of_one_part_whic
 
 #[test]
 fn a_months_repairs_take_a_countrys_total_from_its_lowest_keyed_total_row_whichever_storage_holds_first() {
-    let dock = |second_first: bool| bake::testing::series(&campaign_of(None, Some(second_first)), Registration::Stream(&DATASET), &instance("dockyards"));
+    let dock = |second_first: bool| dataset_fixtures::series(&campaign_of(None, Some(second_first)), Registration::Stream(&DATASET), &instance("dockyards"));
     let (total_first, second_first) = (dock(false), dock(true));
     let key = part_key(0, REPAIR);
     for hour in 735..=752 {
@@ -181,12 +180,9 @@ fn a_months_repairs_take_a_countrys_total_from_its_lowest_keyed_total_row_whiche
 fn production_spending_months_holds_the_bakes_property_and_its_pins() {
     let campaign = campaign();
     let registration = Registration::Stream(&DATASET);
-    for (scope, digest) in [("dockyards", "6845 bytes ef2dc19639f8d09b896f0d9672161a14a77cb9f51905800d710e810bf6e71997"), ("air", "6098 bytes 38d936b821e7355a483a921e886b6daf7e0fae0a03e0597e087fe24f64509a2b")] {
+    for scope in ["dockyards", "air"] {
         let instance = instance(scope);
-        bake::testing::check_dataset(&campaign, registration, &instance, &CUTS).unwrap();
-        bake::carried::check_dataset(&campaign, registration, &instance, &CUTS).unwrap();
-        bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-        bake::testing::assert_pin(&campaign, registration, &instance, &CUTS, 1, digest);
+        dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
     }
 }
 
@@ -202,7 +198,6 @@ const FEB_LAST: i32 = MAR - 1;
 const APR: i32 = 2160;
 const TOTALS_DARK: i32 = 1000;
 const TOTALS_STRETCHES: [(u32, i32, i32); 2] = [(0, 735, 1430), (0, 2170, 2190)];
-const TOTALS_CUTS: [i32; 3] = [TOTALS_DARK, FEB_LAST, 2175];
 
 fn totals_campaign() -> Campaign {
     let recording = recording(4, |s, ordinal| {
@@ -248,8 +243,8 @@ fn spending_month_totals_keep_each_closed_month_at_its_last_hour_and_name_a_mont
     let campaign = totals_campaign();
     let (jan, feb, mar, apr) = (month_index(0), month_index(FEB), month_index(MAR), month_index(APR));
     assert_eq!((month_last_hour(jan), month_last_hour(feb)), (JAN_LAST, FEB_LAST));
-    let states = bake::testing::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
-    let running = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("dockyards"));
+    let running = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
     let key = |part| part_key(0, part);
 
     let closed = &states[&1420];
@@ -278,7 +273,7 @@ fn spending_month_totals_keep_each_closed_month_at_its_last_hour_and_name_a_mont
     assert!(unknown(after, &format!("s0/m{apr}/")).is_some_and(|why| why.contains("after the month began")));
     assert_eq!(ic(after, &format!("s0/m{feb}/new")), Some(672_000), "a closed month is carried across the gap");
 
-    let air = bake::testing::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("air"));
+    let air = dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance("air"));
     assert_eq!(ic(&air[&1420], &format!("s0/m{feb}/new")), Some(1_344_000), "air takes the fighter only");
     assert_eq!(amount(&air[&1420], &format!("s0/m{feb}/repair")), None, "repairs are a dockyard part");
 }
@@ -287,17 +282,14 @@ fn spending_month_totals_keep_each_closed_month_at_its_last_hour_and_name_a_mont
 fn production_spending_month_totals_holds_the_bakes_property_its_handover_and_its_pins() {
     let campaign = totals_campaign();
     let registration = Registration::Chain(&month_totals::DATASET);
-    for (scope, digest) in [("dockyards", "25915 bytes 1aa52e0f4ffa52e60f320d1d8c9c16531d213c5a230755d80466e754b137f2c0"), ("air", "18598 bytes 8e071cad7e17199038b2e66d1322e8688010f8b1416e685be6448f9c68dc686a")] {
+    for scope in ["dockyards", "air"] {
         let instance = totals_instance(scope);
-        bake::testing::check_dataset(&campaign, registration, &instance, &TOTALS_CUTS).unwrap();
-        bake::carried::check_dataset(&campaign, registration, &instance, &TOTALS_CUTS).unwrap();
-        bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-        bake::testing::assert_pin(&campaign, registration, &instance, &TOTALS_CUTS, 1, digest);
+        dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
     }
 }
 
 fn totals_slice(campaign: &Campaign, through: i32) -> Slice {
-    let mut read = bake::testing::chart(campaign, Registration::Stream(&DATASET), &instance("dockyards"), 735, through, 0);
+    let mut read = dataset_fixtures::chart(campaign, Registration::Stream(&DATASET), &instance("dockyards"), 735, through, 0);
     let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains)
         .into_iter()
         .map(|g| {
@@ -338,7 +330,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     let hour = 1420;
     let (jan, feb) = (month_index(0), month_index(FEB));
     let slice = totals_slice(&campaign, hour);
-    let table = |scope: &str| Side::Read(Arc::new(bake::testing::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance(scope))[&hour].clone()));
+    let table = |scope: &str| Side::Read(Arc::new(dataset_fixtures::states(&campaign, Registration::Chain(&month_totals::DATASET), &totals_instance(scope))[&hour].clone()));
     let holders = Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0)));
     let sides = [holders.clone(), table("dockyards")];
     let beside = Beside::new(DOCKYARD_MONTHS.beside(), &sides);

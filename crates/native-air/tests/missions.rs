@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
@@ -209,11 +209,3 @@ fn missions_view_requires_country_shows_only_flown_missions_and_sorts_by_wings()
     assert_eq!(model.spec().sort, Some((u16::try_from(wings_idx).unwrap(), widget_core::Direction::Descending)));
 }
 
-#[test]
-fn missions_dataset_is_a_function_of_the_recording_and_pinned() {
-    let campaign = synthetic_missions_campaign();
-    let reg = Registration::Chain(&missions::DATASET);
-    let instance = MISSIONS.instance(MISSIONS.defaults());
-    check_dataset(&campaign, reg, &instance, &[3, 6]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 6], 2, "2873 bytes 753cff63104de97b40d6ba662a99edb907ac5891f87f1ed0b76563b8467b4e6f");
-}

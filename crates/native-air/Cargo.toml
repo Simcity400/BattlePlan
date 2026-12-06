@@ -34,7 +34,7 @@ widget-time-chart.workspace = true
 widget-timeline.workspace = true
 
 [dev-dependencies]
-bake = { workspace = true, features = ["test-support"] }
+dataset-fixtures.workspace = true
 content-reader-layers = { workspace = true, features = ["layer-fixtures"] }
 content-reader-script = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }

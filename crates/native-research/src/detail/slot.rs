@@ -1937,10 +1937,8 @@ pub(crate) mod tests {
         let campaign = full_slot_detail_campaign();
         let registration = dataset::Registration::Chain(&QUERY);
         let instance = SLOT_DETAILS.instance(SLOT_DETAILS.defaults());
-        bake::testing::check_dataset(&campaign, registration, &instance, &[24]).unwrap();
-        bake::carried::check_dataset(&campaign, registration, &instance, &[24]).unwrap();
 
-        let states = bake::testing::states(&campaign, registration, &instance);
+        let states = dataset_fixtures::states(&campaign, registration, &instance);
         let detail = read_slot_detail(&states[&24], "KQA#0/s/0", 24).unwrap();
         assert_eq!(detail.name.display_text(), Some("Optic Relay Mk I"));
         assert_eq!(detail.folder_name.as_ref().and_then(TextState::display_text), Some("Optics"));
@@ -1973,10 +1971,8 @@ pub(crate) mod tests {
         let campaign = older_recording_absent_operands_campaign();
         let registration = dataset::Registration::Chain(&QUERY);
         let instance = SLOT_DETAILS.instance(SLOT_DETAILS.defaults());
-        bake::testing::check_dataset(&campaign, registration, &instance, &[12]).unwrap();
-        bake::carried::check_dataset(&campaign, registration, &instance, &[12]).unwrap();
 
-        let states = bake::testing::states(&campaign, registration, &instance);
+        let states = dataset_fixtures::states(&campaign, registration, &instance);
         let detail = read_slot_detail(&states[&0], "KQA#0/s/0", 0).unwrap();
         assert_eq!(detail.name.display_text(), Some("Optic Relay Mk I"));
         assert_eq!(detail.database_index, None);

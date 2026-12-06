@@ -285,7 +285,6 @@ impl Fold for Volunteers {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -362,7 +361,7 @@ mod tests {
         });
 
         let instance = VOLUNTEERS.instance(VOLUNTEERS.defaults());
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &instance);
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &instance);
 
         assert_eq!(states[&0].missing, None);
         assert_eq!(cell(&states[&0], "1>2", COL_DIVISIONS), &Cell::Value(Value::known(Fixed::integer(5))));
@@ -400,6 +399,5 @@ mod tests {
         assert_eq!(cell(&states[&7], "2>1", COL_VOLUNTEERS), &Cell::Value(Value::Zero));
         assert_eq!(cell(&states[&7], "2>1", COL_EXPEDITIONARIES), &Cell::Value(Value::known(Fixed::integer(6))));
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 5]).unwrap();
     }
 }

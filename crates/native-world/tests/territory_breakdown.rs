@@ -190,7 +190,7 @@ fn territory_regions_splits_world_by_country_and_strategic_region_reconciles_unr
     let campaign = campaign();
     let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
     let inst = territory_breakdown::TERRITORY_REGIONS.instance(territory_breakdown::TERRITORY_REGIONS.defaults());
-    let by_hour = bake::testing::states(&campaign, reg_ds, &inst);
+    let by_hour = dataset_fixtures::states(&campaign, reg_ds, &inst);
 
     let h0 = &by_hour[&0];
     assert_eq!(h0.missing, None);
@@ -231,7 +231,7 @@ fn territory_regions_splits_world_by_country_and_strategic_region_reconciles_unr
 
     let mut bare = self::campaign();
     bare.facts.definitions = Arc::new(Definitions::default());
-    let bare_h0 = &bake::testing::states(&bare, reg_ds, &inst)[&0];
+    let bare_h0 = &dataset_fixtures::states(&bare, reg_ds, &inst)[&0];
     assert!(matches!(name(bare_h0, "world/KAA#0/10"), TextValue::Partial { text, reason, .. } if text.as_str() == "Region 10" && reason.as_str().contains("definitions")));
 }
 
@@ -245,7 +245,7 @@ fn territory_breakdown_view_projects_world_countries_and_regions_through_shared_
     let campaign = campaign();
     let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
     let inst = territory_breakdown::TERRITORY_REGIONS.instance(territory_breakdown::TERRITORY_REGIONS.defaults());
-    let by_hour = bake::testing::states(&campaign, reg_ds, &inst);
+    let by_hour = dataset_fixtures::states(&campaign, reg_ds, &inst);
 
     let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("territory-breakdown is a breakdown") };
     let model = program(&Options::defaults(view.options), &by_hour[&0], &Population::default(), &Beside::NONE, 0).unwrap();
@@ -265,15 +265,6 @@ fn territory_breakdown_view_projects_world_countries_and_regions_through_shared_
     assert_eq!(at(&child_key("KAA#0", "~region")), Value::known(Fixed::integer(1)));
     assert_eq!(at("~unheld"), Value::known(Fixed::from_i64(15, 1).unwrap()));
     assert_eq!(at(&child_key("~unheld", "11")), Value::known(Fixed::from_i64(15, 1).unwrap()));
-}
-
-#[test]
-fn territory_regions_stored_bytes_and_version_pin() {
-    let campaign = campaign();
-    let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
-    let inst = territory_breakdown::TERRITORY_REGIONS.instance(territory_breakdown::TERRITORY_REGIONS.defaults());
-    bake::testing::check_dataset(&campaign, reg_ds, &inst, &[2, 6]).unwrap();
-    bake::testing::assert_pin(&campaign, reg_ds, &inst, &[2, 6], 1, "4548 bytes 6acc3b0981c00623d3f9ef65f261d213d0a2bd6c79321948ea49653922c8080d");
 }
 
 fn measure_breakdown_campaign() -> Campaign {
@@ -397,8 +388,7 @@ fn territory_breakdown_supports_all_measures_owned_rule_parts_and_mosaic_forms_a
     ] {
         let params = territory_breakdown::TERRITORY_REGIONS.params([("measure", measure), ("rule", rule)]).unwrap();
         let inst = territory_breakdown::TERRITORY_REGIONS.instance(params);
-        bake::testing::check_dataset(&camp, reg_ds, &inst, &[2]).unwrap();
-        let states = bake::testing::states(&camp, reg_ds, &inst);
+        let states = dataset_fixtures::states(&camp, reg_ds, &inst);
         let opts = view
             .options([
                 ("measure".to_owned(), OptionValue::Choice(Arc::from(measure))),

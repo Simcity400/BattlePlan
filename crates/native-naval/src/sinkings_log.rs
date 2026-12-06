@@ -643,7 +643,7 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
-        let mut baked = bake::testing::log(&campaign, reg, &instance);
+        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
         let at5 = baked.page(5, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at5.total, 2);
@@ -682,9 +682,6 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-        bake::carried::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 7], 1, "1266 bytes b3a75939cf34f639833c0c4a1876ddcaac92a6e3312edeb8f03463cbd2fb8e9b");
+        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

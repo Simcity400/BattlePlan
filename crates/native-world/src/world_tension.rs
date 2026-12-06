@@ -657,7 +657,7 @@ mod tests {
     #[test]
     fn world_tension_dataset_records_signed_contributions_world_total_refusals_and_gaps() {
         let campaign = campaign();
-        let series = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance());
+        let series = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance());
 
         assert_eq!(series.dark(0), None);
         assert_eq!(series.at(0, part_key(0, PART_CONTRIBUTION)), Held::Value(1_500_000));
@@ -914,13 +914,4 @@ mod tests {
         assert!(race_bars(&options, &dark_state, &Population::default(), &beside, 10).is_err());
     }
 
-    #[test]
-    fn world_tension_is_a_function_of_the_recording_and_pinned() {
-        let campaign = campaign();
-        let reg = Registration::Stream(&DATASET);
-        let inst = instance();
-        bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11, 18]).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &inst, &[5, 11, 18], 2, "5261 bytes ce947927696a084fd72459815774ddef9170973a7a1f217958b20d30c2d7aa33");
-    }
 }

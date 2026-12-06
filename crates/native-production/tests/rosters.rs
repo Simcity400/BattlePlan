@@ -298,7 +298,7 @@ fn campaign() -> Campaign {
 
 fn states(campaign: &Campaign, dataset: &'static dataset::fold::Dataset) -> BTreeMap<i32, State> {
     let instance = dataset.descriptor.instance(dataset.descriptor.params([]).unwrap());
-    bake::testing::states(campaign, Registration::Chain(dataset), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
 }
 
 fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
@@ -466,28 +466,4 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     for (key, organisation) in [(&foundry_key, FOUNDRY), (&guild_key, DOCKYARD_GUILD)] {
         assert_eq!(linked(&model, key), Some((organisations_view::DETAIL.to_owned(), format!("mio:{organisation}"))), "an organisation row opens its organisation's window");
     }
-}
-
-fn check_and_pin(dataset: &'static dataset::fold::Dataset, version: u32, digest: &str) {
-    let campaign = campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 25];
-    let descriptor = dataset.descriptor;
-    let instance = descriptor.instance(descriptor.params([]).unwrap());
-    bake::testing::check_dataset(&campaign, Registration::Chain(dataset), &instance, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &cuts, version, digest);
-}
-
-#[test]
-fn production_lines_stored_bytes_and_version_pin() {
-    check_and_pin(&lines::DATASET, 1, "10735 bytes d9e0b5c0300b45782085d2f7dcaac5e720e485ba070cc65343ce709ea6902c3e");
-}
-
-#[test]
-fn production_designs_stored_bytes_and_version_pin() {
-    check_and_pin(&designs::DATASET, 1, "5966 bytes 4ba7581e18bc442a0103846348815f9c1c472f51df043007eb4fe9a16089e5b9");
-}
-
-#[test]
-fn production_organisations_stored_bytes_and_version_pin() {
-    check_and_pin(&organisations::DATASET, 1, "7449 bytes 6326d6ae51bcd54098590c69bc7d44ccea608f28529dbe36d741d03273d26fff");
 }

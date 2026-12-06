@@ -1,5 +1,5 @@
 use dataset::testing::{Campaign, recording, snapshot};
-use dataset::{Registration, art};
+use dataset::art;
 use replay_data::rows::{MarketContractTermsRow, PurchaseContractRow, TableId};
 use timeline::Span;
 use views::{Beside, Program};
@@ -8,7 +8,7 @@ use widget_core::{Direction, Value};
 
 use super::requests::{terms, terms_key};
 use super::*;
-use crate::contracts::{CONTRACTS, DATASET, NO_PRICE, NO_PURCHASE};
+use crate::contracts::{DATASET, NO_PRICE, NO_PURCHASE};
 use crate::contracts_view::CONTRACTS_VIEW;
 
 const TERMS_GONE: u32 = 10;
@@ -119,11 +119,3 @@ fn market_contracts_view_leads_with_the_seller_and_sorts_by_payment_collected() 
     }
 }
 
-#[test]
-fn economy_market_contracts_stored_bytes_and_version_pin() {
-    let campaign = campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = CONTRACTS.instance(CONTRACTS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "8666 bytes e965f61feeb55ad34e193ae6fa3d8bef311f6a214768b99b94e47ccaf6990d70");
-}

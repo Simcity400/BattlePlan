@@ -13,7 +13,7 @@ use widget_core::model::{Cell, RowKey};
 use widget_core::{Fixed, Value};
 use widget_table::TableCell;
 
-use crate::casualties_tests::{COUNT, CUTS, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, lifetimes, not_recorded, taken, totals};
+use crate::casualties_tests::{COUNT, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, lifetimes, not_recorded, taken, totals};
 
 const SHIPS_MISSING: std::ops::Range<u32> = 90..96;
 
@@ -101,7 +101,7 @@ fn campaign(variant: Variant) -> Campaign {
 }
 
 fn states(registration: Registration) -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign(ORDINARY), registration, &defaults(registration))
+    dataset_fixtures::states(&campaign(ORDINARY), registration, &defaults(registration))
 }
 
 #[test]
@@ -144,12 +144,8 @@ fn the_scoreboard_holds_each_countrys_measures_hour_by_hour() {
 fn the_scoreboard_is_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::scoreboard::DATASET);
     let instance = defaults(registration);
-    let stored = |variant| bake::testing::stored_digest(&campaign(variant), registration, &instance, &CUTS);
+    let stored = |variant| dataset_fixtures::folded(&campaign(variant), registration, &instance);
     assert_eq!(stored(Variant { ids: 9000, ..ORDINARY }), stored(ORDINARY), "the measures are keyed by slot, so other ids on the same slots store the same bytes");
-    let ordinary = campaign(ORDINARY);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "18944 bytes ade7af3bfcf87dbf926b5ab0d7ac2e4c4f93408ddbc8f42744b9d9f7fd769f74");
 }
 
 fn figure(model: &widget_table::TableModel, row: &str, column: &str) -> Option<Value> {

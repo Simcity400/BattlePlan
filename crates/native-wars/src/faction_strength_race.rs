@@ -134,7 +134,7 @@ mod tests {
         let Program::Stamped(views::Stamped::Bars(project)) = RACE.program else { panic!("faction strength race is BarsAt") };
 
         let registration = Registration::Stream(&crate::faction_strength::DATASET);
-        let read = bake::testing::series(&campaign(ORDINARY), registration, &defaults(registration));
+        let read = dataset_fixtures::series(&campaign(ORDINARY), registration, &defaults(registration));
 
         let at_hour = |h: i32| {
             let mut held = BTreeMap::new();

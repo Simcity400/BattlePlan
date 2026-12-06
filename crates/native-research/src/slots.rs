@@ -701,7 +701,6 @@ impl Fold for ResearchFolders {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -1601,7 +1600,6 @@ impl Fold for Slots {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -1835,7 +1833,7 @@ pub(crate) mod tests {
     fn research_slots_computes_progress_days_left_countdown_idle_banked_and_refusals() {
         let campaign = slots_campaign();
         let start = campaign.span.first();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &SLOTS.instance(SLOTS.defaults()));
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&DATASET), &SLOTS.instance(SLOTS.defaults()));
 
         let s0 = &states[&start];
         assert!(s0.missing.is_none());

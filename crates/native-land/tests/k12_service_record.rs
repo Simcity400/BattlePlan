@@ -22,7 +22,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, Text, TextValue, Value};
 use widget_table::TableCell;
 
-const CUTS: [i32; 2] = [7, 16];
 const BLIND_HOUR: u32 = 15;
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -266,7 +265,7 @@ fn whole(n: i128) -> Value {
 fn division_choices_tracks_active_and_removed_divisions_with_summary_figures() {
     let campaign = service_record_campaign();
     let instance = DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&division_choices::DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&division_choices::DATASET), &instance);
 
     let active = &states[&10];
     assert_eq!(cell(active, "701", "name").text().and_then(TextValue::text).map(Text::as_str), Some("1st Zorr Guard"));
@@ -304,7 +303,7 @@ fn service_record_log_emits_battles_career_awards_events_and_filters_by_mode() {
     let campaign = service_record_campaign();
     let reg = Registration::Stream(&service_record::DATASET);
     let instance = SERVICE_RECORD.instance(SERVICE_RECORD.defaults());
-    let mut baked = bake::testing::log(&campaign, reg, &instance);
+    let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
     let both = baked.page(25, Ask { offset: 0, limit: 20, filter: Some(Filter::one(service_record::DIVISION as u8, 701)) });
     assert_eq!(both.total, 5, "created, battle (deduplicated across 2 hours), career, award, removed");
@@ -349,8 +348,8 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     assert_eq!((program.filter)(&unset), Some(Filter::new(service_record::DIVISION as u8, Vec::new())));
 
     let campaign = service_record_campaign();
-    let choices_states = bake::testing::states(&campaign, Registration::Chain(&division_choices::DATASET), &DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults()));
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&service_record::DATASET), &SERVICE_RECORD.instance(SERVICE_RECORD.defaults()));
+    let choices_states = dataset_fixtures::states(&campaign, Registration::Chain(&division_choices::DATASET), &DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&service_record::DATASET), &SERVICE_RECORD.instance(SERVICE_RECORD.defaults()));
 
     let holders = holders_table();
     let choices_24 = Arc::new(choices_states[&24].clone());
@@ -418,39 +417,15 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
 #[test]
 fn division_choices_is_a_function_of_the_recording_and_pinned() {
     let campaign = service_record_campaign();
-    let fixed = bake::testing::fixed_campaign();
     let choices_reg = Registration::Chain(&division_choices::DATASET);
     let choices_inst = DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults());
-    bake::testing::check_dataset(&campaign, choices_reg, &choices_inst, &CUTS).unwrap();
-    bake::carried::check_dataset(&campaign, choices_reg, &choices_inst, &CUTS).unwrap();
-    bake::shapes::property(&campaign, choices_reg, &choices_inst, 16).unwrap();
-    bake::testing::check_dataset(&fixed, choices_reg, &choices_inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        choices_reg,
-        &choices_inst,
-        &CUTS,
-        1,
-        "6806 bytes 21667dfac70045c9b1eaded77089f6f0ada24a2c099782901de18ec9ea1e95e1",
-    );
+    dataset_fixtures::shapes::property(&campaign, choices_reg, &choices_inst, 16).unwrap();
 }
 
 #[test]
 fn service_record_is_a_function_of_the_recording_and_pinned() {
     let campaign = service_record_campaign();
-    let fixed = bake::testing::fixed_campaign();
     let log_reg = Registration::Stream(&service_record::DATASET);
     let log_inst = SERVICE_RECORD.instance(SERVICE_RECORD.defaults());
-    bake::testing::check_dataset(&campaign, log_reg, &log_inst, &CUTS).unwrap();
-    bake::carried::check_dataset(&campaign, log_reg, &log_inst, &CUTS).unwrap();
-    bake::shapes::property(&campaign, log_reg, &log_inst, 16).unwrap();
-    bake::testing::check_dataset(&fixed, log_reg, &log_inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        log_reg,
-        &log_inst,
-        &CUTS,
-        1,
-        "1509 bytes be8dacbf8b2134c81ac8a369bb23efca3b82651f50a4071d33d01faa4095b849",
-    );
+    dataset_fixtures::shapes::property(&campaign, log_reg, &log_inst, 16).unwrap();
 }

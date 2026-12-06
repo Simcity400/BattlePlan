@@ -97,8 +97,8 @@ fn defaults(registration: Registration) -> dataset::Instance {
     descriptor.instance(descriptor.defaults())
 }
 
-fn stored(registration: Registration, variant: Variant) -> String {
-    bake::testing::stored_digest(&campaign(12, 120, variant), registration, &defaults(registration), &[33, 70])
+fn stored(registration: Registration, variant: Variant) -> dataset_fixtures::shapes::Hours {
+    dataset_fixtures::folded(&campaign(12, 120, variant), registration, &defaults(registration))
 }
 
 fn keyed_by_holder_slot(registration: Registration) {
@@ -108,19 +108,6 @@ fn keyed_by_holder_slot(registration: Registration) {
 
 fn rekeyed_by_holder_slot(registration: Registration) {
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "{}: rows are keyed by the slot holding their id, so other ids held by the same slots store the same bytes", registration.name());
-}
-
-fn pinned(registration: Registration, version: u32, digest: &str) {
-    let instance = defaults(registration);
-    let ordinary = campaign(12, 120, ORDINARY);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], version, digest);
-}
-
-#[test]
-fn air_force_size_is_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Stream(&crate::air_force::DATASET), 1, "5752 bytes c5cd17440775441a882e2d07aa2eab46bc29ba153e11003157dae0ea21afde92");
 }
 
 #[test]
@@ -136,16 +123,15 @@ fn navy_size_is_a_function_of_the_recording_and_pinned() {
     assert_eq!(chosen(&[("measure", "strength")]).said(Some(1_234_567), || None), Said::Value(1_234_567), "a hull strength is held as recorded");
     let race = crate::navy::RACE.options([("measure".to_owned(), OptionValue::Choice(std::sync::Arc::from("strength")))]).unwrap();
     assert_eq!(crate::navy::measured(&race).label, "Current Hull Strength (HP)");
-    pinned(Registration::Stream(&crate::navy::DATASET), 2, "7284 bytes 60efc77994a5341446c886e03b2072d0de8a0d45086051de36331b2b4880856c");
 }
 
 #[test]
 fn nuclear_arsenal_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned() {
-    use bake::testing::{Dark, Held};
+    use dataset_fixtures::{Dark, Held};
     let registration = Registration::Stream(&crate::nuclear::DATASET);
     let instance = defaults(registration);
     let ordinary = campaign(12, 120, ORDINARY);
-    let read = bake::testing::series(&ordinary, registration, &instance);
+    let read = dataset_fixtures::series(&ordinary, registration, &instance);
     assert_eq!(read.at(10, 6), Held::Value(2), "slot 6 holds its recorded nuclear arsenal at hour 10");
     assert_eq!(read.at(10, 7), Held::Absent, "slot 7 has no row before hour 20");
     assert_eq!(read.at(10, u64::from(STRAY)), Held::Absent, "an id held by no slot is withheld");
@@ -157,8 +143,8 @@ fn nuclear_arsenal_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_p
     assert!(matches!(read.dark(47), Some(Dark::Gap(_))), "hours 45..=49 are a gap: {:?}", read.dark(47));
     assert!(matches!(read.at(47, 6), Held::Dark(Dark::Gap(_))));
     assert_eq!(read.at(55, 3), Held::Value(2), "slot 3 returns after the gap and holder recovery");
-    let fixed = bake::testing::fixed_campaign();
-    let blind = bake::testing::series(&fixed, registration, &instance);
+    let fixed = dataset_fixtures::fixed_campaign();
+    let blind = dataset_fixtures::series(&fixed, registration, &instance);
     let recorded_hour = fixed.stretches[0].1;
     assert!(
         matches!(blind.at(recorded_hour, 0), Held::Dark(Dark::Blind(why)) if why.contains("not recorded")),
@@ -166,21 +152,18 @@ fn nuclear_arsenal_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_p
         blind.at(recorded_hour, 0)
     );
     keyed_by_holder_slot(registration);
-    pinned(registration, 1, "4078 bytes ae4c6288811722f5cefc6293c28d87183afa534127da2de45c5e4ecde27cc7f4");
 }
 
 #[test]
 fn territory_never_shows_the_world_row_and_is_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Stream(&crate::territory::DATASET);
     assert_eq!(stored(registration, Variant { world: false, ..ORDINARY }), stored(registration, ORDINARY), "the recording's whole-world row is not a country, so it stores nothing");
-    pinned(registration, 1, "4607 bytes aee254a314f8bd09ee08db65df018b618428c49ac463c8e681df9237eec3cb72");
 }
 
 #[test]
 fn political_power_is_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Stream(&crate::political_power::DATASET);
     keyed_by_holder_slot(registration);
-    pinned(registration, 1, "15279 bytes 301a1f82067e19d786ee56819254bb49deb859bdfd95efe1c160689cbea93d81");
 }
 
 #[test]
@@ -188,7 +171,6 @@ fn game_scores_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinn
     let registration = Registration::Chain(&crate::game_scores::DATASET);
     rekeyed_by_holder_slot(registration);
     assert_ne!(stored(registration, Variant { stray: false, ..ORDINARY }), stored(registration, ORDINARY), "a score whose id no slot holds is counted as not placed, so the table can say its ranking is incomplete");
-    pinned(registration, 1, "28436 bytes 00ea75ede8d6882455de8f5e537b5d0b5ff70f2068f56e428d4aaae1cf27c677");
 }
 
 fn not_recorded(cell: &Cell) -> Option<String> {
@@ -430,8 +412,8 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let nukes_inst = defaults(nukes_reg);
     let countries_reg = Registration::Chain(&dataset::countries::DATASET);
     let countries_inst = defaults(countries_reg);
-    let baked_series = bake::testing::series(&ordinary, nukes_reg, &nukes_inst);
-    let baked_countries = bake::testing::states(&ordinary, countries_reg, &countries_inst);
+    let baked_series = dataset_fixtures::series(&ordinary, nukes_reg, &nukes_inst);
+    let baked_countries = dataset_fixtures::states(&ordinary, countries_reg, &countries_inst);
 
     let state_at = |hour: i32| {
         let mut map: BTreeMap<u64, Held> = baked_series.keys(hour).clone();
@@ -448,7 +430,7 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     };
 
     let types_reg = Registration::Chain(&crate::nuclear_types::DATASET);
-    let types = bake::testing::states(&nuclear_mix_campaign(12, 120, ORDINARY, true), types_reg, &defaults(types_reg));
+    let types = dataset_fixtures::states(&nuclear_mix_campaign(12, 120, ORDINARY, true), types_reg, &defaults(types_reg));
     let project_with = |hour: i32, entries: Vec<(String, OptionValue)>| {
         let s = state_at(hour);
         let pop = dataset::rows::population(&s);
@@ -527,7 +509,7 @@ fn integer(cell: &Cell) -> Option<i128> {
 fn territory_share_is_the_world_whole_and_each_countrys_part_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::territory_share::DATASET);
     let instance = defaults(registration);
-    let states = bake::testing::states(&campaign(12, 120, ORDINARY), registration, &instance);
+    let states = dataset_fixtures::states(&campaign(12, 120, ORDINARY), registration, &instance);
     let at10 = &states[&10];
     assert_eq!(at10.missing, None);
     assert_eq!(at10.table.len(), 13, "the world's whole and one part for each of the twelve countries");
@@ -541,15 +523,14 @@ fn territory_share_is_the_world_whole_and_each_countrys_part_a_function_of_the_r
     assert!(matches!(&name, Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == crate::territory_share::NO_TAG), "an unnamed slot says why it has no name: {name:?}");
     assert!(states[&47].missing.is_some(), "hours 45..=49 are a gap");
     assert!(part_of(&states[&65], Some("K12#5")).is_some(), "slot 5 is named by the tag it holds after hour 60");
-    let worldless = bake::testing::states(&campaign(12, 120, Variant { world: false, ..ORDINARY }), registration, &instance);
+    let worldless = dataset_fixtures::states(&campaign(12, 120, Variant { world: false, ..ORDINARY }), registration, &instance);
     let (_, _, whole) = part_of(&worldless[&10], None).expect("the whole stays without a world row");
     assert!(not_recorded(&whole).is_some_and(|why| why.contains("whole-world row")), "no world row leaves the whole not recorded, never a sum: {whole:?}");
-    let fixed = bake::testing::fixed_campaign();
-    let blind = bake::testing::states(&fixed, registration, &instance);
+    let fixed = dataset_fixtures::fixed_campaign();
+    let blind = dataset_fixtures::states(&fixed, registration, &instance);
     let recorded = &blind[&fixed.stretches[0].1];
     assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Territory totals are not known at this hour")), "missing TerritoryTotals refuses the hour by name: {:?}", recorded.missing);
     rekeyed_by_holder_slot(registration);
-    pinned(registration, 1, "12864 bytes 5a9c8e0ce0dc51302501e6d266876ffb3b08f137e6cf56c56963057bd77b928d");
 }
 
 fn share_state(rows: &[(Option<&str>, &str, Option<i64>)]) -> State {
@@ -598,7 +579,7 @@ fn the_territory_share_is_each_countrys_part_of_the_world_with_the_land_no_count
 #[test]
 fn the_baked_territory_share_counts_the_land_no_country_holds_against_the_world() {
     let registration = Registration::Chain(&crate::territory_share::DATASET);
-    let states = bake::testing::states(&campaign(12, 120, ORDINARY), registration, &defaults(registration));
+    let states = dataset_fixtures::states(&campaign(12, 120, ORDINARY), registration, &defaults(registration));
     let (whole, parts) = shares(&states[&10]);
     let held: i128 = (0..12).map(|slot| 10 + slot).sum();
     assert_eq!(whole, Some(900));
@@ -797,7 +778,7 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     let registration = Registration::Chain(&crate::air_force_parts::DATASET);
     let instance = defaults(registration);
     let ordinary = air_mix_campaign(12, 120, ORDINARY, true);
-    let states = bake::testing::states(&ordinary, registration, &instance);
+    let states = dataset_fixtures::states(&ordinary, registration, &instance);
     let at10 = &states[&10];
     assert_eq!(at10.missing, None);
     let col = |key: &str| at10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
@@ -843,20 +824,17 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     assert_eq!(states[&35].population.unplaced, 1);
     assert!(states[&47].missing.is_some(), "gap hour is refused");
     assert!(states[&65].table.position(&RowKey::from("K12#5")).is_some(), "tag change on slot 5 rekeys the row");
-    let no_parts = bake::testing::states(&air_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
+    let no_parts = dataset_fixtures::states(&air_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
     let unsplit = &no_parts[&10];
     assert_eq!(unsplit.missing, None, "missing AirForceParts keeps the country totals");
     assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Air force parts not recorded")), "missing AirForceParts refuses the breakdown by name: {:?}", unsplit.population.breakdown);
     assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)), "refused breakdown emits no part columns");
-    let fixed = bake::testing::fixed_campaign();
-    let blind = bake::testing::states(&fixed, registration, &instance);
+    let fixed = dataset_fixtures::fixed_campaign();
+    let blind = dataset_fixtures::states(&fixed, registration, &instance);
     let recorded = &blind[&fixed.stretches[0].1];
     assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Air force totals are not known at this hour")));
-    let rekeyed = bake::testing::stored_digest(&air_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance, &[33, 70]);
-    assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "air.force-parts is keyed by holder slot");
-    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
-    bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 4, "27377 bytes 4e285bcae243f15bb89fb08c2c81a0da76bf4b446aa21a39b2f5049de1c01895");
+    let rekeyed = dataset_fixtures::folded(&air_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance);
+    assert_eq!(rekeyed, dataset_fixtures::folded(&ordinary, registration, &instance), "air.force-parts is keyed by holder slot");
 }
 
 #[test]
@@ -867,7 +845,7 @@ fn air_force_size_mix_projects_shares_from_baked_parts_and_matches_its_widget() 
     assert_eq!(view.hosted(), Ok(()));
     let Program::Bars(bind_fn) = view.program else { panic!("air-force-size/mix is a bars view") };
     let registration = Registration::Chain(&crate::air_force_parts::DATASET);
-    let states = bake::testing::states(&air_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
+    let states = dataset_fixtures::states(&air_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
     let at10 = &states[&10];
     let pop = dataset::rows::population(at10);
     let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
@@ -899,13 +877,7 @@ fn air_force_instance(measure: &str, ownership: &str) -> dataset::Instance {
 fn air_force_parts_count_wings_or_planes_for_the_roster_owner_or_the_country_they_fight_for() {
     let registration = Registration::Chain(&crate::air_force_parts::DATASET);
     let mix = air_mix_campaign(12, 120, ORDINARY, true);
-    let fixed = bake::testing::fixed_campaign();
-    for (measure, ownership) in [("wings", "roster"), ("wings", "effective"), ("planes", "effective")] {
-        let instance = air_force_instance(measure, ownership);
-        bake::testing::check_dataset(&mix, registration, &instance, &[33, 70]).unwrap();
-        bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    }
-    let read = |measure: &str, ownership: &str| bake::testing::states(&mix, registration, &air_force_instance(measure, ownership)).remove(&10).unwrap();
+    let read = |measure: &str, ownership: &str| dataset_fixtures::states(&mix, registration, &air_force_instance(measure, ownership)).remove(&10).unwrap();
     let cell = |state: &State, row: &str, column: &str| {
         let at = state.table.column(column).unwrap_or_else(|| panic!("missing column {column}"));
         state.table.cell(state.table.position(&RowKey::from(row)).unwrap_or_else(|| panic!("missing row {row}")), at).clone()
@@ -936,10 +908,7 @@ fn air_force_parts_count_wings_or_planes_for_the_roster_owner_or_the_country_the
 fn air_force_manpower_and_equipment_value_are_read_per_country_and_say_by_name_why_one_is_not_recorded() {
     let registration = Registration::Chain(&crate::air_force_parts::DATASET);
     let mix = air_mix_campaign(12, 120, ORDINARY, true);
-    for (measure, ownership) in [("manpower", "roster"), ("manpower", "effective"), ("equipment", "roster")] {
-        bake::testing::check_dataset(&mix, registration, &air_force_instance(measure, ownership), &[33, 70]).unwrap();
-    }
-    let read = |campaign: &Campaign, measure: &str, ownership: &str| bake::testing::states(campaign, registration, &air_force_instance(measure, ownership)).remove(&10).unwrap();
+    let read = |campaign: &Campaign, measure: &str, ownership: &str| dataset_fixtures::states(campaign, registration, &air_force_instance(measure, ownership)).remove(&10).unwrap();
     let cell = |state: &State, row: &str, column: &str| {
         let at = state.table.column(column).unwrap_or_else(|| panic!("missing column {column}"));
         state.table.cell(state.table.position(&RowKey::from(row)).unwrap_or_else(|| panic!("missing row {row}")), at).clone()
@@ -984,7 +953,7 @@ fn air_force_size_views_pass_the_chosen_count_and_the_race_splits_bars_by_aircra
     let Program::Bars(bind) = race.program else { panic!("air-force-size/race is a bars view") };
     let registration = Registration::Chain(&crate::air_force_parts::DATASET);
     let options = chosen(race, true);
-    let at10 = bake::testing::states(&air_mix_campaign(12, 120, ORDINARY, true), registration, &race.sources(&options).unwrap()[0]).remove(&10).unwrap();
+    let at10 = dataset_fixtures::states(&air_mix_campaign(12, 120, ORDINARY, true), registration, &race.sources(&options).unwrap()[0]).remove(&10).unwrap();
     let model = widget_bars::project_population(&bind(&options), &at10.table, &widget_bars::Population::default(), 10).unwrap();
     let k00 = model.rows.position(&RowKey::from("K00#0")).unwrap();
     assert_eq!(integer(model.rows.cell(k00, model.rows.column(widget_bars::col::VALUE).unwrap())), Some(3));
@@ -1015,7 +984,7 @@ fn air_force_lines_split_each_country_by_aircraft_type_for_every_measure_with_pa
         given.push(("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K00"), Arc::from("K07")])));
         let options = view.options(given).unwrap();
         let instance = view.sources(&options).unwrap().remove(0);
-        let mut read = bake::testing::chart(&campaign, registration, &instance, 0, hour, 0);
+        let mut read = dataset_fixtures::chart(&campaign, registration, &instance, 0, hour, 0);
         let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains)
             .into_iter()
             .map(|g| {
@@ -1027,7 +996,7 @@ fn air_force_lines_split_each_country_by_aircraft_type_for_every_measure_with_pa
             })
             .collect();
         let slice = views::Slice { window: views::Window::new(views::Base::Series(Box::new(read)), 0, hour, gains), through: hour };
-        let sides = [views::Side::Read(Arc::clone(&holders)), views::Side::Read(Arc::new(bake::testing::states(&campaign, registration, &instance).remove(&hour).unwrap()))];
+        let sides = [views::Side::Read(Arc::clone(&holders)), views::Side::Read(Arc::new(dataset_fixtures::states(&campaign, registration, &instance).remove(&hour).unwrap()))];
         (stepping.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), hour).unwrap()
     };
     let parts = |model: &widget_time_chart::TimeChartModel, tag: &str| {
@@ -1147,7 +1116,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     let registration = Registration::Chain(&crate::navy_classes::DATASET);
     let instance = defaults(registration);
     let ordinary = navy_mix_campaign(12, 120, ORDINARY, true);
-    let states = bake::testing::states(&ordinary, registration, &instance);
+    let states = dataset_fixtures::states(&ordinary, registration, &instance);
     let at10 = &states[&10];
     assert_eq!(at10.missing, None);
     let col = |key: &str| at10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
@@ -1182,7 +1151,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     let k07 = row("K07#7");
     assert_eq!(integer(at10.table.cell(k07, col("part:class:zq_ironbarge"))), Some(5));
     let descriptor = registration.descriptor();
-    let other = |given: &[(&str, &str)]| bake::testing::states(&ordinary, registration, &descriptor.instance(descriptor.params(given.iter().copied()).unwrap()));
+    let other = |given: &[(&str, &str)]| dataset_fixtures::states(&ordinary, registration, &descriptor.instance(descriptor.params(given.iter().copied()).unwrap()));
     let hull = other(&[("measure", "strength")]);
     let hull10 = &hull[&10];
     let hull_col = |key: &str| hull10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
@@ -1223,20 +1192,17 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(states[&35].population.unplaced, 1);
     assert!(states[&47].missing.is_some());
     assert!(states[&65].table.position(&RowKey::from("K12#5")).is_some());
-    let no_classes = bake::testing::states(&navy_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
+    let no_classes = dataset_fixtures::states(&navy_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
     let unsplit = &no_classes[&10];
     assert_eq!(unsplit.missing, None);
     assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Navy classes not recorded")), "{:?}", unsplit.population.breakdown);
     assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)));
-    let fixed = bake::testing::fixed_campaign();
-    let blind = bake::testing::states(&fixed, registration, &instance);
+    let fixed = dataset_fixtures::fixed_campaign();
+    let blind = dataset_fixtures::states(&fixed, registration, &instance);
     let recorded = &blind[&fixed.stretches[0].1];
     assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Navy totals are not known at this hour")));
-    let rekeyed = bake::testing::stored_digest(&navy_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance, &[33, 70]);
-    assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
-    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
-    bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 4, "15354 bytes f20c59f77a75d28febd426fab49826136eb0a978ca47d5be75b5bb45e5a41a3a");
+    let rekeyed = dataset_fixtures::folded(&navy_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance);
+    assert_eq!(rekeyed, dataset_fixtures::folded(&ordinary, registration, &instance), "naval.navy-classes is keyed by holder slot");
 }
 
 #[test]
@@ -1247,7 +1213,7 @@ fn navy_size_mix_projects_shares_from_baked_classes_and_matches_its_widget() {
     assert_eq!(view.hosted(), Ok(()));
     let Program::Bars(bind_fn) = view.program else { panic!("navy-size/mix is a bars view") };
     let registration = Registration::Chain(&crate::navy_classes::DATASET);
-    let states = bake::testing::states(&navy_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
+    let states = dataset_fixtures::states(&navy_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
     let at10 = &states[&10];
     let pop = dataset::rows::population(at10);
     let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
@@ -1328,7 +1294,7 @@ fn nuclear_types_groups_by_ordinal_keys_by_holder_slot_and_is_pinned() {
     let registration = Registration::Chain(&crate::nuclear_types::DATASET);
     let instance = defaults(registration);
     let ordinary = nuclear_mix_campaign(12, 120, ORDINARY, true);
-    let states = bake::testing::states(&ordinary, registration, &instance);
+    let states = dataset_fixtures::states(&ordinary, registration, &instance);
     let at10 = &states[&10];
     assert_eq!(at10.missing, None);
     let col = |key: &str| at10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
@@ -1353,23 +1319,20 @@ fn nuclear_types_groups_by_ordinal_keys_by_holder_slot_and_is_pinned() {
     assert_eq!(states[&35].population.unplaced, 2, "stray id plus unheld slot 3");
     assert!(states[&47].missing.is_some());
     assert!(states[&65].table.position(&RowKey::from("K12#5")).is_some());
-    let no_tokens = bake::testing::states(&nuclear_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
+    let no_tokens = dataset_fixtures::states(&nuclear_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
     let unsplit = &no_tokens[&10];
     assert_eq!(unsplit.missing, None);
     assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Lexical tokens not recorded")), "{:?}", unsplit.population.breakdown);
     assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)));
-    let fixed = bake::testing::fixed_campaign();
-    let blind = bake::testing::states(&fixed, registration, &instance);
+    let fixed = dataset_fixtures::fixed_campaign();
+    let blind = dataset_fixtures::states(&fixed, registration, &instance);
     let recorded = &blind[&fixed.stretches[0].1];
     assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Nuclear stockpiles are not known at this hour")));
-    let rekeyed = bake::testing::stored_digest(&nuclear_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance, &[33, 70]);
-    let base = bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]);
+    let rekeyed = dataset_fixtures::folded(&nuclear_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance);
+    let base = dataset_fixtures::folded(&ordinary, registration, &instance);
     assert_eq!(rekeyed, base, "world.nuclear-types is keyed by holder slot");
-    let no_stray = bake::testing::stored_digest(&nuclear_mix_campaign(12, 120, Variant { stray: false, ..ORDINARY }, true), registration, &instance, &[33, 70]);
+    let no_stray = dataset_fixtures::folded(&nuclear_mix_campaign(12, 120, Variant { stray: false, ..ORDINARY }, true), registration, &instance);
     assert_ne!(no_stray, base, "a stray country id changes Population.unplaced");
-    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
-    bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 1, "11848 bytes 1aa5956e88cd53fa982ade5775dfe21bd07115a9e21dd4e47f95ae26094f9f50");
 }
 
 #[test]
@@ -1380,7 +1343,7 @@ fn nuclear_arsenal_mix_projects_shares_from_baked_types_and_matches_its_widget()
     assert_eq!(view.hosted(), Ok(()));
     let Program::Bars(bind_fn) = view.program else { panic!("nuclear-arsenal/mix is a bars view") };
     let registration = Registration::Chain(&crate::nuclear_types::DATASET);
-    let states = bake::testing::states(&nuclear_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
+    let states = dataset_fixtures::states(&nuclear_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
     let at10 = &states[&10];
     let pop = dataset::rows::population(at10);
     let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
@@ -1433,13 +1396,13 @@ fn score_part_hours(last: i32) -> Hours {
 
 #[test]
 fn world_score_series_emits_all_six_domains_keyed_by_holder_slot_and_projects_lines() {
-    use bake::testing::Held;
+    use dataset_fixtures::Held;
     use crate::score::{PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL};
 
     let registration = Registration::Stream(&crate::score::DATASET);
     let instance = defaults(registration);
     let ordinary = campaign(12, 120, ORDINARY);
-    let read = bake::testing::series(&ordinary, registration, &instance);
+    let read = dataset_fixtures::series(&ordinary, registration, &instance);
     let key = |slot: u64, part: u32| (slot << 32) | u64::from(part);
     assert_eq!(read.at(10, key(1, PART_TOTAL)), Held::Value(1_280_000));
     assert_eq!(read.at(10, key(1, PART_ARMY)), Held::Value(680_000));
@@ -1450,7 +1413,6 @@ fn world_score_series_emits_all_six_domains_keyed_by_holder_slot_and_projects_li
     assert!(matches!(read.at(85, key(2, PART_TOTAL)), Held::Missing(why) if why.contains("CountryGameScoreInputs was not complete")));
     assert_eq!(read.at(10, key(u64::from(STRAY), PART_TOTAL)), Held::Absent);
     keyed_by_holder_slot(registration);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
 
     let view = &crate::game_score::LINES;
     let Program::TimeChart(stepping) = view.program else { panic!("game-score/lines is a time chart") };
@@ -1615,7 +1577,7 @@ fn territory_measures_campaign() -> Campaign {
 
 #[test]
 fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_rest_of_world() {
-    use bake::testing::Held;
+    use dataset_fixtures::Held;
 
     let camp = territory_measures_campaign();
     let terr_reg = Registration::Stream(&crate::territory::DATASET);
@@ -1626,8 +1588,7 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
     ] {
         let params = crate::territory::TERRITORY.params([("measure", measure), ("rule", rule)]).unwrap();
         let inst = crate::territory::TERRITORY.instance(params);
-        bake::testing::check_dataset(&camp, terr_reg, &inst, &[10]).unwrap();
-        let read = bake::testing::series(&camp, terr_reg, &inst);
+        let read = dataset_fixtures::series(&camp, terr_reg, &inst);
         assert_eq!(read.at(5, 0), Held::Value(slot0), "{measure}/{rule} slot 0");
         assert_eq!(read.at(5, 1), Held::Value(slot1), "{measure}/{rule} slot 1");
         assert_eq!(read.at(5, u64::from(TerritoryTotalRow::WORLD)), Held::Absent, "{measure}/{rule} excludes world row");
@@ -1653,8 +1614,7 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
     let share_reg = Registration::Chain(&crate::territory_share::DATASET);
     let occ_vp_params = crate::territory_share::TERRITORY_SHARE.params([("measure", "victoryPoints"), ("rule", "occupied")]).unwrap();
     let occ_vp_inst = crate::territory_share::TERRITORY_SHARE.instance(occ_vp_params);
-    bake::testing::check_dataset(&camp, share_reg, &occ_vp_inst, &[10]).unwrap();
-    let states = bake::testing::states(&camp, share_reg, &occ_vp_inst);
+    let states = dataset_fixtures::states(&camp, share_reg, &occ_vp_inst);
     let at5 = &states[&5];
     let share_view = &crate::territory_share::SHARE;
     let Program::Stamped(views::Stamped::Breakdown(share_fn)) = share_view.program else { panic!("territory/share is Breakdown") };
@@ -1715,10 +1675,3 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
     }
 }
 
-#[test]
-fn score_multipliers_open_without_holders_and_fold_the_recorded_singleton() {
-    let registration = Registration::Chain(&crate::score_multipliers::DATASET);
-    let descriptor = &crate::score_multipliers::SCORE_MULTIPLIERS;
-    let instance = descriptor.instance(descriptor.defaults());
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-}

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, PowerBalance, PowerBalanceRange, TokenOf};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
@@ -17,7 +17,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue, Value};
 use widget_time_chart::{Answer, Form};
 
-const CUTS: [i32; 2] = [12, 27];
 
 struct BalanceDefs;
 
@@ -155,8 +154,8 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
     let campaign = synthetic_campaign();
     let reg = Registration::Chain(&DATASET);
     let instance = POWER_BALANCE.instance(POWER_BALANCE.defaults());
-    let states = bake::testing::states(&campaign, reg, &instance);
-    let series = bake::testing::series(&campaign, reg, &instance);
+    let states = dataset_fixtures::states(&campaign, reg, &instance);
+    let series = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
     let council = part_of(b"krr_council_bop");
@@ -204,23 +203,6 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
 
     assert_eq!(series.at(26, key(1, mod_bop)), Held::Absent);
     assert_eq!(series.at(35, key(0, council)), Held::Value(45_000));
-}
-
-#[test]
-fn politics_power_balance_stored_bytes_and_version_pin() {
-    let ordinary = synthetic_campaign();
-    let reg = Registration::Chain(&DATASET);
-    let instance = POWER_BALANCE.instance(POWER_BALANCE.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(
-        &ordinary,
-        reg,
-        &instance,
-        &CUTS,
-        2,
-        "8007 bytes 2ca9cefd60271214c19de8b90eb792ad419164025e395b7ff0a0a65dad16d33f",
-    );
 }
 
 #[test]

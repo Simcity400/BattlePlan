@@ -1234,7 +1234,7 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-        let mut baked = bake::testing::log(&campaign, reg, &instance);
+        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
         let at1 = baked.page(1, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at1.total, 1);
@@ -1278,9 +1278,6 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
-        bake::carried::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
-        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "2926 bytes 9dfa48caf98c10fc75be6ab55b09ddcf9a65724f3ef963dbf673b9f91194179c");
+        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

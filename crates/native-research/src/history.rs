@@ -915,7 +915,7 @@ pub(crate) mod tests {
     #[test]
     fn research_history_and_technologies_record_runs_and_accumulate_names_across_hours() {
         let campaign = history_campaign();
-        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&TECHNOLOGIES_DATASET), &TECHNOLOGIES.instance(TECHNOLOGIES.defaults()));
+        let states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&TECHNOLOGIES_DATASET), &TECHNOLOGIES.instance(TECHNOLOGIES.defaults()));
         let s20 = &states[&20];
         let name_col = s20.table.column(NAME.key).unwrap();
         let r22 = s20.table.position(&RowKey::from("#22")).expect("tech 22 retained after finishing");
@@ -928,7 +928,7 @@ pub(crate) mod tests {
     #[test]
     fn research_history_carries_each_ended_assignments_outcome_and_when_each_slot_was_open() {
         let campaign = history_campaign();
-        let baked = bake::testing::history(&campaign, dataset::Registration::Stream(&DATASET), &HISTORY.instance(HISTORY.defaults()));
+        let baked = dataset_fixtures::history(&campaign, dataset::Registration::Stream(&DATASET), &HISTORY.instance(HISTORY.defaults()));
         let runs = baked.runs();
         let of = |want: fn(Spot) -> bool| runs.iter().filter(|run| want(spot(run.key))).copied().collect::<Vec<_>>();
         let assignment = of(|s| matches!(s, Spot::Run { .. }));

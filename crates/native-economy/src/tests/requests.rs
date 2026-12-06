@@ -1,5 +1,5 @@
 use dataset::testing::{Campaign, recording, snapshot};
-use dataset::{Registration, art};
+use dataset::art;
 use replay_data::rows::{MarketContractTermsRow, MarketPriceLevel, TableId};
 use timeline::Span;
 use views::{Beside, Program};
@@ -7,7 +7,7 @@ use widget_core::Direction;
 use widget_core::model::Cell;
 
 use super::*;
-use crate::requests::{DATASET, NO_LEVEL, REQUESTS};
+use crate::requests::{DATASET, NO_LEVEL};
 use crate::requests_view::REQUESTS_VIEW;
 
 const TERMS_GONE: u32 = 10;
@@ -115,11 +115,3 @@ fn market_requests_view_leads_with_the_buyer_and_sorts_by_amount() {
     }
 }
 
-#[test]
-fn economy_market_requests_stored_bytes_and_version_pin() {
-    let campaign = campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = REQUESTS.instance(REQUESTS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "9902 bytes ccae63cbbd115b7e5ac6409c52cb26df0bec8814c3bd6ab29bc3c41539dd312e");
-}

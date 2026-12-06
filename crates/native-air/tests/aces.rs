@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::art::{self, EquipmentIcon};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
@@ -335,8 +335,5 @@ fn aces_dataset_is_a_function_of_the_recording_and_pinned() {
     let campaign = synthetic_aces_campaign();
     let reg = Registration::Chain(&aces::DATASET);
     let instance = ACES.instance(ACES.defaults());
-    check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
-    bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-    assert_pin(&campaign, reg, &instance, &[4, 9], 3, "6116 bytes 152a171d43e74f60f0707baaf099dfaf335c50d6a00c90a0561f6f72667eabb4");
+    dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
 }

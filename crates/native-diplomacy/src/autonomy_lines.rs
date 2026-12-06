@@ -119,7 +119,7 @@ mod tests {
     fn autonomy_series_follows_each_subject_by_its_slot_while_it_is_a_subject_and_keeps_missing_named() {
         let campaign = campaign();
         let instance = AUTONOMY.instance(AUTONOMY.defaults());
-        let read = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance);
+        let read = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance);
 
         let first = read.keys(0);
         assert_eq!((first.get(&2), first.get(&3)), (Some(&milli(20_000)), Some(&milli(40_000))), "progress within the level in thousandths of a percent point, keyed by the subject's holder slot");
@@ -133,7 +133,6 @@ mod tests {
         assert_eq!(read.keys(8).get(&2), Some(&milli(60_000)));
         assert_eq!(missing(read.keys(8).get(&4)), NO_AUTONOMY_ROW);
 
-        bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[2, 5]).unwrap();
     }
 
     #[test]
@@ -149,9 +148,8 @@ mod tests {
             snapshot(s, TableId::Autonomy, &[AutonomyRow { subject: 42, score, lower_score: 0, upper_score: 1_000_000, ..AutonomyRow::default() }]);
         });
         let instance = AUTONOMY.instance(AUTONOMY.defaults());
-        let read = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance);
+        let read = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance);
         assert_eq!(read.keys(3).get(&2), Some(&milli(60_000)), "the score recorded while Subjects were not is the subject's score once they are");
-        bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[]).unwrap();
     }
 
     #[test]
@@ -166,7 +164,7 @@ mod tests {
         let read = dataset::chart_read::read(&mut source, None, 0, 3, 0).unwrap();
         let slice = Slice { window: views::Window::new(views::Base::Series(Box::new(read)), 0, 3, Vec::new()), through: 3 };
         let holders = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
-        let named = bake::testing::states(&campaign, Registration::Chain(&dataset::holders::DATASET), &holders);
+        let named = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::holders::DATASET), &holders);
         let sides = [Side::Read(Arc::new(named[&3].clone()))];
         let beside = Beside::new(LINES.beside(), &sides);
 

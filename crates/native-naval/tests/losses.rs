@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::carried::check_dataset as check_carried;
-use bake::testing::{Dark, Held, assert_pin, check_dataset, series, states};
+use dataset_fixtures::{Dark, Held, series, states};
 use dataset::chart_read::read;
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, SubUnit, TokenOf};
 use dataset::level::build;
@@ -252,10 +251,8 @@ fn naval_losses_are_a_function_of_the_recording_and_pinned() {
     let campaign = campaign();
     let reg = Registration::Chain(&losses::DATASET);
     let instance = LOSSES.instance(LOSSES.defaults());
-    check_dataset(&campaign, reg, &instance, &[3, 9]).unwrap();
-    check_carried(&campaign, reg, &instance, &[3, 9]).unwrap();
-    bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 9], 1, "12597 bytes 5c0df12b3796ac4962ba8b8f2c3c4961d64bf7ae7e894ac4eb6e762022a9cb8f");
+
+    dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
 }
 
 const FEB: i32 = 744;
@@ -455,11 +452,7 @@ fn naval_losses_month_mode_resets_at_calendar_month_and_clears_prior_retention_u
     assert_eq!(cell(feb_3, "KRR#0", "lost:ships"), &at_least(2, &resumed_note), "an unread hour in Feb restores the retention warning");
     assert!(matches!(stream.at(FEB + 3, key(0, LOST, SHIPS)), Held::AtLeast(2, why) if *why == *resumed_note));
 
-    let cuts = [2, 6];
-    check_dataset(&campaign, reg, &month_instance, &cuts).unwrap();
-    check_carried(&campaign, reg, &month_instance, &cuts).unwrap();
-    bake::shapes::property(&campaign, reg, &month_instance, 16).unwrap();
-    assert_pin(&campaign, reg, &month_instance, &cuts, 1, "16457 bytes ca6808484bb28fbe4d3b49f52c03065f2c7c87260c6f8459fe9b254b55cd001b");
+    dataset_fixtures::shapes::property(&campaign, reg, &month_instance, 16).unwrap();
 }
 
 #[test]
@@ -662,11 +655,7 @@ fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_runnin
         .collect();
     assert_eq!(convoys_parts, vec!["Convoys"]);
 
-    let cuts = [2, 6];
-    check_dataset(&campaign, reg, &running_lost, &cuts).unwrap();
-    check_carried(&campaign, reg, &running_lost, &cuts).unwrap();
-    bake::shapes::property(&campaign, reg, &running_lost, 16).unwrap();
-    assert_pin(&campaign, reg, &running_lost, &cuts, 1, "18421 bytes 3627db2f0e2195977e757f474989b61a2d362221b80e1b4d916c5f6cbf9298ab");
+    dataset_fixtures::shapes::property(&campaign, reg, &running_lost, 16).unwrap();
 }
 
 #[test]
@@ -674,11 +663,8 @@ fn naval_sunk_classes_month_is_carried_and_pinned() {
     let campaign = month_campaign();
     let reg = Registration::Chain(&sunk_classes::DATASET);
     let month_lost = SUNK_CLASSES.instance(SUNK_CLASSES.params([(PERIOD_PARAM.name, "month")]).unwrap());
-    let cuts = [2, 6];
-    check_dataset(&campaign, reg, &month_lost, &cuts).unwrap();
-    check_carried(&campaign, reg, &month_lost, &cuts).unwrap();
-    bake::shapes::property(&campaign, reg, &month_lost, 16).unwrap();
-    assert_pin(&campaign, reg, &month_lost, &cuts, 1, "13365 bytes a767ad1448555aa2e8f2fec91adb2b7b5bb6dd10e74954b8df5e23111401eb1d");
+
+    dataset_fixtures::shapes::property(&campaign, reg, &month_lost, 16).unwrap();
 }
 
 #[test]

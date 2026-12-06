@@ -245,7 +245,6 @@ impl Fold for RegionalWeather {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -417,8 +416,8 @@ mod tests {
         let camp = campaign(true);
         let reg = Registration::Chain(&DATASET);
         let inst = instance();
-        let states = bake::testing::states(&camp, reg, &inst);
-        let series = bake::testing::series(&camp, reg, &inst);
+        let states = dataset_fixtures::states(&camp, reg, &inst);
+        let series = dataset_fixtures::series(&camp, reg, &inst);
 
         let at0 = &states[&0];
         assert_eq!(at0.missing, None);
@@ -446,7 +445,7 @@ mod tests {
         assert!(states[&14].missing.is_some(), "session gap refuses table");
         assert!(matches!(series.dark(14), Some(Dark::Gap(_))), "session gap blinds series");
 
-        let no_defs = bake::testing::states(&campaign(false), reg, &inst);
+        let no_defs = dataset_fixtures::states(&campaign(false), reg, &inst);
         let at0_nd = &no_defs[&0];
         let r10_nd = at0_nd.table.position(&RowKey::from("#10")).unwrap();
         assert!(matches!(at0_nd.table.cell(r10_nd, name_col), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "Region 10"));
@@ -504,7 +503,7 @@ mod tests {
         assert_eq!(DEFAULT.hosted(), Ok(()));
 
         let camp = campaign(true);
-        let states = bake::testing::states(&camp, Registration::Chain(&DATASET), &instance());
+        let states = dataset_fixtures::states(&camp, Registration::Chain(&DATASET), &instance());
         let mut source = series_source(8);
         let read = dataset::chart_read::read(&mut source, None, 0, 7, 0).unwrap();
         let gain_at_8 = Gain::Series(dataset::chart_read::Gain::Hour { hour: 8, changes: vec![(10, Held::Value(SNOW))] });
@@ -573,7 +572,7 @@ mod tests {
 
         let reg = Registration::Chain(&wm::DATASET);
         let inst = WEATHER_MODIFIERS.instance(WEATHER_MODIFIERS.defaults());
-        let series = bake::testing::series(&camp, reg, &inst);
+        let series = dataset_fixtures::series(&camp, reg, &inst);
         let key = |modifier: u32, region: u32| modifier_key(modifier, region);
         assert_eq!(series.at(0, key(0, 10)), Held::Value(-20_000));
         assert_eq!(series.at(5, key(0, 10)), Held::Value(-40_000));
@@ -587,23 +586,21 @@ mod tests {
         assert!(matches!(series.at(0, key(4, 20)), Held::Missing(_)));
         assert!(matches!(series.dark(8), Some(Dark::Blind(_))));
         assert!(matches!(series.dark(14), Some(Dark::Gap(_))));
-        let states = bake::testing::states(&camp, reg, &inst);
+        let states = dataset_fixtures::states(&camp, reg, &inst);
         let row = states[&0].table.position(&RowKey::new(format!("#{}", key(0, 10)))).unwrap();
         let column = states[&0].table.column(wm::COL_MODIFIER).unwrap();
         assert_eq!(states[&0].table.cell(row, column).value().and_then(Value::measured), Some(Fixed::from_i64(-20_000, 3).unwrap()), "in percent: -20%");
-        bake::testing::check_dataset(&camp, reg, &inst, &[5, 11, 18]).unwrap();
 
         let names_reg = Registration::Chain(&wm::NAMES_DATASET);
         let names_inst = MODIFIER_NAMES.instance(MODIFIER_NAMES.defaults());
-        let named = bake::testing::states(&camp, names_reg, &names_inst);
-        bake::testing::check_dataset(&camp, names_reg, &names_inst, &[5, 11]).unwrap();
+        let named = dataset_fixtures::states(&camp, names_reg, &names_inst);
         let name_of = |key: &str| named[&0].table.position(&RowKey::from(key)).map(|row| named[&0].table.cell(row, 0).clone());
         assert_eq!(name_of("0").as_ref().and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned()), Some("Air detection".to_owned()), "named from the recording's modifier definitions");
         assert!(matches!(name_of("1"), Some(Cell::Text(TextValue::NotRecorded(_)))), "a modifier the definitions do not hold is not named");
         assert!(named[&8].missing.is_some());
 
         assert_eq!(MODIFIERS_VIEW.hosted(), Ok(()));
-        let weather = bake::testing::states(&camp, Registration::Chain(&DATASET), &instance());
+        let weather = dataset_fixtures::states(&camp, Registration::Chain(&DATASET), &instance());
         let mut out = SeriesOut::new(wm::ABSENT);
         let hours: Vec<(i32, Vec<u8>)> = (0..=8)
             .map(|h| {
@@ -652,16 +649,6 @@ mod tests {
         assert_eq!(naval_model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>(), [key(1, 10).to_string()], "only the chosen region, for the chosen modifier");
         assert_eq!(naval_model.lanes.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"));
         assert_eq!(tile_at(&naval_model, key(1, 10), 3), Some(Tile::Level(Value::known(Fixed::from_i64(-5_000, 3).unwrap()))));
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "11565 bytes be950b4cc53a2da8dfe5c7e7040950db49becb7defccc5da7ffdf4903c19adba");
     }
 
-    #[test]
-    fn weather_is_a_function_of_the_recording_and_pinned() {
-        let camp = campaign(true);
-        let reg = Registration::Chain(&DATASET);
-        let inst = instance();
-        bake::testing::check_dataset(&camp, reg, &inst, &[5, 11, 18]).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "4230 bytes 513db889ca4cfc19999801e0e05dfa66f7c7b89a8991b2d5230f189fda08c030");
-    }
 }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::{states};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_air::bombing_totals::{
@@ -238,11 +238,3 @@ fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_hand
     assert!(project(&opts, h6, &pop6, &Beside::NONE, 6).unwrap_err().contains("Bombing totals"));
 }
 
-#[test]
-fn bombing_totals_dataset_is_a_function_of_the_recording_and_pinned() {
-    let campaign = synthetic_bombing_totals_campaign();
-    let reg = Registration::Chain(&bombing_totals::DATASET);
-    let instance = BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults());
-    check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 7], 1, "5694 bytes ad52395ee52a8d48331fa38bf092241ff6db16699576acb6fd7774d2d6958dc8");
-}

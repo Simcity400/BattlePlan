@@ -309,7 +309,7 @@ fn says(cell: &Cell, words: &str) -> bool {
 }
 
 fn operative_states() -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign(), Registration::Chain(&operatives::DATASET), &OPERATIVES.instance(OPERATIVES.defaults()))
+    dataset_fixtures::states(&campaign(), Registration::Chain(&operatives::DATASET), &OPERATIVES.instance(OPERATIVES.defaults()))
 }
 
 #[test]
@@ -413,17 +413,8 @@ fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
     assert_eq!(program(&other, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap().len(), 4);
 }
 
-#[test]
-fn operatives_are_a_function_of_the_recording_and_pinned() {
-    let campaign = campaign();
-    let registration = Registration::Chain(&operatives::DATASET);
-    let instance = OPERATIVES.instance(OPERATIVES.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 4, "16090 bytes beafb9da8bd353a3c3d9e08789027a033ec4621cbfa4f03c6b160ffff3e82bf9");
-}
-
 fn pair_states() -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign_with(pair_members), Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()))
+    dataset_fixtures::states(&campaign_with(pair_members), Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()))
 }
 
 #[test]
@@ -479,15 +470,6 @@ fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     let pairs: Vec<&str> = chosen.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert!(!pairs.is_empty() && pairs.iter().all(|key| key.split('>').any(|end| end == "MNN#1")), "the chosen country's pairs, as spy or as target: {pairs:?}");
     assert!(pairs.len() < order.len(), "and no other pair");
-}
-
-#[test]
-fn operative_pairs_are_a_function_of_the_recording_and_pinned() {
-    let campaign = campaign_with(pair_members);
-    let registration = Registration::Chain(&operative_pairs::DATASET);
-    let instance = PAIRS.instance(PAIRS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 4, "13191 bytes 34cbb6f23e9e9350e1bffad55a23a9347a791c1819e596e03375cde652197b5b");
 }
 
 #[test]

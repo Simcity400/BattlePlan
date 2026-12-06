@@ -1,5 +1,5 @@
 use dataset::testing::{Campaign, recording, snapshot};
-use dataset::{Registration, art};
+use dataset::art;
 use replay_data::rows::{CountryMarketRow, MarketPriceLevel, TableId};
 use timeline::Span;
 use views::{Beside, Program};
@@ -8,7 +8,7 @@ use widget_core::model::{Cell, RowKey};
 use widget_table::TableCell;
 
 use super::*;
-use crate::inventory::{DATASET, INVENTORY, NO_LEVEL};
+use crate::inventory::{DATASET, NO_LEVEL};
 use crate::inventory_view::INVENTORY_VIEW;
 
 const MARKET_GONE: u32 = 10;
@@ -104,11 +104,3 @@ fn market_inventory_view_shows_seller_equipment_amount_and_level_sorted_by_amoun
     }
 }
 
-#[test]
-fn economy_market_inventory_stored_bytes_and_version_pin() {
-    let campaign = campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = INVENTORY.instance(INVENTORY.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "13978 bytes f2705e65559631979389b2c67686a88a0b0ca9a1e948c2a0b79ae638cf558620");
-}

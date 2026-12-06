@@ -26,7 +26,7 @@ widget-time-chart.workspace = true
 widget-timeline.workspace = true
 
 [dev-dependencies]
-bake = { workspace = true, features = ["test-support"] }
+dataset-fixtures.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 timeline.workspace = true

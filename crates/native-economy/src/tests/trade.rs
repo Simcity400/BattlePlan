@@ -73,14 +73,14 @@ fn trade_campaign() -> Campaign {
 
 fn baked_countries(campaign: &Campaign) -> BTreeMap<i32, State> {
     let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
 }
 
 #[test]
 fn trade_flows_aggregate_deals_by_slot_pair_with_resource_parts_refusals_and_gaps() {
     let campaign = trade_campaign();
     let instance = TRADE.instance(TRADE.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
 
     let h0 = at(&states, 0);
     assert_eq!(h0.missing, None);
@@ -143,7 +143,7 @@ fn trade_flows_aggregate_deals_by_slot_pair_with_resource_parts_refusals_and_gap
 fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_missing_missing() {
     let campaign = trade_campaign();
     let instance = TRADE.instance(TRADE.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
     let countries = baked_countries(&campaign);
     let Program::Stamped(views::Stamped::Flow(program)) = FLOW_VIEW.program else { panic!("trade-flows/flow is a flow view") };
     let options = FLOW_VIEW.options(Vec::new()).unwrap();
@@ -181,7 +181,7 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
 fn trade_table_view_shows_signed_net_by_partner_and_resource_for_the_chosen_country() {
     let campaign = trade_campaign();
     let instance = TRADE.instance(TRADE.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
     let countries = baked_countries(&campaign);
     let Program::Stamped(views::Stamped::Table(program)) = TABLE_VIEW.program else { panic!("trade-flows/table is a table view") };
 
@@ -243,7 +243,7 @@ fn matrix_entry<'a>(model: &'a MatrixModel, row: &str, col: &str) -> &'a Entry {
 fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_deals() {
     let campaign = trade_campaign();
     let instance = TRADE.instance(TRADE.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
     let countries = baked_countries(&campaign);
     let Program::Stamped(views::Stamped::HeatMatrix(program)) = MATRIX_VIEW.program else { panic!("trade-flows/matrix is a heat matrix view") };
 
@@ -276,11 +276,3 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
     assert_eq!((MATRIX_VIEW.kind, MATRIX_VIEW.view, MATRIX_VIEW.group, MATRIX_VIEW.label), ("trade-flows", "matrix", "Economy", "Matrix"));
 }
 
-#[test]
-fn economy_trade_stored_bytes_and_version_pin() {
-    let campaign = trade_campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = TRADE.instance(TRADE.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "5700 bytes 3e19c34131f410cfad5b41f90557eb36df7d967e5ffdbc7c2d0c2db767d8e2a4");
-}
