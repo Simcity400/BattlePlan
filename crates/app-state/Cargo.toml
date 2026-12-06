@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 playback-clock.workspace = true
+scene-style.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]

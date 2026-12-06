@@ -36,133 +36,228 @@ pub enum FrameRate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BackdropKind {
-    Ambient,
-    Solid,
-    Image(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Backdrop {
-    pub kind: BackdropKind,
-    pub dim: u8,
-    pub blur: u8,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Appearance {
     pub scheme: Scheme,
-    pub dark_theme: String,
-    pub light_theme: String,
-    pub contrast: f32,
-    pub glass: f32,
-    pub chrome_glass: f32,
-    pub radius: f32,
+    #[serde(alias = "dark_theme")]
+    pub theme: String,
     pub motion: Motion,
     pub chart_motion: ChartMotion,
     pub frame_rate: FrameRate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Backdrop {
+    Ambient,
+    Solid,
+    Image(String),
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pattern {
+    None,
+    Grid,
+    Grain,
+    Contours,
+    Scanlines,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Panels {
+    Glass,
+    Flat,
+    Outlined,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Corner {
+    Points(u8),
+    Round,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CornerRole {
+    Panel,
+    Overlay,
+    Control,
+    Chip,
+    Mark,
+    Round,
+}
+
+impl CornerRole {
+    pub const ALL: [CornerRole; 6] = [CornerRole::Panel, CornerRole::Overlay, CornerRole::Control, CornerRole::Chip, CornerRole::Mark, CornerRole::Round];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CornerRole::Panel => "Panels",
+            CornerRole::Overlay => "Menus And Tips",
+            CornerRole::Control => "Fields And Rows",
+            CornerRole::Chip => "Chips And Buttons",
+            CornerRole::Mark => "Bars",
+            CornerRole::Round => "Play And Knobs",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Corners {
+    pub scale: u16,
+    pub panel: Corner,
+    pub overlay: Corner,
+    pub control: Corner,
+    pub chip: Corner,
+    pub mark: Corner,
+    pub round: Corner,
+}
+
+impl Corners {
+    pub fn get(&self, role: CornerRole) -> Corner {
+        match role {
+            CornerRole::Panel => self.panel,
+            CornerRole::Overlay => self.overlay,
+            CornerRole::Control => self.control,
+            CornerRole::Chip => self.chip,
+            CornerRole::Mark => self.mark,
+            CornerRole::Round => self.round,
+        }
+    }
+
+    pub fn with(mut self, role: CornerRole, corner: Corner) -> Self {
+        *match role {
+            CornerRole::Panel => &mut self.panel,
+            CornerRole::Overlay => &mut self.overlay,
+            CornerRole::Control => &mut self.control,
+            CornerRole::Chip => &mut self.chip,
+            CornerRole::Mark => &mut self.mark,
+            CornerRole::Round => &mut self.round,
+        } = corner;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeFonts {
+    pub titles: String,
+    pub text: String,
+    pub figures: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FontRole {
+    Titles,
+    Text,
+    Figures,
+}
+
+impl FontRole {
+    pub const ALL: [FontRole; 3] = [FontRole::Titles, FontRole::Text, FontRole::Figures];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FontRole::Titles => "Titles",
+            FontRole::Text => "Text",
+            FontRole::Figures => "Figures",
+        }
+    }
+}
+
+impl ThemeFonts {
+    pub fn get(&self, role: FontRole) -> &str {
+        match role {
+            FontRole::Titles => &self.titles,
+            FontRole::Text => &self.text,
+            FontRole::Figures => &self.figures,
+        }
+    }
+
+    pub fn with(&self, role: FontRole, family: &str) -> ThemeFonts {
+        let mut next = self.clone();
+        *match role {
+            FontRole::Titles => &mut next.titles,
+            FontRole::Text => &mut next.text,
+            FontRole::Figures => &mut next.figures,
+        } = family.trim().to_owned();
+        next
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeStyle {
     pub backdrop: Backdrop,
-    pub workspace_backdrop: Option<Backdrop>,
+    pub pattern: Pattern,
+    pub panels: Panels,
+    pub glass: u8,
+    pub corners: Corners,
+    pub fonts: ThemeFonts,
+}
+
+impl Default for ThemeStyle {
+    fn default() -> Self {
+        *crate::look::built_in_theme(crate::look::reference()).style
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeHalf {
+    pub canvas: String,
+    pub accent: String,
+    pub glow: String,
+    #[serde(default = "reference_contrast")]
+    pub contrast: u8,
+    #[serde(default)]
+    pub colours: BTreeMap<String, String>,
+    #[serde(default)]
+    pub series: BTreeMap<usize, String>,
+}
+
+fn reference_contrast() -> u8 {
+    crate::look::REFERENCE_CONTRAST
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Half {
+    Dark,
+    Light,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Theme {
     pub id: String,
     pub name: String,
-    pub dark: BTreeMap<String, String>,
-    pub light: BTreeMap<String, String>,
+    pub dark: Box<ThemeHalf>,
+    pub light: Box<ThemeHalf>,
+    #[serde(default)]
+    pub style: Box<ThemeStyle>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fonts {
-    pub interface: String,
-    pub display: String,
-    pub tables: String,
-    pub diagnostics: String,
+impl Theme {
+    pub fn half(&self, half: Half) -> &ThemeHalf {
+        match half {
+            Half::Dark => &self.dark,
+            Half::Light => &self.light,
+        }
+    }
+
+    pub fn half_mut(&mut self, half: Half) -> &mut ThemeHalf {
+        match half {
+            Half::Dark => &mut self.dark,
+            Half::Light => &mut self.light,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Typography {
-    pub advanced: bool,
-    pub interface_size: u8,
-    pub display_size: u8,
-    pub diagnostics_size: u8,
-    pub smoothing: bool,
+    #[serde(alias = "interface_size")]
+    pub size: u8,
     pub word_wrap: bool,
 }
 
 impl Default for Typography {
     fn default() -> Self {
-        Typography { advanced: false, interface_size: 16, display_size: 14, diagnostics_size: 12, smoothing: true, word_wrap: true }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum FontRole {
-    Interface,
-    Display,
-    Tables,
-    Diagnostics,
-}
-
-impl FontRole {
-    pub const ALL: [FontRole; 4] = [FontRole::Interface, FontRole::Display, FontRole::Tables, FontRole::Diagnostics];
-
-    pub fn sizes(self) -> Option<Range> {
-        match self {
-            FontRole::Interface => Some(INTERFACE_TEXT),
-            FontRole::Display => Some(HEADING_TEXT),
-            FontRole::Tables => None,
-            FontRole::Diagnostics => Some(DIAGNOSTICS_TEXT),
-        }
-    }
-
-    pub fn advanced(self) -> bool {
-        matches!(self, FontRole::Display | FontRole::Diagnostics)
-    }
-
-    pub fn monospace(self) -> bool {
-        self == FontRole::Diagnostics
-    }
-}
-
-impl Fonts {
-    pub fn get(&self, role: FontRole) -> &str {
-        match role {
-            FontRole::Interface => &self.interface,
-            FontRole::Display => &self.display,
-            FontRole::Tables => &self.tables,
-            FontRole::Diagnostics => &self.diagnostics,
-        }
-    }
-
-    fn slot(&mut self, role: FontRole) -> &mut String {
-        match role {
-            FontRole::Interface => &mut self.interface,
-            FontRole::Display => &mut self.display,
-            FontRole::Tables => &mut self.tables,
-            FontRole::Diagnostics => &mut self.diagnostics,
-        }
-    }
-}
-
-impl Typography {
-    pub fn size(&self, role: FontRole) -> Option<u8> {
-        match role {
-            FontRole::Interface => Some(self.interface_size),
-            FontRole::Display => Some(self.display_size),
-            FontRole::Tables => None,
-            FontRole::Diagnostics => Some(self.diagnostics_size),
-        }
-    }
-
-    fn size_slot(&mut self, role: FontRole) -> Option<&mut u8> {
-        match role {
-            FontRole::Interface => Some(&mut self.interface_size),
-            FontRole::Display => Some(&mut self.display_size),
-            FontRole::Tables => None,
-            FontRole::Diagnostics => Some(&mut self.diagnostics_size),
-        }
+        Typography { size: 16, word_wrap: true }
     }
 }
 
@@ -281,7 +376,7 @@ pub enum ExportBackend {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub appearance: Appearance,
-    pub fonts: Fonts,
+    #[serde(default)]
     pub typography: Typography,
     pub sidebar_icons: BTreeMap<String, IconStyle>,
     pub widget_icons: BTreeMap<String, IconStyle>,
@@ -298,23 +393,8 @@ pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<u16> = 200..=400;
 
 impl Default for Settings {
     fn default() -> Self {
-        let backdrop = Backdrop { kind: BackdropKind::Solid, dim: 55, blur: 0 };
         Settings {
-            appearance: Appearance {
-                scheme: Scheme::Dark,
-                dark_theme: DEFAULT_THEME.into(),
-                light_theme: DEFAULT_THEME.into(),
-                contrast: 75.0,
-                glass: 78.0,
-                chrome_glass: 82.4,
-                radius: 8.0,
-                motion: Motion::System,
-                chart_motion: ChartMotion::Smooth,
-                frame_rate: FrameRate::Sixty,
-                backdrop,
-                workspace_backdrop: None,
-            },
-            fonts: Fonts::default(),
+            appearance: Appearance { scheme: Scheme::Dark, theme: DEFAULT_THEME.into(), motion: Motion::System, chart_motion: ChartMotion::Smooth, frame_rate: FrameRate::Sixty },
             typography: Typography::default(),
             sidebar_icons: BTreeMap::new(),
             widget_icons: BTreeMap::new(),
@@ -329,16 +409,7 @@ impl Default for Settings {
 }
 
 pub type Range = std::ops::RangeInclusive<f32>;
-pub const CONTRAST: Range = 50.0..=100.0;
-const CONTRAST_DEFAULT_BEFORE_VERSION_2: f32 = 100.0;
-pub const GLASS: Range = 40.0..=100.0;
-pub const CHROME_GLASS: Range = 40.0..=100.0;
-pub const RADIUS: Range = 0.0..=18.0;
-pub const BACKDROP_DIM: Range = 0.0..=90.0;
-pub const BACKDROP_BLUR: Range = 0.0..=40.0;
-pub const INTERFACE_TEXT: Range = 12.0..=20.0;
-pub const HEADING_TEXT: Range = 12.0..=20.0;
-pub const DIAGNOSTICS_TEXT: Range = 8.0..=20.0;
+pub const TEXT_SIZE: Range = 12.0..=20.0;
 pub const INTERFACE_SCALE: Range = 50.0..=300.0;
 pub const MAP_SCALE: Range = 50.0..=300.0;
 pub const FRAME_LIMIT: Range = 1.0..=1000.0;
@@ -347,36 +418,17 @@ pub fn map_percent(scale: f32) -> u16 {
     (scale * 100.0).round().clamp(*MAP_SCALE.start(), *MAP_SCALE.end()) as u16
 }
 
-fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal> {
+pub(crate) fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal> {
     if value.is_finite() && range.contains(&value) { Ok(()) } else { Err(Refusal(format!("{what} runs from {} to {}.", range.start(), range.end()))) }
 }
 
 impl Document for Settings {
     const NAME: &'static str = "settings";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     const OLDEST: u32 = 1;
 
-    fn upgraded(mut self, from: u32) -> Self {
-        if from < 2 && self.appearance.contrast == CONTRAST_DEFAULT_BEFORE_VERSION_2 {
-            self.appearance.contrast = Settings::default().appearance.contrast;
-        }
-        self
-    }
-
     fn check(&self) -> Result<(), Refusal> {
-        let look = &self.appearance;
-        within(look.contrast, CONTRAST, "Contrast")?;
-        within(look.glass, GLASS, "Glass")?;
-        within(look.chrome_glass, CHROME_GLASS, "Chrome glass")?;
-        within(look.radius, RADIUS, "Corner radius")?;
-        for backdrop in std::iter::once(&look.backdrop).chain(&look.workspace_backdrop) {
-            within(f32::from(backdrop.dim), BACKDROP_DIM, "Backdrop dimming")?;
-            within(f32::from(backdrop.blur), BACKDROP_BLUR, "Backdrop blur")?;
-        }
-        let sizes = &self.typography;
-        within(f32::from(sizes.interface_size), INTERFACE_TEXT, "The interface text size")?;
-        within(f32::from(sizes.display_size), HEADING_TEXT, "The heading text size")?;
-        within(f32::from(sizes.diagnostics_size), DIAGNOSTICS_TEXT, "The diagnostics text size")?;
+        within(f32::from(self.typography.size), TEXT_SIZE, "The text size")?;
         if !SIDEBAR_WIDTHS.contains(&self.sidebar.width) {
             return Err(Refusal::new("The sidebar is between 200 and 400 pixels wide."));
         }
@@ -397,6 +449,7 @@ impl Document for Settings {
             if !ids.insert(&theme.id) || !names.insert(theme.name.trim().to_lowercase()) {
                 return Err(Refusal(theme_taken(&theme.name)));
             }
+            crate::look::check_style(&theme.style).map_err(|why| Refusal(format!("The theme “{}”: {why}", theme.name)))?;
         }
         Ok(())
     }
@@ -413,12 +466,11 @@ pub fn theme_taken(name: &str) -> String {
 }
 
 impl Settings {
-    pub fn choice(&self, use_for: &crate::files::ImageUse) -> Choice {
+    pub fn choice(&self, use_for: &crate::files::ImageUse, editing: Option<&Theme>) -> Choice {
         use crate::files::ImageUse;
         let icon = |styles: &BTreeMap<String, IconStyle>, id: &String| Choice::Icon(styles.get(id).and_then(|style| style.icon.clone()));
         match use_for {
-            ImageUse::Backdrop => Choice::Backdrop(self.appearance.backdrop.kind.clone()),
-            ImageUse::WorkspaceBackdrop => Choice::Workspace(self.appearance.workspace_backdrop.as_ref().map(|backdrop| backdrop.kind.clone())),
+            ImageUse::Backdrop => Choice::Backdrop(editing.map(|theme| theme.style.backdrop.clone())),
             ImageUse::SidebarIcon(id) => icon(&self.sidebar_icons, id),
             ImageUse::WidgetIcon(kind) => icon(&self.widget_icons, kind),
         }
@@ -429,64 +481,11 @@ impl Settings {
         let mut next = self.clone();
         let icon = |styles: &mut BTreeMap<String, IconStyle>, id: &String| styles.entry(id.clone()).or_default().icon = Some(Icon::Image(image.clone()));
         match use_for {
-            ImageUse::Backdrop => next.appearance.backdrop.kind = BackdropKind::Image(image),
-            ImageUse::WorkspaceBackdrop => {
-                let base = next.appearance.workspace_backdrop.clone().unwrap_or_else(|| next.appearance.backdrop.clone());
-                next.appearance.workspace_backdrop = Some(Backdrop { kind: BackdropKind::Image(image), ..base });
-            }
+            ImageUse::Backdrop => {}
             ImageUse::SidebarIcon(id) => icon(&mut next.sidebar_icons, id),
             ImageUse::WidgetIcon(kind) => icon(&mut next.widget_icons, kind),
         }
         next
-    }
-
-    pub fn with_font(&self, role: FontRole, family: &str) -> Settings {
-        let mut next = self.clone();
-        *next.fonts.slot(role) = family.trim().to_owned();
-        next
-    }
-
-    pub fn with_size(&self, role: FontRole, size: u8) -> Settings {
-        let mut next = self.clone();
-        if let Some(slot) = next.typography.size_slot(role) {
-            *slot = size;
-        }
-        next
-    }
-
-    pub fn role_changed(&self, role: FontRole) -> bool {
-        !self.fonts.get(role).is_empty() || self.typography.size(role) != Typography::default().size(role)
-    }
-
-    pub fn with_role_reset(&self, role: FontRole) -> Settings {
-        let mut next = self.with_font(role, "");
-        if let (Some(slot), Some(size)) = (next.typography.size_slot(role), Typography::default().size(role)) {
-            *slot = size;
-        }
-        next
-    }
-
-    pub fn typography_changed(&self) -> bool {
-        self.fonts != Fonts::default() || Typography { advanced: false, ..self.typography } != Typography::default()
-    }
-
-    pub fn with_typography_reset(&self) -> Settings {
-        let mut next = self.clone();
-        next.fonts = Fonts::default();
-        next.typography = Typography { advanced: self.typography.advanced, ..Typography::default() };
-        next
-    }
-
-    pub fn drawn_families(&self) -> [Option<String>; 4] {
-        let own = |family: &str| (!family.is_empty()).then(|| family.to_owned());
-        let interface = own(&self.fonts.interface);
-        let inherit = |family: &str| own(family).or_else(|| interface.clone());
-        let diagnostics = if self.typography.advanced { own(&self.fonts.diagnostics) } else { None };
-        [interface.clone(), inherit(&self.fonts.display), inherit(&self.fonts.tables), diagnostics]
-    }
-
-    pub fn drawn_diagnostics_size(&self) -> u8 {
-        if self.typography.advanced { self.typography.diagnostics_size } else { Typography::default().diagnostics_size }
     }
 
     pub fn with_theme(&self, theme: Theme, replacing: Option<&str>) -> Settings {
@@ -497,25 +496,50 @@ impl Settings {
         }
         next
     }
+
+    pub fn without_theme(&self, id: &str) -> Settings {
+        let mut next = self.clone();
+        next.themes.retain(|theme| theme.id != id);
+        if next.appearance.theme == id {
+            next.appearance.theme = DEFAULT_THEME.into();
+        }
+        next
+    }
+
+    pub fn free_theme_id(&self) -> String {
+        let taken = |id: &str| self.themes.iter().any(|theme| theme.id == id) || crate::look::built_in(id).is_some();
+        (1..).map(|at: u32| format!("theme-{at}")).find(|id| !taken(id)).unwrap_or_default()
+    }
+
+    pub fn free_theme_name(&self, wanted: &str) -> String {
+        let taken = |name: &str| {
+            let name = name.trim().to_lowercase();
+            self.themes.iter().any(|theme| theme.name.trim().to_lowercase() == name) || crate::look::built_ins().any(|theme| theme.name.to_lowercase() == name)
+        };
+        if !taken(wanted) {
+            return wanted.to_owned();
+        }
+        (2..).map(|at: u32| format!("{wanted} {at}")).find(|name| !taken(name)).unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    Backdrop(BackdropKind),
-    Workspace(Option<BackdropKind>),
+    Backdrop(Option<Backdrop>),
     Icon(Option<Icon>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeEditor {
     Closed,
-    Editing { base: Option<Theme>, draft: Theme },
+    Editing { base: Option<Theme>, draft: Theme, half: Half },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeEvent {
-    Begin { base: Option<Theme>, draft: Theme },
+    Begin { base: Option<Theme>, draft: Theme, half: Half },
     Edit(Theme),
+    Half(Half),
     Save,
     Cancel,
 }
@@ -530,6 +554,7 @@ impl Kind for ThemeEvent {
         match self {
             ThemeEvent::Begin { .. } => "begin",
             ThemeEvent::Edit(_) => "edit",
+            ThemeEvent::Half(_) => "half",
             ThemeEvent::Save => "save",
             ThemeEvent::Cancel => "cancel",
         }
@@ -547,8 +572,22 @@ impl Kind for ThemeEffect {
 impl ThemeEditor {
     pub fn unsaved(&self) -> Option<&str> {
         match self {
-            ThemeEditor::Editing { base, draft } if base.as_ref() != Some(draft) => Some(draft.name.trim()),
+            ThemeEditor::Editing { base, draft, .. } if base.as_ref() != Some(draft) => Some(draft.name.trim()),
             _ => None,
+        }
+    }
+
+    pub fn draft(&self) -> Option<&Theme> {
+        match self {
+            ThemeEditor::Editing { draft, .. } => Some(draft),
+            ThemeEditor::Closed => None,
+        }
+    }
+
+    pub fn half(&self) -> Option<Half> {
+        match self {
+            ThemeEditor::Editing { half, .. } => Some(*half),
+            ThemeEditor::Closed => None,
         }
     }
 }
@@ -560,6 +599,7 @@ impl Machine for ThemeEditor {
     const TABLE: &'static [Transition] = table! {
         "closed", "begin" => "editing";
         "editing", "edit" => "editing";
+        "editing", "half" => "editing";
         "editing", "save" => "closed" ["save"];
         "editing", "save" => "closed";
         "editing", "cancel" => "closed";
@@ -568,19 +608,24 @@ impl Machine for ThemeEditor {
 
     fn step(&mut self, event: ThemeEvent) -> Outcome<ThemeEffect> {
         match (&*self, event) {
-            (ThemeEditor::Closed, ThemeEvent::Begin { base, draft }) => {
-                *self = ThemeEditor::Editing { base, draft };
+            (ThemeEditor::Closed, ThemeEvent::Begin { base, draft, half }) => {
+                *self = ThemeEditor::Editing { base, draft, half };
                 Outcome::none()
             }
-            (ThemeEditor::Editing { base, draft }, ThemeEvent::Edit(next)) => {
+            (ThemeEditor::Editing { base, draft, half }, ThemeEvent::Edit(next)) => {
                 if *draft == next {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                *self = ThemeEditor::Editing { base: base.clone(), draft: next };
+                *self = ThemeEditor::Editing { base: base.clone(), draft: next, half: *half };
+                Outcome::none()
+            }
+            (ThemeEditor::Editing { half, .. }, ThemeEvent::Half(next)) if *half == next => Outcome::Ignored(Ignored::Unchanged),
+            (ThemeEditor::Editing { base, draft, .. }, ThemeEvent::Half(half)) => {
+                *self = ThemeEditor::Editing { base: base.clone(), draft: draft.clone(), half };
                 Outcome::none()
             }
             (ThemeEditor::Editing { draft, .. }, ThemeEvent::Save) if draft.name.trim().is_empty() => Outcome::refuse(NAME_A_THEME),
-            (ThemeEditor::Editing { base, draft }, ThemeEvent::Save) => {
+            (ThemeEditor::Editing { base, draft, .. }, ThemeEvent::Save) => {
                 let effect = (base.as_ref() != Some(draft)).then(|| ThemeEffect::Save { theme: draft.clone(), replacing: base.as_ref().map(|base| base.id.clone()) });
                 *self = ThemeEditor::Closed;
                 Outcome::Applied(effect.into_iter().collect())
