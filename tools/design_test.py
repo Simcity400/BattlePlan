@@ -37,7 +37,6 @@ def first(table):
 
 PENDING = [
     "bars.needMark",
-    "table.tertiaryInk",
     "timeChart.secondaryOpacity",
     "timeChart.stackFillOpacity",
 ]
@@ -147,8 +146,8 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             glow = lambda t: next(e for e in t["colour"] if e["role"] == "backdrop-glow-a")
-            self.refused(root, "tokens.json", lambda t: glow(t).update(dark="=accent/1.6"), "colour.backdrop-glow-a.dark", "1.6")
-            self.refused(root, "tokens.json", lambda t: glow(t).update(dark="=accent/1..6"), "colour.backdrop-glow-a.dark", "1..6")
+            self.refused(root, "tokens.json", lambda t: glow(t).update(light="=accent/1.6"), "colour.backdrop-glow-a.light", "1.6")
+            self.refused(root, "tokens.json", lambda t: glow(t).update(light="=accent/1..6"), "colour.backdrop-glow-a.light", "1..6")
             hatch = lambda t: next(e for e in t["colour"] if e["role"] == "missing-hatch")
             self.refused(root, "tokens.json", lambda t: hatch(t).update(dark="rgba(10,20,30,0..5)"), "colour.missing-hatch.dark", "0..5")
             self.refused(root, "tokens.json", lambda t: t["themeInputs"]["dark"].update(accent="rgba(10,20,30,0.5)"), "themeInputs.dark.accent", "opaque")
@@ -193,7 +192,7 @@ class Design(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
             glow = lambda t: next(e for e in t["colour"] if e["role"] == "backdrop-glow-a")
-            self.edit(root, "tokens.json", lambda t: glow(t).update(dark="=accent/0.00001"))
+            self.edit(root, "tokens.json", lambda t: glow(t).update(light="=accent/0.00001"))
             path = root / "design" / "tokens.json"
             lower = str(tokens(parse_float=decimal.Decimal)["derivation"]["contrastRange"][0] + decimal.Decimal("0.00000001"))
             path.write_text(re.sub(r"\"contrastRange\": \[\s*[0-9.]+,", f"\"contrastRange\": [{lower},", path.read_text(encoding="utf-8")), encoding="utf-8")
@@ -258,7 +257,7 @@ class Design(unittest.TestCase):
     def test_the_pending_pairings_are_exactly_these(self):
         tokens = json.loads((ROOT / "design" / "tokens.json").read_text(encoding="utf-8"))
         self.assertEqual([e["pairing"] for e in tokens["gate"]["pending"]], PENDING)
-        self.assertEqual(len(PENDING), 4)
+        self.assertEqual(len(PENDING), 3)
         self.assertTrue(all(e["reason"].strip() for e in tokens["gate"]["pending"]))
 
     def test_a_pairing_names_the_surfaces_and_opacity_it_is_drawn_with(self):

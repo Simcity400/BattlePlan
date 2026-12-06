@@ -828,6 +828,7 @@ class Gen:
         names = [strip_prefix(r, prefix, key) for r in roles]
         self.role_enum(enum, roles, names)
         fields = self.table_struct(struct, enum, roles, names, "f32", mapped)
+        values = [number(e["value"], f"{key}.{e['role']}") for e in entries]
         if not scaled:
             self.w("}")
             self.w()
@@ -835,8 +836,8 @@ class Gen:
         self.w()
         self.w("    pub(crate) fn at(scale: Scale) -> Self {")
         self.w("        Self {")
-        for e, n in zip(entries, fields):
-            self.w(f"            {n}: scale.px({number(e['value'], key + '.' + e['role'])}),")
+        for value, n in zip(values, fields):
+            self.w(f"            {n}: scale.px({value}),")
         self.w("        }")
         self.w("    }")
         self.w("}")
