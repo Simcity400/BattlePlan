@@ -673,6 +673,7 @@ const PAGES_TABLE: &[Transition] = table! {
     "picking", "query" => "picking";
     "viewing", "change" => "viewing" ["save"];
     "viewing", "edit" => "editing";
+    "viewing", "picker" => "picking";
     "viewing", "move-page" => "viewing" ["save"];
     "viewing", "reset-pages" => "viewing" ["save"];
     "viewing", "show" => "editing" ["save"];
