@@ -274,7 +274,7 @@ impl<'u> Menu<'u> {
     }
 
     pub fn label(&mut self, text: &str, role: TypeRole, ink: ColourRole, dim: bool) {
-        let at = self.add(grow(Style::default()), Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim });
+        let at = self.add(Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim });
         self.speak(at, text);
     }
 
