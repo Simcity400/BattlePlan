@@ -86,8 +86,8 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let chosen = filter(options);
     let amount = Format::Number(NumberFormat::new(FIXED5));
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let equipment = t.who("equipment", "Equipment").id();
+    let date = t.date("date", "Date").keep().id();
+    let equipment = t.who("equipment", "Equipment").keep().id();
     let parties = t.flags("parties", "Countries").id();
     let delivered = t.figure("delivered", "Delivered", amount.clone()).id();
     let paid = t.figure("paid", "Paid", amount).unit("CIC").id();

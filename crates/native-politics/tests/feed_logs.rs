@@ -438,6 +438,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let bridge = model.rows().position(&RowKey::from("1-0")).expect("the decision's row, keyed by its birth hour and id");
     assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its events are child rows");
     assert_eq!(widget_table::exact_text(&model, bridge, model.column("decision").unwrap()), "Solar Cosmetic Bridge");
+    assert!(["date", "decision"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each decision's name beside its date");
     let countries = widget_table::exact_text(&model, bridge, model.column("countries").unwrap());
     assert!(countries.contains("Korr Republic"), "the deciding country named through world.countries: {countries}");
     let left = widget_table::exact_text(&model, bridge, model.column("left").unwrap());
@@ -482,6 +483,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let flood = model.rows().position(&RowKey::from("1-0")).expect("the event's row");
     assert_eq!(widget_table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
+    assert!(["date", "event"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each event's name beside its date");
     assert_eq!(widget_table::exact_text(&model, flood, model.column("choice").unwrap()), "B \u{b7} Build levees", "the chosen option's letter with its text");
     assert_eq!(widget_table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
     let choice_countries = widget_table::exact_text(&model, flood, model.column("country").unwrap());
