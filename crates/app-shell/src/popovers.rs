@@ -1740,25 +1740,35 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
     let expanded_key = Id::new(("follow expanded", placement.id.0));
     let mut expanded = ctx.data(|data| data.get_temp::<bool>(expanded_key)).unwrap_or(false);
     let name = |tag: &str| chooser.list.iter().find(|country| country.tag == tag).and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
-    let followed = followed_country(chooser.shown.map(name).as_deref());
+    let followed_name = chooser.shown.map(name);
     let current = placement.options.get(&follow.name);
     let fixed = match current {
         Some(OptionValue::Country(Some(tag))) => Some(tag.as_str()),
         _ => None,
     };
-    let current_label = match current {
-        Some(OptionValue::NoCountry) => NONE.to_owned(),
-        _ => fixed.map_or_else(|| followed.clone(), name),
+    let following = matches!(current, None | Some(OptionValue::Country(None)));
+    let (icon, current_label) = match current {
+        Some(OptionValue::NoCountry) => (Some(Icon::Minus), NONE.to_owned()),
+        _ if following => (Some(Icon::Target), followed_name.clone().unwrap_or_else(|| FOLLOWED_COUNTRY.to_owned())),
+        _ => (None, fixed.map(name).unwrap_or_default()),
     };
     let ids = Id::new(("always show", placement.id.0));
-    if setting_row(m, &follow.label, |m| m.button_as(ids.with("pick"), Kind::Secondary, Size::Small, None, &current_label, true).clicked()) {
+    m.caption(&follow.label);
+    let unfollowed = following && followed_name.is_none();
+    if padded(m, |m| {
+        let clicked = m.button_as(ids.with("pick"), Kind::Secondary, Size::Small, icon, &current_label, true).clicked();
+        if unfollowed {
+            m.note(NO_COUNTRY_FOLLOWED);
+        }
+        clicked
+    }) {
         expanded = !expanded;
     }
     if expanded {
         let chosen: Vec<&str> = fixed.into_iter().collect();
         let (pending, error) = picker::countries_status(&ctx);
         let mut entries = Vec::with_capacity(chooser.list.len() + 2);
-        entries.push(picker::unset_entry(&followed, Icon::Target, matches!(current, None | Some(OptionValue::Country(None)))));
+        entries.push(picker::unset_entry(FOLLOWED_COUNTRY, Icon::Target, following));
         entries.push(picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, current == Some(&OptionValue::NoCountry)));
         for country in chooser.list {
             entries.push(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
@@ -1778,12 +1788,8 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
 }
 
 pub const FOLLOWED_COUNTRY: &str = "Followed Country";
-pub const NONE_FOLLOWED: &str = "None Followed";
+pub const NO_COUNTRY_FOLLOWED: &str = "No Country Followed";
 const NONE_KEY: &str = "__none__";
-
-pub fn followed_country(name: Option<&str>) -> String {
-    format!("{FOLLOWED_COUNTRY} ({})", name.unwrap_or(NONE_FOLLOWED))
-}
 
 pub const NONE: &str = "None";
 
