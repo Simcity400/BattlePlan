@@ -169,7 +169,6 @@ pub struct Shown<'a> {
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
     pub tooltip_art: &'a crate::components::ArtTextures,
-    pub country_flags: &'a crate::components::ArtTextures,
     pub row_choices: Option<&'a crate::arrange::RowChoices>,
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
@@ -211,7 +210,6 @@ pub struct HeaderShown {
     pub flag: Option<Result<egui::TextureId, String>>,
     pub campaign_flag: Option<egui::TextureId>,
     pub shield: Option<crate::shield_flag::Shield>,
-    pub flag_reasons: BTreeMap<Arc<str>, String>,
     pub list: Arc<[crate::header::Country]>,
 }
 
@@ -539,7 +537,6 @@ impl Chrome {
         let output = self.ctx.run_ui(raw, |ui| {
             let app = shown.app;
             if let Some(header) = shown.header {
-                crate::components::picker::store_flag_reasons(ui.ctx(), header.flag_reasons.clone());
                 crate::components::picker::store_countries_status(ui.ctx(), header.pending, header.error.clone());
             }
             let typing = ui.ctx().memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ui.ctx(), id).is_some());
@@ -582,7 +579,7 @@ impl Chrome {
             });
             let ctx = ui.ctx().clone();
             if analytics {
-                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags, rows: shown.row_choices, shown: shown.header.and_then(|header| header.chosen.as_ref().or(header.player.as_ref())).map(|country| country.tag.as_str()) };
+                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), rows: shown.row_choices, shown: shown.header.and_then(|header| header.chosen.as_ref().or(header.player.as_ref())).map(|country| country.tag.as_str()) };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
@@ -2010,7 +2007,6 @@ mod tests {
             spots: &[],
             tooltips: &[],
             tooltip_art: empty,
-            country_flags: empty,
             row_choices: None,
             cells: None,
             unavailable,
