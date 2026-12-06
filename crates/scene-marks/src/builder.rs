@@ -614,6 +614,10 @@ impl SceneBuilder {
         self.declare(key, transform)
     }
 
+    pub fn slot_transform(&self, key: Key) -> Option<Transform> {
+        self.slot_keys.get(&key).map(|&id| self.build.slots[usize::from(id) - 1].1)
+    }
+
     fn contained(&self) -> bool {
         self.open.is_some() || self.join.is_some()
     }

@@ -46,6 +46,8 @@ struct Slot {
     low: f32,
     period: f32,
     phase: f32,
+    nudge: vec4f,
+    shade: f32,
 };
 
 struct Glyph {
@@ -177,7 +179,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     let slot_i = r.info_a >> 16u;
     let clip_i = r.info_b & 0xffffu;
     let w = widgets[r.info_b >> 16u];
-    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0);
+    var s = Slot(vec2f(0.0), vec2f(1.0), 1.0, 0.0, 0.0, 0.0, vec4f(0.0), 0.0);
     if (slot_i < w.slot_count) {
         s = slots[w.slot_base + slot_i];
     }
@@ -186,6 +188,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     if ((flags & 1u) != 0u) {
         a = mix(r.f, r.a, w.fraction);
     }
+    a = a + s.nudge;
     var clip = w.rect;
     if (clip_i > w.clip_count) {
         clip = vec4f(0.0);
@@ -286,7 +289,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             let rr = sort_rect(org + xf(s, a.xy), org + xf(s, a.zw));
             quad = rr + vec4f(-1.0, -1.0, 1.0, 1.0);
             o.g0 = rr;
-            o.g2 = vec4f(r.b.x, r.b.y, mix(r.b.z, r.b.w, w.fraction), r.b.w);
+            o.g2 = vec4f(r.b.x, r.b.y, mix(r.b.z, r.b.w, w.fraction) + s.shade, r.b.w);
             o.g1 = r.f;
             if (kind == 6u) {
                 o.g2 = vec4f(r.b.x, r.b.y, r.b.z, 0.0);

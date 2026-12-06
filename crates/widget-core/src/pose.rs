@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use scene_marks::motion::{AxisFollower, AxisRules, DomainFollower};
-use scene_marks::{Key, Point, Scene, Transform, Wave};
+use scene_marks::{Key, Nudge, Point, Scene, Transform, Wave};
 use scene_style::{Easing, Follower, Motion, Spring, Tokens};
 
 use crate::out::{AxisKey, Picture, Ranked};
@@ -48,10 +48,28 @@ struct Leaving {
     slots: Vec<(Key, Transform)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ease {
+    to: [Follower; 4],
+    shade: Follower,
+}
+
+impl Ease {
+    fn at(to: [f32; 4], shade: f32) -> Self {
+        let rest = |position: f32| Follower { position, velocity: 0.0 };
+        Self { to: to.map(rest), shade: rest(shade) }
+    }
+
+    fn nudge(&self, to: [f32; 4], shade: f32) -> Nudge {
+        Nudge { by: std::array::from_fn(|i| self.to[i].position - to[i]), shade: self.shade.position - shade }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Pose {
     glides: HashMap<Key, Follower>,
     lengths: HashMap<Key, Follower>,
+    eases: HashMap<Key, Ease>,
     labels: HashMap<Key, Follower>,
     stacked: HashSet<Key>,
     axes: HashMap<AxisKey, AxisFollower>,
@@ -138,20 +156,23 @@ impl Pose {
             shrink_delay: if quick { 0.0 } else { seconds(axis_tokens.shrink_delay_ms) },
         };
 
-        let (lengths, reached, length_moved) = self.ease_lengths(picture, clock, tokens, snap || quick);
+        let (lengths, (reached, aimed), length_moved) = self.ease_lengths(picture, clock, tokens, snap || quick);
         moved |= length_moved;
 
         let mut shown = std::mem::take(&mut self.shown);
         shown.clear();
         for axis in &picture.axes {
             let data = axis.data.at(clock.fraction);
-            let floor = data.max(reached.get(&axis.key).copied().unwrap_or(0.0));
+            let floor = reached.get(&axis.key).copied().unwrap_or(data);
             let target = axis.target.max(data);
             let rest = AxisFollower::at(target.max(floor));
+            let fitted = axis.target <= data && aimed.get(&axis.key).is_some_and(|&a| a > 0.0 && (a - data).abs() <= data * 1e-4);
             let before = self.axes.get(&axis.key).copied().unwrap_or(rest);
             let follower = self.axes.entry(axis.key).or_insert(rest);
             if snap {
                 *follower = rest;
+            } else if fitted {
+                *follower = AxisFollower::at(floor);
             } else {
                 follower.step(target, floor, &rules, clock.dt);
             }
@@ -274,7 +295,12 @@ impl Pose {
         self.shown = shown;
         self.seen = seen;
 
-        moved |= self.rank(picture, clock, tokens, scene, &posed, snap || jump, spring);
+        moved |= self.ease_marks(picture, clock, tokens, scene, snap || quick);
+        let mut riders: HashMap<Key, Vec<Key>> = HashMap::new();
+        for e in &picture.eased {
+            riders.entry(e.within).or_default().push(e.key);
+        }
+        moved |= self.rank(picture, clock, tokens, scene, (&posed, &riders), snap || jump, spring);
 
         for p in &picture.pulses {
             let live = !clock.reduced && (clock.playing || !p.only_playing) && p.period > 0.0;
@@ -291,17 +317,19 @@ impl Pose {
             return;
         }
         let same_rows = self.order.len() == wanted.len() && wanted.keys().all(|key| self.order.contains_key(key));
-        if fresh || !same_rows || self.order_age >= settle {
+        let placed = self.order.iter().all(|(key, &y)| self.glides.get(key).is_none_or(|f| (f.position - y).abs() < 1.0));
+        if fresh || !same_rows || (placed && self.order_age >= settle) {
             self.order = wanted;
             self.order_age = if fresh { f32::INFINITY } else { 0.0 };
         }
     }
 
-    fn ease_lengths<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, snap: bool) -> (HashMap<Key, f32>, HashMap<AxisKey, f32>, bool) {
+    fn ease_lengths<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, snap: bool) -> (HashMap<Key, f32>, (HashMap<AxisKey, f32>, HashMap<AxisKey, f32>), bool) {
         let spring = Spring::settling_in(seconds(tokens.followers.bar_follower.settle_ms));
         let axis_of: HashMap<Key, AxisKey> = picture.moving.iter().filter_map(|m| m.axis.map(|(axis, _)| (m.key, axis))).collect();
         let mut ratios = HashMap::with_capacity(picture.lengths.len());
         let mut reached: HashMap<AxisKey, f32> = HashMap::new();
+        let mut aimed: HashMap<AxisKey, f32> = HashMap::new();
         let mut kept = HashMap::with_capacity(picture.lengths.len());
         let mut moved = false;
         for l in &picture.lengths {
@@ -322,14 +350,36 @@ impl Pose {
             if let Some(&axis) = axis_of.get(&l.key) {
                 let at = reached.entry(axis).or_insert(0.0);
                 *at = at.max(f.position);
+                let aim = aimed.entry(axis).or_insert(0.0);
+                *aim = aim.max(target);
             }
         }
         self.lengths = kept;
-        (ratios, reached, moved)
+        (ratios, (reached, aimed), moved)
+    }
+
+    fn ease_marks<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene, snap: bool) -> bool {
+        let spring = Spring::settling_in(seconds(tokens.followers.bar_follower.settle_ms));
+        let mut kept = HashMap::with_capacity(picture.eased.len());
+        let mut moved = false;
+        for e in &picture.eased {
+            let (to, shade) = e.at(clock.fraction);
+            let before = self.eases.get(&e.key).copied();
+            let now = match before {
+                Some(b) if !snap => Ease { to: std::array::from_fn(|i| spring.step(b.to[i], to[i], clock.dt)), shade: spring.step(b.shade, shade, clock.dt) },
+                _ => Ease::at(to, shade),
+            };
+            moved |= before != Some(now);
+            scene.set_transform(e.key, scene.transform(e.within).unwrap_or(Transform::IDENTITY));
+            scene.set_nudge(e.key, now.nudge(to, shade));
+            kept.insert(e.key, now);
+        }
+        self.eases = kept;
+        moved
     }
 
     #[expect(clippy::too_many_arguments, reason = "a ranking's step reads the picture, the clock and the rows just posed, and writes the scene")]
-    fn rank<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene, posed: &HashMap<Key, (Transform, f32, f32)>, quiet: bool, spring: Spring) -> bool {
+    fn rank<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene, (posed, riders): (&HashMap<Key, (Transform, f32, f32)>, &HashMap<Key, Vec<Key>>), quiet: bool, spring: Spring) -> bool {
         let snap = clock.reduced || clock.reset;
         let cue = tokens.followers.rank_cue;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
@@ -356,6 +406,8 @@ impl Pose {
                 scene.set_transform(key, t);
             }
             let mut slots: Vec<(Key, Transform)> = r.keys().filter_map(|key| posed.get(&key).map(|(t, ..)| (key, *t))).collect();
+            let riding: Vec<(Key, Transform)> = r.keys().filter_map(|key| Some((riders.get(&key)?, posed.get(&key)?.0))).flat_map(|(keys, t)| keys.iter().map(move |&k| (k, t))).collect();
+            slots.extend(riding);
             slots.extend(marks);
             let follower = self.glides.get(&r.row).copied().unwrap_or(Follower { position: target, velocity: 0.0 });
             next.insert(r.row, Placing { place: r.place, cue: cued, leave: r.leave, offset, follower, slots });

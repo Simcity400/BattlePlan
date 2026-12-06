@@ -147,7 +147,7 @@ impl CellCx<'_, '_> {
             let w = fr.skeleton_figure_width.min((right - left).max(0.0));
             let x = if end { right - w } else { left };
             let r = Rect::from_size(x, (self.mid() - f32::midpoint(fr.skeleton_bar_height, 0.0)).round(), w, fr.skeleton_bar_height);
-            self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark) });
+            self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark), eased: false });
             return x;
         }
         let (role, ink) = (st.figure_font, self.ink(st.tertiary_ink));
@@ -165,7 +165,7 @@ impl CellCx<'_, '_> {
         if f.look == Look::Pending {
             let h = self.cx.styles.frame.skeleton_bar_height.min(self.height);
             let r = Rect::new(cell.x0, (self.mid() - f32::midpoint(h, 0.0)).round(), cell.x1, (self.mid() + f32::midpoint(h, 0.0)).round());
-            self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark) });
+            self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark), eased: false });
         } else {
             let dash = self.shape(&f.drawn, st.figure_font, None);
             let x = cell.centre().x - f32::midpoint(dash.width, 0.0);
@@ -231,9 +231,9 @@ impl CellCx<'_, '_> {
         let h = st.track_height;
         let y = (self.mid() - f32::midpoint(h, 0.0)).round();
         let radius = f32::midpoint(h, 0.0);
-        self.marks.push(Mark::Fill { rect: Tween::from(Rect::from_size(left, y, width, h)), colour: self.ink(st.track_ground), radius });
+        self.marks.push(Mark::Fill { rect: Tween::from(Rect::from_size(left, y, width, h)), colour: self.ink(st.track_ground), radius, eased: false });
         let r = |f: f32| Rect::from_size(left, y, width * f, h);
-        self.marks.push(Mark::Fill { rect: Tween::new(r(from), r(to)), colour, radius });
+        self.marks.push(Mark::Fill { rect: Tween::new(r(from), r(to)), colour, radius, eased: true });
     }
 
     fn split(&mut self, left: f32, width: f32, y: f32, h: f32, segments: &[Segment]) {
@@ -245,7 +245,7 @@ impl CellCx<'_, '_> {
             let w = (width * share - if k + 1 < n { gap } else { 0.0 }).max(0.0);
             let r = Rect::from_size(x, y, w, h);
             let colour = if s.hatched { self.ink(self.cx.styles.table.tertiary_mark) } else { s.paint.resolve(self.cx.tokens) };
-            self.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: 0.0 });
+            self.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: 0.0, eased: true });
             x += width * share;
         }
     }
@@ -357,7 +357,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
                 cc.marks.push(Mark::Rule { rect: Rect::new(centre, y, centre + cc.cx.hairline(), y + h), role: st.axis_rule });
                 let r = |f: f32| if f >= 0.0 { Rect::new(centre, y, centre + half * f, y + h) } else { Rect::new(centre + half * f, y, centre, y + h) };
                 let colour = if f_now == 0.0 { cc.ink(st.track_ground) } else { cc.ink(st.tertiary_mark) };
-                cc.marks.push(Mark::Fill { rect: Tween::from(r(f_now)), colour, radius: cc.cx.radius(RadiusRole::Mark) });
+                cc.marks.push(Mark::Fill { rect: Tween::from(r(f_now)), colour, radius: cc.cx.radius(RadiusRole::Mark), eased: true });
             }
         }
         Kind::Shaded => {
@@ -367,7 +367,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
                 let colour = if positive { cc.ink(st.accent_mark) } else { cc.ink(st.negative_mark) };
                 let h = st.shaded_height.min(cc.height);
                 let r = Rect::new(cc.cell_x0 + f32::midpoint(st.cell_pad_x, 0.0), (cc.mid() - f32::midpoint(h, 0.0)).round(), cc.cell_x1 - f32::midpoint(st.cell_pad_x, 0.0), (cc.mid() + f32::midpoint(h, 0.0)).round());
-                cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: colour.with_alpha(alpha), radius: cc.cx.radius(RadiusRole::Mark) });
+                cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: colour.with_alpha(alpha), radius: cc.cx.radius(RadiusRole::Mark), eased: false });
             }
         }
         Kind::Skill => {
@@ -402,7 +402,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let colour = cc.ink(st.behind_bar_band).with_alpha(st.behind_bar_opacity);
         let span = (right - left).clamp(0.0, st.behind_bar_max_width);
         let r = |f: f32| Rect::new(right - span * f, y, right, y + h);
-        cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: f32::midpoint(h, 0.0) });
+        cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: f32::midpoint(h, 0.0), eased: true });
     }
     let value = if v.look.is_missing() {
         cc.missing(Field::Value, v, cc.col.end, left, right_edge);
@@ -431,7 +431,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         } else if facts.kind == Kind::Who && w.paint.is_some() {
             let s = st.status_dot;
             let colour = w.paint.map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens));
-            cc.marks.push(Mark::Fill { rect: Tween::from(Rect::from_size(x, (cc.mid() - f32::midpoint(s, 0.0)).round(), s, s)), colour, radius: f32::midpoint(s, 0.0) });
+            cc.marks.push(Mark::Fill { rect: Tween::from(Rect::from_size(x, (cc.mid() - f32::midpoint(s, 0.0)).round(), s, s)), colour, radius: f32::midpoint(s, 0.0), eased: false });
             x += s + st.flag_gap;
         }
     }
@@ -444,7 +444,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         let d = st.status_dot;
         let r = Rect::from_size(x, (cc.mid() - f32::midpoint(d, 0.0)).round(), d, d);
         match s.mark {
-            StatusMark::Dot | StatusMark::Fill => cc.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: f32::midpoint(d, 0.0) }),
+            StatusMark::Dot | StatusMark::Fill => cc.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: f32::midpoint(d, 0.0), eased: false }),
             StatusMark::Outline => cc.marks.push(Mark::Ring { rect: r, colour, width: cc.cx.hairline() + cc.cx.hairline(), radius: f32::midpoint(d, 0.0) }),
         }
         x += d + st.status_gap;
@@ -536,7 +536,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         let t = cc.cx.fit_label(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0));
         let h = st.action_height.min(cc.height);
         let r = Rect::from_size(left, (cc.mid() - f32::midpoint(h, 0.0)).round(), t.width + st.action_pad_x + st.action_pad_x, h);
-        cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(st.control_band), radius: f32::midpoint(h, 0.0) });
+        cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(st.control_band), radius: f32::midpoint(h, 0.0), eased: false });
         let ink = cc.secondary();
         cc.text_at(r.x0 + st.action_pad_x, t, ink);
         cc.shown(i.field, i.shown());
@@ -617,8 +617,8 @@ fn win_rate(cc: &mut CellCx<'_, '_>, won: &Item<'_>, lost: &Item<'_>, rate: &Ite
                 let share = share as f32;
                 let won_r = Rect::from_size(left, y, tw * share, st.track_height);
                 let lost_r = Rect::new(left + tw * share, y, left + tw, y + st.track_height);
-                cc.marks.push(Mark::Fill { rect: Tween::from(won_r), colour: cc.ink(st.positive_mark), radius: 0.0 });
-                cc.marks.push(Mark::Fill { rect: Tween::from(lost_r), colour: cc.ink(st.negative_mark), radius: 0.0 });
+                cc.marks.push(Mark::Fill { rect: Tween::from(won_r), colour: cc.ink(st.positive_mark), radius: 0.0, eased: true });
+                cc.marks.push(Mark::Fill { rect: Tween::from(lost_r), colour: cc.ink(st.negative_mark), radius: 0.0, eased: true });
             }
             None => cc.marks.push(Mark::Rule { rect: Rect::from_size(left, y, tw, st.track_height), role: st.track_ground }),
         }
@@ -647,7 +647,7 @@ fn stock(cc: &mut CellCx<'_, '_>, form: StockForm, operands: &[Item<'_>], ai: bo
                 let r = if fr >= 0.0 { Rect::new(centre, y, centre + half * fr, y + h) } else { Rect::new(centre + half * fr, y, centre, y + h) };
                 let colour = if fr < 0.0 { cc.ink(st.negative_mark) } else { cc.ink(st.accent_mark) };
                 cc.marks.push(Mark::Rule { rect: Rect::new(centre, y, centre + cc.cx.hairline(), y + h), role: st.axis_rule });
-                cc.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: cc.cx.radius(RadiusRole::Mark) });
+                cc.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: cc.cx.radius(RadiusRole::Mark), eased: true });
                 cc.shown(b.field, b.shown());
             }
             String::new()
@@ -720,7 +720,7 @@ fn action(cc: &mut CellCx<'_, '_>, i: &Item<'_>) -> String {
     let h = st.action_height.min(cc.height);
     let r = Rect::from_size(right - w, (cc.mid() - f32::midpoint(h, 0.0)).round(), w, h);
     let fill = if cc.hover { st.control_hover_band } else { st.control_band };
-    cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(fill), radius: cc.cx.radius(RadiusRole::Control) });
+    cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(fill), radius: cc.cx.radius(RadiusRole::Control), eased: false });
     let ink = cc.ink(st.action_ink);
     let tx = r.centre().x - f32::midpoint(t.width, 0.0);
     cc.text_at(tx, t, ink);
@@ -734,7 +734,7 @@ fn mark(cc: &mut CellCx<'_, '_>, m: &MarkCell) -> String {
     let (art, tile) = (facts::mark_art(m), matches!(m, MarkCell::Tile(_)));
     if tile {
         let r = Rect::from_size(x.round(), (cc.mid() - f32::midpoint(s, 0.0)).round(), s, s);
-        cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(st.control_band), radius: cc.cx.radius(RadiusRole::Control) });
+        cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(st.control_band), radius: cc.cx.radius(RadiusRole::Control), eased: false });
     }
     let inner = if tile { st.glyph_size.min(s) } else { s };
     let ix = f32::midpoint(cc.cell_x0, cc.cell_x1) - f32::midpoint(inner, 0.0);

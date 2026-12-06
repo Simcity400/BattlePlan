@@ -56,8 +56,10 @@ fn draw_date_chip(key: Key, chip: &DateChip, plate: Color, ink: Color, edged: bo
     }
     out.b.rect(key.child("plate"), chip.rect, &style);
     let r = chip.rect;
-    let x = f32::midpoint(r.x0, r.x1) - f32::midpoint(chip.text.width, 0.0);
-    out.b.text(key.child("text"), Point::new(x.round(), baseline(r.y0, r.height(), &chip.text)), &chip.text, ink);
+    let x = r.x0 + st.date_chip_pad;
+    for (i, (text, at)) in chip.date.parts.iter().enumerate() {
+        out.b.text(key.child(("text", i)), Point::new((x + at).round(), baseline(r.y0, r.height(), text)), text, ink);
+    }
 }
 
 pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {

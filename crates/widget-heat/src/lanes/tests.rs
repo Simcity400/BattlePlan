@@ -947,7 +947,7 @@ fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share
     let m = b.build().unwrap();
     let rest = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(1040.0, 280.0));
     let ph = rest.layout.playhead_chip.as_ref().expect("playhead chip");
-    assert_eq!(ph.label, "1 Jan 1940");
+    assert_eq!(ph.date.label, "1 Jan 1940");
     assert!(ph.rect.x1 <= rest.layout.geo.plot.x1, "playhead chip stays within the plot column");
     assert!(!rest.layout.gap_bridges.is_empty(), "shared recording gap bridges across visible lanes");
     let clear = kit.styles.heat_lanes.date_chip_clear;
@@ -960,7 +960,7 @@ fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share
     hovered.list.hover = Some(LaneTarget::Run(RowKey::from("n"), s));
     let on_hover = draw::<HeatLanes>(&kit, &m, None, &hovered, body(1040.0, 280.0));
     let (_, hc) = on_hover.layout.hover_chip.as_ref().expect("hover chip");
-    assert_eq!(hc.label, "1 Jan 1939");
+    assert_eq!(hc.date.label, "1 Jan 1939");
     assert!(hc.rect.x0 >= on_hover.layout.geo.plot.x0 && hc.rect.x1 <= on_hover.layout.geo.plot.x1);
     for &(tx, ref t) in &on_hover.layout.ticks {
         assert!(tx + t.width <= hc.rect.x0 - clear || tx >= hc.rect.x1 + clear, "axis tick overlaps hover chip");

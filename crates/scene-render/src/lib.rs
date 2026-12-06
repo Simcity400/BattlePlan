@@ -17,6 +17,8 @@ use backdrop::{Backdrop, BlurShape, Live};
 use art::ArtAtlas;
 use gpu::{ArtGpu, BandGpu, GlyphGpu, Grow, LENSES, LensGpu, REGIONS, UniformGpu, WidgetGpu};
 use scene_marks::record::{kind, Record, SlotRecord};
+
+const SLOT_BYTES: u64 = size_of::<SlotRecord>() as u64;
 use scene_marks::{ArtId, GlyphId, LensId, Patch, Presented, RampId, Rect};
 use scene_text::{AtlasEntry, GlyphAtlas, Ink, InkedGlyph, TextSystem};
 use std::sync::Arc;
@@ -63,7 +65,7 @@ pub struct WidgetId {
 }
 
 static NEXT_RENDERER: AtomicU32 = AtomicU32::new(0);
-const SIZES: [u64; 4] = [64, 4, 32, 16];
+const SIZES: [u64; 4] = [64, 4, SLOT_BYTES, 16];
 
 pub const MAX_WIDGETS: usize = 1 << 16;
 
@@ -605,7 +607,7 @@ impl Renderer {
             format,
             records: Grow::new(device, "scene records", storage, (64 << 10).min(limits.storage(64))),
             order: Grow::new(device, "scene order", storage, (16 << 10).min(limits.storage(4))),
-            slots: Grow::new(device, "scene slots", storage, (8 << 10).min(limits.storage(32))),
+            slots: Grow::new(device, "scene slots", storage, (16 << 10).min(limits.storage(SLOT_BYTES))),
             clips: Grow::new(device, "scene clips", storage, (4 << 10).min(limits.storage(16))),
             widget_table: Grow::new(device, "scene widgets", storage, (4 << 10).min(limits.storage(size_of::<WidgetGpu>() as u64))),
             glyph_table: Grow::new(device, "scene glyph table", storage, (16 << 10).min(limits.storage(16))),
@@ -1067,7 +1069,7 @@ impl Renderer {
         }
         self.shadow.records.resize((self.records.capacity / 64) as usize, Record::default());
         self.shadow.order.resize((self.order.capacity / 4) as usize, 0);
-        self.shadow.slots.resize((self.slots.capacity / 32) as usize, SlotRecord::IDENTITY);
+        self.shadow.slots.resize((self.slots.capacity / SLOT_BYTES) as usize, SlotRecord::IDENTITY);
         self.shadow.clips.resize((self.clips.capacity / 16) as usize, [0.0; 4]);
         self.compact = false;
         self.table_dirty = true;

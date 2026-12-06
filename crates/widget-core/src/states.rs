@@ -36,10 +36,35 @@ pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<
 
 pub const STAMP_ROLE: TypeRole = TypeRole::FigureStrong;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlottedDate {
+    pub label: String,
+    pub parts: Vec<(ShapedText, f32)>,
+    pub width: f32,
+}
+
+pub fn slotted_date(hour: i32, year: bool, role: TypeRole, cx: &Ctx<'_>) -> SlottedDate {
+    let width = |text: &str| cx.shape(text, role, None).width;
+    let gap = width("0 0") - width("00");
+    match crate::date::date_slots(hour, year, false, gap, |_, text| width(text)) {
+        Some(s) => SlottedDate {
+            label: s.parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" "),
+            parts: s.parts.iter().map(|p| (cx.shape(&p.text, role, None), p.x)).collect(),
+            width: s.width,
+        },
+        None => {
+            let label = crate::date::format_day(hour);
+            let text = cx.shape(&label, role, None);
+            let width = text.width;
+            SlottedDate { label, parts: vec![(text, 0.0)], width }
+        }
+    }
+}
+
 pub fn stamp_slots(hour: i32, cx: &Ctx<'_>) -> Option<crate::date::DateSlots> {
     let width = |text: &str| cx.shape(text, STAMP_ROLE, None).width;
     let gap = width("0 0") - width("00");
-    crate::date::date_slots(hour, true, gap, |_, text| width(text))
+    crate::date::date_slots(hour, true, true, gap, |_, text| width(text))
 }
 
 pub fn date_stamp<T: Hash + Clone>(hour: i32, frame: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {

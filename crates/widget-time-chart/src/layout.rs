@@ -284,8 +284,7 @@ pub struct Dot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DateChip {
-    pub label: String,
-    pub text: ShapedText,
+    pub date: widget_core::states::SlottedDate,
     pub rect: Rect,
 }
 
@@ -470,17 +469,17 @@ fn tick_labels(ticks: &[Decimal], format: &widget_core::Format) -> Vec<String> {
     compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect())
 }
 
-fn date_chip(hour: i32, x: f32, l: &ChartLayout, prior: Option<&DateChip>, cx: &Ctx<'_>) -> DateChip {
+pub(crate) fn date_chip(hour: i32, x: f32, l: &ChartLayout, prior: Option<&DateChip>, cx: &Ctx<'_>) -> DateChip {
     let st = &cx.styles.time_chart;
     let label = widget_core::date::format_day(hour);
-    let text = match prior.filter(|c| c.label == label) {
-        Some(c) => c.text.clone(),
-        None => cx.shape(&label, st.date_chip_font, None),
+    let date = match prior.filter(|c| c.date.label == label) {
+        Some(c) => c.date.clone(),
+        None => widget_core::states::slotted_date(hour, true, st.date_chip_font, cx),
     };
-    let w = (text.width + st.date_chip_pad + st.date_chip_pad).ceil();
+    let w = (date.width + st.date_chip_pad + st.date_chip_pad).ceil();
     let x0 = (x - f32::midpoint(w, 0.0)).round().min(l.body.x1 - w).max(l.plot.x0);
     let y0 = l.axis_band.y0 + st.date_chip_lift;
-    DateChip { label, text, rect: Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height) }
+    DateChip { date, rect: Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height) }
 }
 
 fn hidden_ticks(l: &ChartLayout, clear: f32) -> Vec<i32> {

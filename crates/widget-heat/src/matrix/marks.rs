@@ -2,7 +2,7 @@ use scene_marks::{Color, Corners, Key, Node, Paint, Point, Reach, Rect, RectStyl
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
-use widget_core::out::{Moving, Out};
+use widget_core::out::{Eased, Moving, Out};
 use widget_core::paint::{focus_ring, ramp_id};
 
 use crate::legend;
@@ -202,7 +202,17 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
         } else {
             out.owned(target, Reach::EXACT, |out| {
                 if let Some(style) = cell_style(&cell.look, l, radius, cx) {
+                    let shade = match cell.look {
+                        CellLook::Ramp { t } => Some(t),
+                        _ => None,
+                    };
+                    if let Some(t) = shade {
+                        out.eased(Eased::shade(ck.child("eased"), slot("cells"), t));
+                    }
                     out.b.rect(ck, cell.rect, &style);
+                    if shade.is_some() {
+                        out.b.select_slot(slot("cells"));
+                    }
                 }
                 if cell.look == CellLook::Missing {
                     legend::missing_hatch(out, ck.child("hatch"), cell.rect, radius, cx);
