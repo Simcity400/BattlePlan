@@ -83,6 +83,7 @@ fn an_engine_driven_without_a_page_keeps_no_state_the_clock_has_passed() {
             engine.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(state) } });
         }
     }
+    crate::retire::drained();
     let held = passed.iter().filter(|s| Arc::strong_count(s) > 1).count();
     assert_eq!(held, 0, "of {} states delivered for hours the clock has passed, {held} are still held", passed.len());
 }

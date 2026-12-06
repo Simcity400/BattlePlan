@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use dataset::art::{EquipmentIcon, equipment, equipment_type};
 use dataset::banked::Banked;
+use dataset::categories::{self, Category};
 use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
 use dataset::handover;
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
@@ -24,7 +25,9 @@ pub const UNITS: ColumnSpec = ColumnSpec::new(
 .label("Units Delivered")
 .decimals(5);
 
-const COLUMNS: [ColumnSpec; 4] = [TOKEN, NAME, ART, UNITS];
+const COLUMNS: [ColumnSpec; 8] = [TOKEN, NAME, ART, categories::FACTORY, categories::CATEGORY, categories::CATEGORY_ART, categories::CATEGORY_KEY, UNITS];
+
+const LOOKED: usize = 6;
 
 pub static TYPES: Descriptor = Descriptor {
     name: "production.produced-types",
@@ -103,23 +106,27 @@ fn name_key(lexical: &In<'_>, literal: usize, token: u32) -> NameKey {
     Spelled::of(&found, token).key()
 }
 
-fn look(names: &Names, definitions: &dataset::definitions::Definitions, key: &NameKey) -> Option<[Cell; 2]> {
-    if *key == NameKey::Code(NO_TYPE) {
-        return Some([Cell::Text(known_text(TYPE_NOT_RECORDED)), Cell::Art(equipment(EquipmentIcon::Unresolved(TYPE_NOT_RECORDED), TYPE_NOT_RECORDED))]);
-    }
-    Some(match key.spelled()? {
-        Spelled::Spelling(archetype) => {
-            let name = names.text(archetype);
-            let short = name.text().map_or("Equipment", |text| text.as_str());
-            let art = equipment_type(definitions, archetype, None, short);
-            [Cell::Text(name), Cell::Art(art)]
+fn look(names: &Names, definitions: &dataset::definitions::Definitions, key: &NameKey) -> Option<[Cell; LOOKED]> {
+    let (name, art, category) = if *key == NameKey::Code(NO_TYPE) {
+        (Cell::Text(known_text(TYPE_NOT_RECORDED)), Cell::Art(equipment(EquipmentIcon::Unresolved(TYPE_NOT_RECORDED), TYPE_NOT_RECORDED)), Err(TYPE_NOT_RECORDED.to_owned()))
+    } else {
+        match key.spelled()? {
+            Spelled::Spelling(archetype) => {
+                let name = names.text(archetype);
+                let short = name.text().map_or("Equipment", |text| text.as_str()).to_owned();
+                let art = equipment_type(definitions, archetype, None, short);
+                let category = definitions.equipment_category(archetype).and_then(|token| Category::of_type(token.as_deref(), false));
+                (Cell::Text(name), Cell::Art(art), category)
+            }
+            Spelled::Unspelled(token) => {
+                let why = format!("Lexical tokens lack equipment type token {token}");
+                (Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Art(equipment(EquipmentIcon::Unresolved(TYPE_NOT_RECORDED), "Equipment")), Err(why))
+            }
+            Spelled::Unread(why) => (Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Art(equipment(EquipmentIcon::Unresolved(why), "Equipment")), Err(why.to_owned())),
         }
-        Spelled::Unspelled(token) => [
-            Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}")))),
-            Cell::Art(equipment(EquipmentIcon::Unresolved(TYPE_NOT_RECORDED), "Equipment")),
-        ],
-        Spelled::Unread(why) => [Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Art(equipment(EquipmentIcon::Unresolved(why), "Equipment"))],
-    })
+    };
+    let [factory, kind, kind_art, token] = categories::cells(names, &category);
+    Some([name, art, factory, kind, kind_art, token])
 }
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
@@ -206,7 +213,7 @@ impl ProducedTypes {
                 (Some(Spelled::Unspelled(_) | Spelled::Unread(_)), Some(held)) if matches!(held.spelled(), Some(Spelled::Spelling(_))) => held.clone(),
                 _ => fresh,
             };
-            let [name, art] = look(&self.names, &self.definitions, &key).unwrap_or_else(|| [Cell::Empty, Cell::Empty]);
+            let looked = look(&self.names, &self.definitions, &key).unwrap_or_else(|| std::array::from_fn(|_| Cell::Empty));
             self.keyed.set(&row, key);
             let units = match delivered.missing {
                 true => Value::NotRecorded(reason(UNITS_NOT_RECORDED)),
@@ -217,7 +224,10 @@ impl ProducedTypes {
                 },
             };
             rows.insert(row.as_str().to_owned());
-            self.shown.set(token, row, vec![Cell::Text(known_text(&token.to_string())), name, art, Cell::Value(units)]);
+            let mut cells = vec![Cell::Text(known_text(&token.to_string()))];
+            cells.extend(looked);
+            cells.push(Cell::Value(units));
+            self.shown.set(token, row, cells);
         }
         self.keyed.retain(|row| rows.contains(row));
     }

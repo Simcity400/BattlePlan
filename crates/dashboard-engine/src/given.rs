@@ -87,9 +87,9 @@ mod tests {
     use super::{NOT_GIVEN, table};
     use crate::live::{Answer, Refusal};
 
-    fn answer(name: TextValue) -> Result<Answer, Refusal> {
+    fn answer(name: Cell) -> Result<Answer, Refusal> {
         let mut grid = Table::new(vec![Column::new("name", "Name"), Column::new("value", "Value")]);
-        grid.push(RowKey::from("ZQA#1"), vec![Cell::Text(name), Cell::Value(Value::Zero)]).unwrap();
+        grid.push(RowKey::from("ZQA#1"), vec![name, Cell::Value(Value::Zero)]).unwrap();
         let at = At { revision: Revision { number: 0, length: 0, root: [0; 16] }, line: LineId(0), hour: 0 };
         Ok(Answer { at, generation: 0, standing: Standing::Complete, sampled: None, frontier: None, state: Arc::new(State::new(grid)) })
     }
@@ -98,10 +98,13 @@ mod tests {
     fn a_reading_holding_a_fact_this_format_does_not_give_is_refused_by_name_as_the_data_command_refuses_it() {
         let instance = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
         let unread = TextValue::NotRecorded(Reason::new(recording_facts::definitions::NO_DEFINITIONS).unwrap());
-        let refused = table(&instance, answer(unread));
+        let refused = table(&instance, answer(Cell::Text(unread)));
         let want = format!("{instance} is not given by this recording format yet: {}", recording_facts::definitions::NO_DEFINITIONS);
         assert!(matches!(&refused, Err(Refusal::Refused { name: NOT_GIVEN, detail }) if **detail == *want), "{refused:?}");
         let honest = TextValue::NotRecorded(Reason::new("No item token was recorded for this spending item").unwrap());
-        assert!(table(&instance, answer(honest)).is_ok(), "a reading whose missing facts are named as not recorded is drawn");
+        assert!(table(&instance, answer(Cell::Text(honest))).is_ok(), "a reading whose missing facts are named as not recorded is drawn");
+        let unresolved = dataset::art::equipment(dataset::art::EquipmentIcon::Unresolved(recording_facts::definitions::NO_DEFINITIONS), "Equipment");
+        let drawn = table(&instance, answer(Cell::Art(unresolved)));
+        assert!(drawn.is_ok_and(|drawn| drawn.state.table.rows().len() == 1), "art that cannot be resolved stands in as the named placeholder and never refuses the reading's rows");
     }
 }

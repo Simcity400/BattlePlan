@@ -31,6 +31,8 @@ const fn walked(name: &'static str, shape: Shape, carry: Carry, why: &'static st
 pub const NOT_LIVE_APM: &str = "Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them";
 pub const NOT_LIVE_CLOCK: &str = "The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it";
 
+const CATEGORY_DISPLAY: &[&str] = &["factory", "category", "category-key"];
+
 pub const DECLS: &[Decl] = &[
     decl("wars.casualty-totals", Shape::Points, Carry::None, &[]),
     decl("wars.casualty-pairs", Shape::Points, Carry::None, &[]),
@@ -38,7 +40,7 @@ pub const DECLS: &[Decl] = &[
     decl("wars.contributions", Shape::Points, Carry::None, &[]),
     decl("wars.faction-names", Shape::Log, Carry::None, &["faction-name"]),
     decl("wars.territory-transfers", Shape::Total, Carry::None, &[]),
-    decl("wars.war-labels", Shape::Log, Carry::Union, &["label"]),
+    decl("wars.war-labels", Shape::Log, Carry::None, &["label"]),
     decl("land.division-choices", Shape::Log, Carry::None, &["template", "level-name", "awards"]),
     decl("land.leader-choices", Shape::Log, Carry::None, &[]),
     decl("land.leader-career", Shape::Points, Carry::None, &["rank"]),
@@ -55,8 +57,8 @@ pub const DECLS: &[Decl] = &[
     decl("air.losses", Shape::Points, Carry::None, &[]),
     decl("air.bombing-totals", Shape::Points, Carry::None, &[]),
     decl("wars.scoreboard", Shape::Points, Carry::None, &[]),
-    decl("production.produced-types", Shape::Points, Carry::None, &[]),
-    decl("production.produced-models", Shape::Points, Carry::None, &["type-name"]),
+    decl("production.produced-types", Shape::Points, Carry::None, CATEGORY_DISPLAY),
+    decl("production.produced-models", Shape::Points, Carry::None, &["type-name", "factory", "category", "category-key"]),
     decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
@@ -64,8 +66,8 @@ pub const DECLS: &[Decl] = &[
     decl("politics.idea-names", Shape::Log, Carry::Union, &["category", "slot", "description"]),
     decl("politics.active-ideas", Shape::Spans, Carry::Local, &["category", "slot", "description"]),
     decl("politics.power-spending", Shape::Total, Carry::Local, &[]),
-    decl("production.losses", Shape::Total, Carry::None, &[]),
-    decl("production.repairs", Shape::Total, Carry::None, &[]),
+    decl("production.losses", Shape::Total, Carry::None, CATEGORY_DISPLAY),
+    decl("production.repairs", Shape::Total, Carry::None, CATEGORY_DISPLAY),
     decl("research.technologies", Shape::Log, Carry::Local, &["folder-name"]),
     decl("research.projects", Shape::Points, Carry::Local, &["scientist", "specialization"]),
     decl("research.project-names", Shape::Log, Carry::Local, &["specialization"]),
@@ -85,7 +87,7 @@ pub const DECLS: &[Decl] = &[
     decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category", "place", "token"]),
     decl("politics.event-choices", Shape::Log, Carry::Concatenate, &["event", "option", "description", "letter", "token"]),
     decl("production.construction-log", Shape::Log, Carry::Concatenate, &["building", "place"]),
-    decl("production.spending", Shape::Points, Carry::None, &[]),
+    decl("production.spending", Shape::Points, Carry::None, CATEGORY_DISPLAY),
     decl("production.construction", Shape::Points, Carry::None, &[]),
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
     decl("production.spending-month-totals", Shape::Points, Carry::None, &[]),

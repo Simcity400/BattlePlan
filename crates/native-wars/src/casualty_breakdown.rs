@@ -35,7 +35,7 @@ pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAK
 
 pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
-    version: 4,
+    version: 5,
     title: "Casualties breakdown",
     shape: Shape::Table,
     key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (hour.number for a war of the recording client's war overview, own:hour.number for a war of the owning country's own war overview, numbered per owner, ~war:not-read, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
@@ -431,7 +431,6 @@ impl CasualtyBreakdownFold {
 
     fn reset_stretch(&mut self) {
         self.book.close_open();
-        self.watch.gap();
         self.own = None;
         self.totals_refusal = None;
         self.truncated = None;
@@ -894,13 +893,11 @@ impl Fold for CasualtyBreakdownFold {
             if refusal.contains("read only in part") {
                 Some(refusal)
             } else {
-                self.watch.gap();
                 self.refuse(format!("War casualties were not recorded at this hour: {refusal}"));
                 return;
             }
         };
         if let Some(why) = holding.refused() {
-            self.watch.gap();
             self.refuse(why.to_owned());
             return;
         }

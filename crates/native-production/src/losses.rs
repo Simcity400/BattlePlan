@@ -31,7 +31,7 @@ const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipme
     .decimals(5)
     .unit("Units");
 
-const COLUMNS: [ColumnSpec; 8] = parts::columns(LOST);
+const COLUMNS: [ColumnSpec; 12] = tree::categorised(LOST);
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
@@ -135,9 +135,9 @@ const CAUSE_KEY: u8 = 16;
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let key = key?;
     if let Some(cause) = Cause::of_key(key) {
-        return Some(Named::Cells(vec![Cell::Text(cause_text(&facts.names, cause)), Cell::Paint(Paint::Series(cause.paint_slot())), Cell::Empty]));
+        return Some(Named::Cells(vec![Cell::Text(cause_text(&facts.names, cause)), Cell::Paint(Paint::Series(cause.paint_slot())), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty]));
     }
-    tree::part_cells(facts, key).map(Named::Cells)
+    tree::categorised_cells(facts, key).map(Named::Cells)
 }
 
 impl Cause {
@@ -524,6 +524,7 @@ fn unreadable(why: CodecError) -> String {
 pub struct Losses {
     mode: Mode,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     retention: Option<String>,
     designs: Designs,
     fields: Fields,
@@ -557,6 +558,7 @@ impl Losses {
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             retention: retention_refusal(mode, &definitions),
+            definitions,
             fields: Fields::new(),
             shown: Shown::new(table_columns()),
             refused: true,
@@ -898,7 +900,7 @@ impl Losses {
         }
         let (code, key) = ((1 << 40) | u64::from(token), format!("t{token}"));
         match spell_token(lexical, self.fields.literal, token) {
-            Ok(Some(spelled)) => Part::looked(code, key, &self.names, &spelled),
+            Ok(Some(spelled)) => Part::looked(code, key, &self.names, &self.definitions, &spelled),
             Ok(None) => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
             Err(why) => Part::missing(code, key, &why),
         }
@@ -913,7 +915,7 @@ impl Losses {
     }
 
     fn cause_part(&self, cause: Cause) -> Part {
-        Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(cause.name_key()) }
+        Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(cause.name_key()), category: None }
     }
 
     fn build_whole(&mut self, at: &Hour<'_>, ctx: &Context, defs: &In<'_>, totals: &In<'_>) {
@@ -1018,7 +1020,7 @@ impl Losses {
     fn tree(&mut self, at: &Hour<'_>, ctx: &Context, slot: u32, ids: &BTreeSet<u32>, variants: &mut Vec<u32>) -> Tree {
         let holders = at.holders();
         let (defs, lexical) = (at.input(EXTRA_DEFS), at.input(LEXICAL));
-        let mut tree = Tree::default();
+        let mut tree = Tree::categorised(Arc::clone(&self.names));
         let mut destruction_qualified = false;
         let mut combat_log_qualified = false;
 

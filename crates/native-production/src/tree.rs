@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use dataset::categories::{self, Category};
+use dataset::definitions::Definitions;
 use dataset::designs::{self, Design};
 use dataset::keyed::{Keyed, NameKey};
 use dataset::{Facts, Names, Shown};
@@ -25,6 +27,12 @@ pub(crate) fn ic(raw: i128) -> Value {
 
 pub(crate) fn not_recorded(why: &str) -> Value {
     Value::NotRecorded(reason(why))
+}
+
+pub(crate) const fn categorised(value: dataset::ColumnSpec) -> [dataset::ColumnSpec; 12] {
+    let [owner, part, parent, name, paint, art, value, composition] = parts::columns(value);
+    let [factory, category, category_art, category_key] = categories::COLUMNS;
+    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key]
 }
 
 pub(crate) fn columns(specs: &[dataset::ColumnSpec]) -> Vec<Column> {
@@ -95,6 +103,7 @@ pub(crate) struct Part {
     pub paint: Option<Paint>,
     pub art: Option<Art>,
     pub named: Option<NameKey>,
+    pub category: Option<Result<Option<Category>, String>>,
 }
 
 const FIXED: u8 = 0;
@@ -117,37 +126,57 @@ fn paint_cell(key: &NameKey) -> Cell {
 impl Part {
     pub(crate) fn named(code: u64, key: &str, name: &str, paint: Option<Paint>) -> Part {
         let named = NameKey::List(vec![NameKey::Code(FIXED), NameKey::Recorded(Arc::from(name)), paint_key(paint)]);
-        Part { code, key: key.to_owned(), name: known_text(name), paint, art: None, named: Some(named) }
+        Part { code, key: key.to_owned(), name: known_text(name), paint, art: None, named: Some(named), category: None }
     }
 
-    pub(crate) fn looked(code: u64, key: String, names: &Names, spelling: &str) -> Part {
+    pub(crate) fn looked(code: u64, key: String, names: &Names, definitions: &Definitions, spelling: &str) -> Part {
         let named = NameKey::List(vec![NameKey::Code(LOOKED), NameKey::Spelling(Arc::from(spelling))]);
-        Part { code, key, name: names.text(spelling), paint: None, art: None, named: Some(named) }
+        Part { code, key, name: names.text(spelling), paint: None, art: None, named: Some(named), category: Some(type_category(definitions, spelling)) }
     }
 
     pub(crate) fn missing(code: u64, key: String, why: &str) -> Part {
         let named = NameKey::List(vec![NameKey::Code(MISSING), NameKey::Recorded(Arc::from(why))]);
-        Part { code, key, name: TextValue::NotRecorded(reason(why)), paint: None, art: None, named: Some(named) }
+        Part { code, key, name: TextValue::NotRecorded(reason(why)), paint: None, art: None, named: Some(named), category: None }
     }
 
     pub(crate) fn designed(code: u64, key: String, (design, query): (Design, NameKey)) -> Part {
         let named = NameKey::List(vec![NameKey::Code(DESIGNED), query]);
-        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named) }
+        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named), category: Some(design.category) }
     }
 
 }
 
 pub(crate) fn part_cells(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    named_cells(facts, key).map(|(cells, _)| cells)
+}
+
+pub(crate) fn categorised_cells(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
+    let (mut cells, category) = named_cells(facts, key)?;
+    cells.extend(category_cells(&facts.names, category.as_ref()));
+    Some(cells)
+}
+
+type Categorised = Option<Result<Option<Category>, String>>;
+
+fn named_cells(facts: &Facts, key: &NameKey) -> Option<(Vec<Cell>, Categorised)> {
     Some(match key.list() {
-        [NameKey::Code(FIXED), NameKey::Recorded(name), paint] => vec![Cell::Text(known_text(name)), paint_cell(paint), Cell::Empty],
-        [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] => vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty],
-        [NameKey::Code(MISSING), NameKey::Recorded(why)] => vec![Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty, Cell::Empty],
+        [NameKey::Code(FIXED), NameKey::Recorded(name), paint] => (vec![Cell::Text(known_text(name)), paint_cell(paint), Cell::Empty], None),
+        [NameKey::Code(LOOKED), NameKey::Spelling(spelling)] => (vec![Cell::Text(facts.names.text(spelling)), Cell::Empty, Cell::Empty], Some(type_category(&facts.definitions, spelling))),
+        [NameKey::Code(MISSING), NameKey::Recorded(why)] => (vec![Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty, Cell::Empty], None),
         [NameKey::Code(DESIGNED), query] => {
             let design = designs::design_of_key(&facts.names, &facts.definitions, query)?;
-            vec![Cell::Text(design.name), Cell::Empty, Cell::Art(design.art)]
+            (vec![Cell::Text(design.name), Cell::Empty, Cell::Art(design.art)], Some(design.category))
         }
         _ => return None,
     })
+}
+
+fn type_category(definitions: &Definitions, spelling: &str) -> Result<Option<Category>, String> {
+    definitions.equipment_category(spelling).and_then(|token| Category::of_type(token.as_deref(), false))
+}
+
+fn category_cells(names: &Names, category: Option<&Result<Option<Category>, String>>) -> [Cell; 4] {
+    category.map_or([Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty], |category| categories::cells(names, category))
 }
 
 pub(crate) fn kept_to_shown(keyed: &mut Keyed, shown: &Shown<Id>) {
@@ -165,9 +194,14 @@ struct Branch {
 pub(crate) struct Tree {
     whole: Sum,
     tops: BTreeMap<u64, Branch>,
+    names: Option<Arc<Names>>,
 }
 
 impl Tree {
+    pub(crate) fn categorised(names: Arc<Names>) -> Tree {
+        Tree { names: Some(names), ..Tree::default() }
+    }
+
     pub(crate) fn add(&mut self, path: &[Part], value: &Value) {
         self.whole.add(value);
         let mut level = &mut self.tops;
@@ -201,6 +235,10 @@ pub(crate) struct Whole {
 }
 
 pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: Whole, tree: &Tree, ids: &mut Vec<Id>, mut keyed: Option<&mut Keyed>) {
+    let names = tree.names.as_deref();
+    let put = |shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<&Result<Option<Category>, String>>| {
+        put(shown, ids, id, row, named, names.map(|names| category_cells(names, category)));
+    };
     let owner = country.key.as_str();
     let text = |cell: &Cell| match cell {
         Cell::Text(t) => t.clone(),
@@ -215,28 +253,30 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
         _ => None,
     };
     let row = Row { owner, parent: None, part: None, name: text(&country.cells[0]), paint, art, value: whole.value, composition: whole.composition.as_deref().map(known_text) };
-    put(shown, ids, (slot, 0, 0, 0), row, None);
+    put(shown, ids, (slot, 0, 0, 0), row, None, None);
     for top in tree.tops.values() {
         let row = Row { owner, parent: None, part: Some(&top.part.key), name: top.part.name.clone(), paint: top.part.paint, art: top.part.art.clone(), value: top.sum.value(), composition: None };
-        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()));
+        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()), top.part.category.as_ref());
         for mid in top.kids.values() {
             let row = Row { owner, parent: Some(&top.part.key), part: Some(&mid.part.key), name: mid.part.name.clone(), paint: mid.part.paint, art: mid.part.art.clone(), value: mid.sum.value(), composition: None };
-            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()));
+            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()), mid.part.category.as_ref());
             let parent = format!("{}/{}", top.part.key, mid.part.key);
             for leaf in mid.kids.values() {
                 let row = Row { owner, parent: Some(&parent), part: Some(&leaf.part.key), name: leaf.part.name.clone(), paint: leaf.part.paint, art: leaf.part.art.clone(), value: leaf.sum.value(), composition: None };
-                put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()));
+                put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()), leaf.part.category.as_ref());
             }
         }
     }
 }
 
-fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>) {
+fn put(shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &NameKey)>, category: Option<[Cell; 4]>) {
     let key: RowKey = row.key();
     if let Some((keyed, named)) = named {
         keyed.set(&key, named.clone());
     }
-    shown.set(id, key, row.cells());
+    let mut cells = row.cells();
+    cells.extend(category.into_iter().flatten());
+    shown.set(id, key, cells);
     ids.push(id);
 }
 

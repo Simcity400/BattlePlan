@@ -18,3 +18,12 @@ fn sender() -> &'static Sender<Box<dyn FnOnce() + Send>> {
 pub fn drop_bg<T: Send + 'static>(value: T) {
     let _ = sender().send(Box::new(move || drop(value)));
 }
+
+#[cfg(test)]
+pub(crate) fn drained() {
+    let (done, wait) = mpsc::channel();
+    let _ = sender().send(Box::new(move || {
+        let _ = done.send(());
+    }));
+    let _ = wait.recv();
+}

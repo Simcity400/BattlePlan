@@ -11,6 +11,8 @@ use engine_native_parts::{
 use crate::cequipment_variant;
 use engine_sites::Rva;
 
+pub const CONVERSION_SOURCES: usize = 0x70;
+pub const CONVERSION_SOURCE_COUNT: usize = 0x7c;
 pub const EQUIPMENT_VARIANT: usize = 0x88;
 pub const INDUSTRIAL_ORGANISATION_CID: usize = 0x90;
 pub const CONVERSION: usize = 0xec;

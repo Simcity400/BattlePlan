@@ -188,7 +188,7 @@ impl Construction {
 
     fn building(&self, lexical: &In<'_>, railway: bool, token: u32) -> Part {
         if railway {
-            return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: railway_text(&self.names, &self.definitions), paint: None, art: None, named: Some(NameKey::List(vec![NameKey::Code(RAILWAY_NAME)])) };
+            return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: railway_text(&self.names, &self.definitions), paint: None, art: None, named: Some(NameKey::List(vec![NameKey::Code(RAILWAY_NAME)])), category: None };
         }
         if token == TagHolderRow::NONE {
             return Part::named(MID_NONE, "~building", "Building type not recorded", None);
@@ -205,6 +205,7 @@ impl Construction {
                 paint: None,
                 art: None,
                 named: Some(NameKey::List(vec![NameKey::Code(BUILDING_NAME), NameKey::Spelling(Arc::from(spelling))])),
+                category: None,
             },
             Some(Err(_)) => Part::missing(code, key, "The building type token is not UTF-8"),
             None => Part::missing(code, key, &format!("Lexical tokens lack building type token {token}")),

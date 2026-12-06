@@ -37,7 +37,7 @@ use content_reader_regions::regions::StrategicRegions;
 use content_reader_states::states::States;
 use content_reader_wargoals::wargoals::Names as WarNames;
 use dataset::definitions::{
-    AdvisorRole as Advisor, Building, CharacterInfo, Decision, DoctrineChoice, DoctrineFolderInfo, DoctrineReward, DoctrineSubInfo, Event, FocusDetails, Goal, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, Ideology, LeaderTrait, Medal, NamingLook, Operation, PowerBalance,
+    AdvisorRole as Advisor, Building, CharacterInfo, Decision, DoctrineChoice, DoctrineFolderInfo, DoctrineReward, DoctrineSubInfo, Event, FactionGoalDetails, FocusDetails, Goal, IconAsset, IdeaCategories, IdeaCategory, IdeaSlot, Ideology, LeaderTrait, Medal, NamingLook, Operation, PowerBalance,
     PowerBalanceRange, ResearchFolder, Role, SpecialProjectInfo, Sprite, State, StrategicRegion, SubUnit, TechnologyDetails, Terrain, TokenOf,
 };
 use engine_executable::executable_tables::{self, Tables};
@@ -948,6 +948,21 @@ impl Decoded {
         Ok(Some(Goal { name, term }))
     }
 
+    pub fn faction_goal_details(&self, from: &dyn Holder, goal: &str, token_of: &mut TokenOf<'_>) -> Result<Option<FactionGoalDetails>, String> {
+        let goals = self.goals(from)?;
+        let Some(definition) = goals.get(goal)? else { return Ok(None) };
+        let name = self.bound(from, &definition.name, token_of).map_err(|why| format!("Faction goal {goal:?}: {why}"));
+        let description = self.bound(from, &definition.description, token_of).map(|text| (!text.is_empty()).then_some(text)).map_err(|why| format!("Faction goal {goal:?} description: {why}"));
+        let term = definition.category.as_deref().map(|term| text_of(term, "The faction goal's term")).transpose()?;
+        let term_name = term.as_deref().and_then(|category| {
+            let key = category.to_ascii_uppercase();
+            let localisation = from.localisation().ok()?;
+            localisation.get(&key)?;
+            content_reader_localisation::localisation::localised(localisation, &key, content_reader_localisation::localisation::View::Plain).ok().filter(|name| !name.is_empty())
+        });
+        Ok(Some(FactionGoalDetails { name, description, term, term_name }))
+    }
+
     pub fn faction_goal_icon(&self, from: &dyn Holder, goal: &str) -> Result<Option<String>, String> {
         let goals = self.goals(from)?;
         let Some(definition) = goals.get(goal)? else { return Ok(None) };
@@ -1043,6 +1058,22 @@ impl Decoded {
             Some(result) => result.map(Some).map_err(|error| error.to_string()),
             None => Ok(None),
         }
+    }
+
+    pub fn equipment_category(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
+        let equipment = self.equipment(from)?;
+        let Some(mut at) = equipment.get(token) else { return Err(format!("Equipment type {token} is not in the recording's equipment definitions")) };
+        for _ in 0..=equipment.equipment.len() {
+            let kind = &equipment.equipment[at];
+            if !kind.interface_category.is_empty() {
+                return text_of(&kind.interface_category, "The equipment type's production category").map(Some);
+            }
+            match kind.archetype {
+                Some(archetype) if !kind.is_archetype && archetype != at => at = archetype,
+                _ => return Ok(None),
+            }
+        }
+        Err(format!("Equipment type {token}'s archetypes form a loop"))
     }
 
     pub fn air_archetype_order(&self, from: &dyn Holder, archetype: &str) -> Result<Option<u32>, String> {
@@ -1466,6 +1497,10 @@ mod source {
             self.decoded.equipment_archetype(&*self.content, token)
         }
 
+        fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
+            self.decoded.equipment_category(&*self.content, token)
+        }
+
         fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
             self.decoded.air_archetype_order(&*self.content, archetype)
         }
@@ -1602,8 +1637,8 @@ mod source {
             self.decoded.special_project(&*self.content, token, tag)
         }
 
-        fn faction_goal_details(&self, _goal: &str, _token_of: &mut TokenOf<'_>) -> Result<Option<FactionGoalDetails>, String> {
-            refused()
+        fn faction_goal_details(&self, goal: &str, token_of: &mut TokenOf<'_>) -> Result<Option<FactionGoalDetails>, String> {
+            self.decoded.faction_goal_details(&*self.content, goal, token_of)
         }
 
         fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
