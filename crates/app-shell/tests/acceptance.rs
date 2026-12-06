@@ -2331,7 +2331,7 @@ fn walk(folder: &Path) -> Vec<PathBuf> {
 }
 
 fn export_theme(to: &Path) -> Value {
-    start(json!({ "ExportTheme": { "theme": { "id": "theme-x", "name": "X", "dark": {}, "light": {} }, "to": to.to_string_lossy() } }))
+    start(json!({ "ExportTheme": { "theme": { "id": "theme-x", "name": "X", "dark": { "canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0" }, "light": { "canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8" } }, "to": to.to_string_lossy() } }))
 }
 
 #[test]
