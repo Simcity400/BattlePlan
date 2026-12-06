@@ -2829,3 +2829,22 @@ fn axis_ticks_drop_decimals_only_when_every_tick_is_whole() {
     let mixed = crate::paint::tick_labels(&at(&[0, 25, 50], 1), &two);
     assert!(mixed.iter().any(|l| l.contains('.')), "a fractional tick keeps every tick's decimals so they line up: {mixed:?}");
 }
+
+#[test]
+fn a_drilled_header_puts_back_in_the_icon_slot_takes_the_drilled_title_and_keeps_every_chip() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let drill = crate::frame::Drill { title: Some("Heavy Tank Spending".into()), suffix: String::new(), parent: Some("Land Spending".into()), path: vec!["Land".into(), "Heavy Tank".into()] };
+    let c = FrameContent { measure: Some("All".into()), back: Some(drill.clone()), ..content() };
+    let plain = frame::layout(&content(), 900.0, 300.0, true, &cx);
+    let l = frame::layout(&c, 900.0, 300.0, true, &cx);
+    assert!(l.icon.is_none() && l.back.is_some_and(|b| plain.icon.is_some_and(|i| (b.centre().x - i.centre().x).abs() < 1.0)), "the back button takes the icon's slot");
+    assert_eq!(l.title.as_ref().map(|(x, _)| *x), plain.title.as_ref().map(|(x, _)| *x), "so the header gains no width");
+    let controls: Vec<FrameControl> = l.controls.iter().map(|p| p.control).collect();
+    assert_eq!(controls, [FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "country, view, time and gear all stay");
+    assert!(l.measure.is_some(), "the measure stays");
+    assert_eq!((drill.back("Army size"), drill.path("Army size")), ("Back To Land Spending".to_owned(), "Army size \u{203a} Land \u{203a} Heavy Tank".to_owned()));
+    let narrow = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let country = narrow.controls.iter().find(|p| p.control == FrameControl::Country).expect("country");
+    assert!(matches!(&country.look, frame::Look::Chip { text: None, flag: Some(_), .. }), "below 680 px a drilled header shows the country by its flag");
+}

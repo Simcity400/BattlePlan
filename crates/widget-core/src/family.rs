@@ -79,8 +79,8 @@ pub trait Family {
         false
     }
 
-    fn back(state: &Self::State) -> Option<crate::BackChip> {
-        let _ = state;
+    fn back(model: Option<&Self::Model>, state: &Self::State) -> Option<crate::frame::Drill> {
+        let _ = (model, state);
         None
     }
 

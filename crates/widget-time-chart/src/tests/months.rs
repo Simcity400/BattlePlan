@@ -343,8 +343,9 @@ fn a_click_on_a_year_drills_into_its_months_and_the_back_chip_or_escape_returns_
     assert_eq!(months.columns, crate::months::Columns::Year(1941));
     assert_eq!(months.cols.iter().map(|c| game_base::calendar::month_year(c.month)).collect::<Vec<_>>(), (1..=12).map(|mo| (1941, mo)).collect::<Vec<_>>(), "the drilled year shows its twelve months");
     assert_eq!(labels(panel.layout().unwrap())[..3], ["Jan", "Feb", "Mar"]);
-    assert_eq!(TimeChart::back(panel.state()).map(|b| b.label), Some("1941".to_owned()));
-    let back = panel.semantics().into_iter().find(|n| n.name == "V: Back To All Years, 1941").expect("the back chip takes the time chip's place");
+    let drill = TimeChart::back(panel.model().map(|m| &**m), panel.state()).expect("a drilled year");
+    assert_eq!((drill.title("V"), drill.back("V"), drill.path("V")), ("V In 1941".to_owned(), "Back To V".to_owned(), "V \u{203a} 1941".to_owned()), "the drilled title names the year and the back button steps back to the widget");
+    let back = panel.semantics().into_iter().find(|n| n.name == "Back To V").expect("the back button takes the icon's slot");
     let _ = panel.activate(&cx, back.key);
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!((panel.state().drill, panel.layout().unwrap().months.as_ref().unwrap().columns), (None, crate::months::Columns::Years));
