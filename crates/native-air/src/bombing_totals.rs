@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::banked::Banked;
@@ -269,7 +269,6 @@ impl BombingTotals {
         handover::bytes(|w| {
             w.bool(self.stale);
             w.bool(self.refused);
-            w.u64(self.seen_holders);
             w.bool(self.global_flags.0);
             w.bool(self.global_flags.1);
             w.bool(self.global_flags.2);
@@ -402,18 +401,24 @@ impl Fold for BombingTotals {
             self.stale = true;
             self.bank.stale();
         } else if table.whole || self.stale {
-            self.raw_rows.clear();
-            self.by_holder.clear();
-            self.bank.fresh();
-            self.bank.clear_held();
+            let mut next: BTreeMap<RawKey, RawEntry> = BTreeMap::new();
             for (row_slot, raw_key) in table.rows() {
                 let key = decode_key(raw_key);
                 let kind = classify_cause(key.2);
-                if kind == CauseKind::Ignored {
-                    continue;
+                if kind != CauseKind::Ignored {
+                    next.insert(key, self.read_entry(&table, row_slot, kind));
                 }
-                let entry = self.read_entry(&table, row_slot, kind);
-                self.insert_raw(key, entry);
+            }
+            let gone: Vec<RawKey> = self.raw_rows.keys().filter(|key| !next.contains_key(key)).copied().collect();
+            for key in gone {
+                self.remove_raw(key);
+            }
+            self.bank.fresh();
+            self.bank.hold_all(next.iter().map(|(&key, &entry)| (key, banked_of(entry))));
+            for (key, entry) in next {
+                if self.raw_rows.get(&key).map(|old| RawEntry { kind: classify_cause(key.2), ..*old }) != Some(entry) {
+                    self.insert_raw(key, entry);
+                }
             }
             self.stale = false;
             all = true;
@@ -523,8 +528,9 @@ impl Fold for BombingTotals {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the bombing totals' loose fields are not one record".to_owned());
         };
-        (self.stale, self.refused, self.seen_holders, self.global_flags, self.events_read) =
-            handover::read("bombing totals' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?, r.bool()?), r.bool()?)))?;
+        (self.stale, self.refused, self.global_flags, self.events_read) =
+            handover::read("bombing totals' fields", bytes, |r| Ok((r.bool()?, r.bool()?, (r.bool()?, r.bool()?, r.bool()?), r.bool()?)))?;
+        self.seen_holders = u64::MAX;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.bank.import(BANK, records)?;
