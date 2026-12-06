@@ -300,7 +300,7 @@ fn dockyard_production_and_factory_purposes_keep_their_own_designs() {
 }
 
 #[test]
-fn repairs_sum_each_hours_rate_from_the_stretch_start_and_mark_an_unsplit_hour() {
+fn repairs_sum_each_hours_rate_from_the_branch_start_and_mark_an_unsplit_hour() {
     let campaign = campaign();
     let by_hour = states(&campaign, &repairs::DATASET, &[]);
     let h2 = &by_hour[&2];
@@ -314,9 +314,10 @@ fn repairs_sum_each_hours_rate_from_the_stretch_start_and_mark_an_unsplit_hour()
     let h3 = &by_hour[&UNRESOLVED_HOUR];
     assert_eq!(value(h3, "KRR#0/~unattributed"), &ic(17_500), "an hour the split is not known counts as unattributed");
     assert!(says(value(h3, "KRR#0/t9/v1003"), "split by design is not known"));
-    assert_eq!(value(&by_hour[&9], "KRR#0/t9/v1003"), &ic(7_500), "a new stretch starts the sums again");
-    assert_eq!(value(&by_hour[&10], "KRR#0/t9/v1003"), &ic(15_000));
-    assert_eq!(value(&by_hour[&11], "KRR#0/t9/v1003"), &ic(7_500), "so does a stretch that follows another without a gap");
+    let skiff = |hour: i32| value(&by_hour[&hour], "KRR#0/t9/v1003").measured().unwrap();
+    assert_eq!(skiff(9), skiff(6).checked_add(Fixed::from_i64(7_500, 5).unwrap()).unwrap(), "a new stretch goes on with the sums, the hours between not counted");
+    assert!(value(&by_hour[&9], "KRR#0/~unrecorded").reason().is_some(), "and the hours between are named as a part");
+    assert_eq!(skiff(11), skiff(10).checked_add(Fixed::from_i64(7_500, 5).unwrap()).unwrap(), "so does a stretch that follows another without a gap");
 }
 
 #[test]
@@ -359,6 +360,7 @@ fn loaded_campaign(missed: bool) -> Campaign {
         snapshot(s, TableId::ProductionCountryTotals, &[country]);
         snapshot(s, TableId::ProductionCoverage, &[coverage(ProductionCoverageRow::LINES, None), coverage(ProductionCoverageRow::ROCKET, None)]);
         snapshot(s, TableId::ConstructionSpend, &[spend(0, false, false, 11, Some(spent), 0)]);
+        snapshot(s, TableId::DockyardRepairRates, &[rate(KRR, DockyardRepairRateRow::TOTAL, 0, Some(240_000), true), rate(KRR, DockyardRepairRateRow::UNATTRIBUTED, 0, Some(240_000), true)]);
     });
     Campaign {
         recording,
@@ -370,7 +372,7 @@ fn loaded_campaign(missed: bool) -> Campaign {
 }
 
 #[test]
-fn spending_and_construction_carry_their_totals_across_a_load() {
+fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     let carried = loaded_campaign(false);
     let military = scope(&carried, "military");
     assert_eq!(value(&military[&5], "KRR#0/land/t7/v1001"), &ic(600_000), "before the load the run's own total");
@@ -379,12 +381,17 @@ fn spending_and_construction_carry_their_totals_across_a_load() {
     let built = states(&carried, &construction::DATASET, &[]);
     assert_eq!(value(&built[&5], "KRR#0/new/b11"), &ic(600_000));
     assert_eq!(value(&built[&9], "KRR#0/new/b11"), &ic(640_000), "construction carries the same way");
+    let repaired = states(&carried, &repairs::DATASET, &[]);
+    assert_eq!((value(&repaired[&5], "KRR#0"), value(&repaired[&9], "KRR#0")), (&ic(60_000), &ic(100_000)), "repairs sum every hour of the branch, across the load");
 
     let missed = loaded_campaign(true);
     let whole = value(&scope(&missed, "military")[&9], "KRR#0").clone();
     assert!(matches!(&whole, Value::Partial { value, bound: Bound::AtLeast, .. } if *value == Fixed::from_i64(540_000, 5).unwrap()) && says(&whole, spending::MISSED_AT_LOAD), "hours missed at the load make the carried total a lower bound: {whole:?}");
     let built = value(&states(&missed, &construction::DATASET, &[])[&9], "KRR#0").clone();
     assert!(matches!(&built, Value::Partial { bound: Bound::AtLeast, .. }) && says(&built, spending::MISSED_AT_LOAD), "{built:?}");
+    let repaired = states(&missed, &repairs::DATASET, &[]);
+    assert!(matches!(value(&repaired[&9], "KRR#0/~unattributed"), Value::Partial { value, .. } if *value == Fixed::from_i64(90_000, 5).unwrap()), "the hours missed at the load are not counted, and the rest of the branch is");
+    assert!(value(&repaired[&9], "KRR#0/~unrecorded").reason().is_some(), "and the missed hours are named as a part");
 }
 
 fn options(view: &'static View, pairs: &[(&str, OptionValue)]) -> views::Options {
