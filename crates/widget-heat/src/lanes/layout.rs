@@ -393,15 +393,15 @@ fn readout(f: &Frame<'_>, runs: &[&Run], rect: Rect, cx: &Ctx<'_>) -> PlacedRead
                 && let Some(dom) = parts.iter().max_by_key(|p| p.share.value().measured())
             {
                 let slot = st.readout_value_width.min(fits(rect.x1 - text_x));
-                let primary = cx.shape(&dom.share.text().drawn, TypeRole::Data, Some(slot));
+                let primary = cx.fit_whole(&dom.share.text().drawn, TypeRole::Data, slot);
                 let px = (text_x + slot - primary.width).max(text_x);
                 let after = text_x + slot + st.swatch_gap;
                 let rest = fits(rect.x1 - after);
-                let secondary = (rest > 0.0).then(|| (after, cx.shape(dom.label, TypeRole::Body, Some(rest)), cx.ink(st.muted_ink)));
+                let secondary = (rest > 0.0).then(|| (after, cx.fit_whole(dom.label, TypeRole::Body, rest), cx.ink(st.muted_ink)));
                 return PlacedReadout { rect, swatch, text: Some((px, primary, cx.ink(st.name_ink))), secondary, missing: None, shown };
             }
             let printed = t.printed();
-            let text = cx.shape(&printed, TypeRole::Data, Some(fits(rect.x1 - text_x)));
+            let text = cx.fit_whole(&printed, TypeRole::Data, fits(rect.x1 - text_x));
             PlacedReadout { rect, swatch, text: Some((text_x, text, cx.ink(st.name_ink))), secondary: None, missing: None, shown }
         }
         None => {
@@ -417,7 +417,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
     let key = m.lanes.rows()[i].key.clone();
     let name = facts::lane_name(m, i);
     if facts::is_section(m, i) {
-        let t = cx.shape(&name.drawn, TypeRole::Label, Some(fits(g.body.width())));
+        let t = cx.fit_whole(&name.drawn, TypeRole::Label, fits(g.body.width()));
         return PlacedLane {
             index: i,
             key,
@@ -447,7 +447,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
     });
     let art_unshown = art.as_ref().and_then(|(_, a)| unshown(a, cx));
     let ink = if name.look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let shaped = cx.shape(&name.drawn, TypeRole::Body, Some(fits(g.name_x1 - x)));
+    let shaped = cx.fit_whole(&name.drawn, TypeRole::Body, fits(g.name_x1 - x));
     let track = Rect::new(g.plot.x0, top + st.track_inset, g.plot.x1, top + height - st.track_inset);
     let runs: Vec<&Run> = index.runs(m, &key).collect();
     let next_runs: Vec<&Run> = match (f.next, &f.next_index) {

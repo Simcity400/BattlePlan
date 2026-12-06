@@ -2,7 +2,7 @@ use scene_marks::{ClipId, Color, Corners, Key, Node, Paint, Point, Reach, Rect, 
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
-use widget_core::out::{Moving, Out};
+use widget_core::out::{Eased, Moving, Out};
 use widget_core::paint::{focus_ring, hatch, ramp_id};
 use widget_core::project::{Projection, Window};
 
@@ -140,6 +140,11 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, 
             out.area(t.target.clone(), rect);
         }
         _ => {
+            let shade = match t.look {
+                TileLook::Ramp { t } => Tween::from(t),
+                _ => Tween::from(0.0),
+            };
+            out.eased(Eased { shade, ..Eased::rect(key.child("eased"), lanes_slot(), rect) });
             out.owned(t.target.clone(), Reach::EXACT, |out| match &t.look {
                 TileLook::Ramp { t: at } => {
                     out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
@@ -163,6 +168,7 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, 
                 }
                 TileLook::Track | TileLook::Nothing => {}
             });
+            out.b.select_slot(lanes_slot());
         }
     }
 }
