@@ -351,7 +351,8 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
         let whole = Style { size: taffy::Size { width: auto(), height: length(size.y) }, align_items: AlignItems::STRETCH, ..build::row(0.0) };
         m.boxed(whole, |m| {
             let gap = m.kit.space(SpaceRole::Xs);
-            let side = Style { size: taffy::Size { width: length(c.settings_nav_width), height: auto() }, padding: build::pad(c.settings_nav_pad, c.settings_nav_pad), ..build::column(gap) };
+            let nav_width = if fill { c.settings_nav_compact_width } else { c.settings_nav_width };
+            let side = Style { size: taffy::Size { width: length(nav_width), height: auto() }, padding: build::pad(c.settings_nav_pad, c.settings_nav_pad), ..build::column(gap) };
             let results = (size.y - c.settings_nav_pad - c.settings_nav_pad - c.catalogue_search_height - c.sidebar_pad).max(0.0);
             m.boxed(side, |m| nav(m, at, results, acts));
             hairline(m, false);
@@ -365,7 +366,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
                 });
                 hairline(m, true);
                 let body = (size.y - c.settings_modal_header_height - c.control_stroke).max(0.0);
-                m.scroll(egui::Id::new(("settings page", at)), body, |m| page(m, app, at, inputs, drafts, size.x - c.settings_nav_width - c.control_stroke, acts));
+                m.scroll(egui::Id::new(("settings page", at)), body, |m| page(m, app, at, inputs, drafts, size.x - nav_width - c.control_stroke, acts));
             });
         });
     });
@@ -470,10 +471,19 @@ fn path_field(m: &mut Menu<'_>, id: egui::Id, draft: &mut String, name: &str, pl
     m.boxed(Style { size: taffy::Size { width: length(width), height: auto() }, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| m.field(id, draft, name, placeholder, None))
 }
 
+fn page_pad(c: &scene_style::ChromeStyle, width: f32) -> f32 {
+    if width <= c.settings_narrow_below { c.settings_narrow_pad_x } else { c.page_pad_x }
+}
+
+fn row_room(c: &scene_style::ChromeStyle, width: f32) -> f32 {
+    let pad_x = page_pad(c, width);
+    (width - pad_x - pad_x).min(c.settings_max_width) - c.settings_row_pad_x - c.settings_row_pad_x - c.control_stroke - c.control_stroke
+}
+
 fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &mut BTreeMap<Folder, String>, width: f32, acts: &mut Vec<Act>) {
     let c = m.kit.c;
     let settings = app.settings().value();
-    let pad_x = if width <= c.settings_narrow_below { c.settings_narrow_pad_x } else { c.page_pad_x };
+    let pad_x = page_pad(&c, width);
     let outer = Style { padding: taffy::Rect { left: length(pad_x), right: length(pad_x), top: length(pad_x), bottom: length(c.settings_pad_bottom) }, align_items: AlignItems::CENTER, ..build::column(0.0) };
     m.boxed(outer, |m| {
         let inner = Style { size: taffy::Size { width: percent(1.0), height: auto() }, max_size: taffy::Size { width: length(c.settings_max_width), height: auto() }, ..build::column(0.0) };
@@ -486,7 +496,7 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
             }
             match at {
                 Section::Folders => folders(m, app, drafts, acts),
-                Section::Appearance => appearance(m, app, settings, acts),
+                Section::Appearance => appearance(m, app, settings, row_room(&c, width), acts),
                 Section::Map => map(m, app, settings, inputs.map, acts),
                 Section::About => about(m, app, settings, inputs, acts),
             }
@@ -587,7 +597,7 @@ fn switch(m: &mut Menu<'_>, id: &str, value: bool, label: &str) -> Option<bool> 
     m.switch(egui::Id::new(("settings switch", id)), &mut on, label).changed().then_some(on)
 }
 
-fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, acts: &mut Vec<Act>) {
+fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, room: f32, acts: &mut Vec<Act>) {
     let look = &settings.appearance;
     let with = |edit: &dyn Fn(&mut Settings)| {
         let mut next = settings.clone();
@@ -614,7 +624,7 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, acts: &mut Vec<A
             }
         },
         |m| {
-            settings_row(m, "appearance.themes", true, |m| crate::theme_library::library(m, settings, &mut out, acts));
+            settings_row(m, "appearance.themes", true, |m| crate::theme_library::library(m, settings, room, &mut out, acts));
             files_status(m, app, acts);
         },
     );
@@ -1083,6 +1093,23 @@ mod tests {
         let sections: Vec<Section> = SECTIONS.iter().map(|(section, _)| *section).collect();
         assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Map, Section::About]);
         assert_eq!(section_label(Section::About), "About & Data");
+    }
+
+    #[test]
+    fn the_theme_grid_drops_columns_before_it_squeezes_names() {
+        use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+        let scale = Scale::new(1.0).expect("a unit scale");
+        let kit = Kit::new(&Tokens::resolve(Theme::built_in(Mode::Light), scale), &FamilyStyles::at(scale), true);
+        let c = &kit.c;
+        let shown = |window: f32| {
+            let fill = window < c.settings_modal_fill_below;
+            let modal = if fill { window } else { (window - c.settings_modal_margin - c.settings_modal_margin).min(c.settings_modal_max_width) };
+            let nav = if fill { c.settings_nav_compact_width } else { c.settings_nav_width };
+            crate::theme_library::columns(&kit, row_room(c, modal - nav - c.control_stroke))
+        };
+        assert_eq!(shown(1600.0), 3);
+        assert_eq!(shown(680.0), 2, "a full-window Settings at 680 px keeps two named columns");
+        assert_eq!(shown(360.0), 1);
     }
 
     #[test]
