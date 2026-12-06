@@ -121,17 +121,32 @@ fn below_the_compact_width_every_header_chip_is_an_icon() {
     }
 }
 
+struct Withheld;
+
+impl crate::art::ArtAtlas for Withheld {
+    fn sprite(&self, handle: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
+        (handle == "flag:WHD").then_some(scene_marks::ArtId(1))
+    }
+
+    fn placeholder(&self, sprite: scene_marks::ArtId) -> bool {
+        sprite == scene_marks::ArtId(1)
+    }
+}
+
 #[test]
 fn a_compact_country_chip_whose_flag_is_missing_keeps_the_country_name() {
     let k = kit();
-    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let unflagged = FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(Art::missing("ARV", "No game folder is set")), count: None }), ..content() };
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0).with_art(&Withheld);
+    let chip = |art: Art| FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(art), count: None }), ..content() };
     let country = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| p.control == FrameControl::Country).expect("a country chip").look;
-    let compacted = (k.styles.frame.compact_width as i32..=900).rev().step_by(10).map(|w| w as f32).find(|w| frame::layout(&content(), *w, 300.0, true, &cx).stage >= 2).expect("a width where the header compacts");
-    assert!(matches!(country(&content(), compacted), frame::Look::Chip { text: None, flag: Some(_), .. }), "with its flag, a compact chip is the flag alone");
-    assert!(matches!(country(&unflagged, compacted), frame::Look::Chip { text: Some(_), flag: None, .. }), "without its flag, a compact chip still names the country, never a bare placeholder");
-    assert!(matches!(country(&unflagged, 380.0), frame::Look::Chip { text: None, flag: None, glyph: Some((_, crate::Icon::Flag)), .. }), "as an icon, a chip without its flag is the flag glyph");
-    assert!(matches!(country(&unflagged, 900.0), frame::Look::Chip { text: Some(_), flag: Some(_), .. }), "in full, the missing flag keeps its named placeholder beside the name");
+    let flagged = chip(Art::new("flag:ARV", "ARV"));
+    let compacted = (k.styles.frame.compact_width as i32..=900).rev().step_by(10).map(|w| w as f32).find(|w| frame::layout(&flagged, *w, 300.0, true, &cx).stage >= 2).expect("a width where the header compacts");
+    assert!(matches!(country(&flagged, compacted), frame::Look::Chip { text: None, flag: Some(_), .. }), "with its flag, or while it loads, a compact chip is the flag alone");
+    for unflagged in [chip(Art::missing("ARV", "No flag is recorded")), chip(Art::new("flag:WHD", "WHD"))] {
+        assert!(matches!(country(&unflagged, compacted), frame::Look::Chip { text: Some(_), flag: None, .. }), "without its flag, a compact chip still names the country, never a bare placeholder");
+        assert!(matches!(country(&unflagged, 380.0), frame::Look::Chip { text: None, flag: None, glyph: Some((_, crate::Icon::Flag)), .. }), "as an icon, a chip without its flag is the flag glyph");
+        assert!(matches!(country(&unflagged, 900.0), frame::Look::Chip { text: Some(_), flag: Some(_), .. }), "in full, the missing flag keeps its named placeholder beside the name");
+    }
 }
 
 #[test]
