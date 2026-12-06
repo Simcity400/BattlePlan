@@ -611,7 +611,7 @@ pub fn while_following(given: &std::collections::BTreeMap<String, OptionValue>, 
 }
 
 pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<String, OptionValue>) -> Result<views::Options, String> {
-    let given = given.iter().map(|(name, value)| {
+    let given = given.iter().filter(|(name, _)| view.options.iter().any(|spec| spec.name == name.as_str())).map(|(name, value)| {
         let value = match value {
             OptionValue::Choice(choice) => views::OptionValue::Choice(Arc::from(choice.as_str())),
             OptionValue::Toggle(on) => views::OptionValue::Toggle(*on),
@@ -661,6 +661,14 @@ mod tests {
             }
         }
         assert!(offered >= 10, "the time charts offer the follow mode: {offered}");
+    }
+
+    #[test]
+    fn a_saved_option_the_view_no_longer_offers_is_left_out_and_the_widget_still_reads() {
+        use app_state::layout::OptionValue;
+        let view = super::find(&app_state::layout::ViewRef { kind: "equipment-stockpile".into(), view: "bars".into() }).expect("the stockpile table is catalogued");
+        let saved: std::collections::BTreeMap<String, OptionValue> = [("layout".to_owned(), OptionValue::Choice("sum".to_owned()))].into();
+        assert!(super::options(view, &saved).is_ok(), "a page saved before the stockpile's layout choice was retired still opens");
     }
 
     #[test]
