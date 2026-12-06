@@ -1385,6 +1385,9 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("stack", |out| {
             out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: false, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0, leader: None }] });
         }),
+        ("layered", |out| {
+            out.layered([(Key::of("m"), 2.0)]);
+        }),
         ("want_art", |out| out.want_art(&Arc::from("flag:1"), [20, 13])),
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
@@ -1451,6 +1454,7 @@ fn every_declaration_through_out_survives_a_kept_group() {
     assert_eq!(a.domains, b.domains, "domain");
     assert_eq!(a.projections, b.projections, "project");
     assert_eq!(a.stacks, b.stacks, "stack");
+    assert_eq!(a.painted, b.painted, "layered");
     assert_eq!(a.wants, b.wants, "want_art, wake_after");
     assert_eq!(a.ranked, b.ranked, "ranked");
     assert_eq!(a.lengths, b.lengths, "length");

@@ -41,22 +41,35 @@ pub struct SlottedDate {
     pub label: String,
     pub parts: Vec<(ShapedText, f32)>,
     pub width: f32,
+    texts: Vec<String>,
+    slots: Option<(TypeRole, crate::date::SlotWidths)>,
 }
 
-pub fn slotted_date(hour: i32, year: bool, role: TypeRole, cx: &Ctx<'_>) -> SlottedDate {
-    let width = |text: &str| cx.shape(text, role, None).width;
-    let gap = width("0 0") - width("00");
-    match crate::date::date_slots(hour, year, false, gap, |_, text| width(text)) {
+pub fn slotted_date(hour: i32, year: bool, role: TypeRole, cx: &Ctx<'_>, prior: Option<&SlottedDate>) -> SlottedDate {
+    let prior = prior.filter(|p| p.slots.is_some_and(|(r, _)| r == role));
+    let known: std::cell::RefCell<Vec<(String, ShapedText)>> = std::cell::RefCell::new(prior.map(|p| p.texts.iter().cloned().zip(p.parts.iter().map(|(t, _)| t.clone())).collect()).unwrap_or_default());
+    let shaped = |text: &str| {
+        if let Some((_, t)) = known.borrow().iter().find(|(k, _)| k == text) {
+            return t.clone();
+        }
+        let t = cx.shape(text, role, None);
+        known.borrow_mut().push((text.to_owned(), t.clone()));
+        t
+    };
+    let slots = prior.and_then(|p| p.slots).map_or_else(|| crate::date::SlotWidths::measure(shaped("0 0").width - shaped("00").width, |_, text| shaped(text).width), |(_, s)| s);
+    match crate::date::place_slots(hour, year, false, slots, |_, text| shaped(text).width) {
         Some(s) => SlottedDate {
             label: s.parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" "),
-            parts: s.parts.iter().map(|p| (cx.shape(&p.text, role, None), p.x)).collect(),
+            parts: s.parts.iter().map(|p| (shaped(&p.text), p.x)).collect(),
             width: s.width,
+            texts: s.parts.into_iter().map(|p| p.text).collect(),
+            slots: Some((role, slots)),
         },
         None => {
             let label = crate::date::format_day(hour);
             let text = cx.shape(&label, role, None);
             let width = text.width;
-            SlottedDate { label, parts: vec![(text, 0.0)], width }
+            SlottedDate { texts: vec![label.clone()], label, parts: vec![(text, 0.0)], width, slots: None }
         }
     }
 }

@@ -105,7 +105,7 @@ fn date_label(hour: i32, yearly: bool) -> String {
 }
 
 #[expect(clippy::too_many_lines, reason = "the split layout places the legend, the unit, every panel's head, stack, total and dates from one set of measurements")]
-pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'_>, before: Option<ChartLayout>, epoch: u64) -> ChartLayout {
+pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'_>, before: Option<ChartLayout>, jump: bool) -> ChartLayout {
     let st = &cx.styles.time_chart;
     let spec = model.spec();
     let totals: Vec<RowKey> = model.keys().filter(|k| model.role(k) != Role::Part && model.role(k) != Role::Tail).cloned().collect();
@@ -234,7 +234,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let hover = hover(model, state, &place);
     let playback = state.playback.and_then(|p| Some((p, model.offset(p)? as f32))).filter(|(_, at)| *at < head as f32 && *at >= w0);
     let fresh = Stamp::fresh;
-    let kept = before.as_ref().filter(|b| b.epoch == epoch && b.panels.as_ref() == Some(&place) && b.playback == playback && b.body == body);
+    let kept = before.as_ref().filter(|b| !jump && b.panels.as_ref() == Some(&place) && b.playback == playback && b.body == body);
     let stamps = Stamps {
         chunks: Vec::new(),
         overlays: fresh(),
@@ -252,7 +252,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         unit: fresh(),
     };
     let target = (0.0, top);
-    let domain = Domain { key: axis_key(epoch), target, data: Tween::from((0.0, most.max(0.0))) };
+    let domain = Domain { key: axis_key(), target, data: Tween::from((0.0, most.max(0.0))) };
     ChartLayout {
         body,
         plot,
@@ -302,9 +302,9 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         months: None,
         unit: None,
         playback,
-        epoch,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
         panels: Some(place),
+        value_slot: (Vec::new(), 0.0),
         stamps,
     }
 }
@@ -324,7 +324,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
         .panels
         .iter()
         .map(|q| {
-            let key = Key::of(("tc", "panel", l.epoch, q.key.as_str()));
+            let key = Key::of(("tc", "panel", q.key.as_str()));
             out.project(Projection { key, x: None, y: Some((l.domain.key, (q.plot.y1, q.plot.y0))), point: None, fade: None, opacity: 1.0 });
             key
         })
