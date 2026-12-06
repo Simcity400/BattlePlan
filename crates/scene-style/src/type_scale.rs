@@ -112,6 +112,20 @@ impl TypeScale {
             TypeRole::Label => &mut self.label,
             TypeRole::LabelStrong => &mut self.label_strong,
             TypeRole::Micro => &mut self.micro,
+            TypeRole::ShellBrand => &mut self.shell_brand,
+            TypeRole::ShellCampaign => &mut self.shell_campaign,
+            TypeRole::ShellCaption => &mut self.shell_caption,
+            TypeRole::ShellNav => &mut self.shell_nav,
+            TypeRole::ShellNavCurrent => &mut self.shell_nav_current,
+            TypeRole::ShellNavChild => &mut self.shell_nav_child,
+            TypeRole::ShellNavChildCurrent => &mut self.shell_nav_child_current,
+            TypeRole::ShellPill => &mut self.shell_pill,
+            TypeRole::ShellChip => &mut self.shell_chip,
+            TypeRole::ShellSpeed => &mut self.shell_speed,
+            TypeRole::ShellTick => &mut self.shell_tick,
+            TypeRole::ShellTickMajor => &mut self.shell_tick_major,
+            TypeRole::ShellDay => &mut self.shell_day,
+            TypeRole::ShellYear => &mut self.shell_year,
         }
     }
 }

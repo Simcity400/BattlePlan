@@ -14,6 +14,7 @@ name = "battleplan"
 path = "src/main.rs"
 
 [dependencies]
+taffy.workspace = true
 widget-time-chart.workspace = true
 notify.workspace = true
 same-file.workspace = true

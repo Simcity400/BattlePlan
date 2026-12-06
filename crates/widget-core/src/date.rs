@@ -1,5 +1,5 @@
 pub use game_base::calendar::{
-    GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
+    DAYS_PER_YEAR, GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
     first_hour_of_month, game_date,
 };
 

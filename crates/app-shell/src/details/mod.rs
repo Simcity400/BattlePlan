@@ -139,13 +139,20 @@ pub enum Pane<'a> {
 }
 
 pub fn stacked<'a>(
-    analytics: bool,
+    page: Option<crate::headless::draw::PixelClip>,
     map: Option<(&'a mut dyn crate::headless::draw::PreparedPass, Option<crate::headless::draw::PixelClip>)>,
     panes: Vec<Pane<'a>>,
     chrome: Option<&'a mut dyn crate::headless::draw::PreparedPass>,
 ) -> Vec<crate::headless::draw::Layer<'a>> {
     use crate::headless::draw::Layer;
-    let mut layers = layers(analytics, map, Vec::new(), None);
+    let mut layers = vec![Layer::Backdrop { renderer: 0 }];
+    if let Some(clip) = page {
+        layers.push(Layer::Page { renderer: 0, clip });
+    }
+    if let Some((pass, clip)) = map {
+        layers.push(Layer::Map { pass, clip });
+    }
+    layers.push(Layer::Above { renderer: 0 });
     for pane in panes {
         match pane {
             Pane::Rows(widget, clip) => layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) }),

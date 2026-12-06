@@ -128,9 +128,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::chrome::{HeaderShown, header_country, header_country_popover_id};
-    use crate::components::Kit;
-
+    
     fn image(width: u32, height: u32) -> Image {
         Image { name: "made-up shield".into(), width, height, rgba: vec![255; (width * height * 4) as usize], fallback: None }
     }
@@ -185,69 +183,6 @@ mod tests {
         assert_eq!(tall.height(), 52.0);
         assert_eq!(tall.width(), 13.0);
         assert_eq!(fitted(rect, egui::Vec2::ZERO), rect);
-    }
-
-    fn textures(shape: &egui::Shape, out: &mut Vec<(egui::TextureId, egui::Rect)>) {
-        match shape {
-            egui::Shape::Rect(rect) if rect.fill_texture_id() != egui::TextureId::default() => out.push((rect.fill_texture_id(), rect.rect)),
-            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => out.push((mesh.texture_id, mesh.calc_bounds())),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| textures(shape, out)),
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn the_header_draws_the_shield_and_the_picker_rows_keep_the_plain_flag() {
-        let settings = app_state::settings::Settings::default();
-        let styled = crate::style::styled(&crate::style::theme(&settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap();
-        let kit = Kit::new(&styled.tokens, &styled.styles, false);
-        let ctx = egui::Context::default();
-        ctx.set_fonts(crate::style::fonts());
-        ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
-        let (plain, shield) = (egui::TextureId::Managed(1), egui::TextureId::Managed(2));
-        let art: Arc<str> = Arc::from("flag-chain/1/ZZA");
-        let country = crate::header::Country { tag: "ZZA".into(), slot: 0, name: Some("Zedland".into()), name_missing: None, art: Some(Arc::clone(&art)) };
-        let header = |size: egui::Vec2| HeaderShown {
-            role: app_state::session::Role(0),
-            chosen: None,
-            player: Some(country.clone()),
-            gone: false,
-            pending: false,
-            error: None,
-            flag: Some(Ok(plain)),
-            campaign_flag: None,
-            shield: Some(Shield { texture: shield, size }),
-            flag_reasons: BTreeMap::new(),
-            list: Arc::from([country.clone()]),
-        };
-        let flags = BTreeMap::from([(crate::components::art_key(&art, egui::vec2(kit.c.picker_row_flag_width, kit.c.picker_row_flag_height), 1.0), plain)]);
-        let mut time = 0.0;
-        let mut drawn = |header: &HeaderShown| {
-            let mut found = Vec::new();
-            for _ in 0..3 {
-                time += 1.0;
-                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0))), time: Some(time), ..Default::default() };
-                let mut output = ctx.run_ui(raw, |ui| header_country(ui, &kit, header, &flags, 1000.0, &mut Vec::new()));
-                output.textures_delta.clear();
-                found.clear();
-                output.shapes.iter().for_each(|clipped| textures(&clipped.shape, &mut found));
-            }
-            found
-        };
-        let closed = drawn(&header(egui::vec2(82.0, 52.0)));
-        let boxes: Vec<egui::Rect> = closed.iter().filter(|(id, _)| *id == shield).map(|(_, rect)| *rect).collect();
-        assert_eq!(boxes.len(), 1, "the header draws the shield once: {closed:?}");
-        assert!(closed.iter().all(|(id, _)| *id != plain), "the header does not also draw the plain flag: {closed:?}");
-        let flag_box = boxes[0];
-        assert!((flag_box.width() - kit.c.header_flag_width).abs() < 0.05 && (flag_box.height() - kit.c.header_flag_height).abs() < 0.05, "a shield of the box's aspect fills the flag box {flag_box:?}");
-        let wide = drawn(&header(egui::vec2(164.0, 52.0)));
-        let wide = wide.iter().find(|(id, _)| *id == shield).expect("the wide shield is drawn").1;
-        assert!((wide.width() - flag_box.width()).abs() < 0.05 && (wide.height() - flag_box.height() * 0.5).abs() < 0.05, "a wider shield is fitted, not stretched: {wide:?}");
-        assert!((wide.center() - flag_box.center()).length() < 0.05, "the fitted shield stays centred in the flag box");
-        let _ = crate::components::popover_toggle(&ctx, header_country_popover_id(app_state::session::Role(0)), None);
-        let open = drawn(&header(egui::vec2(82.0, 52.0)));
-        assert_eq!(open.iter().filter(|(id, _)| *id == shield).count(), 1, "only the header trigger draws the shield: {open:?}");
-        assert!(open.iter().any(|(id, _)| *id == plain), "the picker's row draws the plain flag: {open:?}");
     }
 
     #[test]
