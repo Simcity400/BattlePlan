@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::check::{token, Explore};
 use crate::document::{Persisted, SaveEffect, SaveEvent, WriteStatus};
 use crate::machine::{Machine, Outcome};
-use crate::settings::{Settings, Theme, ThemeEditor, ThemeEffect, ThemeEvent, NAME_A_THEME};
+use crate::settings::{CatalogueLook, CatalogueView, GalleryColumns, Settings, Theme, ThemeEditor, ThemeEffect, ThemeEvent, NAME_A_THEME};
 
 fn theme(id: &str, name: &str, accent: &str) -> Theme {
     Theme { id: id.into(), name: name.into(), dark: BTreeMap::from([("accent".into(), accent.into())]), light: BTreeMap::new() }
@@ -31,6 +31,19 @@ fn a_settings_document_holding_dropped_appearance_fields_restores_without_them()
     assert_ne!(old, text);
     let restored: crate::document::Stored<Settings> = serde_json::from_str(&old).unwrap();
     assert_eq!(restored.0, value);
+}
+
+#[test]
+fn the_catalogue_reopens_in_the_view_last_used_and_older_settings_open_it_as_a_list() {
+    let mut value = Settings::default();
+    value.catalogue = CatalogueView { look: CatalogueLook::Gallery, columns: GalleryColumns::Three };
+    let text = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
+    let restored: crate::document::Stored<Settings> = serde_json::from_str(&text).unwrap();
+    assert_eq!(restored.0.catalogue, value.catalogue);
+    let older = text.replacen(",\"catalogue\":{\"look\":\"Gallery\",\"columns\":\"Three\"}", "", 1);
+    assert_ne!(older, text, "the catalogue view is written with the settings");
+    let restored: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
+    assert_eq!(restored.0.catalogue, CatalogueView { look: CatalogueLook::List, columns: GalleryColumns::Two }, "settings saved before the gallery open the catalogue as a list");
 }
 
 #[test]

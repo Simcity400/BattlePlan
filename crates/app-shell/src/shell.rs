@@ -1348,6 +1348,7 @@ impl Shell {
         self.passes.end(Pass::Details);
         self.paint_frame(dt);
         self.paint_menus();
+        self.dashboard.raise_previews(&mut self.renderer);
         if let Some(target) = target {
             let map_clip = self.map_clip();
             self.draw(target, map_clip, analytics);
@@ -2297,7 +2298,14 @@ impl Shell {
         }
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
-        let placements = self.app.pages().placements().to_vec();
+        let mut placements = self.app.pages().placements().to_vec();
+        let picking = matches!(crate::arrange::editing(&self.app), Some((_, app_state::pages::Panel::Picker { .. })));
+        for shown in self.chrome.catalogue_previews().iter().filter(|_| picking) {
+            if let Some(preview) = self.app.pages().catalogue().placement(&shown.view, shown.placement, None) {
+                placements.push(preview);
+                rects.insert(shown.placement, pixels(shown.rect, ppp));
+            }
+        }
         let picked = match self.app.frames() {
             app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
             _ => None,

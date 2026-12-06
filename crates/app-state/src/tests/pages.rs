@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::check::Explore;
 use crate::layout::{self, Catalogue, Cell, Change, Countries, DefaultPage, LayoutId, OptionEntry, OptionKind, OptionValue, PageId, Placement, PlacementId, PresetEntry, PresetId, Size, TimeKind, TimeMode, ViewEntry, ViewRef, COLUMNS};
 use crate::machine::{Ignored, Machine, Outcome};
-use crate::pages::{Edit, Pages, PagesEffect, PagesEvent, SaveAs, Shift, KEEP_A_PAGE};
+use crate::pages::{Edit, Pages, PagesEffect, PagesEvent, Panel, SaveAs, Shift, KEEP_A_PAGE};
 
 pub fn view(kind: &str) -> ViewRef {
     ViewRef { kind: kind.into(), view: "main".into() }
@@ -149,8 +149,7 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         17 => PagesEvent::Query(["", "ba"][pick as usize % 2].into()),
         18 => PagesEvent::Pick(some_view),
         19 | 20 => PagesEvent::Add(some_view),
-        36 => PagesEvent::PickPreset(some_preset),
-        37 => PagesEvent::AddPreset(some_preset),
+        36 | 37 => PagesEvent::AddPreset(some_preset),
         21 => PagesEvent::Move(id, (pick % 14) as u16, (pick / 5 % 30) as u16),
         22 => PagesEvent::Resize(id, (pick % 14) as u16, (pick / 3 % 12) as u16),
         23 => PagesEvent::Remove(id),
@@ -206,8 +205,10 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     assert_eq!(pages.kind(), "viewing", "discarding a clean draft just leaves editing");
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Picker);
+    pages.step(PagesEvent::Pick(view("chart")));
     pages.step(PagesEvent::Add(view("table")));
     assert!(pages.dirty(&overview));
+    assert!(matches!(pages.edit(&overview), Edit::Editing { panel: Panel::Picker { chosen: Some(chosen), .. }, .. } if *chosen == view("chart")), "adding keeps the picker open on its chosen view");
     assert_eq!(pages.step(PagesEvent::Discard), Outcome::Ignored(Ignored::NotNow), "an open picker takes only its own events");
     pages.step(PagesEvent::Back);
     pages.step(PagesEvent::Discard);
@@ -690,9 +691,7 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     let before = pages.placements().len();
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Picker);
-    assert_eq!(pages.step(PagesEvent::PickPreset(PresetId("absent".into()))), Outcome::Refused(crate::machine::Refusal(layout::unknown_preset(&PresetId("absent".into())))));
     assert_eq!(pages.step(PagesEvent::AddPreset(PresetId("absent".into()))), Outcome::Refused(crate::machine::Refusal(layout::unknown_preset(&PresetId("absent".into())))));
-    assert!(pages.step(PagesEvent::PickPreset(preset.id.clone())).applied());
     assert!(pages.step(PagesEvent::AddPreset(preset.id.clone())).applied());
     pages.step(PagesEvent::Back);
     let effects = pages.step(PagesEvent::Done).effects();
@@ -710,7 +709,6 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     assert_eq!(added.options.get("top"), Some(&OptionValue::Count(Some(10))), "non-preset options keep the view defaults");
     assert_eq!(catalogue.unavailable(added), None);
     assert!(preset.matches(added));
-    assert!(!catalogue.matches_view_entry(added, &view("bars")), "a placement matching a non-default preset does not count as the default view");
 
     let mut dynamic = Pages::new(catalogue, None);
     let recorded = PresetEntry {
