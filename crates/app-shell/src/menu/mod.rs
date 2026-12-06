@@ -91,8 +91,10 @@ pub struct Sheet {
     pub origin: (f32, f32),
     pub laid: Arc<Laid>,
     pub opacity: f32,
-    pub radius: scene_style::RadiusRole,
+    pub radius: Option<scene_style::RadiusRole>,
+    pub elevation: Option<scene_style::ElevationRole>,
     pub scrim: Option<Rect>,
+    pub layer: egui::LayerId,
 }
 
 impl Sheet {

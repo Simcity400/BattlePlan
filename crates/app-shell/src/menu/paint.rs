@@ -22,7 +22,8 @@ struct Sheeted<'p> {
     p: &'p Painter<'p>,
     opacity: f32,
     origin: (f32, f32),
-    corner: RadiusRole,
+    corner: Option<RadiusRole>,
+    elevation: Option<scene_style::ElevationRole>,
 }
 
 impl Sheeted<'_> {
@@ -55,7 +56,10 @@ impl Sheeted<'_> {
         material.flat_tint = material.tint;
         material.edge = fade(tokens.colour(c.overlay_edge));
         material.highlight = fade(tokens.colour(c.overlay_highlight));
-        material.radius = self.radius(self.corner);
+        material.radius = self.corner.map_or(0.0, |role| self.radius(role));
+        if let Some(role) = self.elevation {
+            material.shadow = tokens.elevation.get(role);
+        }
         for layer in &mut material.shadow {
             layer.colour = fade(layer.colour);
         }
@@ -243,7 +247,7 @@ impl Painter<'_> {
     pub fn build(&self, sheets: &[Sheet]) -> (Build, Vec<(Arc<str>, ArtSize)>) {
         let mut out: Out<()> = Out::new();
         for (n, sheet) in sheets.iter().enumerate() {
-            let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin, corner: sheet.radius };
+            let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin, corner: sheet.radius, elevation: sheet.elevation };
             if let Some(scrim) = sheet.scrim {
                 out.b.rect(Key::of(("menu scrim", n)), at.r(scrim.translate(-sheet.origin.0, -sheet.origin.1)), &RectStyle::fill(faded(at.ink(self.c.scrim_band), self.c.scrim_opacity)));
             }

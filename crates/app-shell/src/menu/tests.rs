@@ -186,3 +186,48 @@ fn a_menu_widens_to_its_longest_one_line_row_while_a_long_note_wraps_inside_it()
     assert!(shown.height() > kit.tokens.type_scale.get(scene_style::TypeRole::Label).line_height * 1.5, "the note wraps: {shown:?}");
 }
 
+
+#[test]
+fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_disappears() {
+    let (ctx, kit) = (ctx(), kit());
+    let text_at = egui::pos2(60.0, 76.0);
+    let frame = |modal_open: bool| {
+        let out = ctx.run_ui(input(0.0, Vec::new()), |ui| {
+            ui.painter().text(text_at, egui::Align2::LEFT_TOP, "typed under the overlay and running well past its right edge", egui::FontId::proportional(14.0), egui::Color32::WHITE);
+            let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)));
+            let _ = popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("cover menu"), anchor, "Cover Menu"), |m| {
+                m.item(&MenuItem::new("Over The Text"));
+            });
+            if modal_open {
+                let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("cover modal"), label: "Cover Modal", size: egui::vec2(200.0, 120.0), radius: None }, |m| m.space(10.0));
+            }
+            super::host::cover(ui.ctx());
+        });
+        let menu = sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("cover menu")).map(|sheet| egui_rect(sheet.rect())).expect("the menu is shown");
+        let text = out.shapes.into_iter().find(|clipped| matches!(clipped.shape, egui::Shape::Text(_))).expect("the text is painted");
+        (menu, text.clip_rect, text.shape.visual_bounding_rect())
+    };
+    frame(false);
+    let (menu, clip, bounds) = frame(false);
+    assert!(bounds.intersects(menu), "the test text lies under the menu: {bounds:?} {menu:?}");
+    assert!(!clip.intersects(menu), "the text is cut back clear of the menu: {clip:?} {menu:?}");
+    assert!(clip.intersect(bounds).is_positive(), "the uncovered side of the text still shows: {clip:?}");
+    frame(true);
+    let (_, clip, bounds) = frame(true);
+    assert!(!clip.intersect(bounds).is_positive(), "under a modal's scrim the text is hidden: {clip:?}");
+}
+
+#[test]
+fn a_modal_sheet_lifts_with_the_modal_elevation_and_a_full_window_one_has_square_corners() {
+    let (ctx, kit) = (ctx(), kit());
+    let run = |radius| {
+        let _ = ctx.run_ui(input(0.0, Vec::new()), |ui| {
+            let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("lift modal"), label: "Lift", size: egui::vec2(300.0, 200.0), radius }, |m| m.space(10.0));
+        });
+        sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("lift modal")).expect("the modal is shown")
+    };
+    let sheet = run(Some(kit.c.overlay_radius));
+    assert_eq!(sheet.elevation, Some(kit.c.modal_elevation));
+    assert!(sheet.scrim.is_some());
+    assert_eq!(run(None).radius, None, "a full-window modal keeps square corners");
+}

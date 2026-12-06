@@ -19,7 +19,7 @@ pub struct Modal<'a> {
     pub id: Id,
     pub label: &'a str,
     pub size: Vec2,
-    pub radius: RadiusRole,
+    pub radius: Option<RadiusRole>,
 }
 
 pub struct ModalResponse<R> {
@@ -82,7 +82,7 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
     let backdrop = egui::Area::new(modal.id.with("backdrop")).order(egui::Order::Middle).fixed_pos(viewport.min).constrain(false).show(ctx, |ui| ui.interact(viewport, modal.id.with("backdrop hit"), egui::Sense::click()));
     ctx.memory_mut(|memory| memory.set_modal_layer(backdrop.response.layer_id));
     let size = modal.size;
-    let shape = Surface { id: modal.id, label: modal.label, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(size.x), min_width: size.x, max_height: Some(size.y), interactable: true, scrim: true, radius: modal.radius };
+    let shape = Surface { id: modal.id, label: modal.label, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(size.x), min_width: size.x, max_height: Some(size.y), interactable: true, scrim: true, radius: modal.radius, elevation: Some(c.modal_elevation) };
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
     let centred = egui::Align2::CENTER_CENTER.align_size_within_rect(size, viewport).min.round();
     let place = |_: Vec2| egui::pos2(centred.x, centred.y + rise);
