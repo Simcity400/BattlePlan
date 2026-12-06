@@ -1,7 +1,7 @@
+use content_reader_localisation::localisation::{Argument, Localisation, View, localised_with};
 
-use crate::catalogue::{self, View};
-use content_reader_politics::ideas::{Idea, IdeaContent};
-use content_reader_localisation::localisation::Argument;
+use crate::ideas::{Idea, IdeaContent};
+use crate::names::NameLists;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IdeaCountry<'a> {
@@ -28,8 +28,8 @@ const ADVISOR_NAME_PATTERN: &str = "POLITICS_ADVISOR_NAME_PATTERN";
 
 pub fn idea_name(
     ideas: &IdeaContent,
-    names: &content_reader_politics::names::NameLists,
-    localisation: &content_reader_localisation::localisation::Localisation,
+    names: &NameLists,
+    localisation: &Localisation,
     token: &str,
     country: IdeaCountry<'_>,
 ) -> Result<IdeaName, String> {
@@ -85,8 +85,8 @@ pub fn idea_name(
 }
 
 fn generated_idea_name(
-    names: &content_reader_politics::names::NameLists,
-    localisation: &content_reader_localisation::localisation::Localisation,
+    names: &NameLists,
+    localisation: &Localisation,
     idea: &Idea,
     country: IdeaCountry<'_>,
     look: CountryLook<'_>,
@@ -112,7 +112,7 @@ fn generated_idea_name(
             .map_err(|refused| format!("the drawn {part} of a generated advisor name is {refused}"))
     };
     let (first, surname) = (text("name", first)?, text("surname", surname)?);
-    catalogue::localised_with(
+    localised_with(
         localisation,
         ADVISOR_NAME_PATTERN,
         &[
