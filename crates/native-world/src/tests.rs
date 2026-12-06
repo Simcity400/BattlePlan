@@ -1690,26 +1690,23 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
     let (Program::Stamped(views::Stamped::Bars(race_fn)), Program::Stamped(views::Stamped::Table(table_fn))) = (race.program, table.program) else { panic!("game-score race and table are stamped") };
     let one = 100_000;
     let mod_zeroing_four = [one, 0, 0, 0, 0, 10_000];
-    let cases: [([i64; 6], &str, Option<&str>); 8] = [
-        (mod_zeroing_four, "total", Some("army, navy and air score multipliers at 0")),
-        (mod_zeroing_four, "industry", Some("industry score multiplier at 0")),
-        (mod_zeroing_four, "land", None),
-        ([one, 0, one, 0, 0, one], "total", None),
-        ([one, 0, one, 0, 0, one], "army", Some("army score multiplier at 0")),
-        ([0, one, one, one, one, one], "total", Some("total score multiplier at 0")),
-        ([0; 6], "total", Some("total score multiplier at 0")),
-        ([one; 6], "total", None),
+    let cases: [([i64; 6], &str, bool); 8] = [
+        (mod_zeroing_four, "total", true),
+        (mod_zeroing_four, "industry", true),
+        (mod_zeroing_four, "land", false),
+        ([one, 0, one, 0, 0, one], "total", false),
+        ([one, 0, one, 0, 0, one], "army", true),
+        ([0, one, one, one, one, one], "total", true),
+        ([0; 6], "total", true),
+        ([one; 6], "total", false),
     ];
-    for (raw, by, said) in cases {
+    for (raw, by, zeroed) in cases {
         let sides = [views::Side::Read(multipliers(raw))];
         let rank = [("rankBy".to_owned(), OptionValue::Choice(Arc::from(by)))];
         let bars = race_fn(&race.options(rank.clone()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
-        let named = |empty: Option<&str>| match said {
-            Some(said) => empty.is_some_and(|e| e.contains(said)),
-            None => !empty.is_some_and(|e| e.contains("multiplier")),
-        };
+        let named = |empty: Option<&str>| (empty == Some(crate::game_score::NO_SCORE)) == zeroed;
         let empty = bars.spec.0.empty.as_deref().map(str::to_owned);
-        assert!(named(empty.as_deref()), "the race ranked by {by} under {raw:?} blames the multipliers that zero that score, and only those: {empty:?}");
+        assert!(named(empty.as_deref()), "the race ranked by {by} under {raw:?} says there is no current score only when the multipliers zero it: {empty:?}");
         let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
         let empty = rows.spec().empty.as_ref().map(|e| e.message.to_string());
         assert!(named(empty.as_deref()), "and so does the table ranked by {by} under {raw:?}: {empty:?}");

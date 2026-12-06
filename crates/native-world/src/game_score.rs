@@ -16,19 +16,16 @@ use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_N
 use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
 
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
-const TOTAL_ZEROED: &str = "The total score is zero for every country: this recording's game ran the total score multiplier at 0.";
-const TOTAL_PARTS_ZEROED: &str = "The total score is zero for every country: it adds only the army, navy and air scores, and this recording's game ran the army, navy and air score multipliers at 0.";
+pub const NO_SCORE: &str = "No current score.";
 
 fn zeroed(beside: &Beside<'_>, by: &str) -> Option<String> {
     let Some(views::Side::Read(state)) = beside.of(&SCORE_MULTIPLIERS) else { return None };
     let zero = |key: &str| score_multipliers::zero(state, key);
-    match by {
-        "total" if zero("total") => Some(TOTAL_ZEROED.to_owned()),
-        "total" if ["army", "navy", "air"].into_iter().all(zero) => Some(TOTAL_PARTS_ZEROED.to_owned()),
-        "total" => None,
-        part if zero(part) => Some(format!("The {part} score is zero for every country: this recording's game ran the {part} score multiplier at 0.")),
-        _ => None,
-    }
+    let zeroed = match by {
+        "total" => zero("total") || ["army", "navy", "air"].into_iter().all(zero),
+        part => zero(part),
+    };
+    zeroed.then(|| NO_SCORE.to_owned())
 }
 
 pub const RANK_BY: OptionSpec = OptionSpec {
