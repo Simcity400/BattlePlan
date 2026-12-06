@@ -1081,6 +1081,19 @@ fn placed(visible: &[crate::Placed]) -> Vec<String> {
 }
 
 
+fn kept_case(spec: ModelSpec, changes: &[(Change, Vec<PokeSpec>)], with_next: bool, size: (f32, f32), seed: u64) -> Result<(), String> {
+    let kit = Kit::new();
+    let view = |l: &BarsLayout| placed(&l.visible).join("\n");
+    let refused = bars_refused();
+    widget_core::testing::kept_matches_full(&bars_kit(&kit, &view, &refused, seed), &steps_of(spec, changes, with_next, size)).map(drop)
+}
+
+#[test]
+fn kept_rows_match_a_full_rebuild_where_the_property_found_a_difference() {
+    let zeros = |n: usize, ranked: bool| ModelSpec { form: 0, rows: (0..n).map(|i| (i, Value::Zero, Value::Zero, String::new())).collect(), ranked, sorted: false, parts: vec!["a", "b"], mirrored: false };
+    assert_eq!(kept_case(zeros(1, true), &[(Change::Edit(Edit::Value(0, Value::Zero)), vec![])], false, (200.0, 90.0), 0), Ok(()), "an unchanged ranked race keeps its rank cues");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(160))]
 
