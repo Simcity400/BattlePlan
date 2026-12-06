@@ -1178,6 +1178,18 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
 }
 
 #[test]
+fn a_label_on_a_fill_takes_the_light_ink_whenever_it_clears_the_mark_floor() {
+    use scene_marks::Color;
+    let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
+    let (light, dark) = (Color::rgba(255, 255, 255, 245), Color::rgba(24, 24, 27, 224));
+    let mid = Color::rgba(0x4a, 0x9a, 0x4a, 255);
+    let (on_light, on_dark) = (scene_style::contrast_ratio(srgb(light), srgb(mid)), scene_style::contrast_ratio(srgb(dark), srgb(mid)));
+    assert!(on_light >= scene_style::mark_floor() && on_dark > on_light, "a mid-tone fill where dark ink wins by contrast yet light ink still clears 3:1: {on_light} and {on_dark}");
+    assert_eq!(crate::ctx::readable_on(mid, light, dark), light, "so every bar in a row of mid-tone fills keeps the same light ink");
+    assert_eq!(crate::ctx::readable_on(Color::rgba(0xc8, 0xe6, 0xc8, 255), light, dark), dark, "below the floor the stronger ink wins");
+}
+
+#[test]
 fn axis_tick_labels_never_overlap_while_the_axis_eases() {
     use crate::out::{TickLabel, Ticks};
     let labels: Vec<TickLabel> = (0..=8).map(|i| TickLabel { key: scene_marks::Key::of(("tick", i)), at: i as f32 * 250_000.0, width: 60.0 }).collect();
