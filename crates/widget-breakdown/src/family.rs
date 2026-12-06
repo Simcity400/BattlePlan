@@ -250,7 +250,7 @@ impl Family for Breakdown {
 
 fn verb_label(model: &BreakdownModel) -> String {
     let spec = &model.spec.0;
-    facts::total_words(spec.unit.as_deref(), &spec.label, true)
+    facts::measure_words(spec.noun.as_deref().or(spec.unit.as_deref()), &spec.label)
 }
 
 fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {

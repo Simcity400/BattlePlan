@@ -68,13 +68,8 @@ pub fn partial_name(t: &TextValue) -> Option<&str> {
     }
 }
 
-pub fn total_words(unit: Option<&str>, verb: &str, verbose: bool) -> String {
-    match (unit, verbose) {
-        (Some(u), true) => format!("{u} {verb}"),
-        (Some(u), false) => u.to_owned(),
-        (None, true) => verb.to_owned(),
-        (None, false) => String::new(),
-    }
+pub fn measure_words(measure: Option<&str>, verb: &str) -> String {
+    measure.map_or_else(|| verb.to_owned(), |m| format!("{m} {verb}"))
 }
 
 pub struct NameFigure {

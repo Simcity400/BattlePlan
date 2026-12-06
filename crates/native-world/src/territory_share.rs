@@ -261,14 +261,14 @@ fn regions(options: &Options, beside: &Beside<'_>) -> HashMap<String, Vec<Part>>
     }
     let Some(Side::Read(state)) = beside.of(&TERRITORY_REGIONS) else { return HashMap::new() };
     let meta = info(options.choice(MEASURE.name), options.choice(RULE.name));
-    let look = Look::world(TITLE, meta.verb, NO_WORLD).unit(meta.unit);
+    let look = look_of(&meta);
     let Ok(read) = breakdown::read(&look, &Options::defaults(&[]), state) else { return HashMap::new() };
     read.parts.into_iter().map(|c| (c.key, c.children)).collect()
 }
 
 pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let meta = info(options.choice(MEASURE.name), options.choice(RULE.name));
-    let look = Look::world(TITLE, meta.verb, NO_WORLD).unit(meta.unit);
+    let look = look_of(&meta);
     let mut parts = breakdown::read(&look, &Options::defaults(&[]), state)?;
     let mut by_region = regions(options, beside);
 
@@ -346,3 +346,8 @@ pub static SHARE: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Breakdown(project)),
 };
+
+fn look_of(meta: &MeasureInfo) -> Look {
+    let look = Look::world(TITLE, meta.verb, NO_WORLD);
+    if meta.symbol { look.unit(meta.unit) } else { look.noun(meta.unit) }
+}
