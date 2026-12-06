@@ -270,7 +270,7 @@ impl Native {
     fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
-        let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands()));
+        let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands())));
         let on = Arc::new(OnReader::new(reader, line, facts.clone()));
         Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts))
     }
