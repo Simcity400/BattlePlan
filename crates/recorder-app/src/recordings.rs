@@ -672,16 +672,6 @@ fn recording_folder(entry: &fs::DirEntry) -> bool {
     name != "sessions" && !name.to_string_lossy().starts_with('.') && !hidden(entry)
 }
 
-pub(crate) fn recording_folders(root: &Path) -> Vec<PathBuf> {
-    let mut folders = vec![root.to_path_buf()];
-    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && recording_folder(&entry) {
-            folders.push(entry.path());
-        }
-    }
-    folders
-}
-
 fn recordings_in(folder: &Path, files: &mut Vec<PathBuf>) -> Option<std::io::Error> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,

@@ -219,10 +219,6 @@ impl Inner {
         dismissible
     }
 
-    fn dismissal_failed(&mut self, panel: u64) {
-        self.closing_itself.remove(&panel);
-    }
-
     fn prompt_seen(&mut self, panel: u64, prompt: u64) {
         let seen = self.seen_prompt.entry(panel).or_insert(prompt);
         *seen = (*seen).max(prompt);
@@ -751,10 +747,6 @@ impl Recorder {
 
     pub fn dismiss(&self, panel: u64, revision: u64) -> bool {
         self.lock().dismiss(panel, revision)
-    }
-
-    pub fn dismissal_failed(&self, panel: u64) {
-        self.lock().dismissal_failed(panel);
     }
 
     pub fn panel_closed(&self, app: &Host, panel: u64, dismissed: bool) {
@@ -2086,7 +2078,6 @@ mod tests {
         let judged = inner.publish(&Snapshot::default()).unwrap();
         assert!(!inner.panel_gone(1, false, true), "panel 1 closes on a click away");
         assert!(inner.dismiss(1, judged.revision), "its page’s own close arrives after its window went");
-        inner.dismissal_failed(2);
         let quit = inner.ask(session, true);
         let before = inner.snapshot.clone();
         inner.publish(&before);
