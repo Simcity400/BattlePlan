@@ -9,7 +9,7 @@ pub use crate::facts::{date_of, name_of, text_of};
 use crate::facts::{self, CellFacts, Field, Figured, Item, Listed, Shape};
 use crate::fit::Col;
 use crate::layout::{Mark, Spoken};
-use crate::model::{Kind, Mark as MarkCell, Segment, StatusMark, StockForm, TableModel, Tone};
+use crate::model::{Kind, Mark as MarkCell, Segment, StatusMark, TableModel, Tone};
 use crate::order;
 
 const ARROW: &str = "\u{2192}";
@@ -289,7 +289,6 @@ pub fn place(cc: &mut CellCx<'_, '_>) -> Placed {
         }
         Shape::Date(i, hour) => date(cc, i, hour),
         Shape::WinRate { won, lost, rate } => win_rate(cc, won, lost, rate),
-        Shape::Stock { form, operands, ai, share, .. } => stock(cc, *form, operands, *ai, *share),
         Shape::Pair { a, b, heads, split } => pair(cc, a, b, *heads, split),
         Shape::Action(i) => action(cc, i),
         Shape::Mark(m) => mark(cc, m),
@@ -621,75 +620,6 @@ fn win_rate(cc: &mut CellCx<'_, '_>, won: &Item<'_>, lost: &Item<'_>, rate: &Ite
         }
     }
     text
-}
-
-fn stock(cc: &mut CellCx<'_, '_>, form: StockForm, operands: &[Item<'_>], ai: bool, share: Option<widget_core::Fixed>) -> String {
-    let st = &cc.cx.styles.table;
-    let (left, right) = (cc.x0 + cc.indent, cc.x1);
-    let short = |i: &Item<'_>| i.field == Field::Balance && i.value().and_then(Value::measured).is_some_and(|m| m.is_negative());
-    match form {
-        StockForm::Net => {
-            let Some(b) = operands.first() else { return String::new() };
-            let f = b.text();
-            if f.look.is_missing() {
-                cc.missing(b.field, f, true, left, right);
-                return f.drawn.clone();
-            }
-            if !ai && let Some(share) = share {
-                let half = f32::midpoint(right - left, 0.0);
-                let centre = left + half;
-                let fr = (share.approx_f64() as f32).clamp(-1.0, 1.0);
-                let h = st.two_way_bar_height;
-                let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
-                let r = if fr >= 0.0 { Rect::new(centre, y, centre + half * fr, y + h) } else { Rect::new(centre + half * fr, y, centre, y + h) };
-                let colour = if fr < 0.0 { cc.ink(st.negative_mark) } else { cc.ink(st.accent_mark) };
-                cc.marks.push(Mark::Rule { rect: Rect::new(centre, y, centre + cc.cx.hairline(), y + h), role: st.axis_rule });
-                cc.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: cc.cx.radius(RadiusRole::Mark), eased: true });
-                cc.shown(b.field, b.shown());
-            }
-            String::new()
-        }
-        StockForm::Sum => {
-            let slot = ((right - left) / facts::SUM.len() as f32).floor();
-            let mut printed = Vec::new();
-            for (k, o) in operands.iter().enumerate() {
-                let r = left + slot * (k as f32 + 1.0) - st.operator_slot;
-                let ink = if short(o) { cc.ink(st.negative_ink) } else { cc.primary() };
-                cc.operand(o.field, o.text(), o.value(), r, slot - st.operator_slot, ink);
-                printed.push(o.text().drawn.clone());
-                let op = match k {
-                    0 => Some("\u{2212}"),
-                    1 => Some("="),
-                    _ => None,
-                };
-                if let Some(op) = op
-                    && !ai
-                {
-                    let ink = cc.secondary();
-                    let t = cc.shape(op, st.figure_font, None);
-                    let ox = r + f32::midpoint(st.operator_slot, -t.width);
-                    cc.text_at(ox, t, ink);
-                }
-            }
-            match printed.as_slice() {
-                [p, n, b] => format!("{p} \u{2212} {n} = {b}"),
-                other => other.join(" "),
-            }
-        }
-        StockForm::Balance => {
-            let Some(o) = operands.first() else { return String::new() };
-            let f = o.text();
-            if f.look.is_missing() {
-                cc.missing(o.field, f, true, left, right);
-                return f.drawn.clone();
-            }
-            let words = if ai { format!("{} produced a day", f.drawn) } else { format!("{} a day", f.drawn) };
-            let ink = if short(o) { cc.ink(st.negative_ink) } else { cc.primary() };
-            let shown = Formatted { drawn: words.clone(), exact: words.clone(), ..f.clone() };
-            cc.figure_in(o.field, &shown, right, right - left, TypeRole::FigureStrong, ink);
-            words
-        }
-    }
 }
 
 fn pair(cc: &mut CellCx<'_, '_>, a: &Item<'_>, b: &Item<'_>, (la, lb): (&str, &str), split: &[Segment]) -> String {

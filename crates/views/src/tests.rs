@@ -1967,6 +1967,18 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     assert!(stacked.rows.position(&RowKey::from("KZZ#0")).is_some(), "slot 0 in a 1-column composite series is still recovered via KEY");
     assert_eq!(&*stacked.rows.columns()[stacked.rows.column(&format!("{}11", widget_bars::col::PART)).unwrap()].label, "Northern Reach");
 
+    let quiet_countries = labels(&[("KZZ#0", Some("Zedland"), 1), ("KYY#4", Some("Yonder"), 2)]);
+    let quiet_sides = [crate::Side::Read(quiet_countries), crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 2)]))];
+    let quiet_beside = crate::Beside::new(&two_reads, &quiet_sides);
+    let following = |tag: &str| crate::Options::of(OPTIONS, [("follow".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    let pinned = |model: &widget_bars::BarsModel, tag: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(tag)).expect("the followed country is pinned"), model.rows.column(column).unwrap()).clone();
+    let quiet = mix(&stacked_look, &following("KYY"), &slot0_state, &quiet_beside, 10).unwrap();
+    assert_eq!(pinned(&quiet, "KYY", widget_bars::col::NAME), Cell::Text(TextValue::from_option(Some("Yonder"), Reason::new("no name").unwrap())), "a followed country with no reading is named as its ranked rows are, never by its tag");
+    assert!(matches!(pinned(&quiet, "KYY", widget_bars::col::ART), Cell::Art(art) if art.handle.contains("KYY")), "and keeps its flag");
+    assert!(matches!(pinned(&quiet, "KYY", widget_bars::col::WHOLE).value(), Some(Value::NotRecorded(_))), "its reading is not recorded");
+    let unheld = mix(&stacked_look, &following("KXX"), &slot0_state, &quiet_beside, 10).unwrap();
+    assert!(matches!(pinned(&unheld, "KXX", widget_bars::col::NAME), Cell::Text(TextValue::NotRecorded(_))), "a tag no country holds has no recorded name");
+
     static READS_ONE: &[crate::Read] = &[crate::Read { dataset: &COMPOSITE_SERIES, params: &[] }, LABELS];
     static READS_TWO: &[crate::Read] = &[crate::Read { dataset: &COMPOSITE_SERIES, params: &[] }, LABELS, crate::Read { dataset: &REGIONS, params: &[] }];
     static READS_TABLE: &[crate::Read] = &[crate::Read { dataset: &dataset::catalogue::ARMY, params: &[] }, LABELS];

@@ -27,8 +27,6 @@ pub mod kind {
     #[derive(Clone, Copy, Debug)]
     pub struct WinRate;
     #[derive(Clone, Copy, Debug)]
-    pub struct Stock;
-    #[derive(Clone, Copy, Debug)]
     pub struct Status;
     #[derive(Clone, Copy, Debug)]
     pub struct Action;
@@ -360,10 +358,6 @@ impl RowMut<'_> {
         self.put(col.index(), TableCell::WinRate(Box::new(WinRate::new(won, lost))))
     }
 
-    pub fn stock(self, col: Col<kind::Stock>, stock: Stock) -> Self {
-        self.put(col.index(), TableCell::Stock(Box::new(stock)))
-    }
-
     pub fn status(self, col: Col<kind::Status>, status: Status) -> Self {
         self.put(col.index(), TableCell::Status(Box::new(status)))
     }
@@ -564,10 +558,6 @@ impl TableBuilder {
 
     pub fn win_rate(&mut self, key: &str, label: &str) -> ColumnMut<'_, kind::WinRate> {
         self.column(key, label, Format::Integer, Kind::WinRate)
-    }
-
-    pub fn stock(&mut self, key: &str, label: &str, format: Format, form: StockForm) -> ColumnMut<'_, kind::Stock> {
-        self.column(key, label, format, Kind::Stock(form))
     }
 
     pub fn status(&mut self, key: &str, label: &str) -> ColumnMut<'_, kind::Status> {
@@ -829,7 +819,6 @@ pub(crate) fn declared(look: &Look, cell: TableCell) -> TableCell {
             TableCell::Figure(Box::new(Figure { value: value(f.value), of: f.of.map(value), ..f }))
         }
         TableCell::WinRate(w) => TableCell::WinRate(Box::new(WinRate::new(value(w.won), value(w.lost)))),
-        TableCell::Stock(s) => TableCell::Stock(Box::new(Stock { produced: value(s.produced), need: value(s.need), balance: value(s.balance), ..*s })),
         TableCell::Pair(p) => TableCell::Pair(Box::new(PairCell { a: value(p.a), b: value(p.b), split: p.split })),
         TableCell::Hour(v) => TableCell::Hour(value(v)),
         TableCell::Text(t, note) => TableCell::Text(text(t), note),
@@ -855,7 +844,6 @@ fn absent_cell(kind: Kind, v: Value) -> TableCell {
         Kind::Icons => TableCell::Icons(Icons::Absent(v)),
         Kind::Date => TableCell::Hour(v),
         Kind::WinRate => TableCell::WinRate(Box::new(WinRate::new(v.clone(), v))),
-        Kind::Stock(_) => TableCell::Stock(Box::new(Stock { produced: v.clone(), need: v.clone(), balance: v, share: None, ai: false })),
         Kind::Status => TableCell::Status(Box::new(Status { word: text(), mark: StatusMark::Dot, tone: Tone::Muted })),
         Kind::Pair => TableCell::Pair(Box::new(PairCell { a: v.clone(), b: v, split: Arc::from([]) })),
         Kind::Action | Kind::Mark => TableCell::Blank,
