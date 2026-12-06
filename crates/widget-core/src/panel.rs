@@ -503,7 +503,7 @@ impl<F: Family> Panel<F> {
         }
         self.scene.advance(clock.dt);
         let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
-        self.rested = (!moved && self.scene.is_settled()).then_some(rest);
+        self.rested = (clock.dt > 0.0 && !moved && self.scene.is_settled()).then_some(rest);
         let epoch = self.scene.pick_epoch();
         if epoch == self.picked {
             return true;

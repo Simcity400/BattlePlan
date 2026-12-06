@@ -1810,6 +1810,68 @@ impl Family for Stacked {
     }
 }
 
+struct Gliding;
+
+impl Family for Gliding {
+    type Model = ();
+    type State = ();
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), _: &Rect, _: &(), _: &Ctx<'_>, out: &mut Out<u8>) {
+        use crate::project::{Domain, Stack, StackItem};
+        let axis = AxisKey(scene_marks::Key::of("y"));
+        out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
+        let item = StackItem { key: scene_marks::Key::of("label"), x: 0.0, anchor: Tween::new(20.0, 80.0), height: 10.0, leader: None };
+        out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item] });
+    }
+
+    fn reduce(_: &(), _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+        None
+    }
+
+    fn hover(_: &()) {}
+
+    fn hovered(_: &(), _: ()) {}
+
+    fn rest(_: &(), _: &Rect, _: &(), _: &Rest<u8>) {}
+
+    fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        one_reading("gliding")
+    }
+}
+
+#[test]
+fn a_pose_that_takes_no_time_never_rests_the_panel_so_the_next_frame_still_glides() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Gliding> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let label = |p: &Panel<Gliding>| p.scene().transform(scene_marks::Key::of("label")).unwrap().translate.y;
+    p.pose(&cx, &Clock::still(0.0));
+    assert_eq!(label(&p), 20.0);
+    let frame = |dt: f32| Clock { dt, fraction: 1.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    p.pose(&cx, &frame(0.0));
+    assert_eq!(label(&p), 20.0, "a pose that takes no time moves nothing");
+    p.pose(&cx, &frame(1.0 / 30.0));
+    assert!(label(&p) > 20.0, "the frame's own time still glides the label toward its line: {}", label(&p));
+}
+
 #[test]
 fn a_resting_pointer_follows_the_part_that_moves_under_it() {
     let k = kit();
