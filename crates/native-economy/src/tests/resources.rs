@@ -7,7 +7,7 @@ use timeline::Span;
 use views::{Beside, OptionValue, Program, Side};
 use widget_bars::{Form, col as bars_col};
 use widget_core::model::Cell;
-use widget_core::{Fixed, TextValue, Value};
+use widget_core::{Fixed, Value};
 
 use super::*;
 use crate::resources::{COL_DEMAND, COL_NET, COL_SUPPLY, DATASET, RESOURCES};
@@ -125,7 +125,7 @@ fn resource_balance_computes_net_supply_and_demand_for_each_country_and_resource
     assert_eq!(cell(h0, "r:3", "art"), &Cell::Art(art::resource("zq_amber", 2, "zq_amber")));
     assert!(says(cell(h0, "r:4", "name"), "no recorded spelling"));
     assert_eq!(cell(h0, "r:4", "art"), &Cell::Empty);
-    assert!(matches!(cell(h0, "r:5", "name"), Cell::Text(TextValue::NotRecorded(_))), "a resource the recording does not name is not recorded, never shown by its key");
+    assert!(matches!(cell(h0, "r:5", "name"), Cell::Text(t) if t.text().is_some_and(|t| t.as_str() == "PRODUCTION_MATERIALS_ZQ_QUARTZ")), "a resource the recording does not name shows its localisation key: {:?}", cell(h0, "r:5", "name"));
     assert_eq!(cell(h0, "r:5", "art"), &Cell::Art(art::resource("zq_quartz", 1, "zq_quartz")));
 
     assert_eq!(cell(h0, "0/1", COL_NET), &value(300_000, 5));

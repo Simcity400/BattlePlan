@@ -108,13 +108,10 @@ pub fn column_label(facts: &Facts, key: &NameKey) -> Option<String> {
 
 fn localised_label(names: &Names, spelling: &str, canonical: &str) -> String {
     match names.get(spelling) {
-        Ok(Some(name)) if !name.is_empty() => return name,
-        Err(_) => return UNAVAILABLE.to_owned(),
-        _ => {}
-    }
-    match names.text(canonical) {
-        TextValue::Known(name) => name.as_str().to_owned(),
-        _ => UNAVAILABLE.to_owned(),
+        Ok(Some(name)) if !name.is_empty() => name,
+        Err(_) => spelling.to_owned(),
+        _ if canonical.is_empty() => UNAVAILABLE.to_owned(),
+        _ => names.label(canonical),
     }
 }
 

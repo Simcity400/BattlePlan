@@ -266,10 +266,7 @@ fn group_label(buildings: &[FactoryBuilding], counts: fn(&FactoryBuilding) -> bo
     let named: Vec<String> = buildings
         .iter()
         .filter(|building| counts(building))
-        .map(|building| match names.text(&building.name_key) {
-            widget_core::TextValue::Known(name) => name.as_str().to_owned(),
-            _ => DASH.to_owned(),
-        })
+        .map(|building| names.text(&building.name_key).text().map_or_else(|| DASH.to_owned(), |name| name.as_str().to_owned()))
         .collect();
     if named.is_empty() { Arc::from(DASH) } else { Arc::from(named.join(" \u{b7} ")) }
 }

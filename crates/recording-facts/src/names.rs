@@ -81,7 +81,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_name_is_its_entry_or_its_key_and_a_recording_without_localisation_names_nothing() {
+    fn a_recorded_name_is_its_entry_or_its_key_even_in_a_recording_without_localisation() {
         use widget_core::{Text, TextValue};
         let localisation: Localisation = [("zz_carbine".to_owned(), "Zed Carbine".to_owned())].into_iter().collect();
         let names = super::recorded(Arc::new(localisation));
@@ -89,6 +89,6 @@ mod tests {
         assert_eq!(names.text("zz_focus_without_entry"), TextValue::Known(Text::new("zz_focus_without_entry").unwrap()), "no entry shows the key, as the game does");
         assert!(matches!(names.text(""), TextValue::NotRecorded(_)), "a key that is not recorded is not known");
         let none = super::recorded(Arc::new(Localisation::default()));
-        assert!(matches!(none.text("zz_carbine"), TextValue::NotRecorded(_)), "a recording holding no localisation names nothing, never the key");
+        assert!(matches!(none.text("zz_carbine"), TextValue::Partial { text, .. } if text.as_str() == "zz_carbine"), "a recording holding no localisation shows the key, as the game does, saying why");
     }
 }

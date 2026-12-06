@@ -864,7 +864,7 @@ fn named_item(frame: Option<&DecodedFrame>, row: &PowerItemRow, context: &Contex
                                     Err(reason) => item.unknown = Some(reason),
                                 }
                             }
-                            Some((key, _)) => item.unknown = Some(format!("daily cost modifier {key}: not localised")),
+                            Some((key, _)) => item.name = Some(key.to_owned()),
                             None => item.unknown = Some("daily cost modifier definition text is not UTF-8".into()),
                         }
                     }

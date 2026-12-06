@@ -954,7 +954,7 @@ fn decision_title(art: &Art<'_, '_>, inputs: &Inputs, frame: HourFrame<'_>, toke
     let mut keys = art.index.map(|index| index.decision_keys.borrow_mut());
     let held = keys.as_mut().map(|keys| keys.entry(token.to_owned()).or_default());
     let key = effect_description::decision_name_key_at(frame, text.recorded(), &catalogue.localisation, definition, owner, text.country_tag(owner)?, held)?;
-    let name = art.localised(token, &key).ok_or_else(|| format!("decision title {key} is absent from recorded content"))?;
+    let Some(name) = art.localised(token, &key) else { return Ok(ExpandedText { text: key, gaps: Vec::new() }) };
     if !name.contains('[') {
         return Ok(ExpandedText { text: name, gaps: Vec::new() });
     }

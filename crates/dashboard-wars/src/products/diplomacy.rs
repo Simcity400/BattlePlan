@@ -718,7 +718,7 @@ pub(crate) fn kind_titles(counts: BTreeMap<String, u32>, tokens: &HashMap<&str, 
             let named = game_model::diplomacy::relation_title_key(token, &kind)
                 .map_err(|reason| reason.replace("(count: 1)", &format!("(count: {count})")))
                 .and_then(|key| match &catalogue {
-                    Ok(Some(catalogue)) => catalogue.localised(key, catalogue::View::Plain).ok_or_else(|| format!("Relation {kind}: title {key} is unavailable (count: {count})")),
+                    Ok(Some(catalogue)) => Ok(catalogue.localised(key, catalogue::View::Plain).unwrap_or_else(|| key.to_owned())),
                     Ok(None) => Err(format!("Relation {kind}: recorded content is not configured (count: {count})")),
                     Err(error) => Err(format!("Relation {kind}: {error} (count: {count})")),
                 });
