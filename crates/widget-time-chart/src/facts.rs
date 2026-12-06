@@ -198,8 +198,8 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
         Form::Stacked => {
             let step = model.spec().interpolation == Interpolation::Step;
             let mut stacked_any = false;
-            let mut up = 0.0f64;
-            let mut down = 0.0f64;
+            let count = usize::try_from(b1 - b0 + 1).unwrap_or(0);
+            let (mut ups, mut downs, mut sums) = (vec![0.0f64; count], vec![0.0f64; count], Vec::with_capacity(count));
             let mut ext: Option<(f64, f64)> = None;
             let mut add = |a: f32, z: f32| {
                 let (a, z) = (f64::from(a), f64::from(z));
@@ -222,10 +222,16 @@ pub fn data_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -> Op
                     }
                 } else if r.has_value() {
                     stacked_any = true;
-                    up += f64::from(r.drawn_max().max(0.0));
-                    down += f64::from(r.drawn_min().min(0.0));
+                    sums.clear();
+                    h.buckets(shift, b0, count, &mut sums);
+                    for ((s, up), down) in sums.iter().zip(&mut ups).zip(&mut downs).filter(|((s, _), _)| s.has_value()) {
+                        *up += f64::from(s.drawn_max().max(0.0));
+                        *down += f64::from(s.drawn_min().min(0.0));
+                    }
                 }
             }
+            let up = ups.iter().copied().fold(0.0f64, f64::max);
+            let down = downs.iter().copied().fold(0.0f64, f64::min);
             if stacked_any {
                 ext = Some(ext.map_or((down, up), |(x, y)| (x.min(down), y.max(up))));
             }

@@ -522,6 +522,7 @@ fn a_lower_country_id_appearing_during_play_has_the_same_colour_and_order_after_
     assert_eq!(legend(&stepped), [("10".to_owned(), Paint::Series(10)), ("20".to_owned(), Paint::Series(0))], "lines are in key order and each colour is its key's");
     assert_eq!(legend(&projected), legend(&stepped), "projecting the same slice gives each country the colour and place stepping gave it");
     assert_eq!(*stepped, *projected, "the stepped model is the projected one");
+    assert_eq!(projected.spec().interpolation, widget_time_chart::Interpolation::Linear, "a lines chart draws plain lines even when its look holds its readings as steps");
 }
 
 #[test]
