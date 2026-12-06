@@ -961,7 +961,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), &folded(spot, placement), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -1247,8 +1247,39 @@ fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(
     Some(sub.inner)
 }
 
+fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
+    let measured = crate::catalogue::measure_label(&placement.view, &placement.options).is_some() || crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None).is_some();
+    let switched = own_views(&placement.view.kind).len() > 1;
+    let header_drawn = spot.controls.menu.is_some();
+    [(measured && spot.controls.measure.is_none(), Popover::Measure), (switched && spot.controls.view_menu.is_none(), Popover::View)]
+        .into_iter()
+        .filter_map(|(folded, popover)| (header_drawn && folded).then_some(popover))
+        .collect()
+}
+
+fn folded_rows(m: &mut Menu<'_>, placement: &Placement, folded: &[Popover], acts: &mut Vec<Act>) {
+    for &popover in folded {
+        let (current, icon) = match popover {
+            Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None)), Icon::Sliders),
+            Popover::View => own_views(&placement.view.kind).into_iter().find(|(view, ..)| *view == placement.view).map_or((None, Icon::Layers), |(_, label, icon)| (Some(label), icon)),
+            Popover::Settings | Popover::Countries | Popover::Time => continue,
+        };
+        let item = MenuItem::new(popover_name(popover)).icon(icon);
+        let item = match current.as_deref() {
+            Some(current) => item.hint(current),
+            None => item,
+        };
+        if m.item(&item).clicked() {
+            acts.push(frames(FramesEvent::Open(placement.id, popover)));
+        }
+    }
+    if !folded.is_empty() {
+        m.separator();
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, folded: &[Popover], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -1264,6 +1295,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         m.scope.close();
     }
     m.separator();
+    folded_rows(m, placement, folded, acts);
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(option));
     let (show, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::SHOW.contains(&option.name.as_str()));
     if !show.is_empty() {
@@ -2476,6 +2508,15 @@ pub(crate) mod tests {
         assert_eq!(control_anchor(c, &spot, Popover::View, 38.0).rect, view);
         assert_eq!(control_anchor(c, &spot, Popover::Countries, 38.0).rect, country);
         assert_eq!(control_anchor(c, &spot, Popover::Measure, 38.0).rect, measure);
+
+        let view = app_state::layout::ViewRef { kind: "factories".into(), view: "race".into() };
+        let placement = crate::catalogue::build().placement(&view, PlacementId(1), None).expect("the factories race is catalogued");
+        assert!(super::folded(&spot, &placement).is_empty(), "with every chip in the header the gear offers none of them");
+        let narrow = Spot { controls: SpotControls { measure: None, view_menu: None, ..spot.controls.clone() }, ..spot.clone() };
+        assert_eq!(super::folded(&narrow, &placement), [Popover::Measure, Popover::View], "a chip the header folded away is offered in the gear, measure first");
+        assert_eq!(control_anchor(c, &narrow, Popover::Measure, 38.0).rect, menu, "and its menu opens from the gear");
+        let unseen = Spot { controls: SpotControls::default(), ..spot };
+        assert!(super::folded(&unseen, &placement).is_empty(), "a header not drawn yet folds nothing");
     }
 
     #[test]
