@@ -731,7 +731,7 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     assert!(project(vec![], &models).unwrap_err().contains("Choose a country"));
     let m = project(vec![kqa()], &models).unwrap();
     assert_eq!((m.spec.0.unit.as_deref(), m.spec.0.label.as_ref(), m.spec.0.count_label.as_deref()), (Some("IC"), "Lost", Some("Units")));
-    let key = child_key(&child_key("Naval", "t43"), "v14");
+    let key = child_key(&child_key(&child_key("Dockyards", "interface_category_capital_ships"), "t43"), "v14");
     let at = m.rows.position(&RowKey::new(key.as_str())).unwrap_or_else(|| panic!("{key} missing; have {:?}", m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
     let cell = |col: &str| m.rows.cell(at, m.rows.column(col).unwrap()).value().unwrap().clone();
     assert_eq!(cell("value").measured().map(|f| f.approx_f64()), Some(10.0), "2 ships lost at 50 IC for 10 built is 10 IC");
@@ -743,7 +743,7 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     assert!(by_cause.rows.position(&RowKey::new(child_key(&child_key("sunk-ships", "t43"), "v14").as_str())).is_some(), "Split By Cause regroups the same IC by cause");
     assert_eq!(by_cause.spec.0.whole, m.spec.0.whole, "one whole either way");
     let naval = project(vec![kqa(), ("scope".to_owned(), OptionValue::Choice(Arc::from("naval")))], &models).unwrap();
-    assert!(naval.rows.position(&RowKey::new("t43")).is_some(), "one branch starts at its equipment types");
+    assert!(naval.rows.rows().iter().all(|r| r.key.as_str().starts_with("Dockyards")), "one branch holds only its own factories' losses");
     assert_eq!(views::greyed("equipment-losses", "splitBy", Some("branch"), &|o| (o == "scope").then(|| "naval".to_owned())), Some(views::ONE_BRANCH_SHOWN));
 }
 

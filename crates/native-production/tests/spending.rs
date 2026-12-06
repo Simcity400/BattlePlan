@@ -485,18 +485,18 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     assert!(project(view, &options(view, &[]), &land[&2], &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
     let only_land = project(view, &options(view, &[country("KRR"), ("scope", OptionValue::Choice(Arc::from("land")))]), &land[&2], &Beside::NONE, 2).unwrap();
     let got = model_keys(&only_land);
-    assert!(got.iter().any(|k| k == "t7/new/v1001"), "scope Land starts at the equipment type, then the purpose, then the design: {got:?}");
-    assert_eq!(title(&only_land, "t7").as_deref().map(|t| t.ends_with(" Spending")), Some(true));
-    assert_eq!(title(&only_land, &child_key("t7", "new")).as_deref().map(|t| t.ends_with(" New Production")), Some(true));
+    let leaf = got.iter().find(|k| k.ends_with("/t7/new/v1001")).unwrap_or_else(|| panic!("a category, then the equipment type, then the purpose, then the design: {got:?}"));
+    let category = leaf.split('/').next().unwrap().to_owned();
+    assert_eq!(title(&only_land, &child_key(&category, "t7")).as_deref().map(|t| t.ends_with(" Spending")), Some(true));
+    assert_eq!(title(&only_land, &child_key(&child_key(&category, "t7"), "new")).as_deref().map(|t| t.ends_with(" New Production")), Some(true));
 
     let sides = [Side::Read(Arc::new(air[&2].clone()))];
     let all = project(view, &options(view, &[country("KRR")]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     let got = model_keys(&all);
-    assert!(got.iter().any(|k| k == "land/t7/new/v1001"), "scope All starts at Land and Air: {got:?}");
-    assert!(got.iter().any(|k| k == "air"), "{got:?}");
-    let land_total = row_value(&all, "land").clone();
-    let air_total = row_value(&all, "air").clone();
-    assert_eq!(all.spec.0.whole, Value::sum([&land_total, &air_total]).unwrap(), "the whole is Land and Air together");
+    assert!(got.iter().any(|k| k.ends_with("/t7/new/v1001")), "scope All holds land equipment: {got:?}");
+    assert!(got.iter().any(|k| k.ends_with("/t8/new/v1002")), "and air equipment: {got:?}");
+    let tops: Vec<&Value> = all.rows.rows().iter().enumerate().filter(|(i, _)| all.rows.cell(*i, all.rows.column(widget_breakdown::col::PARENT).unwrap()).key().is_none()).map(|(i, _)| all.rows.cell(i, all.rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()).collect();
+    assert_eq!(all.spec.0.whole, Value::sum(tops).unwrap(), "the whole is every category together");
     assert_eq!(all.spec.0.unit.as_deref(), Some("IC"));
     assert_eq!(all.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole IC by default");
     let decimals = project(view, &options(view, &[country("KRR"), ("icDecimals", OptionValue::Count(Some(3)))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
@@ -527,9 +527,9 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     let model = project(&view, &options, &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert_eq!(model.spec.0.whole, ic(930_000), "new ships, refits and repairs make the whole");
     let got = model_keys(&model);
-    assert!(got.iter().any(|k| k == "t9/repairs/v1003"), "repairs sit inside the ship type: {got:?}");
-    assert_eq!(row_value(&model, &child_key(&child_key("t9", "repairs"), "v1003")), &ic(22_500));
-    assert!(model.rows.rows().iter().all(|r| !["new", "refit", "repair"].contains(&r.key.as_str())), "the ship type is the first level, not the purpose");
+    let leaf = got.iter().find(|k| k.ends_with("/t9/repairs/v1003")).unwrap_or_else(|| panic!("repairs sit inside the ship type, under its category: {got:?}"));
+    assert_eq!(row_value(&model, &leaf.replace('/', &widget_breakdown::PATH.to_string())), &ic(22_500));
+    assert!(model.rows.rows().iter().all(|r| !["new", "refit", "repair"].contains(&r.key.as_str())), "the purpose is never the first level");
     let without = project(&view, &view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("refits".to_owned(), OptionValue::Toggle(false))]).unwrap(), &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert!(!model_keys(&without).iter().any(|k| k.ends_with("/refits")), "Count Refits off leaves refits out");
 }

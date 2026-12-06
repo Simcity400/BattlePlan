@@ -7,12 +7,12 @@ use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, S
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_breakdown::{BreakdownModel, Form, Who};
-use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
+use widget_core::model::{Cell, RowKey, Table, Valid};
 use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::detail::produced::PRODUCED_MODELS;
 use crate::losses::{LOSSES, SOURCE};
-use crate::spending::SPENDING;
+use crate::spending_views::{CATEGORY_NOT_RECORDED, categories_of, category_of};
 
 pub const SCOPE: OptionSpec = OptionSpec {
     name: "scope",
@@ -26,12 +26,7 @@ pub const LAND_SOURCE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("destruction", "Every Destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" },
 };
 
-const READS: &[Read] = &[
-    Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] },
-    Read { dataset: &PRODUCED_MODELS, params: &[] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("military"))] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyards"))] },
-];
+const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }, Read { dataset: &PRODUCED_MODELS, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
 const TITLE: &str = "Equipment Losses";
@@ -39,12 +34,13 @@ const LOOK: Look = Look::country(TITLE, "Lost", CHOOSE, NONE).unit("IC");
 
 pub const NEVER_BUILT: &str = "No production of this design is recorded, so it has no production cost.";
 pub const BRANCH_NOT_RECORDED: &str = "Branch Not Recorded";
+const MILITARY: &str = "Military Factories";
+const DOCKYARDS: &str = "Dockyards";
 pub const UNITS: &str = "Units";
 pub const AVERAGE_COST: &str = "Average Production Cost";
 const LAND: &str = "Land";
 const AIR: &str = "Air";
 const NAVAL: &str = "Naval";
-const AIR_CAUSES: &[&str] = &["destruction-air_accident", "destruction-air_mission_aa", "destruction-air_land_combat_cas", "destruction-air_naval_aa"];
 const CONVOY: &str = "Convoy";
 
 fn text(t: &Table, row: usize, column: Option<usize>) -> Option<String> {
@@ -61,7 +57,7 @@ struct Cost {
     spent: i128,
 }
 
-fn costs(beside: &Beside<'_>) -> (HashMap<u64, Cost>, Option<u64>) {
+fn costs(beside: &Beside<'_>) -> (HashMap<u64, Cost>, Option<(u64, String)>) {
     let mut out: HashMap<u64, Cost> = HashMap::new();
     let mut convoy = None;
     let Some(Side::Read(state)) = beside.of(&PRODUCED_MODELS) else { return (out, convoy) };
@@ -73,7 +69,7 @@ fn costs(beside: &Beside<'_>) -> (HashMap<u64, Cost>, Option<u64>) {
         let Some(variant) = rest.rsplit_once("/d:").and_then(|(_, v)| v.parse::<u64>().ok()) else { continue };
         let design = variant >> 32;
         if text(t, i, type_name).as_deref() == Some(CONVOY) || text(t, i, name).as_deref() == Some(CONVOY) {
-            convoy.get_or_insert(design);
+            convoy.get_or_insert((design, r.key.as_str().to_owned()));
         }
         let acc = out.entry(design).or_default();
         for row in game_model::production_detail::decode_design_rows(&text(t, i, payload).unwrap_or_default()).unwrap_or_default() {
@@ -87,30 +83,6 @@ fn costs(beside: &Beside<'_>) -> (HashMap<u64, Cost>, Option<u64>) {
         }
     }
     (out, convoy)
-}
-
-fn domains(beside: &Beside<'_>) -> HashMap<String, &'static str> {
-    let mut out = HashMap::new();
-    for side in beside.every(&SPENDING) {
-        let Side::Read(state) = side else { continue };
-        let t = &state.table;
-        let name = t.column(NAME.key);
-        for (i, r) in t.rows().iter().enumerate() {
-            let parts: Vec<&str> = r.key.as_str().split('/').collect();
-            if parts.len() != 3 {
-                continue;
-            }
-            let branch = match parts[1] {
-                "land" => LAND,
-                "air" => AIR,
-                _ => NAVAL,
-            };
-            if let Some(n) = text(t, i, name) {
-                out.entry(n).or_insert(branch);
-            }
-        }
-    }
-    out
 }
 
 struct Design {
@@ -127,7 +99,26 @@ struct Lost {
     ty: String,
     ty_name: String,
     branch: &'static str,
+    category: (usize, String, TextValue, Option<widget_core::Art>),
     design: Design,
+}
+
+fn branch_of(key: &str) -> &'static str {
+    use dataset::categories::Category;
+    match Category::ORDER.into_iter().find(|c| c.token() == key) {
+        Some(Category::Air) => AIR,
+        Some(Category::Land | Category::Armor) => LAND,
+        Some(_) => NAVAL,
+        None => BRANCH_NOT_RECORDED,
+    }
+}
+
+fn factory_of(branch: &str) -> &'static str {
+    match branch {
+        NAVAL => DOCKYARDS,
+        LAND | AIR => MILITARY,
+        _ => BRANCH_NOT_RECORDED,
+    }
 }
 
 const NEW_PURPOSE: u8 = 1;
@@ -155,7 +146,16 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
     let (name_col, value_col, art_col) = (t.column(NAME.key), t.column(VALUE), t.column(ART.key));
     let names: HashMap<&str, String> = t.rows().iter().enumerate().filter_map(|(i, r)| text(t, i, name_col).map(|n| (r.key.as_str(), n))).collect();
     let (costs, convoy) = costs(beside);
-    let doms = domains(beside);
+    let cats = categories_of(state);
+    let convoy_cat = match beside.of(&PRODUCED_MODELS) {
+        Some(Side::Read(models)) => {
+            let lookup = categories_of(models);
+            convoy.as_ref().and_then(|(_, key)| lookup.get(key).cloned())
+        }
+        _ => None,
+    };
+    let unknown = || (usize::MAX, "~category".to_owned(), TextValue::Known(widget_core::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), None);
+    let cat_of = |c: Option<&crate::spending_views::Cat>| c.map_or_else(unknown, |c| c.parts());
     let mut lost: Vec<Lost> = Vec::new();
     let prefix = format!("{owner}/");
     for (i, r) in t.rows().iter().enumerate() {
@@ -174,21 +174,20 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
         match parts.as_slice() {
             [cause, ty, design] => {
                 let ty_name = names.get(format!("{owner}/{cause}/{ty}").as_str()).cloned().unwrap_or_else(|| (*ty).to_owned());
-                let branch = if matches!(*cause, "sunk-ships" | "sunk-convoys") {
-                    NAVAL
-                } else {
-                    doms.get(&ty_name).copied().unwrap_or_else(|| if AIR_CAUSES.contains(cause) { AIR } else { BRANCH_NOT_RECORDED })
-                };
+                let type_key = format!("{owner}/{cause}/{ty}");
+                let category = cat_of(category_of(&cats, &[format!("{type_key}/{design}"), type_key.clone()]));
+                let branch = branch_of(&category.1);
                 let named = t.cell(i, name_col.unwrap_or(0)).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NONE)));
                 let who = match art_col.map(|c| t.cell(i, c)) {
                     Some(Cell::Art(a)) => Who::unpainted(named).art(a.clone()),
                     _ => Who::unpainted(named),
                 };
                 let id = design.get(1..).and_then(|d| d.parse::<u64>().ok());
-                lost.push(Lost { cause: (*cause).to_owned(), cause_name: cause_name(cause), ty: (*ty).to_owned(), ty_name, branch, design: Design { key: (*design).to_owned(), who, units, lower, id } });
+                lost.push(Lost { cause: (*cause).to_owned(), cause_name: cause_name(cause), ty: (*ty).to_owned(), ty_name, branch, category, design: Design { key: (*design).to_owned(), who, units, lower, id } });
             }
             ["sunk-convoys"] => {
-                lost.push(Lost { cause: "sunk-convoys".to_owned(), cause_name: cause_name("sunk-convoys"), ty: "convoy".to_owned(), ty_name: CONVOY.to_owned(), branch: NAVAL, design: Design { key: "convoy".to_owned(), who: Who::plain(CONVOY), units, lower, id: convoy } });
+                let category = cat_of(convoy_cat.as_ref());
+                lost.push(Lost { cause: "sunk-convoys".to_owned(), cause_name: cause_name("sunk-convoys"), ty: "convoy".to_owned(), ty_name: CONVOY.to_owned(), branch: NAVAL, category, design: Design { key: "convoy".to_owned(), who: Who::plain(CONVOY), units, lower, id: convoy.as_ref().map(|(d, _)| *d) } });
             }
             _ => {}
         }
@@ -203,12 +202,13 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
     let by_cause = options.choice(SPLIT_BY.name) == "cause";
     lost.retain(|l| wanted.is_none_or(|w| l.branch == w));
     let mut unpriced_units = Fixed::ZERO;
-    let mut tree: BTreeMap<(usize, String), (String, BTreeMap<(usize, String), (String, Vec<(Design, Value)>)>)> = BTreeMap::new();
-    let branch_order = |b: &str| match b {
-        LAND => 0,
-        AIR => 1,
-        NAVAL => 2,
-        _ => 3,
+    type Types = BTreeMap<String, (String, Vec<(Design, Value)>)>;
+    type CatsOf = BTreeMap<(usize, String), (TextValue, Option<widget_core::Art>, Types)>;
+    let mut tree: BTreeMap<(usize, String), (String, CatsOf)> = BTreeMap::new();
+    let factory_order = |f: &str| match f {
+        MILITARY => 0,
+        DOCKYARDS => 1,
+        _ => 2,
     };
     let mut first_seen: HashMap<String, usize> = HashMap::new();
     for l in lost {
@@ -225,15 +225,14 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
         let (top_key, top_name, top_order) = if by_cause {
             let order = *first_seen.entry(l.cause.clone()).or_insert(next);
             (l.cause.clone(), l.cause_name.clone(), order)
-        } else if wanted.is_some() {
-            (String::new(), String::new(), 0)
         } else {
-            (l.branch.to_owned(), l.branch.to_owned(), branch_order(l.branch))
+            let f = factory_of(l.branch);
+            (f.to_owned(), f.to_owned(), factory_order(f))
         };
         let top = tree.entry((top_order, top_key)).or_insert_with(|| (top_name, BTreeMap::new()));
-        let ty_next = top.1.len();
-        let ty = top.1.entry((0, l.ty.clone())).or_insert_with(|| (l.ty_name.clone(), Vec::new()));
-        let _ = ty_next;
+        let cat_key = if by_cause { (0, String::new()) } else { (l.category.0, l.category.1.clone()) };
+        let cat = top.1.entry(cat_key).or_insert_with(|| (l.category.2.clone(), l.category.3.clone(), BTreeMap::new()));
+        let ty = cat.2.entry(l.ty.clone()).or_insert_with(|| (l.ty_name.clone(), Vec::new()));
         match ty.1.iter_mut().find(|(d, _)| d.key == l.design.key) {
             Some((d, v)) => {
                 d.units = d.units.checked_add(l.design.units).unwrap_or(d.units);
@@ -244,10 +243,10 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
     }
     let format = Format::Number(NumberFormat::new(0));
     let sum = |vs: &[&Value]| Value::sum(vs.iter().copied()).unwrap_or_else(|_| Value::NotRecorded(reason(NONE)));
-    let type_parts = |types: BTreeMap<(usize, String), (String, Vec<(Design, Value)>)>| -> Vec<Part> {
+    let type_parts = |types: Types| -> Vec<Part> {
         types
             .into_iter()
-            .map(|((_, key), (name, designs))| {
+            .map(|(key, (name, designs))| {
                 let children: Vec<Part> = designs
                     .into_iter()
                     .map(|(d, v)| {
@@ -264,13 +263,27 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
             })
             .collect()
     };
+    let cat_parts = |cats: CatsOf| -> Vec<Part> {
+        cats.into_iter()
+            .flat_map(|((_, key), (name, art, types))| {
+                if key.is_empty() {
+                    return type_parts(types);
+                }
+                let children = type_parts(types);
+                let values: Vec<&Value> = children.iter().map(|c| &c.value).collect();
+                let label = name.text().map_or_else(|| CATEGORY_NOT_RECORDED.to_owned(), |t| t.as_str().to_owned());
+                let who = Who::unpainted(name);
+                let who = match art {
+                    Some(a) => who.art(a),
+                    None => who,
+                };
+                vec![Part::new(key, who, sum(&values)).title(format!("{label} Losses")).children(children)]
+            })
+            .collect()
+    };
     let mut parts: Vec<Part> = Vec::new();
-    for ((_, key), (name, types)) in tree {
-        if key.is_empty() {
-            parts.extend(type_parts(types));
-            continue;
-        }
-        let children = type_parts(types);
+    for ((_, key), (name, cats)) in tree {
+        let children = cat_parts(cats);
         let values: Vec<&Value> = children.iter().map(|c| &c.value).collect();
         let title = match name.as_str() {
             "In Combat" => "Losses In Combat".to_owned(),
@@ -278,12 +291,7 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
             n if by_cause => n.to_owned(),
             n => format!("{n} Losses"),
         };
-        let paint = (!by_cause).then(|| Paint::Series(branch_order(&key) as u8)).filter(|_| key != BRANCH_NOT_RECORDED);
-        let who = match paint {
-            Some(p) => Who::named(&name, p),
-            None => Who::plain(&name),
-        };
-        parts.push(Part::new(key, who, sum(&values)).title(title).children(children));
+        parts.push(Part::new(key, Who::plain(&name), sum(&values)).title(title).children(children));
     }
     let values: Vec<&Value> = parts.iter().map(|p| &p.value).collect();
     let priced = sum(&values);
