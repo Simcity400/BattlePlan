@@ -464,7 +464,7 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     bake::carried::check_dataset(&camp, reg, &inst, &CUTS).unwrap();
     bake::shapes::property(&camp, reg, &inst, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, reg, &inst, &CUTS, 1, "9719 bytes 90160ef48969ded71ad24882c43f85b5f59dc3b77bd4a853c8a42d2ba7ed8a0d");
+    bake::testing::assert_pin(&camp, reg, &inst, &CUTS, 2, "10212 bytes 6c0fb2a5396cb69174986c53a6aaf9bd483c7d25b0f228abac58762b1ef5384d");
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn leader_commands_and_names_track_command_spans_and_trait_milestones_and_are_pi
     bake::carried::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
     bake::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), names_reg, &names_inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "3289 bytes 01a01091246bae9f76d9f1899836ea12587dd365bfb06bf3cbd4f9680f8624c0");
+    bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 2, "3782 bytes 5292b247677027f81e9838637fe37d3cd7fe16843f1d723bd6fd0d1a28b8779b");
 }
 
 #[test]
