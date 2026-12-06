@@ -304,6 +304,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         playback,
         parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
         panels: Some(place),
+        value_slot: (Vec::new(), 0.0),
         stamps,
     }
 }
