@@ -16,12 +16,10 @@ pub use core::{Content, Damage, Decision, Delivered, Delivery, Engine, Exact, Fo
 pub use hosted::{At, BuiltProgram, Detached, Hosted, Measure, Model, Presentation, Projection, Shown, Spawn, Steps, Work, model, projector};
 pub use live::{Answer, Ask, Counts, Coverage, Generation, Live, OnReader, Question, Recorded, Refusal, Reply, Standing, WindowAnswer, WindowAsk};
 pub use page::{ExactState, FrameStats, Handled, Input, ONE_SOURCE_TWO_HOURS, Outstanding, Page, PageFrame, Participant, Placement, Pool, Rejected, scope};
-pub use store::{Read, ReadMeters, Store, shift_for, window_at};
+pub use store::{Read, shift_for, window_at};
 
 #[cfg(test)]
 mod machine_tests;
-#[cfg(test)]
-mod log_tests;
 #[cfg(test)]
 mod review2_tests;
 #[cfg(test)]

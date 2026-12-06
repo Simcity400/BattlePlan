@@ -100,7 +100,7 @@ shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-uuid = { workspace = true }
+unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 viewer-foundation = { workspace = true, features = ["test-support"] }

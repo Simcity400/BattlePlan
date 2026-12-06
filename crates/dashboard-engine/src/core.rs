@@ -613,18 +613,8 @@ impl Engine {
         self.get_mut(source).quiet = quiet;
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_quiet(&self, source: SourceId) -> bool {
-        self.get(source).quiet
-    }
-
     pub(crate) fn held(&self, source: SourceId) -> Option<&Reading> {
         self.get(source).picture.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn damaged_units(&self) -> usize {
-        self.broken.len()
     }
 
     pub fn is_live(&self, source: SourceId) -> bool {

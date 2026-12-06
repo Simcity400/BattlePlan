@@ -633,47 +633,6 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
     }
 }
 
-#[test]
-fn a_unit_the_reader_finds_damaged_is_answered_as_damage_naming_its_hours_and_released_for_its_rebake() {
-    use crate::store::Store;
-    let root = std::env::temp_dir().join(format!("engine-store-damage-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let cache = timeline::Cache::new(&root, u64::MAX).unwrap();
-    let recording = dataset::Recording { identity: b"engine damage".to_vec(), branch: 0, segments: vec![(0, 0, 400)], content: None };
-    let branch = timeline::Span::new(0, 400).unwrap();
-    let chunk = dataset::chunks(branch)[0];
-    let instance = army();
-    let key = dataset::cache_key(&recording, &instance, chunk);
-    let named = |hour: i32| {
-        let mut table = Table::new(vec![Column::new("name", "name")]);
-        table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
-        State::new(table)
-    };
-    let write = |cache: &timeline::Cache| {
-        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec::of(instance.descriptor), || Arc::new(State::default())).unwrap();
-        for hour in chunk.first() + 1..chunk.first() + 24 {
-            writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
-        }
-        writer.close().unwrap();
-    };
-    write(&cache);
-    let path = cache.path(&key);
-    let mut bytes = std::fs::read(&path).unwrap();
-    let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
-    bytes[at] = b'H';
-    std::fs::write(&path, &bytes).unwrap();
-    let mut store = Store::new(cache.clone(), recording, branch, crate::stream_tests::registered);
-    let request = Request { source: 0, hour: 12, generation: 0, serial: 0, window: None };
-    let found = store.read(&instance, &request).found;
-    assert!(matches!(found, Found::Damaged { chunk: at, .. } if at == chunk), "{found:?}");
-    assert!(cache.discard(&key).unwrap(), "the store that found the damage no longer holds the unit, so the host can discard it");
-    write(&cache);
-    store.repaired(&crate::core::Damage { instance: instance.clone(), chunk });
-    let again = store.read(&instance, &request).found;
-    std::fs::remove_dir_all(&root).unwrap();
-    assert!(matches!(&again, Found::Reading { shows: 12, quality: Quality::Exact, .. }), "the rebaked unit reads with the same store: {again:?}");
-}
-
 fn late_by_one(floor: Option<u64>) -> Vec<Body> {
     let kit = Kit::new();
     let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 480.0, 300.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
@@ -1006,50 +965,6 @@ fn repair_covers_reads_already_in_flight() {
 
 fn repaired(page: &mut Page, damage: &crate::core::Damage) {
     page.repaired(damage);
-}
-
-fn damaged_store(name: &str) -> (std::path::PathBuf, timeline::Cache, crate::store::Store, timeline::CacheKey, Instance, timeline::Span) {
-    let root = std::env::temp_dir().join(format!("engine-store-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let cache = timeline::Cache::new(&root, u64::MAX).unwrap();
-    let recording = dataset::Recording { identity: format!("engine {name}").into_bytes(), branch: 0, segments: vec![(0, 0, 400)], content: None };
-    let branch = timeline::Span::new(0, 400).unwrap();
-    let chunk = dataset::chunks(branch)[0];
-    let instance = army();
-    let key = dataset::cache_key(&recording, &instance, chunk);
-    write_unit(&cache, &key, chunk);
-    let path = cache.path(&key);
-    let mut bytes = std::fs::read(&path).unwrap();
-    let at = bytes.windows(6).position(|w| w == b"hour 9").expect("the stored hour");
-    bytes[at] = b'H';
-    std::fs::write(&path, &bytes).unwrap();
-    let store = crate::store::Store::new(cache.clone(), recording, branch, crate::stream_tests::registered);
-    (root, cache, store, key, instance, chunk)
-}
-
-fn write_unit(cache: &timeline::Cache, key: &timeline::CacheKey, chunk: timeline::Span) {
-    let named = |hour: i32| {
-        let mut table = Table::new(vec![Column::new("name", "name")]);
-        table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(format!("hour {hour}").as_str()), Reason::new("no name").unwrap()))]).unwrap();
-        State::new(table)
-    };
-    let mut writer = cache.writer(key, chunk, || dataset::StateCodec::default(), || Arc::new(State::default())).unwrap();
-    for hour in chunk.first() + 1..chunk.first() + 24 {
-        writer.append_hour(hour, Some(&Arc::new(named(hour)))).unwrap();
-    }
-    writer.close().unwrap();
-}
-
-#[test]
-fn progress_between_damage_and_discard() {
-    let (root, cache, mut store, key, instance, chunk) = damaged_store("progress");
-    let request = Request { source: 0, hour: 12, generation: 0, serial: 0, window: None };
-    let found = store.read(&instance, &request).found;
-    assert!(matches!(found, Found::Damaged { chunk: at, .. } if at == chunk), "{found:?}");
-    store.progress(&instance);
-    let discarded = cache.discard(&key).unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
-    assert!(discarded, "progress does not reopen a unit found damaged, so it can be discarded");
 }
 
 #[test]

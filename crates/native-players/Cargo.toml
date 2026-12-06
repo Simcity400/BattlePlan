@@ -91,6 +91,6 @@ test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-uuid = { workspace = true }
+unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }

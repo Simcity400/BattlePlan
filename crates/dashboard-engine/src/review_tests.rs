@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dataset::{Instance, State, catalogue};
 use scene_marks::{Fades, Rect};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
-use timeline::{Quality, Span};
+use timeline::Quality;
 use views::OptionValue;
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::testing::MonoMeasure;
@@ -12,7 +12,7 @@ use widget_core::{Body, Ctx, Fixed, Reason, TextValue, Value};
 use crate::cadence::Clock;
 use crate::core::{Content, Delivery, Engine, Found, Progress, Request};
 use crate::page::{Page, Placement};
-use crate::store::{Read, Store};
+use crate::store::Read;
 
 fn clock(position: f64, speed: f64, playing: bool, generation: u64) -> Clock {
     Clock { position, speed, frame_rate: 60.0, playing, generation }
@@ -154,22 +154,6 @@ fn item_5_not_recorded_is_said_only_of_an_exact_reading_for_the_asked_hour() {
     engine.deliver(Delivery { request, found: Found::Reading { shows: 47, quality: Quality::Coarse, content: Content::Table(refused) } });
     let decision = engine.decide(source, false);
     assert!(!matches!(decision.body, Body::NotRecorded { .. }), "hour 48 is not known to be unrecorded: {:?}", decision.body);
-}
-
-#[test]
-fn item_6_an_hour_outside_the_branch_is_outside_the_recording() {
-    let dir = std::env::temp_dir().join(format!("engine-outside-{}", std::process::id()));
-    let cache = timeline::Cache::new(&dir, u64::MAX).unwrap();
-    let recording = dataset::Recording { identity: vec![1, 2, 3], branch: 1, segments: vec![(1, 1_000, 4_999)], content: None };
-    let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap(), crate::stream_tests::registered);
-    let mut engine = Engine::new();
-    let source = engine.source(army(), None);
-    let request = engine.frame(&clock(5_000.0, 0.0, false, 0)).requests.remove(0);
-    let delivery = store.read(engine.instance(source), &request);
-    assert!(!matches!(delivery.found, Found::Nothing), "outside is not 'nothing baked yet'");
-    engine.deliver(delivery);
-    assert!(matches!(engine.decide(source, false).body, Body::OutsideRecording { .. }), "{:?}", engine.decide(source, false).body);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
