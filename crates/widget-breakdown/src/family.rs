@@ -356,10 +356,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 row.indent = true;
                 rows.push(row);
             }
-            let mut said = notes(model, s);
-            if s.drills {
-                said.push(facts::CLICK.to_owned());
-            }
+            let said = notes(model, s);
             let art = layout::art_of_row(model, s).filter(|(_, country)| *country).map(|(a, _)| a);
             let note = (!said.is_empty()).then(|| said.join("\n"));
             Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note))

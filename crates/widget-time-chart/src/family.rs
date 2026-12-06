@@ -680,8 +680,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
         };
         rows.insert(0, at_least(TipRow::of(TOTAL, &formatted(&value, model)).unit(model.spec().unit.as_deref())).strong());
     }
-    let hint = (m.drills() && !s.folded()).then(|| months::DRILL_HINT.to_owned());
-    Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).note(hint))
+    Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)))
 }
 
 fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Option<&Exactly>) -> Option<Tooltip> {
