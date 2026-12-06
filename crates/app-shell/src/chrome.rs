@@ -1302,6 +1302,18 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     lines
 }
 
+fn export_chip(app: &App) -> Option<crate::frame::ExportChip> {
+    if !app.export().behind() {
+        return None;
+    }
+    let title = match app.export().state() {
+        app_state::export::Exporting::Running { progress, .. } => crate::export::dialog::chip_text(progress),
+        app_state::export::Exporting::Saving { .. } => crate::export::dialog::EXPORTING.to_owned(),
+        _ => return None,
+    };
+    Some(crate::frame::ExportChip { spoken: format!("{title} · {}", crate::frame::input::SHOW_EXPORT), title })
+}
+
 fn history_shown(app: &App) -> Option<String> {
     let (recording, branch) = app.campaigns().shown()?;
     let notes = branch.joins.iter().any(|join| matches!(join.evidence, Evidence::Unconfirmed | Evidence::Unrecorded | Evidence::Chosen));
@@ -1439,6 +1451,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice() },
         },
         aircraft: aircraft_chip(shown),
+        exporting: export_chip(app),
         tools: frame_tools(shown),
     };
     Model {

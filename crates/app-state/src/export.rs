@@ -82,16 +82,28 @@ pub enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fps {
+    TwentyFour,
     Thirty,
     Sixty,
+    OneTwenty,
 }
 
+pub const FPS_CHOICES: &str = "a frame rate of 24, 30, 60 or 120";
+
 impl Fps {
+    pub const ALL: [Fps; 4] = [Fps::TwentyFour, Fps::Thirty, Fps::Sixty, Fps::OneTwenty];
+
     pub fn per_second(self) -> u32 {
         match self {
+            Fps::TwentyFour => 24,
             Fps::Thirty => 30,
             Fps::Sixty => 60,
+            Fps::OneTwenty => 120,
         }
+    }
+
+    pub fn of(per_second: u32) -> Option<Fps> {
+        Fps::ALL.into_iter().find(|fps| fps.per_second() == per_second)
     }
 }
 
@@ -190,6 +202,13 @@ impl ExportConfig {
         }
     }
 
+    pub fn first_hour(&self) -> i32 {
+        match self.output {
+            Output::Picture => self.at.floor() as i32,
+            Output::Video => self.from,
+        }
+    }
+
     pub fn check(&self, extent: Extent) -> Result<(), Refusal> {
         if self.from >= self.to || self.from < extent.first || self.to > extent.last {
             return Err(Refusal(format!("Choose a time range inside the recording, from hour {} to hour {}, that ends after it starts.", extent.first, extent.last)));
@@ -283,6 +302,7 @@ pub enum Exporting {
 pub struct Export {
     state: Exporting,
     mint: Mint,
+    behind: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -308,6 +328,8 @@ pub enum ExportEvent {
     SavePartial,
     Reveal,
     Dismiss,
+    Hide,
+    Show,
     #[serde(skip)]
     Closed(RecordingId),
 }
@@ -345,6 +367,8 @@ impl Kind for ExportEvent {
             ExportEvent::SavePartial => "save-partial",
             ExportEvent::Reveal => "reveal",
             ExportEvent::Dismiss => "dismiss",
+            ExportEvent::Hide => "hide",
+            ExportEvent::Show => "show",
             ExportEvent::Closed(_) => "closed",
         }
     }
@@ -380,7 +404,7 @@ impl Kind for ExportEffect {
 
 impl Default for Export {
     fn default() -> Self {
-        Export { state: Exporting::Idle, mint: Mint::default() }
+        Export { state: Exporting::Idle, mint: Mint::default(), behind: false }
     }
 }
 
@@ -393,10 +417,22 @@ impl Export {
         matches!(self.state, Exporting::Running { .. } | Exporting::Saving { .. })
     }
 
+    pub fn behind(&self) -> bool {
+        self.behind
+    }
+
     fn start(&mut self, job: Job) -> Outcome<ExportEffect> {
         let token = self.mint.next();
-        self.state = Exporting::Running { job: job.clone(), token, progress: Progress { hour: job.config.from, ..Progress::default() } };
+        self.state = Exporting::Running { job: job.clone(), token, progress: Progress { hour: job.config.first_hour(), ..Progress::default() } };
         Outcome::one(ExportEffect::Start { token, job })
+    }
+
+    fn set_behind(&mut self, behind: bool) -> Outcome<ExportEffect> {
+        if self.behind == behind {
+            return Outcome::Ignored(Ignored::Unchanged);
+        }
+        self.behind = behind;
+        Outcome::none()
     }
 
     fn leave_failed(&mut self, next: Exporting) -> Outcome<ExportEffect> {
@@ -448,6 +484,9 @@ impl Machine for Export {
         "failed", "dismiss" => "idle" ["forget"];
         "cancelled", "dismiss" => "idle";
         "saving", "dismiss" => "idle";
+        "running", "hide" => "running";
+        "running", "show" => "running";
+        "done", "show" => "done";
         "configuring", "closed" => "idle";
         "configuring", "moved" => "configuring";
     };
@@ -462,6 +501,7 @@ impl Machine for Export {
         match (&mut self.state, event) {
             (Exporting::Running { .. } | Exporting::Saving { .. }, ExportEvent::Configure { .. }) => Outcome::refuse(BUSY),
             (_, ExportEvent::Configure { recording, branch, extent, target, framed }) => {
+                self.behind = false;
                 let job = Job { recording, branch, extent, target, config: ExportConfig::new(extent), destination: None, framed };
                 self.leave_failed(Exporting::Configuring { job, preview: Preview::Stale, picking: None })
             }
@@ -561,11 +601,13 @@ impl Machine for Export {
                 Outcome::none()
             }
             (Exporting::Running { job, token, .. } | Exporting::Saving { job, token }, ExportEvent::NotFinished { why, partial, .. }) => {
+                self.behind = false;
                 self.state = Exporting::Failed { job: job.clone(), why, partial, token: *token };
                 Outcome::none()
             }
             (Exporting::Running { job, token, .. }, ExportEvent::Cancel) => {
                 let effect = ExportEffect::Cancel { token: *token };
+                self.behind = false;
                 self.state = Exporting::Cancelled { job: job.clone() };
                 Outcome::one(effect)
             }
@@ -581,7 +623,12 @@ impl Machine for Export {
                 Outcome::one(ExportEffect::SavePartial { token, job })
             }
             (Exporting::Done { output, .. }, ExportEvent::Reveal) => Outcome::one(ExportEffect::Reveal { path: output.clone() }),
-            (Exporting::Configuring { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } | Exporting::Saving { .. }, ExportEvent::Dismiss) => self.leave_failed(Exporting::Idle),
+            (Exporting::Configuring { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } | Exporting::Saving { .. }, ExportEvent::Dismiss) => {
+                self.behind = false;
+                self.leave_failed(Exporting::Idle)
+            }
+            (Exporting::Running { .. }, ExportEvent::Hide) => self.set_behind(true),
+            (Exporting::Running { .. } | Exporting::Done { .. }, ExportEvent::Show) => self.set_behind(false),
             (Exporting::Configuring { job, .. }, ExportEvent::Closed(recording)) if job.recording == recording => {
                 self.state = Exporting::Idle;
                 Outcome::none()

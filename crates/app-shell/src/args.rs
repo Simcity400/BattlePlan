@@ -124,7 +124,7 @@ battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --
 OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 2560x1440), --branch N, --join CHILD=PARENT,
          --overwrite, --framing full|viewport, --date-stamp on|off, --follow-pinned, --audio,
          for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
-         and for video --fps N (1 to 240), --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max";
+         and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
@@ -239,7 +239,7 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
             "--hour" if !video => hour = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|hour| hour.is_finite()).ok_or("--hour takes an hour such as 120 or 120.5")?),
             "--from-hour" if video => from = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--from-hour takes a whole hour")?),
             "--to-hour" if video => to = Some(text(&flag, value()?)?.parse::<i32>().map_err(|_| "--to-hour takes a whole hour")?),
-            "--fps" if video => fps = Some(text(&flag, value()?)?.parse::<u32>().ok().filter(|fps| (1..=240).contains(fps)).ok_or("--fps takes 1 to 240")?),
+            "--fps" if video => fps = Some(text(&flag, value()?)?.parse::<u32>().ok().filter(|fps| app_state::export::Fps::of(*fps).is_some()).ok_or_else(|| format!("--fps takes {}", app_state::export::FPS_CHOICES))?),
             "--speed" if video => speed = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|speed| speed.is_finite() && *speed > 0.0).ok_or("--speed takes hours a second above zero")?),
             "--linear" if video => linear = true,
             "--cut-seconds" if video => cut = Some(text(&flag, value()?)?.parse::<f64>().ok().filter(|cut| cut.is_finite() && *cut >= 0.0).ok_or("--cut-seconds takes zero or more seconds")?),

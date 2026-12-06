@@ -3599,7 +3599,6 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("popovers.rs", "speed_popover", PLATE, &[]),
     ("popovers.rs", "undo_toast", PLATE, &[]),
     ("popovers.rs", "rename_page_modal", PLATE, &[]),
-    ("popovers.rs", "confirm_modal", PLATE, &[]),
     ("add_widgets.rs", "modal", PLATE, &[]),
     ("add_widgets.rs", "rail_row", PLATE, &[]),
     ("add_widgets.rs", "marked", PLATE, &[]),

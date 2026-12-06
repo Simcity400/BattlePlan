@@ -641,6 +641,23 @@ fn clipped_map_tile_passes_draw_in_z_order_inside_their_clips_before_covering_ma
 }
 
 #[test]
+fn an_export_page_renderer_draws_heat_cells_on_either_colour_ramp() {
+    let gpu = offscreen_gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::new(1.0).expect("a unit scale"));
+    let mut renderer = app_shell::export::page_renderer(&app_shell::export::Device::of(&gpu), &text, &tokens).expect("an export page renderer");
+    let id = renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, 64.0, 32.0), layer: Layer::Page }).expect("a widget");
+    let mut b = SceneBuilder::new();
+    for (at, kind) in [RampKind::Sequential, RampKind::Diverging].into_iter().enumerate() {
+        let x = at as f32 * 32.0;
+        b.rect(Key::of(("heat", at)), Rect::new(x, 0.0, x + 30.0, 30.0), &RectStyle::paint(Paint::Ramp { ramp: widget_core::paint::ramp_id(kind), t: Tween::new(0.5, 0.5), alpha: 1.0 }));
+    }
+    let mut scene = Scene::new();
+    scene.reconcile(b.finish(), Fades::NONE);
+    renderer.apply(id, &scene.patch()).expect("both colour ramps are loaded, so heat cells draw in an export");
+}
+
+#[test]
 fn draw_layout_validates_letterbox_viewport_and_pixel_clip_projection() {
     let lb = DrawLayout::letterboxed([3840, 2160], [1080.0, 1080.0]).expect("square in 4K");
     assert_eq!(lb.pixels_per_point, 2.0);
