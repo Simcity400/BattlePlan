@@ -87,8 +87,8 @@ impl Family for TimeChart {
         })
     }
 
-    fn back(state: &ChartState) -> Option<widget_core::BackChip> {
-        state.drill.map(|year| widget_core::BackChip { label: year.to_string(), name: months::BACK_HINT.to_owned() })
+    fn back(_: Option<&Self::Model>, state: &ChartState) -> Option<widget_core::Drill> {
+        state.drill.map(|year| widget_core::Drill { title: None, suffix: format!(" {} {year}", months::IN), parent: None, path: vec![year.to_string()] })
     }
 
     fn leave(state: &ChartState) -> ChartState {

@@ -8,38 +8,92 @@ use widget_core::{Art, Format, TextValue, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Form {
+    Parts,
     Ring,
     Mosaic,
-    Parts,
 }
 
-pub const FORMS: &[Form] = &[Form::Ring, Form::Mosaic, Form::Parts];
+pub const FORMS: &[Form] = &[Form::Parts, Form::Ring, Form::Mosaic];
 
 pub const PATH: char = '\u{1f}';
 
-pub const MAX_DEPTH: usize = 1 + 1;
+pub const MAX_DEPTH: usize = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Part,
+    Rest,
+}
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Comparison {
-    pub label: Arc<str>,
+pub struct Outside {
+    pub name: Arc<str>,
     pub value: Value,
+    pub unit: Arc<str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DetailCell {
+    Text(TextValue),
+    Figure(Value),
+    Of(Value, Value),
+    Efficiency(Value),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailColumn {
+    pub head: Arc<str>,
+    pub end: bool,
+    pub unit: Option<Arc<str>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailTable {
+    pub title: Arc<str>,
+    pub columns: Vec<DetailColumn>,
+    pub rows: Vec<Vec<DetailCell>>,
     pub note: Option<Arc<str>>,
+    pub roomy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pair {
+    pub left: Arc<str>,
+    pub right: Arc<str>,
+    pub taken: Value,
+    pub dealt: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Detail {
+    Table(DetailTable),
+    Pair(Pair),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BreakdownSpec {
     pub form: Form,
+    pub title: Arc<str>,
     pub label: Arc<str>,
     pub whole: Value,
     pub format: Format,
     pub unit: Option<Arc<str>>,
-    pub period: Option<TextValue>,
-    pub unrecorded: Option<Arc<str>>,
-    pub comparison: Option<Comparison>,
+    pub labels: bool,
+    pub hierarchy: Arc<str>,
+    pub basis: Arc<str>,
+    pub since: Option<(Arc<str>, Arc<str>)>,
     pub count_label: Option<Arc<str>>,
-    pub names_in_ring: bool,
-    pub unsplit: Option<Arc<str>>,
+    pub per_unit: Option<Arc<str>>,
     pub empty: Option<Arc<str>>,
+    pub outside: Vec<Outside>,
+    pub details: Vec<(RowKey, Detail)>,
+}
+
+impl BreakdownSpec {
+    pub fn detail(&self, at: Option<&RowKey>) -> Option<&Detail> {
+        let want = at.map_or("", |k| k.as_str());
+        self.details.iter().find(|(k, _)| k.as_str() == want).map(|(_, d)| d)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,18 +115,14 @@ pub mod col {
     pub const ART: &str = "art";
     pub const PAINT: &str = "paint";
     pub const PARENT: &str = "parent";
-    pub const TINT: &str = "tint";
     pub const VALUE: &str = "value";
     pub const COUNT: &str = "count";
     pub const NOTE: &str = "note";
     pub const COUNTRY: &str = "country";
-    pub const ALL: &[&str] = &[NAME, ART, PAINT, PARENT, TINT, VALUE, COUNT, NOTE];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Tint {
-    Of(u8),
-    Neutral,
+    pub const TITLE: &str = "title";
+    pub const KIND: &str = "kind";
+    pub const QUALIFY: &str = "qualify";
+    pub const ALL: &[&str] = &[NAME, ART, PAINT, PARENT, VALUE, COUNT, NOTE, COUNTRY, TITLE, KIND, QUALIFY];
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +145,10 @@ impl Who {
 
     pub fn named(name: &str, paint: Paint) -> Self {
         Self::new(TextValue::from_option(Some(name), Reason::new(NO_NAME).expect("a fixed reason")), paint)
+    }
+
+    pub fn plain(name: &str) -> Self {
+        Self::unpainted(TextValue::from_option(Some(name), Reason::new(NO_NAME).expect("a fixed reason")))
     }
 
     pub fn art(self, art: Art) -> Self {
@@ -122,7 +176,7 @@ impl fmt::Display for BuildError {
             BuildError::MissingColumn(c) => write!(f, "a breakdown needs the column {c:?}"),
             BuildError::UnknownParent { row, parent } => write!(f, "row {row:?} names the parent {parent:?}, which the breakdown does not hold"),
             BuildError::OutOfOrder { row, parent } => write!(f, "row {row:?} is not listed under its parent {parent:?}"),
-            BuildError::TooDeep(row) => write!(f, "row {row:?} is nested deeper than a part, its children and their items"),
+            BuildError::TooDeep(row) => write!(f, "row {row:?} is nested deeper than {MAX_DEPTH} levels"),
             BuildError::BadCell { row, column } => write!(f, "row {row:?} holds a {column:?} cell of the wrong kind"),
             BuildError::BlankLabel => f.write_str("the breakdown's label is blank"),
         }
@@ -159,26 +213,21 @@ pub fn check_columns(columns: &[Column]) -> Result<(), BuildError> {
 }
 
 fn check_cell(column: &Column, row: &RowKey, cell: &Cell) -> Result<(), BuildError> {
-    let kind = match &*column.key {
-        col::NAME => Some((col::NAME, matches!(cell, Cell::Text(_)))),
-        col::ART => Some((col::ART, matches!(cell, Cell::Empty | Cell::Art(_)))),
-        col::PAINT => Some((col::PAINT, matches!(cell, Cell::Empty | Cell::Paint(_)))),
-        col::PARENT => Some((col::PARENT, matches!(cell, Cell::Empty | Cell::Key(_)))),
-        col::TINT => Some((col::TINT, match cell {
-            Cell::Empty => true,
-            Cell::Int(i) => u8::try_from(*i).is_ok(),
-            _ => false,
-        })),
-        col::VALUE => Some((col::VALUE, matches!(cell, Cell::Empty | Cell::Value(_)))),
-        col::COUNT => Some((col::COUNT, matches!(cell, Cell::Empty | Cell::Value(_)))),
-        col::NOTE => Some((col::NOTE, matches!(cell, Cell::Empty | Cell::Text(_)))),
-        col::COUNTRY => Some((col::COUNTRY, matches!(cell, Cell::Empty | Cell::Text(_)))),
-        _ => None,
+    let ok = match &*column.key {
+        col::NAME => matches!(cell, Cell::Text(_)),
+        col::ART => matches!(cell, Cell::Empty | Cell::Art(_)),
+        col::PAINT => matches!(cell, Cell::Empty | Cell::Paint(_)),
+        col::PARENT => matches!(cell, Cell::Empty | Cell::Key(_)),
+        col::VALUE | col::COUNT => matches!(cell, Cell::Empty | Cell::Value(_)),
+        col::NOTE | col::COUNTRY | col::TITLE | col::QUALIFY => matches!(cell, Cell::Empty | Cell::Text(_)),
+        col::KIND => matches!(cell, Cell::Empty | Cell::Int(0 | 1)),
+        _ => true,
     };
-    match kind {
-        Some((column, false)) => Err(BuildError::BadCell { row: row.clone(), column }),
-        _ => Ok(()),
+    if ok {
+        return Ok(());
     }
+    let column = col::ALL.iter().copied().find(|k| **k == *column.key).unwrap_or(col::NAME);
+    Err(BuildError::BadCell { row: row.clone(), column })
 }
 
 fn check_cells(columns: &[Column], row: &Row) -> Result<(), BuildError> {
@@ -212,7 +261,7 @@ pub fn check(t: &Table) -> Result<(), BuildError> {
             }
         }
         path.push(&r.key);
-        if path.len() > MAX_DEPTH + 1 {
+        if path.len() > MAX_DEPTH {
             return Err(BuildError::TooDeep(r.key.clone()));
         }
     }
@@ -283,6 +332,10 @@ pub struct RowMut<'a> {
     row: Option<usize>,
 }
 
+fn known_text(s: &str) -> Cell {
+    Text::new(s).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)))
+}
+
 impl RowMut<'_> {
     fn set(self, key: &str, cell: Cell) -> Self {
         if let (Some(r), Some(c)) = (self.row, self.b.table.column(key)) {
@@ -296,13 +349,27 @@ impl RowMut<'_> {
     }
 
     pub fn note(self, note: &str) -> Self {
-        let cell = Text::new(note).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-        self.set(col::NOTE, cell)
+        self.set(col::NOTE, known_text(note))
     }
 
     pub fn country(self, tag: &str) -> Self {
-        let cell = Text::new(tag).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-        self.set(col::COUNTRY, cell)
+        self.set(col::COUNTRY, known_text(tag))
+    }
+
+    pub fn title(self, title: &str) -> Self {
+        self.set(col::TITLE, known_text(title))
+    }
+
+    pub fn qualify(self, by: &[&str]) -> Self {
+        let joined: Vec<&str> = by.iter().copied().filter(|q| !q.trim().is_empty()).collect();
+        if joined.is_empty() {
+            return self;
+        }
+        self.set(col::QUALIFY, known_text(&joined.join(&PATH.to_string())))
+    }
+
+    pub fn rest(self) -> Self {
+        self.set(col::KIND, Cell::Int(1))
     }
 
     pub fn key(&self) -> Option<RowKey> {
@@ -319,10 +386,9 @@ impl BreakdownBuilder {
         let columns = col::ALL
             .iter()
             .copied()
-            .chain(std::iter::once(col::COUNTRY))
             .map(|k| {
                 let c = Column::new(k, k);
-                if k == col::VALUE || k == col::COUNT { c.format(format.clone()) } else { c }
+                if k == col::VALUE { c.format(format.clone()) } else { c }
             })
             .collect();
         let error = label.trim().is_empty().then_some(BuildError::BlankLabel);
@@ -330,37 +396,33 @@ impl BreakdownBuilder {
             hour,
             spec: BreakdownSpec {
                 form,
+                title: Arc::from(""),
                 label: label.into(),
                 whole: Value::NotRecorded(Reason::new("The whole was not given.").expect("a fixed reason")),
                 format,
                 unit: None,
-                period: None,
-                unrecorded: None,
-                comparison: None,
+                labels: true,
+                hierarchy: Arc::from(""),
+                basis: Arc::from(""),
+                since: None,
                 count_label: None,
-                names_in_ring: true,
-                unsplit: None,
+                per_unit: None,
                 empty: None,
+                outside: Vec::new(),
+                details: Vec::new(),
             },
             table: Table::new(columns),
             error,
         }
     }
 
-    pub fn ring(hour: i32, label: &str, format: Format) -> Self {
-        Self::new(hour, Form::Ring, label, format)
-    }
-
-    pub fn mosaic(hour: i32, label: &str, format: Format) -> Self {
-        Self::new(hour, Form::Mosaic, label, format)
-    }
-
-    pub fn parts(hour: i32, label: &str, format: Format) -> Self {
-        Self::new(hour, Form::Parts, label, format)
-    }
-
     fn fail(&mut self, e: BuildError) {
         self.error.get_or_insert(e);
+    }
+
+    pub fn title(&mut self, title: &str) -> &mut Self {
+        self.spec.title = title.into();
+        self
     }
 
     pub fn whole(&mut self, whole: Value) -> &mut Self {
@@ -373,18 +435,23 @@ impl BreakdownBuilder {
         self
     }
 
-    pub fn period(&mut self, period: TextValue) -> &mut Self {
-        self.spec.period = Some(period);
+    pub fn labels(&mut self, on: bool) -> &mut Self {
+        self.spec.labels = on;
         self
     }
 
-    pub fn unrecorded(&mut self, short: &str) -> &mut Self {
-        self.spec.unrecorded = Some(short.into());
+    pub fn hierarchy(&mut self, key: &str) -> &mut Self {
+        self.spec.hierarchy = key.into();
         self
     }
 
-    pub fn comparison(&mut self, label: &str, value: Value, note: Option<&str>) -> &mut Self {
-        self.spec.comparison = Some(Comparison { label: label.into(), value, note: note.map(Into::into) });
+    pub fn basis(&mut self, key: &str) -> &mut Self {
+        self.spec.basis = key.into();
+        self
+    }
+
+    pub fn since(&mut self, date: &str, why: &str) -> &mut Self {
+        self.spec.since = Some((date.into(), why.into()));
         self
     }
 
@@ -393,13 +460,8 @@ impl BreakdownBuilder {
         self
     }
 
-    pub fn names_in_ring(&mut self, on: bool) -> &mut Self {
-        self.spec.names_in_ring = on;
-        self
-    }
-
-    pub fn unsplit(&mut self, why: &str) -> &mut Self {
-        self.spec.unsplit = Some(why.into());
+    pub fn per_unit(&mut self, label: &str) -> &mut Self {
+        self.spec.per_unit = Some(label.into());
         self
     }
 
@@ -408,17 +470,23 @@ impl BreakdownBuilder {
         self
     }
 
-    fn push(&mut self, key: RowKey, who: Who, parent: Option<&str>, tint: Option<Tint>, value: Value) -> Option<usize> {
+    pub fn outside(&mut self, name: &str, value: Value, unit: &str) -> &mut Self {
+        self.spec.outside.push(Outside { name: name.into(), value, unit: unit.into() });
+        self
+    }
+
+    pub fn detail(&mut self, under: Option<&str>, detail: Detail) -> &mut Self {
+        self.spec.details.push((RowKey::from(under.unwrap_or("")), detail));
+        self
+    }
+
+    fn push(&mut self, key: RowKey, who: Who, parent: Option<&str>, value: Value) -> Option<usize> {
         let mut cells = vec![Cell::Empty; self.table.columns().len()];
         let at = |k: &str| self.table.column(k).expect("a breakdown column");
         cells[at(col::NAME)] = Cell::Text(who.name);
         cells[at(col::ART)] = who.art.map_or(Cell::Empty, Cell::Art);
         cells[at(col::PAINT)] = who.paint.map_or(Cell::Empty, Cell::Paint);
         cells[at(col::PARENT)] = parent.map_or(Cell::Empty, |p| Cell::Key(RowKey::from(p)));
-        cells[at(col::TINT)] = match tint {
-            Some(Tint::Of(k)) => Cell::Int(i64::from(k)),
-            _ => Cell::Empty,
-        };
         cells[at(col::VALUE)] = Cell::Value(value);
         match self.table.push(key.clone(), cells) {
             Ok(i) => Some(i),
@@ -431,12 +499,12 @@ impl BreakdownBuilder {
     }
 
     pub fn part(&mut self, key: &str, who: Who, value: Value) -> RowMut<'_> {
-        let row = self.push(RowKey::from(key), who, None, None, value);
+        let row = self.push(RowKey::from(key), who, None, value);
         RowMut { b: self, row }
     }
 
-    pub fn child(&mut self, parent: &str, key: &str, who: Who, tint: Tint, value: Value) -> RowMut<'_> {
-        let row = self.push(RowKey::from(child_key(parent, key).as_str()), who, Some(parent), Some(tint), value);
+    pub fn child(&mut self, parent: &str, key: &str, who: Who, value: Value) -> RowMut<'_> {
+        let row = self.push(RowKey::from(child_key(parent, key).as_str()), who, Some(parent), value);
         RowMut { b: self, row }
     }
 
@@ -448,32 +516,111 @@ impl BreakdownBuilder {
     }
 }
 
-impl Codec for Comparison {
+fn form_tag(f: Form) -> u8 {
+    FORMS.iter().position(|x| *x == f).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
+}
+
+impl Codec for DetailCell {
     fn encode(&self, w: &mut Writer) {
-        w.str(&self.label);
-        self.value.encode(w);
-        w.opt(&self.note, |w, s| w.str(s));
+        match self {
+            DetailCell::Text(t) => {
+                w.u8(0);
+                t.encode(w);
+            }
+            DetailCell::Figure(v) => {
+                w.u8(1);
+                v.encode(w);
+            }
+            DetailCell::Of(a, b) => {
+                w.u8(2);
+                a.encode(w);
+                b.encode(w);
+            }
+            DetailCell::Efficiency(v) => {
+                w.u8(3);
+                v.encode(w);
+            }
+        }
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Comparison { label: r.str()?, value: Value::decode(r)?, note: r.opt(Reader::str)? })
+        Ok(match r.u8()? {
+            0 => DetailCell::Text(TextValue::decode(r)?),
+            1 => DetailCell::Figure(Value::decode(r)?),
+            2 => DetailCell::Of(Value::decode(r)?, Value::decode(r)?),
+            3 => DetailCell::Efficiency(Value::decode(r)?),
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+impl Codec for Detail {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Detail::Table(t) => {
+                w.u8(0);
+                w.str(&t.title);
+                w.list(&t.columns, |w, c| {
+                    w.str(&c.head);
+                    w.bool(c.end);
+                    w.opt(&c.unit, |w, u| w.str(u));
+                });
+                w.list(&t.rows, |w, row| w.list(row, |w, cell| cell.encode(w)));
+                w.opt(&t.note, |w, n| w.str(n));
+                w.bool(t.roomy);
+            }
+            Detail::Pair(p) => {
+                w.u8(1);
+                w.str(&p.left);
+                w.str(&p.right);
+                p.taken.encode(w);
+                p.dealt.encode(w);
+            }
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => Detail::Table(DetailTable {
+                title: r.str()?,
+                columns: r.list(|r| Ok(DetailColumn { head: r.str()?, end: r.bool()?, unit: r.opt(Reader::str)? }))?,
+                rows: r.list(|r| r.list(DetailCell::decode))?,
+                note: r.opt(Reader::str)?,
+                roomy: r.bool()?,
+            }),
+            1 => Detail::Pair(Pair { left: r.str()?, right: r.str()?, taken: Value::decode(r)?, dealt: Value::decode(r)? }),
+            tag => return Err(CodecError::BadTag(tag)),
+        })
     }
 }
 
 impl Codec for BreakdownSpec {
     fn encode(&self, w: &mut Writer) {
-        w.u8(FORMS.iter().position(|f| *f == self.form).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX));
+        w.u8(form_tag(self.form));
+        w.str(&self.title);
         w.str(&self.label);
         self.whole.encode(w);
         self.format.encode(w);
         w.opt(&self.unit, |w, s| w.str(s));
-        w.opt(&self.period, |w, t| t.encode(w));
-        w.opt(&self.unrecorded, |w, s| w.str(s));
-        w.opt(&self.comparison, |w, c| c.encode(w));
+        w.bool(self.labels);
+        w.str(&self.hierarchy);
+        w.str(&self.basis);
+        w.opt(&self.since, |w, (d, why)| {
+            w.str(d);
+            w.str(why);
+        });
         w.opt(&self.count_label, |w, s| w.str(s));
-        w.bool(self.names_in_ring);
-        w.opt(&self.unsplit, |w, s| w.str(s));
+        w.opt(&self.per_unit, |w, s| w.str(s));
         w.opt(&self.empty, |w, s| w.str(s));
+        w.list(&self.outside, |w, o| {
+            w.str(&o.name);
+            o.value.encode(w);
+            w.str(&o.unit);
+        });
+        w.list(&self.details, |w, (k, d)| {
+            k.encode(w);
+            d.encode(w);
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -481,17 +628,20 @@ impl Codec for BreakdownSpec {
         let form = *FORMS.get(usize::from(tag)).ok_or(CodecError::BadTag(tag))?;
         Ok(BreakdownSpec {
             form,
+            title: r.str()?,
             label: r.str()?,
             whole: Value::decode(r)?,
             format: Format::decode(r)?,
             unit: r.opt(Reader::str)?,
-            period: r.opt(TextValue::decode)?,
-            unrecorded: r.opt(Reader::str)?,
-            comparison: r.opt(Comparison::decode)?,
+            labels: r.bool()?,
+            hierarchy: r.str()?,
+            basis: r.str()?,
+            since: r.opt(|r| Ok((r.str()?, r.str()?)))?,
             count_label: r.opt(Reader::str)?,
-            names_in_ring: r.bool()?,
-            unsplit: r.opt(Reader::str)?,
+            per_unit: r.opt(Reader::str)?,
             empty: r.opt(Reader::str)?,
+            outside: r.list(|r| Ok(Outside { name: r.str()?, value: Value::decode(r)?, unit: r.str()? }))?,
+            details: r.list(|r| Ok((RowKey::decode(r)?, Detail::decode(r)?)))?,
         })
     }
 }

@@ -402,7 +402,7 @@ impl<F: Family> Panel<F> {
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
         let shows = state_body.shows_picture();
         let held = self.held(cx);
-        let presented = backed(presented(&self.frame, self.steady, self.playing, held), F::back(&self.state));
+        let presented = backed(presented(&self.frame, self.steady, self.playing, held), F::back(self.model.as_deref(), &self.state));
         let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
             f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit() && f.reduced == self.reduced
         });
@@ -599,7 +599,18 @@ impl<F: Family> Panel<F> {
         d
     }
 
+    pub fn drill(&self) -> Option<crate::frame::Drill> {
+        F::back(self.model.as_deref(), &self.state)
+    }
+
     pub fn tooltip(&self) -> Option<Tooltip> {
+        if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
+            && let Some(d) = self.drill()
+        {
+            let anchor = self.frame_layout.as_ref().and_then(|l| if control == FrameControl::Back { l.back } else { l.title.as_ref().map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0)) })?;
+            let title = if control == FrameControl::Back { d.back(&self.frame.title) } else { d.path(&self.frame.title) };
+            return Some(Tooltip::new(title, None, Vec::new(), anchor));
+        }
         let (model, layout) = self.shown()?;
         let target = F::pointed(model, &self.state, layout)?;
         let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
@@ -775,7 +786,7 @@ fn presented(frame: &FrameContent, steady: Option<TimeChip>, playing: bool, held
     std::borrow::Cow::Owned(FrameContent { time: Some(time), busy: held.spinner, ..frame.clone() })
 }
 
-fn backed(frame: std::borrow::Cow<'_, FrameContent>, back: Option<crate::BackChip>) -> std::borrow::Cow<'_, FrameContent> {
+fn backed(frame: std::borrow::Cow<'_, FrameContent>, back: Option<crate::frame::Drill>) -> std::borrow::Cow<'_, FrameContent> {
     match back {
         Some(back) => std::borrow::Cow::Owned(FrameContent { back: Some(back), ..frame.into_owned() }),
         None => frame,
