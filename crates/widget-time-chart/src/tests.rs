@@ -1080,7 +1080,7 @@ fn hover_rows_announcements_and_the_point_node_carry_each_reading_s_own_hour() {
     let d = draw(&kit, &m, None, &state, 600.0, 240.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 30)).unwrap();
     assert_eq!(tip.hour, Some(H1936 + 30));
-    assert_eq!(tip.rows.iter().map(|r| r.hour).collect::<Vec<_>>(), vec![Some(H1936 + 20), Some(H1936)]);
+    assert_eq!(tip.rows.iter().map(|r| (r.label.as_str(), r.hour)).collect::<Vec<_>>(), vec![("Belmar", Some(H1936)), ("Arvenia", Some(H1936 + 20))], "rows by value, each dated at its own reading");
     let point = d.scene.semantics().into_iter().find(|n| n.role == Role::Point).unwrap();
     assert_eq!(point.hour, Some(H1936 + 20));
     assert!(point.name.contains(&widget_core::date::format_date_time(H1936 + 20)), "{}", point.name);
@@ -1225,7 +1225,7 @@ fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
-    b.unit("civilian and military factories, all states");
+    b.unit("civilian and military factories, all states").legend(true);
     for e in 0..4 {
         b.line(&format!("C{e}"), who(&format!("Country number {e}"), e as u8)).reading(H1936, known(10));
     }
@@ -2188,8 +2188,9 @@ fn history_heads_and_hover_convert_a_value_the_same_way() {
     let kit = Kit::new();
     let v = Value::known(Fixed::new(1_937_151_026_254_469_121, 25).unwrap());
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Number(NumberFormat::new(2)));
-    b.line("A", who("A", 0)).readings([(H1936, v.clone()), (H1936 + 20, v)]);
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState { hover: Some(H1936 + 10), ..ChartState::default() }, 600.0, 240.0);
+    b.line("A", who("A", 0)).readings([(H1936, v.clone()), (H1936 + 20, v.clone())]);
+    b.line("A~0", who("Part", 1).role(crate::Role::Part)).readings([(H1936, v.clone()), (H1936 + 20, v)]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState { hover: Some(H1936 + 10), line: Some(RowKey::from("A")), ..ChartState::default() }, 600.0, 240.0);
     let drawn = presented(&d).into_iter().find(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| r.a[1]).unwrap();
     let hover = d.layout.hover.as_ref().unwrap().dots[0].value;
     let head = d.layout.lines[0].head.unwrap().now.y;
