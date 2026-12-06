@@ -130,6 +130,7 @@ pub struct Panel<F: Family> {
     held_for: f32,
     playing: bool,
     reduced: bool,
+    drilling: crate::drill::Drilling,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -174,6 +175,7 @@ impl<F: Family> Panel<F> {
             held_for: 0.0,
             playing: false,
             reduced: false,
+            drilling: crate::drill::Drilling::default(),
         }
     }
 
@@ -402,7 +404,7 @@ impl<F: Family> Panel<F> {
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
         let shows = state_body.shows_picture();
         let held = self.held(cx);
-        let presented = backed(presented(&self.frame, self.steady, self.playing, held), F::back(self.model.as_deref(), &self.state));
+        let presented = backed(presented(&self.frame, self.steady, self.playing, held), self.drill());
         let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
             f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit() && f.reduced == self.reduced
         });
@@ -607,8 +609,27 @@ impl<F: Family> Panel<F> {
         d
     }
 
+    fn drillable(&self) -> Option<&crate::drill::Drillable> {
+        self.model.as_deref().and_then(F::drillable)
+    }
+
     pub fn drill(&self) -> Option<crate::frame::Drill> {
-        F::back(self.model.as_deref(), &self.state)
+        F::back(self.model.as_deref(), &self.state).or_else(|| self.drilling.frame(self.drillable()))
+    }
+
+    pub fn drilling(&self) -> &crate::drill::Drilling {
+        &self.drilling
+    }
+
+    pub fn set_drilling(&mut self, drilling: crate::drill::Drilling) {
+        if drilling != self.drilling {
+            self.drilling = drilling;
+            self.dirty = true;
+        }
+    }
+
+    pub fn root_title(&self) -> Option<String> {
+        self.drilling.root_title(self.drillable())
     }
 
     pub fn set_root(&mut self, root: &[String]) {
@@ -617,11 +638,16 @@ impl<F: Family> Panel<F> {
             self.state = state;
             self.dirty = true;
         }
+        let rooted = crate::drill::Drilling::rooted(root);
+        if rooted.root != self.drilling.root || rooted.label != self.drilling.label {
+            self.set_drilling(rooted);
+        }
     }
 
     pub fn drilled_root(&self) -> Option<(Vec<String>, String)> {
         let drill = self.drill()?;
-        Some((F::root_of(self.model.as_deref(), &self.state), drill.title(&self.frame.title)))
+        let root = if self.drilling.steps.is_empty() { F::root_of(self.model.as_deref(), &self.state) } else { self.drilling.root_of(self.drillable()) };
+        Some((root, drill.title(&self.frame.title)))
     }
 
     pub fn tooltip(&self) -> Option<Tooltip> {
@@ -646,6 +672,7 @@ impl<F: Family> Panel<F> {
         };
         let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
+        let (drills, intents): (Vec<Intent>, Vec<Intent>) = intents.into_iter().partition(|intent| matches!(intent, Intent::Drill(_)));
         let intents = if intents.iter().any(|intent| matches!(intent, Intent::OpenDetail(open) if open.source.is_none())) {
             let source = match &input {
                 Input::Press { over: Some(hit), .. } | Input::Release { over: Some(hit), .. } => Some(hit.rect),
@@ -665,6 +692,12 @@ impl<F: Family> Panel<F> {
             self.state = state;
             self.dirty = true;
         }
+        for drill in drills {
+            if let Intent::Drill(into) = drill {
+                self.drilling.drill(into);
+                self.dirty = true;
+            }
+        }
         intents
     }
 
@@ -677,6 +710,14 @@ impl<F: Family> Panel<F> {
     }
 
     fn went_back(&mut self) -> Vec<Intent> {
+        if !self.drilling.steps.is_empty() {
+            if let Some(reached) = self.drillable().map(crate::drill::Drillable::reached) {
+                self.drilling.keep(reached);
+            }
+            self.drilling.back();
+            self.dirty = true;
+            return Vec::new();
+        }
         let state = F::leave(&self.state);
         if state != self.state {
             self.state = state;
@@ -756,6 +797,9 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn key(&mut self, cx: &Ctx<'_>, nav: Nav, mods: Mods, time_ms: u64) -> Vec<Intent> {
+        if nav == Nav::Escape && !self.drilling.steps.is_empty() {
+            return self.went_back();
+        }
         if self.shown().is_none() {
             if nav == Nav::Activate && !mods.ctrl && !mods.alt {
                 let state_body = self.body();

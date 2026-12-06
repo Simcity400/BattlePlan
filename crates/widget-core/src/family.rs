@@ -86,6 +86,11 @@ pub trait Family {
         None
     }
 
+    fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {
+        let _ = model;
+        None
+    }
+
     fn leave(state: &Self::State) -> Self::State {
         state.clone()
     }
@@ -226,4 +231,5 @@ pub enum Intent {
     Copy { text: String },
     Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>>, hour: Option<i32> },
     Announce(String),
+    Drill(crate::drill::Into),
 }
