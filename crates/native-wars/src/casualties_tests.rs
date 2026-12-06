@@ -239,6 +239,7 @@ fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
 }
 
 const LOAD: u32 = 40;
+const RENEWED: u32 = 70;
 
 fn ended(h: u32) -> i64 {
     i64::from(h.clamp(5, 20)) * i64::from(h >= 5)
@@ -246,7 +247,22 @@ fn ended(h: u32) -> i64 {
 
 fn loaded_campaign() -> Campaign {
     let recording = recording(1, |synthetic, h| {
-        let (holders, tags, links) = country_rows(ORDINARY, h);
+        let (mut holders, mut tags, links) = country_rows(ORDINARY, h);
+        if h >= LOAD {
+            let dealt_again = |number: u32| match number {
+                1 => 2,
+                2 => 1,
+                other => other,
+            };
+            holders.iter_mut().for_each(|row| row.number = dealt_again(row.number));
+            tags.iter_mut().for_each(|row| row.number = dealt_again(row.number));
+        }
+        let id = |_: Variant, slot: u32, h: u32| id(ORDINARY, slot, h) + if slot == 1 && h >= RENEWED { 500 } else { 0 };
+        let mut links = links;
+        for (row, link) in holders.iter_mut().zip(links.iter_mut()) {
+            row.id = id(ORDINARY, row.slot, h);
+            link.id = row.id;
+        }
         snapshot(synthetic, TableId::TagHolders, &holders);
         snapshot(synthetic, TableId::TagNames, &tags);
         snapshot(synthetic, TableId::CountryLinks, &links);
@@ -281,11 +297,13 @@ fn casualty_totals_carry_across_a_load_with_a_war_that_ended_before_it() {
     let after = &hours[&60];
     assert_eq!(cell(after, &key(0), "dealt"), Some(&known(20 * 60 + 4 * 20)), "after the load the live war runs on from its start and the war that ended before the load stays counted");
     assert_eq!(cell(after, &key(0), "taken"), Some(&known(10 * 60 + 3 * 20)));
-    assert_eq!(cell(after, &key(1), "dealt"), Some(&known(10 * 60)), "a war live across the load is counted once");
+    assert_eq!(cell(after, &key(1), "dealt"), Some(&known(10 * 60)), "a war live across the load is counted once, its country named by the tag it holds after the load deals tag numbers again");
     assert_eq!(cell(after, &key(2), "dealt"), Some(&known(3 * 20)), "a country whose only war ended before the load keeps its totals");
     assert_eq!(cell(after, &key(2), "taken"), Some(&known(4 * 20)));
     assert_eq!(cell(after, &key(2), "unknown"), Some(&known(0)), "with no relation after the load its unknown share is the one it had");
     assert_eq!(at_least(cell(after, &key(0), "unknown")), Some((Fixed::from(0), casualty_totals::UNKNOWN_ACROSS.to_owned())), "the unknown share is counted again by each session, so across a load it is a lower bound");
+    let renewed = &hours[&75];
+    assert_eq!(cell(renewed, &format!("{}#1@69", tag(1)), "dealt"), Some(&known(10 * 69)), "a departed identity keeps the tag its slot held, not the one its old tag number spelled before the load");
 }
 
 #[test]

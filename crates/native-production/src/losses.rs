@@ -14,7 +14,7 @@ use replay_data::rows::{
     EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, ShipLossRow, TableId,
 };
 use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::organisations::{known_text, spell_token, stirred};
 use crate::tree::{self, Id, Part, Tree};
@@ -43,7 +43,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SOURCE],
-    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Cause labels from GUI window texts fall back to plain labels marked partial until GUI texts are exposed to folds; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag or EquipmentLossTotals is not complete. EquipmentLossCoverage marks destruction, combat-log, ship, convoy or lend-lease losses partial or not recorded with the recorded reason when unread, withheld or incomplete. In combat-log mode, missing or zero NGame.COMBAT_LOG_MAX_MONTHS marks Combat Log causes not recorded by name. ShipLosses rows live one hour and are accumulated over the branch. The recorder counts EquipmentLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Hours the recording did not read, at a gap or a load, make the totals at least the sum, with that reason. Land combat and attrition are named by the combat log's In Combat and By Attrition headings from recorded localisation; the game's sunk convoy and lend-lease texts are templates for a count and a date, so those causes take plain labels; equipment types and designs come from LexicalTokens, dataset::designs and recorded localisation",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -98,7 +98,8 @@ const LEND_LEASE_SUNK_CODE: u8 = EquipmentLossTotalRow::LEND_LEASE + 1;
 const NOTHING: &str = "No equipment losses recorded";
 const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
 const TOO_LARGE: &str = "The sum is too large to show";
-const GUI_FALLBACK: &str = "GUI window text definitions are not yet available to folds";
+const IN_COMBAT: &str = "COMBAT_LOG_LOSS_REASON_COMBAT";
+const BY_ATTRITION: &str = "COMBAT_LOG_LOSS_REASON_ATTRITION";
 const DESTRUCTION_NOT_COUNTING: &str = "Equipment destruction was not yet counting at this hour";
 const NO_DESTRUCTION_READ: &str = "Equipment destruction was not recorded at this hour";
 const DOMAIN_UNKNOWN: &str = "Equipment domain is not resolved for this destruction loss in Combat Log mode";
@@ -299,18 +300,17 @@ fn default_drain_reason(state: u8) -> &'static str {
 }
 
 fn cause_text(names: &Names, cause: Cause) -> TextValue {
-    let partial_gui = |fallback: &str| TextValue::Partial { text: Text::new(fallback).expect("fixed label"), reason: reason(GUI_FALLBACK), bound: Bound::Partial };
     match cause {
-        Cause::CombatLog(0) => partial_gui("Lost in combat"),
-        Cause::CombatLog(1) => names.text("COMBAT_LOG_EQ_LOST_ATTR_OTHER"),
-        Cause::CombatLog(2) => names.text("COMBAT_LOG_EQ_LOST_ATTR_COMBAT"),
-        Cause::CombatLog(_) => names.text("COMBAT_LOG_EQ_LOST_ATTR_TRAINING"),
+        Cause::CombatLog(0) => names.text(IN_COMBAT),
+        Cause::CombatLog(1) => known_text("Lost for other reasons"),
+        Cause::CombatLog(2) => known_text("Lost in combat"),
+        Cause::CombatLog(_) => known_text("Lost in training"),
         Cause::SunkShips => known_text("Sunk ships"),
-        Cause::SunkConvoys => names.text("LEDGER_CHART_DAMAGED_CONVOYS"),
-        Cause::LendLeaseSunk => names.text("LEND_LEASE_DETAILS_EQUIPMENT_SUNK"),
+        Cause::SunkConvoys => known_text("Sunk convoys"),
+        Cause::LendLeaseSunk => known_text("Lend-lease equipment sunk"),
         Cause::Destruction(_) => match cause.destruction_cause() {
-            Some(EquipmentDestructionCause::LandCombat) => partial_gui("Land combat losses"),
-            Some(EquipmentDestructionCause::Attrition) => partial_gui("Attrition"),
+            Some(EquipmentDestructionCause::LandCombat) => names.text(IN_COMBAT),
+            Some(EquipmentDestructionCause::Attrition) => names.text(BY_ATTRITION),
             Some(other) => known_text(destruction_label(other)),
             None => known_text("Equipment destruction"),
         },
