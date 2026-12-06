@@ -107,6 +107,14 @@ pub fn resolve(links: &In<'_>, canonical: usize, held: &Holders, raw: u32) -> Re
     Ok(slot)
 }
 
+fn identity(held: &Holders, slot: u32, raw: u32) -> u32 {
+    let mut ids = held.holding().ids_of_slot(slot);
+    match (ids.next(), ids.next()) {
+        (Some(only), None) => only,
+        _ => raw,
+    }
+}
+
 pub struct Reader {
     fields: Fields,
 }
@@ -143,7 +151,7 @@ impl Reader {
         let mut ids: HashMap<u32, u32> = HashMap::new();
         let mut add = |raw: u32| -> Result<u32, String> {
             let slot = resolve(&links, f.canonical, held, raw)?;
-            ids.entry(slot).or_insert(raw);
+            ids.entry(slot).or_insert_with(|| identity(held, slot, raw));
             Ok(slot)
         };
         let number = |read: &In<'_>, column: usize, row: u32| read.number(column, row).ok_or(CELL_NOT_RECORDED);

@@ -136,6 +136,12 @@ fn life(a: (u32, u32), b: (u32, u32), start: i32, taken_a: i64, taken_b: i64) ->
 }
 
 fn campaign(variant: Variant) -> Campaign {
+    campaign_with(variant, false)
+}
+
+const ALIAS: u32 = 900;
+
+fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let live_slots: Vec<u32> = (0..COUNT).filter(|&slot| !(slot == 5 && h >= 35)).collect();
         let mut holders: Vec<TagHolderRow> = live_slots.iter().map(|&slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
@@ -144,6 +150,9 @@ fn campaign(variant: Variant) -> Campaign {
         for at in 0..variant.twins {
             holders.push(holder(&tag(3), 3, 3, twin(variant, at)));
             links.push(CountryLinkRow { id: twin(variant, at), canonical_slot: 3 });
+        }
+        if war_alias {
+            links.push(CountryLinkRow { id: variant.ids + ALIAS, canonical_slot: 2 });
         }
         let appearance: Vec<CountryAppearanceRow> = live_slots
             .iter()
@@ -179,10 +188,11 @@ fn campaign(variant: Variant) -> Campaign {
 
         let mut relations = Vec::new();
         let mut owned = Vec::new();
+        let w = |slot: u32| if war_alias && slot == 2 { variant.ids + ALIAS } else { c(slot) };
         let mut add_rel = |a: u32, b: u32, start: i32, ord_a: u32, ord_b: u32| {
-            relations.push(WarRelationRow { first_country: c(a), second_country: c(b), start_hour: start, first_was_instigator: 1, ..Default::default() });
-            owned.push(WarOwnedRelationRow { owner: c(a), ordinal: ord_a, first_country: c(a), second_country: c(b), ..Default::default() });
-            owned.push(WarOwnedRelationRow { owner: c(b), ordinal: ord_b, first_country: c(a), second_country: c(b), ..Default::default() });
+            relations.push(WarRelationRow { first_country: w(a), second_country: w(b), start_hour: start, first_was_instigator: 1, ..Default::default() });
+            owned.push(WarOwnedRelationRow { owner: w(a), ordinal: ord_a, first_country: w(a), second_country: w(b), ..Default::default() });
+            owned.push(WarOwnedRelationRow { owner: w(b), ordinal: ord_b, first_country: w(a), second_country: w(b), ..Default::default() });
         };
 
         if h >= 10 {
@@ -420,4 +430,17 @@ fn ambiguous_war_bucket_surfaces_several_wars_reason() {
     assert_eq!(name_of(&model, casualty_breakdown::WAR_SEVERAL).as_deref(), Some("Multiple wars"));
     assert_eq!(note_of(&model, casualty_breakdown::WAR_SEVERAL).as_deref(), Some(SEVERAL_WARS));
     assert_eq!(value_of(&model, &child_key(casualty_breakdown::WAR_SEVERAL, "Z02#2")), Some(Value::known(Fixed::from(50))));
+}
+
+#[test]
+fn a_war_naming_a_country_by_another_id_of_its_slot_still_groups_its_casualties() {
+    let reg = Registration::Chain(&casualty_breakdown::DATASET);
+    let aliased = dataset_fixtures::states(&campaign_with(ORDINARY, true), reg, &defaults(reg));
+    let plain = breakdown_states(ORDINARY);
+    for h in [12, 25, 32] {
+        let war = cell(&aliased[&h], "Z00#0/10.0", dataset::parts::VALUE);
+        assert_eq!(war, cell(&plain[&h], "Z00#0/10.0", dataset::parts::VALUE), "hour {h}: the war tables name Z02 by a link of its slot, as the game names the Spanish Republic, and its casualties are still the war's");
+        assert!(war.is_some(), "hour {h}: the war holds Z02's casualties");
+        assert_eq!(cell(&aliased[&h], &format!("Z00#0/{WAR_NONE}"), dataset::parts::VALUE), None, "hour {h}: nothing is left ungrouped");
+    }
 }
