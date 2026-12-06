@@ -1211,15 +1211,15 @@ fn charted_over_time(registration: &Registration) -> bool {
 #[test]
 fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 49);
+    assert_eq!(names.len(), 52);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 49);
+    assert_eq!(unique.len(), 52);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
-    assert_eq!(fold_shapes_names().len(), 47);
+    assert_eq!(fold_shapes_names().len(), 50);
     for (name, _, _) in bake::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }
@@ -1486,7 +1486,7 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
     let stream = |name: &str| crate::decl::STREAMS.iter().any(|decl| decl.name == name);
     let mut reports = Vec::new();
     let mut failed = 0usize;
-    for (streams, title, of) in [(false, "PROOF", "47 folds"), (true, "STREAM PROOF", "19 streams")] {
+    for (streams, title, of) in [(false, "PROOF", "50 folds"), (true, "STREAM PROOF", "19 streams")] {
         let mut lines = Vec::new();
         let mut fails = 0usize;
         let mut held_by = 0usize;

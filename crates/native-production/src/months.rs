@@ -7,7 +7,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 use replay_data::rows::{DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCoverageRow, TableId};
 use views::series::part_key;
@@ -57,6 +57,7 @@ const RESTARTED: &str = "The recording restarted counting spending during the mo
 const BASE_MISSING: &str = "Spending at the end of the month before was not recorded, so this month's spending is not known";
 const UNRESOLVED: &str = "Some designs\u{2019} equipment kinds are not recorded, so this month's spending is not known exactly";
 const REPAIRS_LOST: &str = "Repair spending was not recorded at some hours this month";
+const COUNTED_LATE: &str = "The recording began counting spending after the month began, so the month's total is not known";
 
 const DEFINITIONS: usize = HOLDER_TABLES.len();
 const TOTALS: usize = DEFINITIONS + 1;
@@ -64,37 +65,40 @@ const COUNTRIES: usize = DEFINITIONS + 2;
 const COVERAGE: usize = DEFINITIONS + 3;
 const RATES: usize = DEFINITIONS + 4;
 
+pub const INPUTS: &[Input] = &[
+    HOLDER_TABLES[0],
+    HOLDER_TABLES[1],
+    DEFINITIONS_INPUT,
+    Input { table: TableId::ProductionTotals, columns: &["spent", "spent_reason"], keyed: false },
+    Input { table: TableId::ProductionCountryTotals, columns: &["spent"], keyed: true },
+    Input { table: TableId::ProductionCoverage, columns: &["observation_since", "spending_unknown_from", "spending_reason"], keyed: true },
+    Input { table: TableId::DockyardRepairRates, columns: &["rate"], keyed: false },
+];
+
 pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &MONTHS,
-    inputs: &[
-        HOLDER_TABLES[0],
-        HOLDER_TABLES[1],
-        DEFINITIONS_INPUT,
-        Input { table: TableId::ProductionTotals, columns: &["spent", "spent_reason"], keyed: false },
-        Input { table: TableId::ProductionCountryTotals, columns: &["spent"], keyed: true },
-        Input { table: TableId::ProductionCoverage, columns: &["observation_since", "spending_unknown_from", "spending_reason"], keyed: true },
-        Input { table: TableId::DockyardRepairRates, columns: &["rate"], keyed: false },
-    ],
+    inputs: INPUTS,
     kind: Kind::Series,
     seed: Seed::RunStart,
-    open: |instance, _| {
-        let scope = match instance.params.get(SCOPE.name).unwrap_or(SCOPE.default) {
-            "air" => Scope::Air,
-            "land" => Scope::Land,
-            _ => Scope::Dockyards,
-        };
-        Box::new(Months::new(scope))
-    },
+    open: |instance, _| Box::new(Months { counting: Counting::new(Scope::of(instance)), out: SeriesOut::new(ABSENT) }),
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scope {
+pub enum Scope {
     Dockyards,
     Air,
     Land,
 }
 
 impl Scope {
+    pub fn of(instance: &Instance) -> Scope {
+        match instance.params.get(SCOPE.name).unwrap_or(SCOPE.default) {
+            "air" => Scope::Air,
+            "land" => Scope::Land,
+            _ => Scope::Dockyards,
+        }
+    }
+
     fn domain(self) -> EquipmentDomain {
         match self {
             Scope::Dockyards => EquipmentDomain::Naval,
@@ -133,8 +137,6 @@ fn part_of(purpose: OutputPurpose) -> u32 {
     }
 }
 
-type Amount = Result<i64, Arc<str>>;
-
 struct Line {
     key: u128,
     id: u32,
@@ -159,18 +161,19 @@ impl Acc {
         }
     }
 
-    fn reading(&self) -> Reading {
+    fn amount(&self) -> Amount {
         match (&self.why, i64::try_from(self.sum)) {
-            (Some(why), _) => Reading::Missing(Arc::clone(why)),
-            (None, Ok(v)) => Reading::Value(v),
-            (None, Err(_)) => Reading::Missing(Arc::from("The month's spending is too large to hold")),
+            (Some(why), _) => Err(Arc::clone(why)),
+            (None, Ok(v)) => Ok(v),
+            (None, Err(_)) => Err(Arc::from("The month's spending is too large to hold")),
         }
     }
 }
 
-pub struct Months {
+pub type Amount = Result<i64, Arc<str>>;
+
+pub struct Counting {
     scope: Scope,
-    out: SeriesOut,
     holding: Holding,
     kinds: Kinds,
     spent: usize,
@@ -199,6 +202,10 @@ const LAST_CTX: u8 = handover::OWN + 2;
 const BASE: u8 = handover::OWN + 3;
 const BASE_CTX: u8 = handover::OWN + 4;
 const REPAIRS: u8 = handover::OWN + 5;
+pub const CLAIMED: [u8; 6] = [SCALARS, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS];
+pub const FIRST_FREE: u8 = handover::OWN + 6;
+
+pub type Tally = BTreeMap<(u32, u32), Amount>;
 
 fn put_amount(amount: &Amount, w: &mut Writer) {
     match amount {
@@ -259,12 +266,11 @@ fn merge<K: StateKey + Ord + Debug + Hash, V: Clone + PartialEq>(kept: &mut Kept
     }
 }
 
-impl Months {
-    fn new(scope: Scope) -> Self {
+impl Counting {
+    pub fn new(scope: Scope) -> Self {
         let c = fold::column;
-        Months {
+        Counting {
             scope,
-            out: SeriesOut::new(ABSENT),
             holding: Holding::default(),
             kinds: Kinds::new(),
             spent: c(TableId::ProductionTotals, "spent"),
@@ -349,12 +355,12 @@ impl Months {
         }
     }
 
-    fn darken(&mut self, why: String) {
+    fn darken(&mut self, why: String) -> Arc<str> {
         let why: Arc<str> = Arc::from(why);
         self.last.clear();
         self.last_ctx.clear();
         self.last_all = Some(Arc::clone(&why));
-        self.out.dark(Dark::Blind(why));
+        why
     }
 
     fn observe(&mut self, coverage: &In<'_>, hour: i32) -> Option<Arc<str>> {
@@ -436,7 +442,7 @@ impl Months {
         }
     }
 
-    fn emit(&mut self, lines: &[Line], definitions: &In<'_>) {
+    fn tally(&mut self, lines: &[Line], definitions: &In<'_>) -> Tally {
         let domain = self.scope.domain();
         let mut accs: BTreeMap<(u32, u32), Acc> = BTreeMap::new();
         let mut unresolved: BTreeSet<(u32, u32)> = BTreeSet::new();
@@ -476,25 +482,10 @@ impl Months {
                 acc.sum = rounded(acc.sum);
             }
         }
-        let live: BTreeSet<u64> = accs.keys().map(|&(slot, part)| part_key(u64::from(slot), part)).collect();
-        let gone: Vec<u64> = self.out.keys().filter(|key| !live.contains(key)).collect();
-        for key in gone {
-            self.out.gone(key);
-        }
-        for ((slot, part), acc) in accs {
-            self.out.set(part_key(u64::from(slot), part), acc.reading());
-        }
+        accs.into_iter().map(|(key, acc)| (key, acc.amount())).collect()
     }
-}
 
-fn rounded(sum: i128) -> i128 {
-    let per = i128::from(HOURS_PER_DAY);
-    (2 * sum + per * sum.signum()) / (2 * per)
-}
-
-impl Stream for Months {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.out.begin(at.hour);
+    pub fn hour(&mut self, at: &Hour<'_>) -> Result<Tally, Arc<str>> {
         if at.fresh {
             self.reset();
         }
@@ -510,52 +501,53 @@ impl Stream for Months {
         }
         if let Some(why) = self.holding.refused() {
             let why = why.to_owned();
-            return self.darken(why);
+            return Err(self.darken(why));
         }
         for (input, table) in [(TOTALS, TableId::ProductionTotals), (COUNTRIES, TableId::ProductionCountryTotals), (COVERAGE, TableId::ProductionCoverage)] {
             let read = at.input(input);
             if !read.complete() {
-                return self.darken(read.refusal(table));
+                return Err(self.darken(read.refusal(table)));
             }
         }
         let all = self.observe(&at.input(COVERAGE), at.hour);
         self.last_all.clone_from(&all);
         let lines = self.lines(&at.input(TOTALS), &at.input(COUNTRIES), all);
-        self.out.lit();
-        self.emit(&lines, &at.input(DEFINITIONS));
+        Ok(self.tally(&lines, &at.input(DEFINITIONS)))
     }
 
-    fn gap(&mut self, hour: i32, reason: &str) {
+    pub fn gap(&mut self) {
         self.reset();
-        self.out.begin(hour);
-        self.out.dark(Dark::Gap(Arc::from(reason)));
     }
 
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+    pub fn holding(&self) -> &Holding {
+        &self.holding
+    }
+
+    pub fn unknown_month(&self) -> Option<Arc<str>> {
+        if let Some(why) = self.base_all.as_ref().or(self.last_all.as_ref()) {
+            return Some(Arc::clone(why));
+        }
+        self.observed.is_some_and(|since| since > self.month_first).then(|| Arc::from(COUNTED_LATE))
+    }
+
+    pub fn settle(&mut self) {
         self.last.settle();
         self.last_ctx.settle();
         self.base.settle();
         self.base_ctx.settle();
         self.repairs.settle();
-        self.out.take(out)
     }
 
-    fn seed(&mut self, out: &mut Vec<u8>) {
-        self.out.seed(out);
-    }
-
-    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.out.export(handover::SERIES, out)
-            && self.last.export(LAST, out, put_amount)
+        self.last.export(LAST, out, put_amount)
             && self.last_ctx.export(LAST_CTX, out, put_why)
             && self.base.export(BASE, out, put_amount)
             && self.base_ctx.export(BASE_CTX, out, put_why)
             && self.repairs.export(REPAIRS, out, put_repair)
     }
 
-    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SERIES, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS])?;
+    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the spending months' loose fields are not one record".to_owned());
@@ -570,7 +562,6 @@ impl Stream for Months {
         self.base_all = base_all;
         self.repairs_all = repairs_all;
         self.told.import();
-        self.out.import(handover::SERIES, records)?;
         self.last.import(LAST, records, amount_of)?;
         self.last_ctx.import(LAST_CTX, records, why_of)?;
         self.base.import(BASE, records, amount_of)?;
@@ -578,14 +569,74 @@ impl Stream for Months {
         self.repairs.import(REPAIRS, records, repair_of)
     }
 
-    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+    pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
-        let series = self.out.changed(handover::SERIES, out);
         let last = self.last.changed(LAST, out, put_amount);
         let last_ctx = self.last_ctx.changed(LAST_CTX, out, put_why);
         let base = self.base.changed(BASE, out, put_amount);
         let base_ctx = self.base_ctx.changed(BASE_CTX, out, put_why);
         let repairs = self.repairs.changed(REPAIRS, out, put_repair);
-        scalars && series && last && last_ctx && base && base_ctx && repairs
+        scalars && last && last_ctx && base && base_ctx && repairs
+    }
+}
+
+fn rounded(sum: i128) -> i128 {
+    let per = i128::from(HOURS_PER_DAY);
+    (2 * sum + per * sum.signum()) / (2 * per)
+}
+
+pub struct Months {
+    counting: Counting,
+    out: SeriesOut,
+}
+
+impl Stream for Months {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        match self.counting.hour(at) {
+            Err(why) => self.out.dark(Dark::Blind(why)),
+            Ok(tally) => {
+                self.out.lit();
+                let live: BTreeSet<u64> = tally.keys().map(|&(slot, part)| part_key(u64::from(slot), part)).collect();
+                let gone: Vec<u64> = self.out.keys().filter(|key| !live.contains(key)).collect();
+                for key in gone {
+                    self.out.gone(key);
+                }
+                for ((slot, part), amount) in tally {
+                    self.out.set(part_key(u64::from(slot), part), amount.map_or_else(Reading::Missing, Reading::Value));
+                }
+            }
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.counting.gap();
+        self.out.begin(hour);
+        self.out.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.counting.settle();
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.counting.export(out) && self.out.export(handover::SERIES, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[CLAIMED.as_slice(), &[handover::SERIES]].concat())?;
+        self.counting.import(records)?;
+        self.out.import(handover::SERIES, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let counting = self.counting.changed(out);
+        let series = self.out.changed(handover::SERIES, out);
+        counting && series
     }
 }

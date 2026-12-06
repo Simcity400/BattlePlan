@@ -16976,6 +16976,7 @@ dependencies = [
  "either",
  "engine-executable",
  "engine-native-land",
+ "game-base",
  "recorder-derive-framework",
  "replay-derive",
  "replay-frame",
