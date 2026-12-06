@@ -528,7 +528,7 @@ fn old_kind(view: &views::View) -> &str {
 }
 
 fn spans_time(program: views::Program) -> bool {
-    matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
+    matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HistoryTable(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
 }
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {

@@ -19,13 +19,13 @@ use crate::pieces::pieces;
 use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, COL_PROGRESS, COL_SLOT, COL_STATUS, FOLDERS, SLOTS, STATUS_RESEARCHING};
 
 pub const CHOOSE: &str = "Choose a country to see its research.";
-const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
-const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
+pub(crate) const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
+pub(crate) const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 
 pub const BY_CATEGORY: OptionSpec = OptionSpec { name: views::chart::BY_CATEGORY, label: "Colour By Category", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION, BY_CATEGORY, views::chart::WINDOW];
-const READS: &[Read] = &[
+pub(crate) const READS: &[Read] = &[
     Read { dataset: &HISTORY, params: &[] },
     HOLDERS,
     Read { dataset: &TECHNOLOGIES, params: &[] },
@@ -37,7 +37,7 @@ fn safe_reason(text: &str) -> Reason {
     reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
-fn known(words: &str) -> TextValue {
+pub(crate) fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
@@ -55,7 +55,7 @@ fn darkness(dark: &Dark) -> Darkness {
     }
 }
 
-fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>) {
+pub(crate) fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>) {
     for (hour, gain) in gains {
         if after.is_some_and(|after| *hour <= after) || *hour > through {
             continue;
@@ -81,7 +81,7 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option
     }
 }
 
-fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<(String, Labels, usize), String> {
+pub(crate) fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<(String, Labels, usize), String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     match beside.of(HOLDERS.dataset) {
         None => return Err(NO_HOLDERS.to_owned()),
@@ -113,7 +113,7 @@ pub fn researching(name: &TextValue, progress: Option<&str>) -> TextValue {
     }
 }
 
-fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, BTreeMap<u32, String>) {
+pub(crate) fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, BTreeMap<u32, String>) {
     let mut open_slots = BTreeSet::new();
     let mut progress_by_slot = BTreeMap::new();
     let Some(Side::Read(state)) = beside.of(&SLOTS) else {
@@ -147,16 +147,16 @@ fn live_slots_for(beside: &Beside<'_>, tag: &str) -> (BTreeSet<u32>, BTreeMap<u3
     (open_slots, progress_by_slot)
 }
 
-struct ClippedRun {
-    start: i32,
-    end: Option<i32>,
-    id: i64,
+pub(crate) struct ClippedRun {
+    pub(crate) start: i32,
+    pub(crate) end: Option<i32>,
+    pub(crate) id: i64,
     key: u64,
     held_before: bool,
     unseen: bool,
 }
 
-fn clip_run_to_stints(run: &Run, stints: &[(u32, i32, i32)], hour: i32) -> Vec<ClippedRun> {
+pub(crate) fn clip_run_to_stints(run: &Run, stints: &[(u32, i32, i32)], hour: i32) -> Vec<ClippedRun> {
     let holder_slot = lane_holder_slot(run.lane);
     let run_end = run.end.unwrap_or(hour).max(run.start);
     let mut out = Vec::new();
@@ -246,33 +246,57 @@ fn progress_text(thousandths: i64) -> TextValue {
 pub const CLOSED: &str = "Closed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Ended {
-    by: i32,
+pub(crate) struct Ended {
+    pub(crate) by: i32,
     ending: Ending,
     seen: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Item {
+pub(crate) struct Item {
     lane: u64,
     open: bool,
 }
 
-struct Journal {
+#[derive(Default)]
+pub(crate) struct Journal {
     items: BTreeMap<i64, Item>,
-    endings: BTreeMap<i64, Ended>,
+    pub(crate) endings: BTreeMap<i64, Ended>,
 }
 
-const fn first_observed(id: i64) -> i32 {
+pub(crate) const fn first_observed(id: i64) -> i32 {
     (id >> 32) as i32
 }
 
-const fn day(hour: i32) -> i32 {
+pub(crate) const fn day(hour: i32) -> i32 {
     hour.div_euclid(24)
 }
 
 impl Journal {
-    fn status(&self, id: i64) -> &'static str {
+    pub(crate) fn note(&mut self, run: &Run) {
+        match spot(run.key) {
+            Spot::Run { lane } => {
+                let item = self.items.entry(run.id).or_insert(Item { lane, open: false });
+                item.open |= run.end.is_none();
+            }
+            Spot::Ended { .. } => {
+                let Some(ending) = Ending::unpack(run.lane) else { return };
+                self.endings
+                    .entry(run.id)
+                    .and_modify(|held| {
+                        held.by = held.by.min(run.start);
+                        if run.start >= held.seen {
+                            held.ending = ending;
+                            held.seen = run.start;
+                        }
+                    })
+                    .or_insert(Ended { by: run.start, ending, seen: run.start });
+            }
+            Spot::Covered { .. } | Spot::Read { .. } => {}
+        }
+    }
+
+    pub(crate) fn status(&self, id: i64) -> &'static str {
         match self.endings.get(&id).map(|e| e.ending.outcome) {
             Some(Outcome::Completed) => COMPLETED,
             Some(Outcome::Switched) => SWITCHED,
@@ -282,7 +306,7 @@ impl Journal {
         }
     }
 
-    fn origin(&self, id: i64) -> Option<(i64, u32)> {
+    pub(crate) fn origin(&self, id: i64) -> Option<(i64, u32)> {
         let lane = self.items.get(&id)?.lane;
         let (holder, tech) = (lane_holder_slot(lane), run_tech_id(id));
         let mut after = id;
@@ -305,7 +329,7 @@ impl Journal {
         origin.filter(|&(_, slot)| slot != lane_slot_index(lane))
     }
 
-    fn took(&self, id: i64) -> Option<i32> {
+    pub(crate) fn took(&self, id: i64) -> Option<i32> {
         let ended = self.endings.get(&id).filter(|e| e.ending.outcome == Outcome::Completed && e.ending.end_exact)?;
         let began = self.origin(id).map_or(id, |(origin, _)| origin);
         let exact = if began == id { ended.ending.start_exact } else { self.endings.get(&began)?.ending.start_exact };
@@ -405,31 +429,17 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps));
     let shown = replay.shown(first).runs;
 
-    let mut journal = Journal { items: BTreeMap::new(), endings: BTreeMap::new() };
+    let mut journal = Journal::default();
     let mut assignments = Vec::new();
     let mut holder: Vec<(i32, i32)> = Vec::new();
     let mut slots: BTreeMap<u32, Slot> = BTreeMap::new();
     for run in shown {
         match spot(run.key) {
-            Spot::Run { lane } => {
-                let item = journal.items.entry(run.id).or_insert(Item { lane, open: false });
-                item.open |= run.end.is_none();
+            Spot::Run { .. } => {
+                journal.note(&run);
                 assignments.push(run);
             }
-            Spot::Ended { .. } => {
-                let Some(ending) = Ending::unpack(run.lane) else { continue };
-                journal
-                    .endings
-                    .entry(run.id)
-                    .and_modify(|held| {
-                        held.by = held.by.min(run.start);
-                        if run.start >= held.seen {
-                            held.ending = ending;
-                            held.seen = run.start;
-                        }
-                    })
-                    .or_insert(Ended { by: run.start, ending, seen: run.start });
-            }
+            Spot::Ended { .. } => journal.note(&run),
             Spot::Covered { member: HOLDER_MEMBER, .. } => holder.extend(clip_run_to_stints(&run, &stints, hour).into_iter().map(|r| (r.start, r.end.unwrap_or(hour)))),
             Spot::Covered { member, .. } => slots.entry(member).or_default().open.extend(clip_run_to_stints(&run, &stints, hour)),
             Spot::Read { lane } => {
@@ -876,6 +886,24 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(text(&filtered, kept[0], R::Label.at()).as_deref(), Some("Optic Relay"));
         assert_eq!(sub(&filtered, "slot:1"), sub(&model, "slot:1"), "a folder filter hides technologies, never what a slot researches now");
+
+        assert_eq!(crate::technologies_view::TECHNOLOGIES_VIEW.hosted(), Ok(()));
+        let table = crate::technologies_view::project(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap();
+        let rows = table.rows();
+        let completed = table.column("completed").unwrap();
+        let shown: Vec<String> = (0..table.len())
+            .map(|row| match rows.cell(row, completed) {
+                widget_table::TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()).unwrap_or_default(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(table.len(), 3, "every technology researched or in progress, once, and never a switched-away assignment: {shown:?}");
+        assert!(shown.contains(&format!("{} \u{b7} {live}", crate::technologies_view::RESEARCHING)), "research in progress reads Researching with the slots table's progress: {shown:?}");
+        assert!(shown.contains(&format_day(11)) && shown.contains(&format_day(19)), "a finished one reads the day it was completed: {shown:?}");
+        assert_eq!(table.spec().end_note.as_deref(), Some("2 Researched \u{b7} 1 In Progress"));
+        let days = table.column("days").unwrap();
+        let guide_days = (0..table.len()).find(|&row| matches!(rows.cell(row, completed), widget_table::TableCell::Text(text, _) if text.text().is_some_and(|t| t.as_str() == format_day(19)))).map(|row| rows.cell(row, days).clone());
+        assert!(matches!(&guide_days, Some(widget_table::TableCell::Figure(f)) if f.value == Value::known(Fixed::integer(0))), "days count from where it started, exact there: {guide_days:?}");
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();
