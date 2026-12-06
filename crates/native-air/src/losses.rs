@@ -716,7 +716,7 @@ impl Fold for AirLosses {
         }
         self.raw_rows = raw;
         self.rebank();
-        self.causes = self.desired_causes();
+        self.causes = self.shown.columns().iter().filter_map(|column| column.key.strip_prefix(CAUSE_PREFIX)?.parse().ok()).collect();
         Ok(())
     }
 
