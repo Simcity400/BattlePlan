@@ -168,6 +168,10 @@ impl Watch {
         self.follow.restart();
     }
 
+    pub fn world(&self, at: &Hour<'_>) -> Result<(war_overview::World, HashMap<u32, u32>), String> {
+        self.reader.world(at)
+    }
+
     pub fn parts(first: u8) -> [u8; 2] {
         Follow::parts(first)
     }
