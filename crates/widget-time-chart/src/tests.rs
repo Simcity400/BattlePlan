@@ -554,8 +554,8 @@ fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
 #[test]
 fn clicking_an_icon_over_a_nearby_tick_seeks_to_the_icon() {
     let kit = Kit::new();
-    let cx = kit.cx();
-    let mut panel = chart_panel((800.0, 260.0));
+    let cx = kit.cx().with_art(&reading::Placed);
+    let mut panel = chart_panel((800.0, 320.0));
     panel.set_model(widget_core::model::Valid::new(crowded()).unwrap(), None);
     panel.rebuild(&cx, Fades::NONE);
     let l = panel.layout().unwrap().clone();
@@ -1225,7 +1225,7 @@ fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
-    b.unit("civilian and military factories, all states").legend(true);
+    b.months(false).unit("civilian and military factories, all states");
     for e in 0..4 {
         b.line(&format!("C{e}"), who(&format!("Country number {e}"), e as u8)).reading(H1936, known(10));
     }
