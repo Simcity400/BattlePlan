@@ -44,7 +44,7 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<
     let absent = dataset::rows::reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     let first = b.who("item", "Equipment").pinned().id();
-    let net = b.stock("net", "Short Or Over", t.columns()[balance].format.clone(), StockForm::Net).unsortable().priority(1).id();
+    let net = b.stock("net", "Short Or Over", t.columns()[balance].format.clone(), StockForm::Net).unsortable().id();
     let figures = match options.choice(LAYOUT.name) {
         "parts" => b.stock("sum", "Balance A Day", format, StockForm::Balance),
         _ => b.stock("sum", "Produced \u{2212} Need = Balance", format, StockForm::Sum),
