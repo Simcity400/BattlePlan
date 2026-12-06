@@ -1,8 +1,7 @@
 use crate::triggers::Failure;
 
-use replay_data::{Hour, rows::TableSchema, rows::tables};
+use replay_data::{rows::TableSchema, rows::tables};
 use replay_frame::{frame::SharedView, frame::TableView};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Default)]
 pub struct OriginalTagLists<'a> {
@@ -198,42 +197,6 @@ impl<'a> OriginalTagLists<'a> {
             })
     }
 
-    pub fn derive(
-        replay: &replay::campaign::Replay,
-        branch: replay_data::BranchId,
-        hours: &std::collections::BTreeSet<Hour>,
-        cancelled: &std::sync::atomic::AtomicBool,
-    ) -> std::io::Result<BTreeMap<Hour, OriginalTagLists<'static>>> {
-        let selected = [tables::ReservedCountryNaming::ID];
-        let mut out = BTreeMap::new();
-        for block in replay.index.iter().filter(|block| {
-            block.branch == branch
-                && hours
-                    .range(block.first_hour..=block.last_hour)
-                    .next()
-                    .is_some()
-        }) {
-            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "request cancelled",
-                ));
-            }
-            replay.visit_blocks(
-                &[block],
-                &selected,
-                |_, _, hour_frame| {
-                let decoded = Ok::<&replay_frame::frame::DecodedFrame, std::io::Error>(hour_frame)?;
-                if hours.contains(&decoded.hour) {
-                    out.insert(decoded.hour, OriginalTagLists::read(decoded));
-                }
-                    Ok(true)
-                },
-                || Ok(()),
-            )?;
-        }
-        Ok(out)
-    }
 }
 
 #[cfg(test)]

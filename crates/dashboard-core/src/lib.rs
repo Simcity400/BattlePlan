@@ -3,7 +3,6 @@
 #[global_allocator]
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
-pub mod blocks;
 pub mod config;
 pub mod dto;
 pub mod findings;

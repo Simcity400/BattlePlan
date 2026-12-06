@@ -269,7 +269,7 @@ impl ArtAtlas for Art {
 
 pub(crate) fn options(game: &Path, user: &Path, cache: &Path) -> dashboard_base::products::ContentOptions {
     let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
-    dashboard_base::products::ContentOptions { options, allow_unverified: true, presentation: Default::default() }
+    dashboard_base::products::ContentOptions { options, allow_unverified: true }
 }
 
 fn installed(pack: Option<Arc<Pack>>, flags: Result<Flags, String>, build: Build) -> Arc<dyn Loader> {

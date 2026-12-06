@@ -103,19 +103,6 @@ impl Config {
 pub struct ContentOptions {
     pub options: ResolveOptions,
     pub allow_unverified: bool,
-    pub presentation: crate::presentation::Admitted,
-}
-
-pub struct LoadContext {
-    pub content: Option<ContentOptions>,
-}
-
-impl LoadContext {
-    pub fn content(&self) -> io::Result<&ContentOptions> {
-        self.content
-            .as_ref()
-            .ok_or_else(|| crate::invalid("Choose the game and user folders in Settings first"))
-    }
 }
 
 #[cfg(test)]
