@@ -14,8 +14,6 @@ use crate::core::{Content, Delivery, Engine, Found, Request, SourceId};
 use crate::page::{Page, Placement};
 use crate::store::Read;
 
-/// The catalogue view without its Always Show option: these tests model a widget reading one
-/// source, and Always Show reads the holders beside every bars view that offers it.
 pub(crate) fn view(kind: &str, view: &str) -> &'static views::View {
     let view = ::catalogue::view(kind, view).unwrap();
     let options: Vec<views::OptionSpec> = view.options.iter().filter(|o| o.name != views::common::FOLLOW.name).cloned().collect();
@@ -1366,8 +1364,6 @@ fn answer_all(page: &mut Page, clock: &Clock) {
     }
 }
 
-/// Frames at 60 a second until the slowest follower (a ranked row's glide or an eased bar) has
-/// settled, so the next frame measures a page at rest.
 fn settle(page: &mut Page, kit: &Kit, at: &Clock) {
     let followers = &kit.tokens.followers;
     let ms = followers.rank_follower.max_ms.max(followers.bar_follower.settle_ms);
