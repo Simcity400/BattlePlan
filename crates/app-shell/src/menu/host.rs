@@ -59,6 +59,23 @@ pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
     ctx.data(|data| data.get_temp::<Arc<Laid>>(laid_id(id)))
 }
 
+fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::LayerId) {
+    let Some(at) = ctx.pointer_hover_pos() else { return };
+    let delta = ctx.input(|input| input.smooth_scroll_delta.y);
+    if delta.abs() <= f32::EPSILON || ctx.layer_id_at(at) != Some(layer) {
+        return;
+    }
+    let (x, y) = (at.x - origin.x, at.y - origin.y);
+    let inside = |view: &scene_marks::Rect| x >= view.x0 && x <= view.x1 && y >= view.y0 && y <= view.y1;
+    let target = prev.scrolls.iter().filter(|s| inside(&s.view) && s.content > s.view.height() + 1.0).min_by(|a, b| (a.view.width() * a.view.height()).total_cmp(&(b.view.width() * b.view.height())));
+    if let Some(scrolled) = target {
+        let most = (scrolled.content - scrolled.view.height()).max(0.0);
+        super::build::set_offset(ctx, scrolled.id, (scrolled.offset - delta).clamp(0.0, most));
+        ctx.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
+        ctx.request_repaint();
+    }
+}
+
 pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> PopoverResponse<R> {
     let kit = kit.floating().compact();
     let c = kit.c;
@@ -87,6 +104,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         }
     };
     let origin = egui::pos2(base.x, base.y + offset_y);
+    wheel(ctx, &prev, origin, egui::LayerId::new(config.order, config.id));
     let slot = reserve(ctx);
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
     let pad = config.padding.unwrap_or(Vec2::splat(c.popover_pad));
@@ -111,7 +129,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         let plate = egui::Rect::from_min_size(origin, estimated);
         ui.allocate_rect(plate, egui::Sense::hover());
         let mut menu = Menu::new(ui, kit.clone(), scope, config.id.with("menu root"), root, Arc::clone(&prev), origin);
-        let inner = add(&mut menu);
+        let inner = menu.scroll(config.id.with("menu scroll"), (max_h - pad.y - pad.y).max(0.0), add);
         let (nodes, scope) = menu.finish();
         (inner, nodes, scope)
     });

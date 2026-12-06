@@ -11,6 +11,7 @@ pub const TRY_AGAIN: &str = "Try Again";
 pub const DOWNLOAD: &str = "Download";
 pub const RESTART: &str = "Restart";
 pub const LATER: &str = "Later";
+pub const UPDATE: &str = "Update";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -75,23 +76,26 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     if !kit_ui::popover_is_open(ui.ctx(), id) {
         return;
     }
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(button.rect), "Update").align(kit_ui::PopoverAlign::Start).opener(kit_ui::popover_opener(ui.ctx(), id));
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(button.rect), UPDATE).align(kit_ui::PopoverAlign::Start).width(c.notice_max_width).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ui.ctx(), id));
     let mut close = false;
-    kit_ui::popover(ui.ctx(), kit, config, |ui, _, kit| {
-        ui.label(kit.text(&shown.label, TypeRole::BodyStrong, c.overlay_ink));
-        if let Some(detail) = &shown.detail {
-            ui.add(egui::Label::new(kit.text(detail, TypeRole::Label, c.quiet_ink)).wrap());
-        }
-        ui.horizontal(|ui| {
-            if let Some((label, step)) = shown.action
-                && kit_ui::button(ui, kit, Kind::Primary, Size::Small, label).clicked()
-            {
-                acts.push(Act::app(event(step)));
-                close = true;
+    crate::menu::popover(ui.ctx(), kit, config, |m| {
+        let c = m.kit.c;
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::column(c.menu_item_gap) }, |m| {
+            m.wrapped(&shown.label, TypeRole::BodyStrong, c.overlay_ink);
+            if let Some(detail) = &shown.detail {
+                m.wrapped(detail, TypeRole::Label, c.quiet_ink);
             }
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, LATER).clicked() {
-                close = true;
-            }
+            m.row(c.popover_gap, |m| {
+                if let Some((label, step)) = shown.action
+                    && m.button_as(id.with("step"), Kind::Primary, Size::Small, None, label, true).clicked()
+                {
+                    acts.push(Act::app(event(step)));
+                    close = true;
+                }
+                if m.button_as(id.with("later"), Kind::Quiet, Size::Small, None, LATER, true).clicked() {
+                    close = true;
+                }
+            });
         });
     });
     if close {

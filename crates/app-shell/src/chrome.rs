@@ -598,7 +598,7 @@ impl Chrome {
                 && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
                 && camera.mode == app_state::map::CameraMode::Fly
             {
-                crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, &mut acts);
+                crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, shown.header.map_or(&[][..], |header| &header.list[..]), &mut acts);
             }
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
