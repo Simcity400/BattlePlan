@@ -56,6 +56,7 @@ pub const DECLS: &[Decl] = &[
     decl("air.bombing-totals", Shape::Points, Carry::None, &[]),
     decl("wars.scoreboard", Shape::Points, Carry::None, &[]),
     decl("production.produced-types", Shape::Points, Carry::None, &[]),
+    decl("production.produced-models", Shape::Points, Carry::None, &["type-name"]),
     decl("naval.sunk-classes", Shape::Total, Carry::None, &[]),
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
@@ -146,6 +147,7 @@ pub const CARRIED_FROM: &[(&str, u32)] = &[
     ("air.bombing-totals", 2),
     ("wars.scoreboard", 3),
     ("production.produced-types", 2),
+    ("production.produced-models", 2),
 ];
 
 pub const VERSION: &str = "#v";

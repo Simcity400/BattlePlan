@@ -104,6 +104,7 @@ const FEED: &str = "A feed event's date, item and details are named from their k
 const SPENT: &str = "A spending category, kind or item is named from its cause, tokens, definitions and target country, which this row keeps none of";
 const BUILT: &str = "A spending source, purpose, equipment type, design or building type is named from its tokens, definitions and localisation, which this row keeps none of";
 const PRODUCED_TYPE: &str = "An equipment type is named and pictured from its token's spelling, which this row keeps none of";
+const PRODUCED_MODEL: &str = "A produced design and its type are named and pictured from the design's definition and its type token's spelling, which this row keeps none of";
 const BOMBED: &str = "A bombed building type or state is named from its building token or state id and names, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
@@ -128,6 +129,10 @@ fn owner_war_or_enemy(key: &str) -> Row {
 
 fn owner_or_part(key: &str) -> Row {
     if key.contains('/') { Row::Resolved } else { Row::Country }
+}
+
+fn country_or_model(key: &str) -> Row {
+    if key.starts_with("C/") { Row::Both } else { Row::Resolved }
 }
 
 fn war_or_capitulation(key: &str) -> Row {
@@ -273,6 +278,12 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("production.construction", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::construction::named),
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
     resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_production::produced_types::named),
+    resolved(
+        naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, "type-name"],
+        native_production::detail::produced::named,
+    ),
 ];
 
 pub type Label = fn(&Facts, &NameKey) -> Option<String>;
