@@ -537,7 +537,7 @@ fn one_meter_is_placed_and_drawn_inside_the_span_it_is_given() {
     let columns = Columns { height: kit.styles.card.meter_height, name: kit.styles.card.meter_name, ..Columns::fit(Presence::of(&m), widest, 360.0, &m.spec.0, &cx) };
     let row = place(&mut f, None, (40.0, 400.0), &columns, &m.spec.0, &cx);
     let mut out: Out<()> = Out::new();
-    crate::row::draw(&mut out, scene_marks::Key::of("card meter"), &row, &cx);
+    crate::row::draw(&mut out, scene_marks::Key::of("card meter"), &row, None, &cx);
     let mut scene = Scene::new();
     scene.reconcile(out.finish().0, Fades::NONE);
     assert!(scene.record_count() > 0);

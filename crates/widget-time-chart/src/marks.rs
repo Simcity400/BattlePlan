@@ -5,6 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::series::{Summary, flag};
 use widget_core::paint::{LegendEntry, hatch, legend};
+use widget_core::out::Eased;
 use widget_core::{Drawn, Fade, Leader, Out, Projection, Shown, Stack, StackItem, Window};
 
 use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Raw, chunk_origin, split, uneven};
@@ -324,7 +325,10 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
     out.b.select_slot(bars);
     let faded = if col.open { st.month_partial_opacity } else { 1.0 };
     for (i, p) in col.parts.iter().enumerate().filter(|(_, p)| p.hi > p.lo) {
-        out.b.band(key.child(i), s.bar, BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo }, &BandStyle::solid(p.colour.with_alpha(p.opacity * faded)));
+        let edges = BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo };
+        out.eased(Eased::band(key.child((i, "eased")), bars, Tween::from(edges)));
+        out.b.band(key.child(i), s.bar, edges, &BandStyle::solid(p.colour.with_alpha(p.opacity * faded)));
+        out.b.select_slot(bars);
     }
 }
 

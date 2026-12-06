@@ -6,6 +6,7 @@ use scene_style::TypeRole;
 use widget_core::art::{art, unshown};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::model::Cell;
+use widget_core::out::Eased;
 use widget_core::paint::missing_stub;
 use widget_core::{Art, Drawn, Look, Out, Shown, TextValue};
 
@@ -410,12 +411,20 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, cx: &Ctx<'_
     Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new() }
 }
 
-pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, cx: &Ctx<'_>) {
+pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Option<Key>, cx: &Ctx<'_>) {
     for (n, m) in row.marks.iter().enumerate() {
         let k = key.child(n);
         match m {
             Mark::Track { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT)),
-            Mark::Fill { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT)),
+            Mark::Fill { rect, radius, ink } => {
+                if let Some(slot) = within {
+                    out.eased(Eased::rect(k.child("eased"), slot, *rect));
+                }
+                out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT));
+                if let Some(slot) = within {
+                    out.b.select_slot(slot);
+                }
+            }
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
