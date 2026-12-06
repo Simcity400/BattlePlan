@@ -22,7 +22,9 @@ impl Stamp {
         let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), text).map_err(|error| crate::shell::unstarted(&error))?;
         let frame = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
         let widget = renderer.add_widget(Placement { rect: frame, layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
-        Ok(Stamp { renderer, widget, scene: Scene::new(), tokens: Tokens::resolve(theme, Scale::ONE), styles: FamilyStyles::at(Scale::ONE), frame })
+        let tokens = Tokens::resolve(theme, Scale::ONE);
+        let styles = tokens.styles();
+        Ok(Stamp { renderer, widget, scene: Scene::new(), tokens, styles, frame })
     }
 
     pub(super) fn settle(&mut self, hour: i32, text: &TextSystem) -> Result<(), String> {

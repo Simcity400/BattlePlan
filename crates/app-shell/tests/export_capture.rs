@@ -193,7 +193,6 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         launch: None,
         session: Folders::default(),
         set_aside: Folders::default(),
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: if cfg!(windows) { PathSyntax::Windows } else { PathSyntax::Unix },
         grid: GridMetrics { row: styled.logical.grid.row, gap: styled.logical.grid.gap },
     });

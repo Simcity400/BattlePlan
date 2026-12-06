@@ -74,7 +74,7 @@ impl Census {
 pub const MAP: usize = usize::MAX;
 
 fn on_map(shell: &Shell) -> bool {
-    shell.app.location() == app_state::app::Location::Map
+    shell.app.page() == app_state::app::Location::Map
 }
 
 pub fn playhead(shell: &Shell) -> Option<playback_clock::Sample> {
@@ -82,7 +82,7 @@ pub fn playhead(shell: &Shell) -> Option<playback_clock::Sample> {
     let showing = if on_map(shell) {
         shell.map.showing().is_some_and(|showing| showing.recording == shown.id)
     } else {
-        shell.app.location() == app_state::app::Location::Analytics && shell.dashboard.shown().is_some_and(|content| content.recording == shown.id)
+        shell.app.page() == app_state::app::Location::Analytics && shell.dashboard.shown().is_some_and(|content| content.recording == shown.id)
     };
     showing.then(|| shell.app.sample()).flatten()
 }

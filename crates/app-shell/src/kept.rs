@@ -416,7 +416,7 @@ impl Inputs {
             brand: _,
             maximised: _,
         } = shown;
-        app.location() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty()
+        app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {

@@ -42,6 +42,8 @@ pub const DETECT: &str = "folder detection";
 pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
 pub const BACKDROP_IMAGE: &str = "backdrop image";
 pub const NO_IMAGE_BACKDROP: &str = "The backdrop image is stored, but the renderer can’t draw an image backdrop yet, so the backdrop is solid.";
+pub const BACKDROP_CLEAR: &str = "clear backdrop";
+pub const NO_CLEAR_BACKDROP: &str = "BattlePlan can’t draw a clear window yet, so this theme’s backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
 pub const SCRAMBLE_INCREMENT: u64 = 1442695040888963407;
 pub const SCRAMBLE_SHIFT: u32 = 33;
@@ -613,7 +615,6 @@ impl Shell {
             updates_off: crate::update_host::initial_disabled(),
             content_ready,
             launch: overrides.launch.clone(),
-            built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
             paths: if cfg!(windows) { app_state::settings::PathSyntax::Windows } else { app_state::settings::PathSyntax::Unix },
             grid: {
                 let unit = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::new(1.0).map_err(|_| "no unit scale")?);
@@ -631,7 +632,7 @@ impl Shell {
             refused = Some(why);
             crate::style::built_in(settings, look.mode)
         });
-        let styled = crate::style::styled(&theme, ppp)?.typed(crate::style::typography(settings));
+        let styled = crate::style::styled(&theme, ppp)?.typed(look.typography);
         let reduced = look.reduced;
         let mut chrome = Chrome::new(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced);
         let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);
@@ -807,7 +808,7 @@ impl Shell {
             }
             shell.act(AppEvent::Settings(next));
         }
-        if let app_state::settings::BackdropKind::Image(name) = &shell.app.settings().value().appearance.backdrop.kind {
+        if let app_state::settings::Backdrop::Image(name) = &shell.look.theme.style.backdrop {
             shell.check_backdrop(name.clone());
         }
         let settings = shell.folders.recorder_settings.clone();
@@ -816,10 +817,7 @@ impl Shell {
     }
 
     fn dress(&mut self) {
-        let mut look = app_harness::family_page::look(&self.tokens);
-        if self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Solid {
-            look.backdrop.lights.clear();
-        }
+        let look = app_harness::family_page::look(&self.tokens);
         look.dress(&mut self.renderer);
         for kind in [scene_style::RampKind::Sequential, scene_style::RampKind::Diverging] {
             self.renderer.set_ramp(widget_core::paint::ramp_id(kind), self.tokens.ramp(kind));
@@ -1176,11 +1174,14 @@ impl Shell {
 
     fn previewed(&self) -> app_state::settings::Settings {
         let mut settings = self.app.settings().value().clone();
-        if let app_state::settings::ThemeEditor::Editing { draft, .. } = self.app.theme() {
+        if let app_state::settings::ThemeEditor::Editing { draft, half, .. } = self.app.theme() {
             settings.themes.retain(|theme| theme.id != draft.id);
             settings.themes.push(draft.clone());
-            settings.appearance.dark_theme = draft.id.clone();
-            settings.appearance.light_theme = draft.id.clone();
+            settings.appearance.theme = draft.id.clone();
+            settings.appearance.scheme = match half {
+                app_state::settings::Half::Dark => app_state::settings::Scheme::Dark,
+                app_state::settings::Half::Light => app_state::settings::Scheme::Light,
+            };
         }
         settings
     }
@@ -1195,9 +1196,15 @@ impl Shell {
             app_state::settings::ThemeEditor::Editing { .. } => crate::settings_page::DraftRefused { dark: crate::style::theme(&settings, scene_style::Mode::Dark).err(), light: crate::style::theme(&settings, scene_style::Mode::Light).err() },
             _ => crate::settings_page::DraftRefused::default(),
         };
-        if self.look.appearance.backdrop != look.appearance.backdrop {
-            match &look.appearance.backdrop.kind {
-                app_state::settings::BackdropKind::Image(name) => self.check_backdrop(name.clone()),
+        if self.look.theme.style.backdrop != look.theme.style.backdrop {
+            let clear = About::Fact(BACKDROP_CLEAR.into());
+            if look.theme.style.backdrop == app_state::settings::Backdrop::Clear {
+                self.post(clear, NO_CLEAR_BACKDROP.into(), Dismissal::BySender);
+            } else {
+                self.drain([AppEvent::Notice(NoticeEvent::End(clear))].into());
+            }
+            match &look.theme.style.backdrop {
+                app_state::settings::Backdrop::Image(name) => self.check_backdrop(name.clone()),
                 _ => self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into()),
             }
         }
@@ -1212,7 +1219,7 @@ impl Shell {
             }
         };
         let Ok(styled) = crate::style::styled(&theme, self.pixels_per_point) else { return };
-        let styled = styled.typed(crate::style::typography(&settings));
+        let styled = styled.typed(look.typography);
         if self.look.families != look.families {
             self.chrome.refont(&look.families);
             self.text.choose(look.families.clone());
@@ -1268,7 +1275,7 @@ impl Shell {
         self.follow_game_settings();
         self.follow_visual_mods(false);
         let sample = self.app.sample();
-        let location = self.app.location();
+        let location = self.app.page();
         self.battles_pass(dt);
         let borrow = self.battles.borrow_map();
         if borrow != self.app.map_borrowed() {
@@ -1390,7 +1397,7 @@ impl Shell {
             .and_then(|reader| reader.cached_idea_presets())
             .unwrap_or_default();
         self.app.set_recording_presets(recording_presets);
-        let on_diagnostics = self.app.location() == Location::Settings(app_state::app::Section::Diagnostics);
+        let on_diagnostics = self.app.location() == Location::Settings(app_state::app::Section::About);
         self.diagnostics_shown &= on_diagnostics;
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
         let arrangement = self.shown_arrangement();
@@ -1612,7 +1619,7 @@ impl Shell {
     }
 
     fn first_pictures_pending(&self) -> bool {
-        if self.app.location() != Location::Analytics {
+        if self.app.page() != Location::Analytics {
             return false;
         }
         let dashboard = &self.dashboard;
@@ -1976,7 +1983,7 @@ impl Shell {
     }
 
     fn follow_visual_mods(&mut self, refresh: bool) {
-        let shown = matches!(self.app.location(), Location::Map | Location::Settings(app_state::app::Section::Graphics));
+        let shown = matches!(self.app.location(), Location::Map | Location::Settings(app_state::app::Section::Map)) || self.app.page() == Location::Map;
         let folders = self.app.folders();
         let (Some(game), Some(user)) = (folders.game, folders.user) else { return };
         let folders = crate::map_mods::Folders { game, user };
@@ -2034,7 +2041,7 @@ impl Shell {
     }
 
     fn aircraft_pass(&mut self, header: Option<&crate::chrome::HeaderShown>) -> BTreeMap<String, Result<egui::TextureId, String>> {
-        let in_fly_map = self.app.location() == Location::Map
+        let in_fly_map = self.app.page() == Location::Map
             && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::PopOut))
             && matches!(self.app.map().state(), app_state::map::MapView::Ready { camera, .. } if camera.mode == app_state::map::CameraMode::Fly);
         if !in_fly_map {
@@ -2516,8 +2523,8 @@ impl Shell {
 
     fn map_clip(&self) -> Option<crate::headless::draw::PixelClip> {
         match self.app.map_place()? {
-            MapSurface::Page if self.app.location() == Location::Map => self.central_pixels(),
-            MapSurface::Widget(id) if self.app.location() == Location::Analytics => {
+            MapSurface::Page if self.app.page() == Location::Map => self.central_pixels(),
+            MapSurface::Widget(id) if self.app.page() == Location::Analytics => {
                 let body = self.dashboard.map_body(id)?;
                 let view = pixels(self.central, self.pixels_per_point);
                 let (x0, y0, x1, y1) = (body.x0.max(view.x0).max(0.0), body.y0.max(view.y0).max(0.0), body.x1.min(view.x1), body.y1.min(view.y1));
@@ -2738,7 +2745,7 @@ impl Shell {
     }
 
     fn details_shown(&self) -> bool {
-        matches!(self.app.location(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
+        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
     }
 
     fn battles_pass(&mut self, dt: f64) {
@@ -2825,7 +2832,7 @@ impl Shell {
     }
 
     fn hover_reads_pass(&mut self) {
-        if self.app.location() != Location::Analytics {
+        if self.app.page() != Location::Analytics {
             self.naval_hover.hover(None);
             self.naval_hover_key = None;
             return;
@@ -4479,7 +4486,7 @@ impl Shell {
     }
 
     fn encoders_shown(&mut self) -> Option<String> {
-        if self.app.location() != Location::Settings(app_state::app::Section::Graphics) {
+        if self.app.location() != Location::Settings(app_state::app::Section::About) {
             self.encoders = None;
             return None;
         }
@@ -5065,7 +5072,7 @@ impl Shell {
             Done::PickedRecording(None) => {}
             Done::Backdrop { name, result } => {
                 let about = About::Fact(BACKDROP_IMAGE.into());
-                let shown = self.app.settings().value().appearance.backdrop.kind == app_state::settings::BackdropKind::Image(name);
+                let shown = self.look.theme.style.backdrop == app_state::settings::Backdrop::Image(name);
                 match result {
                     _ if !shown => {}
                     Err(why) => self.post(about, why, Dismissal::BySender),
