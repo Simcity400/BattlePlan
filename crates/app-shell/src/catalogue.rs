@@ -672,6 +672,14 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_option_the_view_no_longer_offers_is_left_out_and_the_widget_still_reads() {
+        use app_state::layout::OptionValue;
+        let view = super::find(&app_state::layout::ViewRef { kind: "equipment-stockpile".into(), view: "bars".into() }).expect("the stockpile table is catalogued");
+        let saved: std::collections::BTreeMap<String, OptionValue> = [("layout".to_owned(), OptionValue::Choice("sum".to_owned()))].into();
+        assert!(super::options(view, &saved).is_ok(), "a page saved before the stockpile's layout choice was retired still opens");
+    }
+
+    #[test]
     fn a_line_view_offers_its_live_windows_in_the_time_menu_and_reads_them_only_while_live() {
         use app_state::layout::{OptionKind, OptionValue, TimeKind, TimeMode};
         let built = super::build();

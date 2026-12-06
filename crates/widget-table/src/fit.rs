@@ -250,7 +250,6 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
             }
         }
         Kind::WinRate => st.win_rate_width - pad2,
-        Kind::Stock(_) => st.stock_width - pad2,
         Kind::Status => match names() {
             Some(w) => (st.status_dot + st.status_gap + w).clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
             None => st.status_width - pad2,

@@ -102,6 +102,8 @@ const EQUIPMENT_PART: &str = "An equipment type, design or cause is named from i
 const PEACE: &str = "A peace settlement's countries and states are named by the tags that held its sides at the hour it was read and its states' recorded names, which this occurrence keeps none of";
 const FEED: &str = "A feed event's date, item and details are named from their kept keys: the event, decision, window, weapon, faction, project, state or province each names and, for a guarantee or strike dated before its session, who held its countries' tags then";
 const SPENT: &str = "A spending category, kind or item is named from its cause, tokens, definitions and target country, which this row keeps none of";
+const BUILT: &str = "A spending source, purpose, equipment type, design or building type is named from its tokens, definitions and localisation, which this row keeps none of";
+const BOMBED: &str = "A bombed building type or state is named from its building token or state id and names, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
     Row::Country
@@ -266,6 +268,9 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("politics.power-spending", country(owner_or_part, SPENT, Part::Key, When::Asked, true), SPENT), Some(dataset::NAME.key), &PARTS, native_politics::power_spending::named),
     resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &PARTS, native_production::repairs::named),
     resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &PARTS, native_production::losses::named),
+    resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::spending::named),
+    resolved(naming("production.construction", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::construction::named),
+    resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
 ];
 
 pub type Label = fn(&Facts, &NameKey) -> Option<String>;

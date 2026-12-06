@@ -113,6 +113,10 @@ pub trait Fold: Send {
         Err("this fold keeps no state it can hand over".to_owned())
     }
 
+    fn joined(&mut self, missed: bool) {
+        let _ = missed;
+    }
+
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let _ = out;
         false
@@ -727,6 +731,10 @@ impl<F: Fold> Fold for Lent<F> {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.own = None;
         self.fold.import(records)
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.fold.joined(missed);
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

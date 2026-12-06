@@ -46,6 +46,8 @@ pub struct MonthCol {
     pub read: bool,
     pub parts: Vec<Part>,
     pub missing: Vec<RowKey>,
+    pub unread: Vec<RowKey>,
+    pub outside: bool,
     pub stamp: Stamp,
 }
 
@@ -54,8 +56,12 @@ impl MonthCol {
         self.dark.is_none() && self.read
     }
 
+    pub fn whole(&self) -> bool {
+        self.unread.is_empty()
+    }
+
     fn same(&self, other: &MonthCol) -> bool {
-        self.month == other.month && self.last == other.last && self.open == other.open && self.dark == other.dark && self.read == other.read && self.parts == other.parts && self.missing == other.missing
+        self.month == other.month && self.last == other.last && self.open == other.open && self.dark == other.dark && self.read == other.read && self.parts == other.parts && self.missing == other.missing && self.unread == other.unread && self.outside == other.outside
     }
 
     pub fn extent(&self) -> (f32, f32) {
@@ -200,23 +206,32 @@ fn column(model: &TimeChartModel, keys: &[RowKey], colours: &[(Color, f32)], mon
     let hour = last.min(model.hour());
     let open = model.hour() < last;
     if let Some(key) = gap_key(model, hour) {
-        return MonthCol { month, last: month, hour, open, dark: Some(key), read: false, parts: Vec::new(), missing: keys.to_vec(), stamp: Stamp::fresh() };
+        return MonthCol { month, last: month, hour, open, dark: Some(key), read: false, parts: Vec::new(), missing: keys.to_vec(), unread: keys.to_vec(), outside: false, stamp: Stamp::fresh() };
     }
     let mut parts = Vec::new();
     let mut missing = Vec::new();
+    let mut unread = Vec::new();
+    let mut outside = true;
     for (key, &(colour, opacity)) in keys.iter().zip(colours) {
         match model.answer(key, hour) {
             None | Some(Answer::Absent { .. }) => {}
-            Some(answer) if earlier(&answer, month) => {}
+            Some(answer) if earlier(&answer, month) => {
+                outside = false;
+                unread.push(key.clone());
+            }
             Some(Answer::At { value, .. }) if value.measured().is_some() => {
+                outside = false;
                 let value = value.measured().unwrap_or(Fixed::ZERO);
                 parts.push(Part { key: key.clone(), lo: 0.0, hi: 0.0, value, colour, opacity });
             }
-            Some(_) => missing.push(key.clone()),
+            Some(_) => {
+                outside = false;
+                missing.push(key.clone());
+            }
         }
     }
     stacked(&mut parts);
-    MonthCol { month, last: month, hour, open, dark: None, read: !parts.is_empty(), parts, missing, stamp: Stamp::fresh() }
+    MonthCol { month, last: month, hour, open, dark: None, read: !parts.is_empty(), parts, missing, unread, outside, stamp: Stamp::fresh() }
 }
 
 pub fn months_shown(model: &TimeChartModel, window: (f32, f32)) -> (i32, i32) {
@@ -267,6 +282,8 @@ fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head:
     let dark = months.iter().find_map(|c| c.dark.clone());
     let mut parts = Vec::new();
     let mut missing = Vec::new();
+    let unread: Vec<RowKey> = keys.iter().filter(|key| months.iter().any(|c| c.unread.contains(key))).cloned().collect();
+    let outside = months.iter().all(|c| c.outside);
     for (key, &(colour, opacity)) in keys.iter().zip(colours) {
         let mut sum: Option<Fixed> = None;
         let mut unread = false;
@@ -293,7 +310,7 @@ fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head:
     }
     stacked(&mut parts);
     let read = dark.is_none() && !parts.is_empty();
-    MonthCol { month: first.month, last: last.month, hour: last.hour, open, dark, read, parts, missing, stamp: Stamp::fresh() }
+    MonthCol { month: first.month, last: last.month, hour: last.hour, open, dark, read, parts, missing, unread, outside, stamp: Stamp::fresh() }
 }
 
 pub fn years(model: &TimeChartModel, months: &[MonthCol], colours: &[(Color, f32)], before: &[MonthCol]) -> Vec<MonthCol> {
