@@ -3,18 +3,45 @@ use std::collections::{HashMap, HashSet};
 use dataset::State;
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::reason;
-use widget_breakdown::{BreakdownBuilder, BreakdownModel, Comparison, Form, Tint, Who, child_key};
+use widget_breakdown::{BreakdownBuilder, BreakdownModel, Detail, Form, Who, child_key};
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Format, TextValue, Value};
 
-use crate::{OptionKind, OptionSpec, Options};
 use crate::common::COUNTRY;
+use crate::{OptionKind, OptionSpec, Options};
 
-#[derive(Clone, Copy, Debug)]
-pub struct RingLook {
-    pub label: &'static str,
-    pub choose: &'static str,
-    pub none: &'static str,
+pub const LABELS: &str = "labels";
+pub const LABELS_ON_BAR: OptionSpec = OptionSpec { name: LABELS, label: "Labels On Bar", kind: OptionKind::Toggle { default: true } };
+pub const LABELS_ON_RING: OptionSpec = OptionSpec { name: LABELS, label: "Labels On Ring", kind: OptionKind::Toggle { default: true } };
+pub const IC_DECIMALS: OptionSpec = OptionSpec { name: "icDecimals", label: "IC Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+
+pub const CHART: &[&str] = &[LABELS, IC_DECIMALS.name, DECIMALS.name];
+
+pub const PARTS_FORMS: &[(&str, &str)] = &[("parts", "Parts"), ("ring", "Ring"), ("mosaic", "Mosaic")];
+
+pub const fn labels_for(form: Form) -> Option<OptionSpec> {
+    match form {
+        Form::Parts => Some(LABELS_ON_BAR),
+        Form::Ring => Some(LABELS_ON_RING),
+        Form::Mosaic => None,
+    }
+}
+
+pub fn label_of(form: Form) -> &'static str {
+    match form {
+        Form::Parts => "Parts",
+        Form::Ring => "Ring",
+        Form::Mosaic => "Mosaic",
+    }
+}
+
+pub fn view_of(form: Form) -> &'static str {
+    match form {
+        Form::Parts => "parts",
+        Form::Ring => "ring",
+        Form::Mosaic => "mosaic",
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -25,19 +52,19 @@ pub enum Scope {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
+    pub title: &'static str,
     pub label: &'static str,
     pub unit: Option<&'static str>,
-    pub period: Option<&'static str>,
     pub scope: Scope,
 }
 
 impl Look {
-    pub const fn country(label: &'static str, choose: &'static str, none: &'static str) -> Self {
-        Self { label, unit: None, period: None, scope: Scope::Country { choose, none } }
+    pub const fn country(title: &'static str, label: &'static str, choose: &'static str, none: &'static str) -> Self {
+        Self { title, label, unit: None, scope: Scope::Country { choose, none } }
     }
 
-    pub const fn world(label: &'static str, missing: &'static str) -> Self {
-        Self { label, unit: None, period: None, scope: Scope::Owner { owner: "world", missing } }
+    pub const fn world(title: &'static str, label: &'static str, missing: &'static str) -> Self {
+        Self { title, label, unit: None, scope: Scope::Owner { owner: "world", missing } }
     }
 
     pub const fn unit(mut self, unit: &'static str) -> Self {
@@ -45,8 +72,8 @@ impl Look {
         self
     }
 
-    pub const fn period(mut self, period: &'static str) -> Self {
-        self.period = Some(period);
+    pub const fn label(mut self, label: &'static str) -> Self {
+        self.label = label;
         self
     }
 }
@@ -57,7 +84,39 @@ pub struct Part {
     pub who: Who,
     pub value: Value,
     pub note: Option<String>,
+    pub title: Option<String>,
+    pub count: Option<Value>,
+    pub qualify: Vec<String>,
+    pub rest: bool,
     pub children: Vec<Part>,
+}
+
+impl Part {
+    pub fn new(key: impl Into<String>, who: Who, value: Value) -> Self {
+        Self { key: key.into(), who, value, note: None, title: None, count: None, qualify: Vec::new(), rest: false, children: Vec::new() }
+    }
+
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    pub fn children(mut self, children: Vec<Part>) -> Self {
+        self.children = children;
+        self
+    }
+
+    pub fn walk_mut(&mut self, f: &mut impl FnMut(&mut Part, usize), depth: usize) {
+        f(self, depth);
+        for c in &mut self.children {
+            c.walk_mut(f, depth + 1);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -66,20 +125,35 @@ pub struct Parts {
     pub whole: Value,
     pub whole_row: Option<usize>,
     pub unsplit: Option<String>,
-    pub comparison: Option<Comparison>,
     pub parts: Vec<Part>,
+    pub details: Vec<(Option<String>, Detail)>,
+    pub since: Option<(String, String)>,
+    pub count_label: Option<(&'static str, Option<&'static str>)>,
+    pub empty: Option<String>,
 }
 
 impl Parts {
+    pub fn new(format: Format, whole: Value) -> Self {
+        Self { format, whole, whole_row: None, unsplit: None, parts: Vec::new(), details: Vec::new(), since: None, count_label: None, empty: None }
+    }
+
     pub fn unrecorded(format: Format, why: &str) -> Self {
-        Self { format, whole: Value::NotRecorded(reason(why)), whole_row: None, unsplit: Some(why.to_owned()), comparison: None, parts: Vec::new() }
+        Self { unsplit: Some(why.to_owned()), ..Self::new(format, Value::NotRecorded(reason(why))) }
+    }
+
+    pub fn walk_mut(&mut self, mut f: impl FnMut(&mut Part, usize)) {
+        for p in &mut self.parts {
+            p.walk_mut(&mut f, 0);
+        }
     }
 }
 
 const NO_WHOLE: &str = "The recording holds no whole for this country at this hour.";
 const NOT_PARTS: &str = "The dataset is not a parts table";
+pub const PARTS_NOT_RECORDED: &str = "Parts Not Recorded";
+pub const NOTHING: &str = "Nothing recorded yet.";
 
-fn text<'t>(t: &'t Table, row: usize, column: usize) -> Option<&'t str> {
+fn text(t: &Table, row: usize, column: usize) -> Option<&str> {
     match t.cell(row, column) {
         Cell::Text(text) => text.text().map(|t| t.as_str()),
         _ => None,
@@ -121,14 +195,7 @@ fn who_of(t: &Table, cols: &Columns, row: usize, fallback: &str) -> Who {
     }
 }
 
-fn collect(
-    t: &Table,
-    cols: &Columns,
-    fallback: &str,
-    by_parent: &HashMap<String, Vec<(usize, &str)>>,
-    visited: &mut HashSet<usize>,
-    parent_path: &str,
-) -> Vec<Part> {
+fn collect(t: &Table, cols: &Columns, fallback: &str, by_parent: &HashMap<String, Vec<(usize, &str)>>, visited: &mut HashSet<usize>, parent_path: &str) -> Vec<Part> {
     let Some(entries) = by_parent.get(parent_path) else {
         return Vec::new();
     };
@@ -139,13 +206,9 @@ fn collect(
         }
         let path = format!("{parent_path}/{key}");
         let children = collect(t, cols, fallback, by_parent, visited, &path);
-        out.push(Part {
-            key: key.to_owned(),
-            who: who_of(t, cols, row, fallback),
-            value: value_of(t, cols, row, fallback),
-            note: why_of(t, cols, row),
-            children,
-        });
+        let mut part = Part::new(key, who_of(t, cols, row, fallback), value_of(t, cols, row, fallback)).children(children);
+        part.note = why_of(t, cols, row);
+        out.push(part);
     }
     out
 }
@@ -153,8 +216,7 @@ fn collect(
 pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, String> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or(NOT_PARTS);
-    let (owner, part, parent, name, value, composition) =
-        (column(OWNER.key)?, column(PART.key)?, column(PARENT.key)?, column(NAME.key)?, column(VALUE)?, column(dataset::COMPOSITION.key)?);
+    let (owner, part, parent, name, value, composition) = (column(OWNER.key)?, column(PART.key)?, column(PARENT.key)?, column(NAME.key)?, column(VALUE)?, column(dataset::COMPOSITION.key)?);
     let cols = Columns { name, value, composition, paint: t.column(PAINT.key), art: t.column(ART.key) };
     let (rows, whole_missing, fallback): (Vec<usize>, &str, &str) = match look.scope {
         Scope::Country { choose, none } => {
@@ -196,102 +258,95 @@ pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, Stri
             continue;
         }
         let children = collect(t, &cols, fallback, &by_parent, &mut visited, key);
-        parts.push(Part {
-            key: key.to_owned(),
-            who: who_of(t, &cols, row, fallback),
-            value: value_of(t, &cols, row, fallback),
-            note: why_of(t, &cols, row),
-            children,
-        });
+        let mut part = Part::new(key, who_of(t, &cols, row, fallback), value_of(t, &cols, row, fallback)).children(children);
+        part.note = why_of(t, &cols, row);
+        parts.push(part);
     }
-    Ok(Parts { format, whole, whole_row, unsplit, comparison: None, parts })
+    Ok(Parts { whole_row, unsplit, parts, ..Parts::new(format, whole) })
 }
 
 fn part_tag(key: &str) -> Option<&str> {
-    let (tag, slot) = key.split_once('#')?;
+    let last = key.rsplit('/').next().unwrap_or(key);
+    let (tag, slot) = last.split_once('#')?;
+    let slot = slot.split_once('@').map_or(slot, |(s, _)| s);
     (!tag.is_empty() && slot.parse::<u64>().is_ok()).then_some(tag)
 }
 
-fn emit_children(b: &mut BreakdownBuilder, parent: &str, tint: Tint, children: Vec<Part>) {
-    for child in children {
-        let mut row = b.child(parent, &child.key, child.who, tint, child.value);
-        if let Some(tag) = part_tag(&child.key) {
-            row = row.country(tag);
-        }
-        if let Some(note) = child.note.as_deref() {
-            row.note(note);
-        }
-        if !child.children.is_empty() {
-            let key = child_key(parent, &child.key);
-            emit_children(b, &key, tint, child.children);
-        }
+fn emit(b: &mut BreakdownBuilder, parent: Option<&str>, part: Part) {
+    let key = match parent {
+        Some(p) => child_key(p, &part.key),
+        None => part.key.clone(),
+    };
+    let mut row = match parent {
+        Some(p) => b.child(p, &part.key, part.who, part.value),
+        None => b.part(&part.key, part.who, part.value),
+    };
+    if let Some(tag) = part_tag(&part.key) {
+        row = row.country(tag);
+    }
+    if let Some(note) = part.note.as_deref() {
+        row = row.note(note);
+    }
+    if let Some(title) = part.title.as_deref() {
+        row = row.title(title);
+    }
+    if let Some(count) = part.count {
+        row = row.count(count);
+    }
+    if !part.qualify.is_empty() {
+        let q: Vec<&str> = part.qualify.iter().map(String::as_str).collect();
+        row = row.qualify(&q);
+    }
+    if part.rest {
+        row.rest();
+    }
+    for child in part.children {
+        emit(b, Some(&key), child);
     }
 }
 
-pub fn build(look: &Look, form: Form, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    build_named(look, form, true, parts, hour)
+pub struct Setup<'a> {
+    pub form: Form,
+    pub basis: &'a str,
+    pub hierarchy: &'a str,
 }
 
-pub fn build_named(look: &Look, form: Form, names_in_ring: bool, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    let mut b = BreakdownBuilder::new(hour, form, look.label, parts.format);
-    b.names_in_ring(names_in_ring);
+pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    let mut b = BreakdownBuilder::new(hour, shape.form, look.label, parts.format);
+    b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy).labels(options.toggle_or(LABELS, true));
     if let Some(unit) = look.unit {
         b.unit(unit);
     }
-    if let Some(period) = look.period {
-        b.period(TextValue::from_option(Some(period), reason(period)));
+    if let Some((label, per)) = parts.count_label {
+        b.count_label(label);
+        if let Some(per) = per {
+            b.per_unit(per);
+        }
     }
+    if let Some((date, why)) = &parts.since {
+        b.since(date, why);
+    }
+    if let Some(e) = &parts.empty {
+        b.empty(e);
+    }
+    let zero = parts.whole.measured().is_some_and(|f| f.is_zero());
+    if zero && parts.parts.is_empty() && parts.empty.is_none() {
+        b.empty(parts.unsplit.as_deref().unwrap_or(NOTHING));
+    }
+    let unsplit = parts.unsplit.filter(|_| parts.parts.is_empty() && parts.whole.measured().is_some() && !zero);
     b.whole(parts.whole);
-
-    if let Some(why) = parts.unsplit.as_deref() {
-        b.unsplit(why);
+    for (under, d) in parts.details {
+        b.detail(under.as_deref(), d);
     }
-    if let Some(comparison) = parts.comparison {
-        b.comparison(&comparison.label, comparison.value, comparison.note.as_deref());
+    if let Some(why) = unsplit {
+        b.part("~unsplit", Who::plain(PARTS_NOT_RECORDED), Value::NotRecorded(reason(&why)));
     }
-    for (at, top) in parts.parts.into_iter().enumerate() {
-        let mut row = b.part(&top.key, top.who, top.value);
-        if let Some(tag) = part_tag(&top.key) {
-            row = row.country(tag);
-        }
-        if let Some(note) = top.note.as_deref() {
-            row.note(note);
-        }
-        let tint = u8::try_from(at).map_or(Tint::Neutral, Tint::Of);
-        emit_children(&mut b, &top.key, tint, top.children);
+    for top in parts.parts {
+        emit(&mut b, None, top);
     }
     b.build().map_err(|e| e.to_string())
 }
 
-pub fn project(look: &Look, form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    build(look, form, read(look, options, state)?, hour)
-}
-
-pub fn ring(look: &RingLook, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    breakdown(look, Form::Ring, options, state, hour)
-}
-
-pub fn breakdown(look: &RingLook, form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    project(&Look::country(look.label, look.choose, look.none), form, options, state, hour)
-}
-
-pub const FORM: OptionSpec = OptionSpec {
-    name: "form",
-    label: "Layout",
-    kind: OptionKind::Choice { choices: &[("ring", "Ring"), ("parts", "Parts"), ("mosaic", "Mosaic")], default: "ring" },
-};
-
-pub const NAMES_IN_RING: OptionSpec = OptionSpec { name: "namesInRing", label: "Names In Ring", kind: OptionKind::Toggle { default: true } };
-
-pub fn form_of(options: &Options) -> Form {
-    match options.choice(FORM.name) {
-        "parts" => Form::Parts,
-        "mosaic" => Form::Mosaic,
-        _ => Form::Ring,
-    }
-}
-
-pub fn laid_out(look: &RingLook, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    let look = Look::country(look.label, look.choose, look.none);
-    build_named(&look, form_of(options), options.toggle(NAMES_IN_RING.name), read(&look, options, state)?, hour)
+pub fn decimals(options: &Options, spec: &OptionSpec) -> Format {
+    Format::Number(widget_core::NumberFormat::new(options.count(spec.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0)))
 }

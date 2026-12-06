@@ -784,61 +784,49 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
 }
 
 #[test]
-fn political_power_spending_breakdown_ring_shows_whole_parts_children_comparison_and_unsplit_hole() {
+fn political_power_spending_breakdown_shows_whole_parts_children_and_says_since_when_in_every_view() {
     let campaign = synthetic_campaign();
     let by_hour = capture(&campaign, "political");
-    let Program::Stamped(views::Stamped::Breakdown(program)) = power_spending_breakdown::DEFAULT.program else { panic!("political spending breakdown is a ring") };
-    let with = |tag: Option<&str>| {
-        power_spending_breakdown::DEFAULT
-            .options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))))
-            .unwrap()
-    };
+    let Program::Stamped(views::Stamped::Breakdown(program)) = power_spending_breakdown::RING.program else { panic!("political spending breakdown is a breakdown") };
+    let with = |tag: Option<&str>| power_spending_breakdown::RING.options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))))).unwrap();
 
     assert!(program(&with(None), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
     assert!(program(&with(Some("XXX")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap_err().contains("XXX"));
 
     let model = program(&with(Some("KRR")), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap();
     assert_eq!(model.spec.0.form, widget_breakdown::Form::Ring);
-    assert_eq!(model.spec.0.label.as_ref(), "Spent");
-    assert_eq!(model.spec.0.unit.as_deref(), Some("PP"));
+    assert_eq!((model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), ("Spent", Some("PP")));
     assert_eq!(model.spec.0.whole, Value::known(Fixed::from_i64(20_000_000, 5).unwrap()));
-    let comp = model.spec.0.comparison.as_ref().expect("gained comparison");
-    assert_eq!(comp.label.as_ref(), "Gained");
-    assert_eq!(comp.value, Value::known(Fixed::from_i64(2_000_000, 5).unwrap()));
+    assert_eq!(model.spec.0.since.as_ref().map(|(d, _)| d.as_ref()), Some(power_spending_breakdown::SINCE_LOAD), "until spending is carried across loads the foot says it counts from the last load");
     assert_eq!(model.rows.len(), 4);
-    assert!(model.rows.position(&RowKey::from("advisors")).is_some());
-    assert!(model.rows.position(&RowKey::from("decisions")).is_some());
+    let title = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_breakdown::col::TITLE).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
+    assert!(title("decisions").is_some_and(|t| t.ends_with("\u{b7} Political Power")), "a category drills to <Category> \u{b7} Political Power: {:?}", title("decisions"));
 
     let zero = program(&with(Some("KRR")), &by_hour[&1], &Population::default(), &Beside::NONE, 1).unwrap();
-    assert_eq!(zero.spec.0.whole, Value::Zero);
-    assert_eq!(zero.rows.len(), 0);
-    assert_eq!(zero.spec.0.unsplit.as_deref(), Some("Nothing spent yet"));
+    assert_eq!((zero.spec.0.whole.clone(), zero.rows.len()), (Value::Zero, 0));
 
     let hole = program(&with(Some("ZYY")), &by_hour[&4], &Population::default(), &Beside::NONE, 4).unwrap();
-    assert!(matches!(hole.spec.0.whole, Value::NotRecorded(_)));
-    assert_eq!(hole.rows.len(), 0);
-    assert!(hole.spec.0.unsplit.as_deref().is_some_and(|w| w.contains("Spending events were not recorded")));
+    assert!(matches!(hole.spec.0.whole, Value::NotRecorded(_)) && hole.rows.is_empty(), "a hole is the whole not recorded at this hour");
 
     let partial = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
     assert!(matches!(partial.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }));
     assert!(partial.rows.position(&RowKey::from("focus")).is_some());
 
-    assert_eq!(model.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole PP by default, as the old breakdown showed");
-    assert!(model.spec.0.names_in_ring, "names in the ring by default");
+    assert_eq!(model.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole PP by default");
     let chosen = |view: &'static View, extra: Vec<(String, OptionValue)>| {
         let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("{} is a breakdown", view.view) };
         let mut options = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))];
         options.extend(extra);
         program(&view.options(options).unwrap(), &by_hour[&2], &Population::default(), &Beside::NONE, 2).unwrap()
     };
-    let plain = chosen(&power_spending_breakdown::DEFAULT, vec![("namesInRing".to_owned(), OptionValue::Toggle(false)), ("decimals".to_owned(), OptionValue::Count(Some(2)))]);
-    assert!(!plain.spec.0.names_in_ring);
+    let plain = chosen(&power_spending_breakdown::RING, vec![("labels".to_owned(), OptionValue::Toggle(false)), ("decimals".to_owned(), OptionValue::Count(Some(2)))]);
+    assert!(!plain.spec.0.labels);
     assert_eq!(plain.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(2)));
     for (view, form, label) in [(&power_spending_breakdown::PARTS, widget_breakdown::Form::Parts, "Parts"), (&power_spending_breakdown::MOSAIC, widget_breakdown::Form::Mosaic, "Mosaic")] {
-        assert_eq!((view.kind, view.label), (power_spending_breakdown::DEFAULT.kind, label));
+        assert_eq!((view.kind, view.label), (power_spending_breakdown::RING.kind, label));
         let other = chosen(view, Vec::new());
         assert_eq!(other.spec.0.form, form);
-        assert_eq!((other.spec.0.whole.clone(), other.rows.len(), other.spec.0.comparison.clone()), (model.spec.0.whole.clone(), model.rows.len(), model.spec.0.comparison.clone()), "{label} shows the ring's parts, whole and gained");
+        assert_eq!((other.spec.0.whole.clone(), other.rows.len()), (model.spec.0.whole.clone(), model.rows.len()), "{label} shows the ring's parts and whole");
     }
 }
 

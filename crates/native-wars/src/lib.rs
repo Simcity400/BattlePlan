@@ -87,7 +87,9 @@ pub static VIEWS: &[&views::View] = &[
     &war_histories::COUNTRIES,
     &territory_transfers_view::TABLE,
     &contribution_sides::SIDES_VIEW,
-    &casualty_breakdown::DEFAULT,
+    &casualty_breakdown::PARTS,
+    &casualty_breakdown::RING,
+    &casualty_breakdown::MOSAIC,
 ];
 
 #[cfg(test)]
