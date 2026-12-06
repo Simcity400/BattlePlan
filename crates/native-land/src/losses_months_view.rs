@@ -24,16 +24,14 @@ pub const PARTS_SHOWN: usize = 8;
 pub const MANPOWER_STACK: OptionSpec = OptionSpec {
     name: STACK.name,
     label: "Stack",
-    kind: OptionKind::Choice { choices: &[("source", "By Source (Ground, Air, Navy)"), ("army-group", "By Army Group")], default: "source" },
+    kind: OptionKind::Choice { choices: &[("source", "By Source"), ("army-group", "By Army Group")], default: "source" },
 };
 
 pub const DETAIL: &str = "army:losses-month";
 
-pub const TIME_AXIS: OptionSpec = OptionSpec {
-    name: "time",
-    label: "Time Axis",
-    kind: OptionKind::Choice { choices: &[("fold", "Fold Unrecorded Months"), ("true", "True Time")], default: "fold" },
-};
+pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
+const WINDOW: OptionSpec = views::chart::WINDOW;
+const COLUMNS: OptionSpec = views::chart::COLUMNS;
 
 pub struct MonthTable<'a> {
     pub table: &'a Descriptor,
@@ -167,7 +165,7 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
     }
     let bands = slice.window.gains(None, hour, |g| series::gaps(read, first, g));
     let mut b = TimeChartBuilder::stacked(origin, hour, spec.measure, spec.format.clone());
-    b.months(options.choice(TIME_AXIS.name) != "true");
+    views::chart::Asked::of(options).apply(&mut b);
     if first > origin {
         b.first(first);
     }
@@ -211,21 +209,21 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "army-losses-by-month",
     view: "default",
-    title: "Army Losses by Month",
+    title: "Army Losses",
     group: "Army",
     label: "Manpower",
     family: Family::TimeChart,
     reads: &[Read { dataset: &LOSSES_MONTHS, params: &[] }, HOLDERS, Read { dataset: &LOSSES_MONTH_TOTALS, params: &[(STACK.name, Param::Option(MANPOWER_STACK.name))] }],
-    options: &[COUNTRY, MANPOWER_STACK, TIME_AXIS],
+    options: &[COUNTRY, MANPOWER_STACK, WINDOW, COLUMNS, TIME_AXIS],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
-    program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 pub const LEDGER: OptionSpec = OptionSpec {
     name: EQUIPMENT_LEDGER.name,
     label: "Ledger",
     kind: OptionKind::Choice {
-        choices: &[("combat", "Lost in Combat"), ("attrition", "Lost to Attrition"), ("recovered", "Recovered"), ("enemy", "Enemy Losses Dealt")],
+        choices: &[("combat", "Lost In Combat"), ("attrition", "Lost To Attrition"), ("recovered", "Recovered"), ("enemy", "Enemy Losses Dealt")],
         default: "combat",
     },
 };
@@ -261,7 +259,7 @@ fn step_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, model: 
 pub static EQUIPMENT: View = View {
     kind: "army-losses-by-month",
     view: "equipment",
-    title: "Army Losses by Month",
+    title: "Army Losses",
     group: "Army",
     label: "Equipment",
     family: Family::TimeChart,
@@ -270,7 +268,7 @@ pub static EQUIPMENT: View = View {
         HOLDERS,
         Read { dataset: &EQUIPMENT_LOSSES_MONTHS, params: &[(EQUIPMENT_LEDGER.name, Param::Option(LEDGER.name)), (EQUIPMENT_STACK_PARAM.name, Param::Option(EQUIPMENT_STACK.name))] },
     ],
-    options: &[COUNTRY, LEDGER, EQUIPMENT_STACK, TIME_AXIS],
+    options: &[COUNTRY, LEDGER, EQUIPMENT_STACK, WINDOW, COLUMNS, TIME_AXIS],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
-    program: Program::TimeChart(Stepping { project: project_equipment, step: step_equipment, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: project_equipment, step: step_equipment, trailing: views::chart::trailing }),
 };

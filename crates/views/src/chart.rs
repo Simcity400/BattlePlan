@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use widget_core::date::HOURS_PER_DAY;
 use widget_core::Fixed;
-use widget_time_chart::{Span, TimeChartBuilder};
+use widget_time_chart::{Months, Span, TimeChartBuilder};
 
 use crate::options::{OptionKind, OptionSpec, OptionValue, Options, When};
 
@@ -64,7 +64,20 @@ pub const MEMBERS: &str = "members";
 pub const COLOUR: &str = "colour";
 pub const ICONS_ON_BARS: &str = "iconsOnBars";
 pub const BY_CATEGORY: &str = "byCategory";
-pub const CHART: &[&str] = &[SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name, ORDER, MEMBERS, COLOUR, ICONS_ON_BARS, BY_CATEGORY];
+pub const BY_YEAR: &str = "year";
+pub const BY_MONTH: &str = "month";
+pub const COLUMNS: OptionSpec = OptionSpec { name: "columns", label: "Columns", kind: OptionKind::Choice { choices: &[(BY_YEAR, "By Year"), (BY_MONTH, "By Month")], default: BY_YEAR } };
+pub const FOLD: &str = "fold";
+pub const TRUE_TIME: &str = "true";
+pub const MONTH_AXIS: OptionSpec = OptionSpec { name: "time", label: "Time Axis", kind: OptionKind::Choice { choices: &[(FOLD, "Fold Unrecorded Months"), (TRUE_TIME, "True Time")], default: FOLD } };
+pub const MONTH_CHART: [OptionSpec; 3] = [WINDOW, COLUMNS, MONTH_AXIS];
+
+pub fn months(options: &Options) -> Option<Months> {
+    options.get(COLUMNS.name)?;
+    Some(Months { fold: options.choice(MONTH_AXIS.name) != TRUE_TIME, yearly: options.choice(COLUMNS.name) != BY_MONTH })
+}
+
+pub const CHART: &[&str] = &[SHOW_AS, BAR_LABELS.name, END_LABELS.name, LOG.name, AXIS.name, FROM.name, TO.name, RATIO.name, ORDER, MEMBERS, COLOUR, ICONS_ON_BARS, BY_CATEGORY, COLUMNS.name, MONTH_AXIS.name];
 
 pub const fn split(label: &'static str) -> OptionSpec {
     OptionSpec { name: "split", label, kind: OptionKind::Toggle { default: false } }
@@ -96,6 +109,7 @@ pub struct Asked {
     pub split: bool,
     pub unit: Option<Arc<str>>,
     pub share: Option<bool>,
+    pub months: Option<Months>,
 }
 
 impl Asked {
@@ -119,6 +133,7 @@ impl Asked {
             split,
             unit: None,
             share,
+            months: months(options),
         }
     }
 
@@ -139,6 +154,10 @@ impl Asked {
         }
         if let Some(to) = self.to {
             b.max(Fixed::integer(i128::from(to)));
+        }
+        if let Some(m) = self.months {
+            b.months(m.fold);
+            b.by_year(m.yearly);
         }
     }
 }

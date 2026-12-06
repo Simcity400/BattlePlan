@@ -612,7 +612,7 @@ fn bar(model: &Chart, key: &str, at: i32) -> Option<i64> {
 #[test]
 fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_army_group() {
     let view: &View = &losses_months_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-losses-by-month", "default", "Army Losses by Month", "Army", "Manpower"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("army-losses-by-month", "default", "Army Losses", "Army", "Manpower"));
     let Program::TimeChart(stepping) = view.program else { panic!("army losses by month is a time chart") };
     let campaign = losses_months_campaign();
     let hour = LOSSES_FEB_START + 2;
@@ -634,7 +634,12 @@ fn army_losses_by_month_view_draws_each_months_bar_on_a_month_axis_by_source_or_
     let beside = Beside::new(view.beside(), &sides);
     let model = (stepping.project)(&options("source", "fold", "KRR"), &slice, &beside, hour).unwrap();
     assert_eq!(model.spec().form, Form::Stacked);
-    assert_eq!(model.spec().months.map(|m| m.fold), Some(true), "Fold unrecorded months is the default time axis");
+    assert_eq!(model.spec().months, Some(widget_time_chart::Months { fold: true, yearly: true }), "Fold unrecorded months and By Year columns are the defaults");
+    let monthly = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("columns".to_owned(), OptionValue::Choice(Arc::from("month")))]).unwrap();
+    assert_eq!((stepping.project)(&monthly, &slice, &beside, hour).unwrap().spec().months.map(|m| m.yearly), Some(false), "Columns By Month draws every month");
+    let last_year = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("window".to_owned(), OptionValue::Choice(Arc::from("year")))]).unwrap();
+    assert_eq!(((stepping.trailing)(&last_year), (stepping.trailing)(&monthly)), (Some(365 * 24), None), "the Lines time menu's windows reach the month chart");
+    assert_eq!((stepping.project)(&last_year, &slice, &beside, hour).unwrap().spec().span, widget_time_chart::Span::Trailing { hours: 365 * 24 });
     let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
     assert_eq!(keys, ["ground", "air", "navy"]);
     assert_eq!(model.name(&RowKey::new("air")).and_then(TextValue::text).map(|t| t.as_str()), Some("Air"));

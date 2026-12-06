@@ -235,6 +235,7 @@ pub fn frame(kind: TimelineKind, playing: bool) -> FrameContent {
         measure: None,
         busy: false,
         window: None,
+        back: None,
     }
 }
 

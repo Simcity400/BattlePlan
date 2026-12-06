@@ -16,7 +16,7 @@ pub(crate) const GROUP: &str = "Economy";
 pub const FACTORIES: OptionSpec = OptionSpec { name: "factories", label: "Factories", kind: OptionKind::Choice { choices: &[("military", "Military Factories"), ("dockyards", "Dockyards")], default: "military" } };
 pub const IC_DECIMALS: OptionSpec = OptionSpec { name: "icDecimals", label: "IC Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
 pub const REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refitted Ships", kind: OptionKind::Toggle { default: false } };
-pub const EQUIPMENT: OptionSpec = OptionSpec { name: "equipment", label: "Equipment", kind: OptionKind::Choice { choices: &[("air", "Air"), ("land", "Land")], default: "air" } };
+pub const EQUIPMENT: OptionSpec = OptionSpec { name: "equipment", label: views::MEASURE, kind: OptionKind::Choice { choices: &[("air", "Air"), ("land", "Land")], default: "air" } };
 
 pub(crate) const PRODUCTION_CHOOSE: &str = "Choose a country to see its production spending.";
 pub(crate) const FACTORY_CHOOSE: &str = "Choose a country to see its military factory spending.";

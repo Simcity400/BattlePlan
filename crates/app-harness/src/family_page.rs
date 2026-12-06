@@ -226,6 +226,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
         },
         busy: false,
         window: None,
+        back: None,
     }
 }
 

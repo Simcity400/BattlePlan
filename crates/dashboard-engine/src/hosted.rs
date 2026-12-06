@@ -739,6 +739,7 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
         measure: presentation.measure.clone(),
         busy: false,
         window: presentation.window.clone(),
+        back: None,
     }
 }
 
