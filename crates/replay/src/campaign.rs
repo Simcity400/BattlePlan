@@ -74,7 +74,8 @@ pub enum SeekResult {
     },
 }
 
-pub use replay_columnar::container::Revision;
+#[cfg(any(test, feature = "recorded"))]
+pub use recording_format::Revision;
 
 #[derive(Clone, Debug)]
 pub struct CampaignHistory {

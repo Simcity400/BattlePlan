@@ -15,13 +15,9 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED_TABLES = {"cfg(all())", "cfg(all(windows))", 'cfg(all(target_os = "linux"))'}
-OLD_DASHBOARD = {"dashboard", "dashboard-text", "dashboard-query", "dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-follow"} | {
-    f"dashboard-{product}" for product in
-    ("air", "economy", "intelligence", "land", "naval", "players", "politics", "production", "research", "wars", "world")
-}
+OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-text"}
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
-RECORDING_EXCEPTIONS = {"dashboard-declare": "a recording crate in all but name: replay-recording writes its summaries"}
 DEPTH = {"app-shell": 38, "viewer": 37, "viewer-foundation": 25, "views": 17, "dataset": 16, "native-*": 18}
 NATIVE_TEST_CLOSURE = {"native-*": 129, "native-air": 129, "native-players": 160}
 VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4, "replay-tools": 1}
@@ -170,7 +166,7 @@ def ratchets(normal, all_targets, root):
     for name in sorted(normal):
         if name.startswith("replay"):
             paths = test_reach(normal, all_targets, name)
-            for reached in sorted(dependency for dependency in paths if dependency.startswith("dashboard") and dependency not in RECORDING_EXCEPTIONS):
+            for reached in sorted(dependency for dependency in paths if dependency.startswith("dashboard")):
                 failures.append(" -> ".join(paths[reached]) + ": recording crates must not compile a dashboard")
     longest = depth(normal)
     for pattern, recorded in DEPTH.items():

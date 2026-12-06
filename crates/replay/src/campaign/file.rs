@@ -1,9 +1,9 @@
 #[cfg(any(test, feature = "recording"))]
 use replay_columnar::leaf::Writer as Bytes;
-use replay_columnar::{container::Revision, envelope, leaf::Reader};
+use replay_columnar::{envelope, leaf::Reader};
 use replay_data::{BranchId, Hour};
 use replay_recording::records::Records;
-use recording_format::{ReadAt, RecordingFile, RunId};
+use recording_format::{ReadAt, RecordingFile, Revision, RunId};
 use recording_writer::records;
 use std::{
     fs::{self, File},
@@ -19,10 +19,6 @@ pub(super) fn invalid(what: impl Into<String>) -> io::Error {
 pub const SESSION_FACTS: &str = "session facts";
 
 pub const SESSION_FACTS_FORMAT: u32 = 2;
-
-pub(super) fn revision_of(revision: recording_format::Revision) -> Revision {
-    Revision { number: revision.number, length: revision.length, root: revision.root }
-}
 
 const RESUME_FORMAT: u32 = 3;
 
@@ -202,7 +198,7 @@ pub fn saved_revision(file: &RecordingFile) -> io::Result<Option<Revision>> {
     let Some(caller) = recording_writer::caller_state(file)? else { return Ok(None) };
     Ok(match ResumeState::decode(&caller)?.saved {
         Saved::No => None,
-        Saved::This => Some(revision_of(file.revision())),
+        Saved::This => Some(file.revision()),
         Saved::Earlier(revision) => Some(revision),
     })
 }
@@ -240,7 +236,7 @@ pub fn holds_revision(path: &Path, revision: Revision) -> io::Result<bool> {
         return Ok(false);
     }
     let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(Prefix { file, length: revision.length });
-    Ok(RecordingFile::open(read).is_ok_and(|held| revision_of(held.revision()) == revision))
+    Ok(RecordingFile::open(read).is_ok_and(|held| held.revision() == revision))
 }
 
 pub struct Newest {
@@ -255,5 +251,5 @@ pub fn newest(path: &Path) -> io::Result<Newest> {
         Some(caller) => ResumeState::decode(&caller)?.campaign_named()?,
         None => None,
     };
-    Ok(Newest { revision: revision_of(recording.revision()), saved: saved_revision(&recording)?, campaign })
+    Ok(Newest { revision: recording.revision(), saved: saved_revision(&recording)?, campaign })
 }

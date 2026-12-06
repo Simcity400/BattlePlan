@@ -50,9 +50,8 @@ workspace = true
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-settings = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
-engine-native-land = { workspace = true, features = ["test-support"] }
+engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
-replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
@@ -64,9 +63,8 @@ unify-winapi-util = { workspace = true }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-settings = { workspace = true, features = ["test-support"] }
 dashboard-core = { workspace = true, features = ["test-support"] }
-engine-native-land = { workspace = true, features = ["test-support"] }
+engine-allocation = { workspace = true, features = ["test-support", "zstd"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
-replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }

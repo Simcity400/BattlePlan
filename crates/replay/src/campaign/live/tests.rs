@@ -840,7 +840,7 @@ fn reads_the_same(before: &[u8], after: &[u8]) {
         }
     }
     assert_eq!(records::read(&old).unwrap(), records::read(&new).unwrap(), "the recorder's records, chunk by chunk");
-    assert_eq!(saved_revision(&new).unwrap(), Some(revision_of(new.revision())), "the compacted revision is the saved one, as the one it replaced was");
+    assert_eq!(saved_revision(&new).unwrap(), Some(new.revision()), "the compacted revision is the saved one, as the one it replaced was");
     for run in old.runs() {
         let (was, now) = (old.run_dir(run.run).unwrap(), new.run_dir(run.run).unwrap());
         assert_eq!((&was.start, was.through, was.finished), (&now.start, now.through, now.finished), "run {} starts and ends the same", run.run.0);
@@ -1208,12 +1208,11 @@ mod definitions {
     fn level_table() -> (usize, usize) {
         let kinds = schema().unwrap();
         let derived = recorder_derive::writers().keyed();
-        let summarized: Vec<usize> = replay_recording::summaries::registry().unwrap().iter().map(|(table, _)| *table).collect();
         let logs = replay_data::rows::logs();
         let keeps = replay_recording::schema::keeps_last();
         (0..kinds.len())
             .rev()
-            .filter(|&table| ![TableId::Campaign.index(), TableId::Clock.index()].contains(&table) && !derived.contains(&table) && !summarized.contains(&table) && !logs[table] && !keeps[table])
+            .filter(|&table| ![TableId::Campaign.index(), TableId::Clock.index()].contains(&table) && !derived.contains(&table) && !logs[table] && !keeps[table])
             .find_map(|table| kinds[table].iter().position(|&kind| kind == replay_columnar::state::Kind::U64).map(|column| (table, column)))
             .expect("a state table with a U64 column")
     }
