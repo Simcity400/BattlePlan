@@ -338,7 +338,7 @@ fn lane_text(model: &TimelineModel, key: &str, column: L) -> Option<String> {
 }
 
 #[test]
-fn the_wars_timeline_shows_each_war_with_its_sides_outcome_and_capitulations_and_each_countrys_wars() {
+fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_coloured_by_side_and_each_countrys_wars() {
     for view in [&GANTT, &COUNTRIES] {
         assert_eq!(view.hosted(), Ok(()));
         assert_eq!((view.kind, view.title, view.group), ("wars", "Wars Timeline", "Diplomacy"));
@@ -362,28 +362,37 @@ fn the_wars_timeline_shows_each_war_with_its_sides_outcome_and_capitulations_and
         assert_eq!(kind_of(&wars.lanes.rows()[at]), Some(Kind::Group));
     }
     assert_eq!(lane_text(&wars, "war:10.0", L::Name).as_deref(), Some("Y00-zq_red_adj claim on Vale Eleven"), "a war is shown by its name");
-    assert_eq!(lane_text(&wars, "war:55.0", L::Outcome).as_deref(), Some("Ongoing"));
-    assert!(lane_text(&wars, "war:10.0", L::Outcome).is_some_and(|text| text.starts_with("Last recorded")), "a war cut by a gap was last recorded, not ended");
-    let fell = lane_text(&wars, "war:30.0", L::Outcome);
-    assert!(fell.as_deref().is_some_and(|text| text.starts_with("Yland 3 capitulated")), "a war ended by the fall of the defenders' lead says so: {fell:?} {:?}", wars.lanes.cell(wars.lanes.position(&RowKey::from("war:30.0")).unwrap(), L::Outcome.at()));
-    assert_eq!(lane_text(&wars, "war:30.0", L::Pair).as_deref(), Some("Yland 3"), "the other side is shown by its lead");
-    assert!(wars.runs.row(&run_key("war:30.0", "cap:3@40")).is_some(), "the capitulation is marked on the war");
-    assert!(wars.runs.row(&run_key("war:30.0:1:c:Y03", "cap@40")).is_some(), "and on the country that capitulated");
+    assert!(lane_text(&wars, "war:55.0", L::Sub).is_some_and(|text| text.ends_with("\u{2013} Ongoing")), "{:?}", lane_text(&wars, "war:55.0", L::Sub));
+    assert!(lane_text(&wars, "war:10.0", L::Sub).is_some_and(|text| text.contains("Last Recorded")), "a war cut by a gap was last recorded, not ended");
+    assert!(["war:10.0", "war:30.0", "war:55.0"].iter().all(|war| lane_text(&wars, war, L::Outcome).is_none() && lane_text(&wars, war, L::Pair).is_none()), "a war's row is its name and dates");
+    let fall = wars.runs.row(&run_key("war:30.0", "cap:3@40")).expect("the capitulation is marked on the war");
+    assert_eq!(fall.cells[R::Shape.at()], Cell::Int(1), "as a mark, not a span");
+    assert!(fall.cells[R::Label.at()].text().and_then(TextValue::text).is_some_and(|t| t.as_str().starts_with("Yland 3 capitulated")), "its hover names who fell");
+    assert!(wars.runs.row(&run_key("war:30.0:1:c:Y03", "cap@40")).is_none(), "once, on the war's row");
     let member = wars.runs.row(&run_key("war:10.0:1:c:Y02", "10@1")).expect("the defender's run");
-    assert_eq!(member.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Defender"));
-    assert!(wars.lanes.position(&RowKey::from("war:10.0:against")).is_some(), "the sides are split by a heading");
+    assert_eq!(member.cells[R::Label.at()], Cell::Empty, "a member's bar carries no words");
+    let side = wars.runs.columns().iter().position(|c| &*c.label == crate::war_histories::SIDE).expect("the side is a hover fact");
+    assert_eq!(member.cells[side].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Defender"));
+    assert_eq!(member.cells[R::Paint.at()].paint(), Some(crate::war_histories::DEFENDER_PAINT), "by side, the default, defenders are blue");
+    let attacker = wars.runs.row(&run_key("war:10.0:0:c:Y00", "10@0")).expect("the attacker's run");
+    assert_eq!(attacker.cells[R::Paint.at()].paint(), Some(crate::war_histories::ATTACKER_PAINT), "and attackers orange, the butterfly's colours");
+    assert!(wars.lanes.position(&RowKey::from("war:10.0:against")).is_none(), "coloured by side, the sides need no heading");
+    let by_war = project(&GANTT, vec![("colour".to_owned(), OptionValue::Choice(Arc::from("war")))]);
+    assert!(by_war.lanes.position(&RowKey::from("war:10.0:against")).is_some(), "coloured by war, a heading splits the sides");
     let at = |model: &TimelineModel, key: &str| model.lanes.position(&RowKey::from(key)).unwrap_or_else(|| panic!("{key} has a lane"));
     assert!(at(&wars, "war:10.0:0:c:Y00") < at(&wars, "war:10.0:0:c:Y04"), "with no country chosen the side's first and named member leads it");
     let viewed = project(&GANTT, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("Y04"))))]);
     assert!(at(&viewed, "war:10.0:0:c:Y04") < at(&viewed, "war:10.0:0:c:Y00"), "the chosen country leads its side in each war it fights");
-    assert_eq!(lane_text(&viewed, "war:30.0", L::Pair), lane_text(&wars, "war:30.0", L::Pair), "a war without the chosen country keeps its leads");
+
 
     let countries = project(&COUNTRIES, Vec::new());
-    assert_eq!(lane_text(&countries, "country:c:Y00", L::Sub).as_deref(), Some("1 war ongoing"));
-    assert_eq!(lane_text(&countries, "country:c:Y03", L::Sub).as_deref(), Some("1 war"));
+    assert_eq!(lane_text(&countries, "country:c:Y00", L::Sub).as_deref(), Some("1 War Ongoing"));
+    assert_eq!(lane_text(&countries, "country:c:Y03", L::Sub).as_deref(), Some("1 War"));
     let fought = countries.runs.row(&run_key("country:c:Y03", "30.0:30")).expect("a country's run in a war");
     assert_eq!(fought.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Y00-zq_red_adj against Y03-zq_red_adj"), "a country's run is named by its war");
-    let by_side = project(&COUNTRIES, vec![("colour".to_owned(), OptionValue::Choice(Arc::from("side")))]);
-    let defended = by_side.runs.row(&run_key("country:c:Y02", "10.0:10")).expect("a defender's run");
-    assert_eq!(defended.cells[R::Paint.at()].paint(), Some(Paint::Series(1)), "by side, a defender's runs share the defenders' colour");
+    let defended = countries.runs.row(&run_key("country:c:Y02", "10.0:10")).expect("a defender's run");
+    assert_eq!(defended.cells[R::Paint.at()].paint(), Some(crate::war_histories::DEFENDER_PAINT), "by side, the default, a defender's runs share the defenders' colour");
+    let by_war = project(&COUNTRIES, vec![("colour".to_owned(), OptionValue::Choice(Arc::from("war")))]);
+    let coloured = by_war.runs.row(&run_key("country:c:Y02", "10.0:10")).expect("a defender's run");
+    assert_eq!(coloured.cells[R::Paint.at()].paint(), Some(Paint::Series(0)), "by war, the first war's colour");
 }
