@@ -41,7 +41,7 @@ pub enum HeaderEffect {
     Dropped { tag: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Followed<'a> {
     Player,
     Country { tag: &'a str, slot: u32 },

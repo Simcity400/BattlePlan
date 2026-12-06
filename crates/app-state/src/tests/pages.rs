@@ -442,6 +442,34 @@ fn an_idea_timeline_saved_before_version_5_keeps_its_one_category_as_a_choice_of
 }
 
 #[test]
+fn a_top_list_saved_before_version_7_without_a_fixed_country_shows_the_followed_country_and_a_fixed_one_stays() {
+    use crate::country::Followed;
+    use crate::document::{Document, Stored};
+    use crate::layout::PagesDocument;
+    let catalogue = catalogue();
+    let at = |id: u32, follow: Option<&str>| {
+        let mut placement = catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap();
+        placement.options.insert("follow".into(), OptionValue::Country(follow.map(str::to_owned)));
+        placement
+    };
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![at(1, None), at(2, Some("GER"))];
+    let written = |doc: &PagesDocument, version: u32| serde_json::to_string(&Stored(doc.clone())).unwrap().replacen(&format!("\"version\":{}", PagesDocument::VERSION), &format!("\"version\":{version}"), 1);
+    let read = |text: &str| serde_json::from_str::<Stored<PagesDocument>>(text).unwrap().0;
+    let mut follows = catalogue.clone();
+    follows.views[0].options.push(OptionEntry { name: "follow".into(), label: "Always Show".into(), kind: OptionKind::Country, single_country: true, when: None });
+    let pinned = |doc: &PagesDocument| doc.pages[0].layouts[0].placements.iter().map(|p| follows.effective_options(p, Followed::Country { tag: "ESP", slot: 1 }, None).remove("follow")).collect::<Vec<_>>();
+
+    let upgraded = read(&written(&doc, 6));
+    assert_eq!(pinned(&upgraded), [Some(OptionValue::Country(Some("ESP".into()))), Some(OptionValue::Country(Some("GER".into())))], "never set reads as the followed country; a fixed country is kept");
+    let mut none = upgraded;
+    none.pages[0].layouts[0].placements[0].options.insert("follow".into(), OptionValue::NoCountry);
+    let again = read(&written(&none, PagesDocument::VERSION));
+    assert_eq!(again, none, "None is saved apart from never set");
+    assert_eq!(pinned(&again)[0], Some(OptionValue::Country(None)));
+}
+
+#[test]
 fn every_extra_layout_saved_before_version_6_becomes_its_own_page_after_its_page_and_the_move_runs_once() {
     use crate::document::{Document, Stored};
     use crate::layout::PagesDocument;
