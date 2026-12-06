@@ -479,7 +479,7 @@ impl<'u> Menu<'u> {
         let c = self.kit.c;
         let mut out = PopoverHeadingOutcome::default();
         let base = self.next_key();
-        self.boxed(Style { size: Size { width: auto(), height: length(c.popover_heading_height) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(c.popover_gap) }, ..row(c.menu_item_gap) }, |m| {
+        self.boxed(Style { size: Size { width: auto(), height: length(c.popover_heading_height) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(c.popover_gap) }, padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..row(c.menu_item_gap) }, |m| {
             m.label(title, c.heading_font, c.overlay_ink, false);
             if let Some(reset) = actions.reset {
                 let style = centred(Style { size: Size { width: auto(), height: length(c.popover_reset_height) }, padding: pad(c.popover_reset_pad_x, 0.0), ..row(c.popover_reset_gap) });

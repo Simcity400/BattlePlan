@@ -164,3 +164,25 @@ fn a_long_list_lays_out_only_its_shown_rows_and_clips_half_shown_ones() {
     assert_eq!(laid.hit(10.0, scrolled.view.y1 + 1.0), None, "rows below the view are clipped away");
 }
 
+#[test]
+fn a_menu_widens_to_its_longest_one_line_row_while_a_long_note_wraps_inside_it() {
+    let kit = kit();
+    let text = Text { tokens: &kit.tokens, measure: &Mono };
+    let ink = kit.c.overlay_ink;
+    let row = "Include Casualties From Unknown Attackers";
+    let note = "A note long enough to run well past the width of any menu it sits in, so it has to wrap onto several lines.";
+    let nodes = vec![
+        Node { key: Id::new("root"), parent: None, style: build::column(0.0), kind: Kind::Box },
+        Node { key: Id::new("row"), parent: Some(0), style: taffy::Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: taffy::Size { width: taffy::prelude::length(0.0), height: taffy::prelude::auto() }, ..Default::default() }, kind: Kind::Text { text: row.to_owned(), role: scene_style::TypeRole::Body, ink, lines: Lines::One, dim: false } },
+        Node { key: Id::new("note"), parent: Some(0), style: taffy::Style { flex_shrink: 1.0, min_size: taffy::Size { width: taffy::prelude::length(0.0), height: taffy::prelude::auto() }, ..Default::default() }, kind: Kind::Text { text: note.to_owned(), role: scene_style::TypeRole::Label, ink, lines: Lines::Wrap(usize::MAX), dim: false } },
+    ];
+    let min_width = kit.c.widget_menu_min_width;
+    let laid = lay_out(&nodes, Bounds { width: None, min_width, max: (2000.0, 2000.0) }, &text, &|_| 0.0);
+    let row_width = Mono.width(row, &kit.tokens.type_scale.get(scene_style::TypeRole::Body)).ceil();
+    let note_width = Mono.width(note, &kit.tokens.type_scale.get(scene_style::TypeRole::Label)).ceil();
+    assert!(row_width > min_width && note_width > row_width, "the row is wider than the minimum and the note wider still");
+    assert!((laid.size.0 - row_width).abs() < 0.5, "the menu is as wide as its longest one-line row, not its note: {} for {row_width}", laid.size.0);
+    let shown = laid.get(Id::new("note")).expect("the note is laid out").rect;
+    assert!(shown.height() > kit.tokens.type_scale.get(scene_style::TypeRole::Label).line_height * 1.5, "the note wraps: {shown:?}");
+}
+

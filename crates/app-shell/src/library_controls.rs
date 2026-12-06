@@ -202,7 +202,7 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
     let entries: Vec<_> = countries.iter().map(|country| picker::country_entry(country, chosen == Some(country.tag.as_str()))).collect();
     let config = kit_ui::PopoverConfig::new(id, anchor, CAMPAIGN_FLAG)
         .align(kit_ui::PopoverAlign::Start)
-        .width(kit.c.header_picker_width)
+        .min_width(kit.c.header_picker_width)
         .padding(egui::Vec2::splat(kit.c.picker_pad))
         .opener(kit_ui::popover_opener(ctx, id));
     let out = crate::menu::popover(ctx, kit, config, |m| {
