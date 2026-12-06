@@ -226,7 +226,6 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Query("bars".into()),
             PagesEvent::Pick(view("bars")),
             PagesEvent::Add(view("bars")),
-            PagesEvent::PickPreset(PresetId("bars:divisions".into())),
             PagesEvent::AddPreset(PresetId("bars:divisions".into())),
             PagesEvent::Move(id, 3, 4),
             PagesEvent::Resize(id, 6, 8),

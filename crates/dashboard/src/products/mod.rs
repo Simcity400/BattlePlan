@@ -1,6 +1,8 @@
 use dashboard_base::products::Registered;
 
-pub mod battle_names;
+pub use dashboard_battles as battle_names;
+#[cfg(test)]
+mod battle_names_tests;
 mod land_battle_rows;
 mod ships_sunk_rows;
 

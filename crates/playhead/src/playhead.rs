@@ -3512,6 +3512,7 @@ impl Stepper {
         if !left.is_empty() {
             self.shared.free(left);
         }
+        held.delivery_id = Step::next_delivery_id();
         held.epoch = self.epoch;
         held.restep = self.restep;
         held.built = Built::default();

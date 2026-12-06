@@ -9,7 +9,7 @@ use egui::{Id, Order, Ui, Vec2};
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kit};
 
-pub use crate::popovers::{NO_COUNTRY_CHOICE, drafted, keep, matches, option_control, picker_groups, popover_name};
+pub use crate::popovers::{NO_COUNTRY_CHOICE, drafted, keep, option_control, popover_name};
 
 pub const EDIT: &str = "Edit Layout";
 pub const EDIT_SHORT: &str = "Edit";
@@ -560,11 +560,16 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
         _ => ui.data_mut(|data| data.remove::<Glide>(Id::new(GLIDE))),
     }
     let radius = kit.radius(scene_style::RadiusRole::Panel);
+    let rects: Vec<(PlacementId, egui::Rect)> = draft.iter().map(|placement| (placement.id, drawn.iter().find(|(id, _)| *id == placement.id).map_or_else(|| grid.rect(placement.cell), |(_, state)| state.rect))).collect();
+    let revealed = revealing(ui, kit, &rects);
     let mut under = Vec::new();
     for (id, state) in &drawn {
         let raised = lift.is_some_and(|lift| lift.placement == *id);
         if raised {
             continue;
+        }
+        if revealed == Some(*id) {
+            under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.catalogue_reveal_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Outside));
         }
         let line = if state.hot { kit.ink(c.edit_hover_line) } else { kit.faded(c.guide_line, c.edit_line_opacity) };
         under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside));
@@ -589,6 +594,53 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
             painter.add(corner_mark(kit, state.rect));
         }
     }
+}
+
+pub const GRID_REVEAL: &str = "grid reveal";
+const REVEAL: &str = "catalogue reveal";
+
+#[derive(Clone, Copy, Debug)]
+struct Reveal {
+    placement: PlacementId,
+    since: Option<f64>,
+}
+
+pub fn reveal(ctx: &egui::Context, placement: PlacementId) {
+    ctx.data_mut(|data| data.insert_temp(Id::new(REVEAL), Reveal { placement, since: None }));
+    ctx.request_repaint();
+}
+
+fn revealing(ui: &Ui, kit: &Kit, drawn: &[(PlacementId, egui::Rect)]) -> Option<PlacementId> {
+    let c = &kit.c;
+    let mut held = ui.data(|data| data.get_temp::<Reveal>(Id::new(REVEAL)))?;
+    let Some((_, rect)) = drawn.iter().find(|(id, _)| *id == held.placement) else {
+        ui.data_mut(|data| data.remove::<Reveal>(Id::new(REVEAL)));
+        return None;
+    };
+    let now = ui.input(|input| input.time);
+    if held.since.is_none() {
+        let view = ui.clip_rect();
+        let margin = c.catalogue_inset;
+        let by = if rect.bottom() > view.bottom() {
+            (rect.bottom() - view.bottom() + margin).min(rect.top() - view.top() - margin)
+        } else if rect.top() < view.top() {
+            rect.top() - view.top() - margin
+        } else {
+            0.0
+        };
+        if by != 0.0 {
+            ui.data_mut(|data| data.insert_temp(Id::new(GRID_REVEAL), by));
+        }
+        held.since = Some(now);
+    }
+    if held.since.is_some_and(|since| now - since >= f64::from(c.catalogue_reveal_ms) / 1000.0) {
+        ui.data_mut(|data| data.remove::<Reveal>(Id::new(REVEAL)));
+        ui.ctx().request_repaint();
+        return None;
+    }
+    ui.data_mut(|data| data.insert_temp(Id::new(REVEAL), held));
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(c.catalogue_reveal_ms as f32 / 4000.0));
+    Some(held.placement)
 }
 
 fn focus_trash(ui: &Ui, app: &App) {
@@ -620,10 +672,13 @@ pub fn view_name(entry: &ViewEntry) -> String {
 #[expect(clippy::too_many_arguments, reason = "overlay pass gathers each frame-owned overlay input without allocating a wrapper")]
 pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, unavailable: &BTreeMap<ViewRef, String>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
     if let Some((draft, panel)) = editing(app) {
-        egui::Area::new(Id::new("edit overlay")).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
+        let picking = matches!(panel, Panel::Picker { .. });
+        egui::Area::new(Id::new("edit overlay")).enabled(!picking).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(grid);
             ui.set_min_size(grid.size());
-            edit_spot(ui, kit, app, draft, spots, cells, acts);
+            if !picking {
+                edit_spot(ui, kit, app, draft, spots, cells, acts);
+            }
         });
         crate::popovers::panel_overlays(ctx, kit, app, panel, unavailable, acts);
     }

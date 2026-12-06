@@ -1008,6 +1008,10 @@ fn combat_icons(
             &omitted.cause,
         ));
     }
+    if combats.icons.is_empty() {
+        out.naval.combat = Some(pass);
+        return Ok(());
+    }
     let height = window_frame.size[1] as f32;
     let details = rows::<tables::NavalCombatDetails>(frame)?.rows();
     let direct = rows::<tables::NavalProvinceCombats>(frame)?.rows();

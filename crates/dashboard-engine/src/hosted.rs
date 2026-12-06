@@ -693,6 +693,7 @@ pub(crate) struct Widget<P: Projection> {
     kept: Option<Kept<Model<P>>>,
     offered: bool,
     drawn: Option<(Content, i32, Option<Content>)>,
+    next_ready: Option<(Content, i32, Vec<Side>)>,
     spare: Option<Model<P>>,
     spare_at: Option<(Content, i32)>,
     retiring: Option<(Content, i32)>,
@@ -841,6 +842,7 @@ where
             kept: None,
             offered: false,
             drawn: None,
+            next_ready: None,
             spare: None,
             spare_at: None,
             retiring: None,
@@ -881,7 +883,7 @@ where
     }
 
     fn fresh_or_off(&mut self, content: &Content, hour: i32, sides: Vec<Side>, off: bool) -> Result<Model<P>, String> {
-        let fits = !off && self.projected.is_some_and(|cost| cost.ns <= self.room);
+        let fits = !off && (self.room == u64::MAX || self.projected.is_some_and(|cost| cost.ns <= self.room.min(400_000)));
         let detached = self.spawn.as_ref().filter(|_| !fits).and_then(|spawn| self.projection.detached().map(|detached| (Arc::clone(spawn), detached)));
         let Some((spawn, detached)) = detached else {
             let began = crate::page::now();
@@ -1007,6 +1009,7 @@ where
         self.panel.clear_model();
         self.pictured = None;
         self.drawn = None;
+        self.next_ready = None;
         self.spare = None;
         self.spare_at = None;
         self.lookahead = None;
@@ -1204,7 +1207,13 @@ where
             None => {
                 self.spare = None;
                 let fresh = self.kept.as_mut().filter(|k| k.content.same(state) && k.shows == hour).and_then(|k| k.model.take());
-                let main = match fresh {
+                let from_next = fresh.or_else(|| {
+                    let matches = self.next_ready.as_ref().is_some_and(|(nc, nh, ns)| {
+                        *nh == hour && nc.same(state) && ns.len() == self.beside.len() && ns.iter().zip(&self.beside).all(|(a, b)| a.same(b))
+                    });
+                    matches.then(|| self.panel.next().cloned()).flatten()
+                });
+                let main = match from_next {
                     Some(main) => main,
                     None => self.main(state, hour)?,
                 };
@@ -1215,6 +1224,7 @@ where
         let mut ahead_stamped = true;
         self.next_failed = None;
         let mut next_model = None;
+        let mut next_ready = None;
         if let Some((n, h)) = next {
             ahead_stamped = false;
             if let Some(sides) = self.next_sides(h) {
@@ -1222,10 +1232,14 @@ where
                 match if unmoved { stamp(&self.projection, main.clone(), h) } else { None } {
                     Some(model) => {
                         ahead_stamped = true;
+                        next_ready = Some((n.clone(), h, sides));
                         next_model = Some((model, h));
                     }
-                    None => match self.fresh(n, h, sides) {
-                        Ok(model) => next_model = Some((model, h)),
+                    None => match self.fresh(n, h, sides.clone()) {
+                        Ok(model) => {
+                            next_ready = Some((n.clone(), h, sides));
+                            next_model = Some((model, h));
+                        }
                         Err(why) if why == PENDING => {}
                         Err(why) => self.next_failed = Some(why),
                     },
@@ -1233,6 +1247,7 @@ where
             }
         }
         self.ahead_stamped = ahead_stamped;
+        self.next_ready = next_ready;
         self.set_model(main, next_model);
         self.drawn = Some((state.clone(), hour, next_state.cloned()));
         self.pictured = Some(hour);
@@ -1266,6 +1281,7 @@ where
         self.kept = None;
         self.decision = None;
         self.drawn = None;
+        self.next_ready = None;
         self.spare = None;
         self.spare_at = None;
         self.retiring = None;
@@ -1388,7 +1404,10 @@ where
         }
         let shown = |content: &Content| self.kept.as_ref().is_some_and(|k| k.content.same(content)) || self.drawn.as_ref().is_some_and(|(drawn, _, _)| drawn.same(content));
         let restamp = self.projection.stamps() && shown(&reading.content);
-        let model = if restamp || self.projection.steps() || !self.consistent(reading.shows) || !self.ready(&reading.content) {
+        let ready_next = self.next_ready.as_ref().is_some_and(|(nc, nh, ns)| {
+            *nh == reading.shows && nc.same(&reading.content) && ns.len() == self.beside.len() && ns.iter().zip(&self.beside).all(|(a, b)| a.same(b))
+        });
+        let model = if restamp || ready_next || self.projection.steps() || !self.consistent(reading.shows) || !self.ready(&reading.content) {
             None
         } else {
             match self.fresh(&reading.content, reading.shows, self.beside.clone()) {

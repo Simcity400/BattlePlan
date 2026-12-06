@@ -370,7 +370,7 @@ fn after_any_seeks_the_mirrors_moved_by_the_reader_s_changes_equal_a_read_at_the
                 assert!(from < hour, "a step only moves forward: {from} to {hour}");
                 assert_eq!((step.first(), step.last()), (from + 1, hour));
                 assert!(step.tables().iter().all(|changes| !reset.contains(&changes.table())), "a table rebuilt at the hour is not also stepped");
-                assert_eq!(step.tables().len() + reset.len(), reads.len(), "every declared table is stepped or rebuilt");
+                assert!(step.tables().len() + reset.len() <= reads.len(), "every stepped or rebuilt table is declared, and unchanged tables are skipped");
                 if hour - from == 1 {
                     (visited, held) = (visited + seen.rows + seen.cells, held + seen.held * reads.values().map(|read| read.columns.len().max(1) as u64).max().unwrap_or(1));
                 }

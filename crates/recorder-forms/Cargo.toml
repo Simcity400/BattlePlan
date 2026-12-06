@@ -13,6 +13,8 @@ doctest = false
 blake3.workspace = true
 dataset.workspace = true
 engagement-fold.workspace = true
+job-priority.workspace = true
+rayon.workspace = true
 native-air.workspace = true
 native-diplomacy.workspace = true
 native-economy.workspace = true
@@ -71,7 +73,6 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
@@ -99,5 +100,4 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-smallvec = { workspace = true }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
@@ -73,10 +73,18 @@ pub struct Relations {
     opinion_col: usize,
     links: HashMap<u32, u32>,
     links_complete: bool,
-    opinions: BTreeMap<(u32, u32), Option<i32>>,
+    opinions: HashMap<(u32, u32), Option<i32>>,
     opinions_complete: bool,
     slice_owners: BTreeSet<u32>,
     slice_refusal: Option<String>,
+    read_slots: BTreeSet<u32>,
+    listed_counts: HashMap<u32, u32>,
+    unplaced: u32,
+    multi_slots: HashSet<u32>,
+    slot_raws: HashMap<u32, Vec<u32>>,
+    held_slots: Vec<u32>,
+    last_unresolved: Option<String>,
+    emitted_pairs: HashMap<(u32, u32), Option<i32>>,
     keys: BTreeSet<u64>,
     refused: Option<String>,
     seen_holding: u64,
@@ -96,10 +104,18 @@ impl Relations {
             opinion_col: fold::column(TableId::RelationOpinions, "opinion"),
             links: HashMap::new(),
             links_complete: false,
-            opinions: BTreeMap::new(),
+            opinions: HashMap::new(),
             opinions_complete: false,
             slice_owners: BTreeSet::new(),
             slice_refusal: None,
+            read_slots: BTreeSet::new(),
+            listed_counts: HashMap::new(),
+            unplaced: 0,
+            multi_slots: HashSet::new(),
+            slot_raws: HashMap::new(),
+            held_slots: Vec::new(),
+            last_unresolved: None,
+            emitted_pairs: HashMap::new(),
             keys: BTreeSet::new(),
             refused: None,
             seen_holding: u64::MAX,
@@ -117,6 +133,14 @@ impl Relations {
         }
         self.shown.clear();
         self.keys.clear();
+        self.read_slots.clear();
+        self.listed_counts.clear();
+        self.unplaced = 0;
+        self.multi_slots.clear();
+        self.slot_raws.clear();
+        self.held_slots.clear();
+        self.last_unresolved = None;
+        self.emitted_pairs.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why.as_str())));
         self.refused = Some(why);
@@ -188,13 +212,13 @@ impl Relations {
         changed
     }
 
-    fn update_reads(&mut self, reads_in: &fold::In<'_>) -> bool {
+    fn update_reads(&mut self, reads_in: &fold::In<'_>) -> (bool, Vec<u32>) {
         if !reads_in.complete() {
             let why = reads_in.refusal(TableId::SliceReads);
             let changed = self.slice_refusal.as_deref() != Some(why.as_str()) || !self.slice_owners.is_empty();
             self.slice_owners.clear();
             self.slice_refusal = Some(why);
-            return changed;
+            return (changed, Vec::new());
         }
         if reads_in.whole || self.slice_refusal.is_some() {
             self.slice_owners.clear();
@@ -204,23 +228,45 @@ impl Relations {
                 }
             }
             self.slice_refusal = None;
-            return true;
+            return (true, Vec::new());
         }
         if reads_in.quiet() {
-            return false;
+            return (false, Vec::new());
         }
-        let mut changed = false;
+        let mut owners = Vec::new();
         for &(_, key) in reads_in.deleted() {
             if (key >> 32) as u32 == OPINIONS_TABLE {
-                changed |= self.slice_owners.remove(&(key as u32));
+                let id = key as u32;
+                if self.slice_owners.remove(&id) {
+                    owners.push(id);
+                }
             }
         }
         for (_, key) in reads_in.touched() {
             if (key >> 32) as u32 == OPINIONS_TABLE {
-                changed |= self.slice_owners.insert(key as u32);
+                let id = key as u32;
+                if self.slice_owners.insert(id) {
+                    owners.push(id);
+                }
             }
         }
-        changed
+        (false, owners)
+    }
+
+    fn effective_pair(&self, from: u32, to: u32) -> Option<Option<i32>> {
+        let from_raws = self.slot_raws.get(&from)?;
+        let to_raws = self.slot_raws.get(&to)?;
+        let mut best: Option<((u32, u32), Option<i32>)> = None;
+        for &rf in from_raws {
+            for &rt in to_raws {
+                if let Some(&val) = self.opinions.get(&(rf, rt))
+                    && best.is_none_or(|(k, _)| (rf, rt) > k)
+                {
+                    best = Some(((rf, rt), val));
+                }
+            }
+        }
+        best.map(|(_, v)| v)
     }
 }
 
@@ -233,8 +279,205 @@ impl Fold for Relations {
 
         let links_changed = self.update_links(&at.input(2));
         let opinions_in = at.input(3);
+        let (reads_reset, reads_delta) = self.update_reads(&at.input(4));
+
+        let mut topology_changed = holders_changed || links_changed;
+        let mut unresolved_changed = false;
+        if topology_changed && self.refused.is_none() && holding.refused().is_none() && !reads_reset && self.opinions_complete && opinions_in.complete() && !opinions_in.whole {
+            let mut next_slots: Vec<u32> = held.slots().collect();
+            next_slots.sort_unstable();
+            if next_slots == self.held_slots {
+                let mut next_slot_raws: HashMap<u32, Vec<u32>> = HashMap::with_capacity(next_slots.len());
+                if self.links_complete {
+                    for (&raw, &canon) in &self.links {
+                        if holding.held(canon) {
+                            next_slot_raws.entry(canon).or_default().push(raw);
+                        }
+                    }
+                }
+                for &slot in &next_slots {
+                    for id in holding.ids_of_slot(slot) {
+                        if !self.links_complete || !self.links.contains_key(&id) {
+                            let list = next_slot_raws.entry(slot).or_default();
+                            if !list.contains(&id) {
+                                list.push(id);
+                            }
+                        }
+                    }
+                }
+                for list in next_slot_raws.values_mut() {
+                    list.sort_unstable();
+                }
+                if next_slot_raws == self.slot_raws {
+                    topology_changed = false;
+                    let next_unresolved = holding.unresolved();
+                    if next_unresolved != self.last_unresolved {
+                        self.last_unresolved = next_unresolved;
+                        unresolved_changed = true;
+                    }
+                }
+            }
+        }
+
+        let can_incremental = self.refused.is_none()
+            && !topology_changed
+            && !reads_reset
+            && self.opinions_complete
+            && opinions_in.complete()
+            && !opinions_in.whole;
+
+        if can_incremental {
+            let mut dirty_owners: BTreeSet<u32> = BTreeSet::new();
+            if !reads_delta.is_empty() {
+                let mut touched_slots = BTreeSet::new();
+                for owner_id in reads_delta {
+                    if let Some(slot) = self.resolve(holding, owner_id) {
+                        touched_slots.insert(slot);
+                    }
+                }
+                for slot in touched_slots {
+                    let has_read = self.slot_raws.get(&slot).map_or(false, |raws| raws.iter().any(|id| self.slice_owners.contains(id)));
+                    let changed = if has_read { self.read_slots.insert(slot) } else { self.read_slots.remove(&slot) };
+                    if changed {
+                        dirty_owners.insert(slot);
+                    }
+                }
+            }
+            let mut unplaced_changed = unresolved_changed;
+            if !opinions_in.quiet() {
+                let mut dirty_multi_pairs: BTreeSet<(u32, u32)> = BTreeSet::new();
+                for &(_, key) in opinions_in.deleted() {
+                    let raw_owner = (key >> 32) as u32;
+                    let raw_target = key as u32;
+                    if self.opinions.remove(&(raw_owner, raw_target)).is_none() {
+                        continue;
+                    }
+                    match (self.resolve(holding, raw_owner), self.resolve(holding, raw_target)) {
+                        (Some(from), Some(to)) => {
+                            if let Some(c) = self.listed_counts.get_mut(&from) {
+                                *c = c.saturating_sub(1);
+                                if *c == 0 {
+                                    self.listed_counts.remove(&from);
+                                    dirty_owners.insert(from);
+                                }
+                            }
+                            if from != to {
+                                if self.multi_slots.contains(&from) || self.multi_slots.contains(&to) {
+                                    dirty_multi_pairs.insert((from, to));
+                                } else {
+                                    let k = pair_key(from, to);
+                                    self.emitted_pairs.remove(&(from, to));
+                                    if self.keys.remove(&k) {
+                                        self.shown.remove(k);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            self.unplaced = self.unplaced.saturating_sub(1);
+                            unplaced_changed = true;
+                        }
+                    }
+                }
+                for (slot, key) in opinions_in.touched() {
+                    let raw_owner = (key >> 32) as u32;
+                    let raw_target = key as u32;
+                    let val = opinions_in.number(self.opinion_col, slot).and_then(|v| i32::try_from(v).ok());
+                    let prev = self.opinions.insert((raw_owner, raw_target), val);
+                    if prev == Some(val) {
+                        continue;
+                    }
+                    match (self.resolve(holding, raw_owner), self.resolve(holding, raw_target)) {
+                        (Some(from), Some(to)) => {
+                            if prev.is_none() {
+                                let c = self.listed_counts.entry(from).or_default();
+                                if *c == 0 {
+                                    dirty_owners.insert(from);
+                                }
+                                *c += 1;
+                            }
+                            if from != to {
+                                if self.multi_slots.contains(&from) || self.multi_slots.contains(&to) {
+                                    dirty_multi_pairs.insert((from, to));
+                                } else {
+                                    let k = pair_key(from, to);
+                                    let opinion_cell = match val {
+                                        Some(v) => Cell::Value(Value::known(Fixed::integer(i128::from(v)))),
+                                        None => Cell::Value(Value::NotRecorded(reason(OPINION_NOT_RECORDED))),
+                                    };
+                                    self.emitted_pairs.insert((from, to), val);
+                                    if self.keys.contains(&k) {
+                                        self.shown.set_cell(k, 2, opinion_cell);
+                                    } else {
+                                        self.keys.insert(k);
+                                        self.shown.set(
+                                            k,
+                                            RowKey::new(format!("{from}>{to}")),
+                                            vec![count(Some(i64::from(from)), None, None), count(Some(i64::from(to)), None, None), opinion_cell],
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            if prev.is_none() {
+                                self.unplaced = self.unplaced.saturating_add(1);
+                                unplaced_changed = true;
+                            }
+                        }
+                    }
+                }
+                for (from, to) in dirty_multi_pairs {
+                    let k = pair_key(from, to);
+                    match self.effective_pair(from, to) {
+                        Some(val) => {
+                            let opinion_cell = match val {
+                                Some(v) => Cell::Value(Value::known(Fixed::integer(i128::from(v)))),
+                                None => Cell::Value(Value::NotRecorded(reason(OPINION_NOT_RECORDED))),
+                            };
+                            self.emitted_pairs.insert((from, to), val);
+                            if self.keys.contains(&k) {
+                                self.shown.set_cell(k, 2, opinion_cell);
+                            } else {
+                                self.keys.insert(k);
+                                self.shown.set(
+                                    k,
+                                    RowKey::new(format!("{from}>{to}")),
+                                    vec![count(Some(i64::from(from)), None, None), count(Some(i64::from(to)), None, None), opinion_cell],
+                                );
+                            }
+                        }
+                        None => {
+                            self.emitted_pairs.remove(&(from, to));
+                            if self.keys.remove(&k) {
+                                self.shown.remove(k);
+                            }
+                        }
+                    }
+                }
+            }
+            if !dirty_owners.is_empty() {
+                let missing_why = self.slice_refusal.as_deref().unwrap_or(NOT_READ);
+                for owner in dirty_owners {
+                    let k = owner_key(owner);
+                    if self.keys.contains(&k) {
+                        let opinion_cell = if self.listed_counts.contains_key(&owner) || self.read_slots.contains(&owner) {
+                            Cell::Value(Value::Zero)
+                        } else {
+                            Cell::Value(Value::NotRecorded(reason(missing_why)))
+                        };
+                        self.shown.set_cell(k, 2, opinion_cell);
+                    }
+                }
+            }
+            if unplaced_changed {
+                self.shown.populate(Population { refused: holding.unresolved().map(|why| reason(&why)), unplaced: self.unplaced, breakdown: None });
+            }
+            return;
+        }
+
         let opinions_changed = self.update_opinions(&opinions_in);
-        let reads_changed = self.update_reads(&at.input(4));
+        let reads_changed = reads_reset || !reads_delta.is_empty();
 
         let why = holding
             .refused()
@@ -253,7 +496,7 @@ impl Fold for Relations {
             return;
         }
 
-        let mut listed_slots: BTreeSet<u32> = BTreeSet::new();
+        let mut listed_counts: HashMap<u32, u32> = HashMap::new();
         let mut read_slots: BTreeSet<u32> = BTreeSet::new();
         for &owner_id in &self.slice_owners {
             if let Some(slot) = self.resolve(holding, owner_id) {
@@ -261,17 +504,57 @@ impl Fold for Relations {
             }
         }
 
-        let mut pairs: BTreeMap<(u32, u32), Option<i32>> = BTreeMap::new();
-        let mut unplaced: u32 = 0;
-        for (&(raw_owner, raw_target), &val) in &self.opinions {
-            match (self.resolve(holding, raw_owner), self.resolve(holding, raw_target)) {
-                (Some(from), Some(to)) => {
-                    listed_slots.insert(from);
-                    if from != to {
-                        pairs.insert((from, to), val);
+        let mut slot_raws: HashMap<u32, Vec<u32>> = HashMap::new();
+        if self.links_complete {
+            for (&raw, &canon) in &self.links {
+                if holding.held(canon) {
+                    slot_raws.entry(canon).or_default().push(raw);
+                }
+            }
+        }
+        for slot in held.slots() {
+            for id in holding.ids_of_slot(slot) {
+                if !self.links_complete || !self.links.contains_key(&id) {
+                    let list = slot_raws.entry(slot).or_default();
+                    if !list.contains(&id) {
+                        list.push(id);
                     }
                 }
-                _ => unplaced = unplaced.saturating_add(1),
+            }
+        }
+        for list in slot_raws.values_mut() {
+            list.sort_unstable();
+        }
+        let multi_slots: HashSet<u32> = slot_raws.iter().filter(|(_, raws)| raws.len() > 1).map(|(&slot, _)| slot).collect();
+        let one_to_one = multi_slots.is_empty();
+
+        let mut pairs: HashMap<(u32, u32), Option<i32>> = HashMap::with_capacity(self.opinions.len());
+        let mut unplaced: u32 = 0;
+        if one_to_one {
+            for (&(raw_owner, raw_target), &val) in &self.opinions {
+                match (self.resolve(holding, raw_owner), self.resolve(holding, raw_target)) {
+                    (Some(from), Some(to)) => {
+                        *listed_counts.entry(from).or_default() += 1;
+                        if from != to {
+                            pairs.insert((from, to), val);
+                        }
+                    }
+                    _ => unplaced = unplaced.saturating_add(1),
+                }
+            }
+        } else {
+            let mut ordered: Vec<((u32, u32), Option<i32>)> = self.opinions.iter().map(|(&k, &v)| (k, v)).collect();
+            ordered.sort_unstable_by_key(|&(k, _)| k);
+            for ((raw_owner, raw_target), val) in ordered {
+                match (self.resolve(holding, raw_owner), self.resolve(holding, raw_target)) {
+                    (Some(from), Some(to)) => {
+                        *listed_counts.entry(from).or_default() += 1;
+                        if from != to {
+                            pairs.insert((from, to), val);
+                        }
+                    }
+                    _ => unplaced = unplaced.saturating_add(1),
+                }
             }
         }
 
@@ -279,34 +562,57 @@ impl Fold for Relations {
         slots.sort_unstable();
         let mut next_keys: BTreeSet<u64> = BTreeSet::new();
         let missing_why = self.slice_refusal.as_deref().unwrap_or(NOT_READ);
-        for slot in slots {
+        for &slot in &slots {
             let key = owner_key(slot);
             next_keys.insert(key);
-            let opinion_cell = if listed_slots.contains(&slot) || read_slots.contains(&slot) {
+            let opinion_cell = if listed_counts.contains_key(&slot) || read_slots.contains(&slot) {
                 Cell::Value(Value::Zero)
             } else {
                 Cell::Value(Value::NotRecorded(reason(missing_why)))
             };
-            self.shown.set(key, RowKey::new(slot.to_string()), vec![count(Some(i64::from(slot)), None, None), Cell::Empty, opinion_cell]);
+            if self.keys.contains(&key) {
+                self.shown.set_cell(key, 2, opinion_cell);
+            } else {
+                self.shown.set(key, RowKey::new(slot.to_string()), vec![count(Some(i64::from(slot)), None, None), Cell::Empty, opinion_cell]);
+            }
         }
-        for ((from, to), val) in pairs {
+        for (&(from, to), &val) in &pairs {
             let key = pair_key(from, to);
             next_keys.insert(key);
-            let opinion_cell = match val {
-                Some(v) => Cell::Value(Value::known(Fixed::integer(i128::from(v)))),
-                None => Cell::Value(Value::NotRecorded(reason(OPINION_NOT_RECORDED))),
-            };
-            self.shown.set(
-                key,
-                RowKey::new(format!("{from}>{to}")),
-                vec![count(Some(i64::from(from)), None, None), count(Some(i64::from(to)), None, None), opinion_cell],
-            );
+            if let Some(&prev_val) = self.emitted_pairs.get(&(from, to)) {
+                if prev_val == val {
+                    continue;
+                }
+                let opinion_cell = match val {
+                    Some(v) => Cell::Value(Value::known(Fixed::integer(i128::from(v)))),
+                    None => Cell::Value(Value::NotRecorded(reason(OPINION_NOT_RECORDED))),
+                };
+                self.shown.set_cell(key, 2, opinion_cell);
+            } else {
+                let opinion_cell = match val {
+                    Some(v) => Cell::Value(Value::known(Fixed::integer(i128::from(v)))),
+                    None => Cell::Value(Value::NotRecorded(reason(OPINION_NOT_RECORDED))),
+                };
+                self.shown.set(
+                    key,
+                    RowKey::new(format!("{from}>{to}")),
+                    vec![count(Some(i64::from(from)), None, None), count(Some(i64::from(to)), None, None), opinion_cell],
+                );
+            }
         }
         for &old in self.keys.difference(&next_keys) {
             self.shown.remove(old);
         }
         self.keys = next_keys;
-        self.shown.populate(Population { refused: holding.unresolved().map(|why| reason(&why)), unplaced, breakdown: None });
+        self.emitted_pairs = pairs;
+        self.read_slots = read_slots;
+        self.listed_counts = listed_counts;
+        self.unplaced = unplaced;
+        self.multi_slots = multi_slots;
+        self.slot_raws = slot_raws;
+        self.held_slots = slots;
+        self.last_unresolved = holding.unresolved();
+        self.shown.populate(Population { refused: self.last_unresolved.as_deref().map(reason), unplaced, breakdown: None });
     }
 
     fn gap(&mut self, why: &str) {
@@ -316,6 +622,11 @@ impl Fold for Relations {
         self.opinions_complete = false;
         self.slice_owners.clear();
         self.slice_refusal = None;
+        self.read_slots.clear();
+        self.listed_counts.clear();
+        self.unplaced = 0;
+        self.multi_slots.clear();
+        self.slot_raws.clear();
         self.seen_holding = u64::MAX;
         self.refused = None;
         self.refuse(why.to_owned());
@@ -342,6 +653,10 @@ impl Fold for Relations {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }
 

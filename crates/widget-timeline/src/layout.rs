@@ -999,7 +999,8 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         blanks,
         gaps: facts::gaps_over(&m.spec.0, m.hour, c.window.start, c.window.end).map(|g| (g.first, g.last)).collect(),
     };
-    let same_runs = before.as_ref().is_some_and(|b| b.runs_basis == basis) && old_keys.len() == caches.len() && old_keys.iter().zip(&caches).all(|(a, b)| *a == b.key);
+    let same_keys = old_keys.len() == caches.len() && old_keys.iter().zip(&caches).all(|(a, b)| *a == b.key);
+    let same_runs = before.as_ref().is_some_and(|b| b.runs_basis == basis) && same_keys;
     let blank_area = |(a, z): (i32, i32)| Mark::Area { target: TimelineTarget::Blank(lane.key.clone(), a), rect: Rect::new(c.data(a), 0.0, c.data(if z >= now { i32::MAX } else { z }), line.height) };
     let run_marks = |list: &[&Item<'_>], blanks: &[(i32, i32)]| {
         let mut out: Vec<Mark> = blanks.iter().copied().map(blank_area).collect();
@@ -1032,7 +1033,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         arts: items.iter().zip(&arts).filter(|(it, _)| it.open).map(|(_, v)| *v).collect(),
         blank: trailing.map(|(a, _)| a),
     };
-    let reuse = before.as_mut().filter(|b| all_kept && b.live_basis.as_ref() == Some(&live_basis) && b.runs_basis.kind == basis.kind);
+    let reuse = before.as_mut().filter(|b| all_kept && same_keys && b.live_basis.as_ref() == Some(&live_basis) && b.runs_basis.kind == basis.kind);
     if let Some(b) = reuse {
         p.live = std::mem::take(&mut b.live);
         p.live_stamp = b.live_stamp;

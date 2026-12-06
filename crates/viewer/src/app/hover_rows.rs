@@ -775,10 +775,17 @@ impl Inputs {
         self.job(Box::new(move |frame, _| Arc::new(occupation_modifier_tooltips::build(&inputs.content, frame, state, &definition, inputs.vision.ours()))))
     }
 
-    pub(crate) fn province(&self, caches: &Caches, province: u32, mode: ModeHover, routes: Vec<viewer_gpu::ribbon_content::TradeRouteLine>, selected: Arc<Vec<Unit>>, rosters: Arc<province_tooltips::air_region::Sampler>) -> Job {
+    #[expect(clippy::too_many_arguments, reason = "province hover carries caches, target province, mode, optional on-demand dominance content, routes, selection and rosters")]
+    pub(crate) fn province(&self, caches: &Caches, province: u32, mut mode: ModeHover, dominance: Option<Arc<crate::document::Content>>, routes: Vec<viewer_gpu::ribbon_content::TradeRouteLine>, selected: Arc<Vec<Unit>>, rosters: Arc<province_tooltips::air_region::Sampler>) -> Job {
         let (inputs, cache) = (self.clone(), Arc::clone(&caches.provinces));
         let build: Build = Box::new(move |frame, retry| {
             let retry = Arc::clone(retry);
+            if let Some(doc) = &dominance
+                && let ModeHover::StrategicNavy(sources) | ModeHover::SeaRegion(sources) = &mut mode
+                && let Some(&region) = inputs.content.region_of.get(&province)
+            {
+                *sources = Arc::new(doc.naval_dominance_sources(frame, inputs.vision.ours(), region));
+            }
             lock(&cache).request(&inputs.content, inputs.raids.movement_reads(), frame, province, &inputs.vision, inputs.style.nato, &selected, &rosters, &mode, &routes, move || retry())
         });
         self.job(build).preparing(Arc::clone(&self.content.province_hover) as Arc<dyn Prepare>)

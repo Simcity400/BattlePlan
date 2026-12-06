@@ -47,9 +47,12 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
     let stints: Vec<(u32, i32, i32)> = tenancy.stints(country, first, hour).into_iter().filter_map(|(slot, a, z)| Some((u32::try_from(slot).ok()?, a, z))).collect();
+    let mut stint_slots: Vec<u32> = stints.iter().map(|&(slot, ..)| slot).collect();
+    stint_slots.sort_unstable();
+    stint_slots.dedup();
     let mut replay = HistoryReplay::default();
     let mut gaps = Vec::new();
-    slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps));
+    slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps, &stint_slots));
     let mut journal = Journal::default();
     let mut assignments = Vec::new();
     for run in replay.shown(first).runs {

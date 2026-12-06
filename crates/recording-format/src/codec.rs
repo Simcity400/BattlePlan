@@ -8,6 +8,21 @@ static ZSTD_READ: Holder = Holder::new("zstd: recording read");
 
 thread_local! {
     static ZSTD: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
+    static ZSTD_ENC: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
+}
+
+fn zstd_compress(raw: &[u8]) -> Option<Vec<u8>> {
+    let kept = ZSTD_ENC.try_with(|held| {
+        let mut held = held.try_borrow_mut().ok()?;
+        if held.is_none() {
+            *held = zstd::bulk::Compressor::new(ZSTD_LEVEL).ok();
+        }
+        held.as_mut()?.compress(raw).ok()
+    });
+    match kept.ok().flatten() {
+        Some(done) => Some(done),
+        None => zstd::bulk::compress(raw, ZSTD_LEVEL).ok(),
+    }
 }
 
 fn undecompressed(error: impl std::fmt::Display) -> Refused {
@@ -69,9 +84,9 @@ impl Codec {
         let stored = match self {
             Codec::Packed => return (Codec::Packed, raw),
             Codec::Lz4 => lz4_flex::block::compress(&raw),
-            Codec::Zstd => match zstd::bulk::compress(&raw, ZSTD_LEVEL) {
-                Ok(stored) => stored,
-                Err(_) => return (Codec::Packed, raw),
+            Codec::Zstd => match zstd_compress(&raw) {
+                Some(stored) => stored,
+                None => return (Codec::Packed, raw),
             },
         };
         if stored.len() < raw.len() { (self, stored) } else { (Codec::Packed, raw) }

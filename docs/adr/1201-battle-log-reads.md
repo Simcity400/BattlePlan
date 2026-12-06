@@ -4,4 +4,4 @@ Land and naval battle logs use a bounded page at the displayed hour. The branch 
 
 Naval battle tooltips load the recorded fleets and named ship losses for the inspected row. A followed row uses the start of its current reading. A pinned live battle uses the displayed hour.
 
-[Land battles](../../crates/dashboard-land/src/products/land_battles/tail.rs) · [Naval battles](../../crates/dashboard-naval/src/products/naval/battles/tail.rs)
+[Land battles](../../crates/dashboard-land/src/products/land_battles/tail.rs) · [Naval battles](../../crates/dashboard-naval-battles/src/tail.rs)

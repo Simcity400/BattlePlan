@@ -185,7 +185,7 @@ fn with_table(m: &FlowModel, of: Of, edit: impl FnOnce(&mut Vec<Column>, &mut Ve
         Of::Edges => &m.edges,
     };
     let mut columns = t.columns().to_vec();
-    let mut rows: Vec<(RowKey, Vec<Cell>)> = t.rows().iter().map(|r| (r.key.clone(), r.cells.clone())).collect();
+    let mut rows: Vec<(RowKey, Vec<Cell>)> = t.rows().iter().map(|r| (r.key.clone(), r.cells.to_vec())).collect();
     edit(&mut columns, &mut rows);
     let mut out = Table::new(columns);
     for (k, cells) in rows {

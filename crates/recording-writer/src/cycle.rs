@@ -154,7 +154,7 @@ impl Cycles {
         let read = reader(writer.sink())?;
         match self.timing {
             Timing::Inline => {
-                let image = self.inline(read, length, from, 1)?;
+                let image = self.inline(read, length, from, self.threads)?;
                 self.install(writer, image)
             }
             Timing::Background => {
@@ -181,7 +181,7 @@ impl Cycles {
             Some(job) => self.finish(job),
             None => Err(io::Error::other("the cycle was laid out by a recorder that stopped")),
         };
-        let image = laid.or_else(|_| reader(writer.sink()).and_then(|read| self.inline(read, pending.length, pending.from, 1)));
+        let image = laid.or_else(|_| reader(writer.sink()).and_then(|read| self.inline(read, pending.length, pending.from, self.threads)));
         match image {
             Ok(image) => self.install(writer, image),
             Err(error) => {

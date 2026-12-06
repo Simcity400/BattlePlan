@@ -2,7 +2,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use app_harness::present::{Acquired, SurfaceAction, SurfaceState};
+use app_capture::present::{Acquired, SurfaceAction, SurfaceState};
 use app_state::app::AppEvent;
 use app_state::leaving::Leave;
 use winit::application::ApplicationHandler;

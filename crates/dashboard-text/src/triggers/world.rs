@@ -607,6 +607,8 @@ pub struct World<'a> {
     country_modifiers: Index<(Modifiers<'a>, BTreeMap<&'a [u8], u32>)>,
     state_modifiers: Index<Modifiers<'a>>,
     state_members: Index<BTreeMap<u32, Vec<u32>>>,
+    state_building_levels: Index<HashMap<(u32, u32), i32>>,
+    province_building_levels: Index<HashMap<(u32, u32), i32>>,
     controller_area_sizes: Index<BTreeMap<u32, i32>>,
     owned_controlled_states: Index<BTreeMap<u32, i32>>,
     opinions: Index<Linked<BTreeMap<(u32, u32), i32>>>,
@@ -1656,6 +1658,8 @@ impl<'a> World<'a> {
             country_modifiers: OnceLock::new(),
             state_modifiers: OnceLock::new(),
             state_members: OnceLock::new(),
+            state_building_levels: OnceLock::new(),
+            province_building_levels: OnceLock::new(),
             controller_area_sizes: OnceLock::new(),
             owned_controlled_states: OnceLock::new(),
             opinions: OnceLock::new(),
@@ -2930,6 +2934,44 @@ impl<'a> World<'a> {
         } else {
             let rows = table::<tables::StateBuildings>(self.frame, LEVEL)?;
             keyed::<tables::StateBuildings>(&rows, key)?.map(|row| row.level)
+        })
+    }
+
+    pub(super) fn state_building_levels(&self) -> Result<&HashMap<(u32, u32), i32>, Failure> {
+        const LEVEL: u64 = replay_data::rows::mask::<replay_data::rows::BuildingRow>(&["level"]);
+        let _ = table::<tables::StateBuildings>(self.frame, LEVEL).map_err(|error| {
+            error.context(|error| format!("{} is not complete this hour: {error}", TableId::StateBuildings.words()))
+        })?;
+        get(&self.state_building_levels, || {
+            let mut out: HashMap<(u32, u32), i32> = HashMap::new();
+            let rows = table::<tables::StateBuildings>(self.frame, LEVEL).map_err(|error| {
+                error.context(|error| format!("{} is not complete this hour: {error}", TableId::StateBuildings.words()))
+            })?;
+            for row in rows.iter() {
+                let row = row.map_err(|why| super::refusal::input_error(TableId::StateBuildings, why))?;
+                let entry = out.entry((row.location, row.building_type)).or_insert(0);
+                *entry = entry.wrapping_add(i32::from(row.level));
+            }
+            Ok(out)
+        })
+    }
+
+    pub(super) fn province_building_levels(&self) -> Result<&HashMap<(u32, u32), i32>, Failure> {
+        const LEVEL: u64 = replay_data::rows::mask::<replay_data::rows::BuildingRow>(&["level"]);
+        let _ = table::<tables::ProvinceBuildings>(self.frame, LEVEL).map_err(|error| {
+            error.context(|error| format!("{} is not complete this hour: {error}", TableId::ProvinceBuildings.words()))
+        })?;
+        get(&self.province_building_levels, || {
+            let mut out: HashMap<(u32, u32), i32> = HashMap::new();
+            let rows = table::<tables::ProvinceBuildings>(self.frame, LEVEL).map_err(|error| {
+                error.context(|error| format!("{} is not complete this hour: {error}", TableId::ProvinceBuildings.words()))
+            })?;
+            for row in rows.iter() {
+                let row = row.map_err(|why| super::refusal::input_error(TableId::ProvinceBuildings, why))?;
+                let entry = out.entry((row.location, row.building_type)).or_insert(0);
+                *entry = entry.wrapping_add(i32::from(row.level));
+            }
+            Ok(out)
         })
     }
 

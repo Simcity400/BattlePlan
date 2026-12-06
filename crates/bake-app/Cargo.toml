@@ -13,10 +13,6 @@ doctest = false
 name = "battleplan-bake"
 path = "src/bin/battleplan-bake.rs"
 
-[[bin]]
-name = "battleplan-bake-check"
-path = "src/bin/battleplan-bake-check.rs"
-
 [dependencies]
 bake.workspace = true
 catalogue.workspace = true
@@ -24,9 +20,6 @@ content-reader-layers.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
 dashboard-engine.workspace = true
-dashboard-land.workspace = true
-dashboard-politics.workspace = true
-dashboard-world.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
 engine-heap.workspace = true
@@ -60,7 +53,6 @@ dataset = { workspace = true, features = ["test-support"] }
 native-world.workspace = true
 recording-facts.workspace = true
 replay.workspace = true
-replay-frame.workspace = true
 replay-recording = { workspace = true, features = ["test-support"] }
 widget-heat.workspace = true
 widget-time-chart.workspace = true
@@ -77,9 +69,7 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
@@ -90,7 +80,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
@@ -104,9 +93,7 @@ content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
@@ -117,7 +104,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-uuid = { workspace = true }

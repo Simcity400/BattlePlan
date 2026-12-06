@@ -1966,7 +1966,7 @@ pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str,
     let plain = b.build().unwrap().into_model();
     let mut over = TimeChartDelta::default();
     let reason = widget_core::model::Cell::Text(widget_core::TextValue::Known(widget_core::Text::new("Game not running").unwrap()));
-    over.gaps.appended = vec![widget_core::model::Row { key: RowKey::from("gap:late"), cells: vec![widget_core::model::Cell::Int(i64::from(H1936 + 50)), widget_core::model::Cell::Int(i64::from(H1936 + 55)), crate::Darkness::Gap.cell(), reason]}];
+    over.gaps.appended = vec![widget_core::model::Row { key: RowKey::from("gap:late"), cells: vec![widget_core::model::Cell::Int(i64::from(H1936 + 50)), widget_core::model::Cell::Int(i64::from(H1936 + 55)), crate::Darkness::Gap.cell(), reason].into()}];
 
     let mut share = TimeChartDelta::default();
     let mut spec = plain.spec().clone();

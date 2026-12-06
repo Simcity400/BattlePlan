@@ -594,7 +594,7 @@ impl Layer for Snow {
             let (send, made) = landed::channel();
             let (content, due) = (Arc::clone(content), self.fed.due());
             std::thread::Builder::new().name("snow fold".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(content, receive, send, due)
             })?;
             (self.jobs, self.made) = (Some(jobs), Some(made));

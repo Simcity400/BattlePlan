@@ -14,7 +14,7 @@ use crate::components::Kind as ButtonKind;
 use crate::icons::Icon;
 
 pub use build::Menu;
-pub use host::{popover, sheets};
+pub use host::{Modal, ModalOut, modal, modal_closed, popover, sheets};
 pub use layout::{Laid, Placed, lay_out};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub enum Look {
     Field,
     Cell { selected: bool, today: bool },
     Slider,
+    Card { selected: bool },
+    Search { holding: bool },
     Bare,
 }
 
@@ -52,6 +54,7 @@ pub enum Kind {
     Icon { icon: Icon, ink: ColourRole, dim: bool },
     Art { art: Art, radius: f32 },
     Fill { role: ColourRole, radius: f32, opacity: f32 },
+    Shape { fill: Option<ColourRole>, line: Option<ColourRole>, radius: f32, corners: scene_marks::Corners },
     Hatch { radius: f32 },
     Rule,
     Switch { on: bool, live: Live },
@@ -85,6 +88,8 @@ pub struct Sheet {
     pub origin: (f32, f32),
     pub laid: Arc<Laid>,
     pub opacity: f32,
+    pub radius: scene_style::RadiusRole,
+    pub scrim: Option<Rect>,
 }
 
 impl Sheet {

@@ -19,7 +19,7 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
 pub const WEAKER: f64 = 4.0;
-pub const AFTER_UPDATE_NS: u64 = 1_000_000;
+pub const AFTER_UPDATE_NS: u64 = 1_600_000;
 pub const PROJECTION_THREADS: usize = 2;
 pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
@@ -345,6 +345,16 @@ pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
 
 const EPOCH: u64 = 1 << 40;
 
+const PREVIEWS: u32 = 1 << 12;
+
+pub fn preview(slot: u32) -> PlacementId {
+    PlacementId(u32::MAX - slot.min(PREVIEWS - 1))
+}
+
+pub fn is_preview(placement: PlacementId) -> bool {
+    placement.0 > u32::MAX - PREVIEWS
+}
+
 impl Dashboard {
     pub fn detached(spawn: dashboard_engine::Spawn, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) -> Self {
         Self { spawn: Some(spawn), text: Some(text), ..Self::default() }
@@ -384,7 +394,22 @@ impl Dashboard {
     }
 
     pub fn widgets(&self) -> &[Widget] {
-        &self.widgets
+        let shown = self.widgets.iter().position(|widget| is_preview(widget.placement)).unwrap_or(self.widgets.len());
+        &self.widgets[..shown]
+    }
+
+    pub fn raise_previews(&self, renderer: &mut Renderer) {
+        for widget in self.widgets.iter().filter(|widget| is_preview(widget.placement)) {
+            let _ = renderer.raise(widget.id);
+        }
+    }
+
+    fn laid(&self, placement: PlacementId, rect: Rect) -> scene_render::Placement {
+        if is_preview(placement) {
+            scene_render::Placement { rect, layer: Layer::Overlay }
+        } else {
+            scene_render::Placement { rect: self.scrolled(rect), layer: Layer::Page }
+        }
     }
 
     pub fn shown(&self) -> Option<&Content> {
@@ -490,10 +515,10 @@ impl Dashboard {
             let reuse = (!matches!(drawn, Drawn::Alone(_))).then(|| kept.remove(&placement.id)).flatten();
             let id = match reuse {
                 Some(id) => {
-                    let _ = renderer.set_placement(id, scene_render::Placement { rect: self.scrolled(rect), layer: Layer::Page });
+                    let _ = renderer.set_placement(id, self.laid(placement.id, rect));
                     id
                 }
-                None => renderer.add_widget(scene_render::Placement { rect: self.scrolled(rect), layer: Layer::Page }).map_err(|error| error.to_string())?,
+                None => renderer.add_widget(self.laid(placement.id, rect)).map_err(|error| error.to_string())?,
             };
             let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
             let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
@@ -618,9 +643,10 @@ impl Dashboard {
     }
 
     fn place(&mut self, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) {
-        let offset = self.offset;
-        for widget in &mut self.widgets {
-            let Some(rect) = rects.get(&widget.placement).copied().filter(|rect| *rect != widget.rect) else { continue };
+        for at in 0..self.widgets.len() {
+            let Some(rect) = rects.get(&self.widgets[at].placement).copied().filter(|rect| *rect != self.widgets[at].rect) else { continue };
+            let laid = self.laid(self.widgets[at].placement, rect);
+            let widget = &mut self.widgets[at];
             widget.rect = rect;
             match &mut widget.drawn {
                 Drawn::Alone(panel) => panel.resize((rect.width(), rect.height())),
@@ -630,8 +656,7 @@ impl Dashboard {
                     }
                 }
             }
-            let shown = Rect::new(rect.x0, rect.y0 - offset, rect.x1, rect.y1 - offset);
-            let _ = renderer.set_placement(widget.id, scene_render::Placement { rect: shown, layer: Layer::Page });
+            let _ = renderer.set_placement(widget.id, laid);
             self.placed += 1;
         }
     }
@@ -641,7 +666,7 @@ impl Dashboard {
         let offset = self.offset;
         for widget in &mut self.widgets {
             let rect = Rect::new(widget.rect.x0, widget.rect.y0 - offset, widget.rect.x1, widget.rect.y1 - offset);
-            widget.hidden = !rect.intersects(&area);
+            widget.hidden = !is_preview(widget.placement) && !rect.intersects(&area);
             if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) {
                 page.show(index, !widget.hidden);
             }
@@ -662,7 +687,7 @@ impl Dashboard {
     }
 
     pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
-        self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden).filter_map(|(at, widget)| self.page_of(&widget.drawn).and_then(|(page, index)| page.hosted(index).tooltip()).map(|tip| (at, tip))).collect()
+        self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden && !is_preview(widget.placement)).filter_map(|(at, widget)| self.page_of(&widget.drawn).and_then(|(page, index)| page.hosted(index).tooltip()).map(|tip| (at, tip))).collect()
     }
 
     pub fn hovered_detail(&self, at: usize) -> Option<HoveredDetail> {
@@ -753,7 +778,7 @@ impl Dashboard {
     }
 
     pub fn timed(&self) -> Vec<PlacementId> {
-        (0..self.widgets.len()).filter(|at| self.body(*at).is_some_and(|body| matches!(body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }))).map(|at| self.widgets[at].placement).collect()
+        (0..self.widgets().len()).filter(|at| self.body(*at).is_some_and(|body| matches!(body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }))).map(|at| self.widgets[at].placement).collect()
     }
 
     pub fn waiting(&self) -> bool {
@@ -765,6 +790,7 @@ impl Dashboard {
             self.waiting.push((generation, deliveries));
         } else {
             self.dropped += deliveries.len() as u64;
+            dashboard_engine::retire::drop_bg(deliveries);
         }
     }
 
@@ -773,7 +799,10 @@ impl Dashboard {
             let part = self.parts.iter_mut().find(|part| part.generation == generation).map(|part| &mut part.page);
             match self.page.as_mut().filter(|_| generation == self.generation).or(part) {
                 Some(page) => self.delivered += deliveries.into_iter().map(|delivery| u64::from(page.deliver(delivery))).sum::<u64>(),
-                None => self.dropped += deliveries.len() as u64,
+                None => {
+                    self.dropped += deliveries.len() as u64;
+                    dashboard_engine::retire::drop_bg(deliveries);
+                }
             }
         }
     }
@@ -803,7 +832,7 @@ impl Dashboard {
         }
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let began = platform::meter::precise_thread_ns();
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
@@ -831,12 +860,12 @@ impl Dashboard {
         if let Some(page) = self.page.as_mut() {
             page.set_reduced(reduced);
             page.set_budget(left());
-            self.stats = page.update(cx, clock, dt, fades, |at, patch| apply(None, at, patch));
+            self.stats = page.update_on(cx, pool, clock, dt, fades, |_| true, |at, patch| apply(None, at, patch));
         }
         for (at, part) in self.parts.iter_mut().enumerate() {
             part.page.set_reduced(reduced);
             part.page.set_budget(left());
-            compared_bytes += part.page.update(cx, &part.track.clock(clock), dt, fades, |index, patch| apply(Some(at), index, patch)).patch_bytes;
+            compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), dt, fades, |_| true, |index, patch| apply(Some(at), index, patch)).patch_bytes;
         }
         for widget in &mut self.widgets {
             let key = match widget.drawn {
@@ -1011,7 +1040,7 @@ impl Dashboard {
         }
         self.offset = offset;
         for widget in &self.widgets {
-            let _ = renderer.set_placement(widget.id, scene_render::Placement { rect: self.shown_rect(widget), layer: Layer::Page });
+            let _ = renderer.set_placement(widget.id, self.laid(widget.placement, widget.rect));
         }
         self.reveal();
     }
@@ -1021,7 +1050,7 @@ impl Dashboard {
     }
 
     pub fn widget_at(&self, at: [f32; 2]) -> Option<usize> {
-        self.widgets.iter().position(|widget| {
+        self.widgets().iter().position(|widget| {
             let rect = self.shown_rect(widget);
             at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
         })

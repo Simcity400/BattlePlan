@@ -6,4 +6,4 @@ The volunteer drill retains the holder at the clicked hour. The main view reads 
 
 The training queue preserves the game's order of orders and divisions. It changes with its recorded daily read, and warning-only changes do not rebuild the row structure. A followed queue can keep resolving the same country until its identity changes. Orders start expanded and retain their expansion state for the session. Equipment fill clamps each recorded type to its positive need. The order's minimum stays unknown when a division's comparison is missing, including when its design types cannot be resolved, because its fill could be lower. A division with no applicable positive need supplies no ratio. Training ratios likewise require a positive maximum.
 
-[Volunteer diagram](../../ui/src/widgets/volunteers/VolunteersWidget.tsx) · [Intelligence placements](../../ui/src/widgets/who-spies-on-whom/placementsData.ts) · [Training queue](../../ui/src/widgets/training-queue/trainingQueueData.ts)
+Volunteer diagram · Intelligence placements · Training queue

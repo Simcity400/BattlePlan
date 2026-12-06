@@ -18,7 +18,7 @@ use views::{Base, Gain, Scope, Slice, Window};
 
 use crate::live::{Generation, NOT_LIVE, Refusal, SeriesOf, UNREADABLE};
 use crate::on_reader::{OnReader, refusal};
-use crate::windows::{Buckets, Charted, Coverage, Kind as PieceKind, Piece, Shut, pieces_of, shape, shown};
+use crate::windows::{Buckets, Charted, Coverage, Kind as PieceKind, Piece, Shut, pieces_of, shown};
 
 pub const OUTPUT_NOT_STORED: &str = "stream output not stored";
 pub const NOT_OVER_TIME: &str = "not held over time";
@@ -104,6 +104,7 @@ pub(crate) struct FromForm<'a> {
     pub form: FormId,
     pub generation: &'a Generation,
     pub span: Span,
+    pub cursor: &'a mut Option<forms::SeriesCursor>,
 }
 
 fn coverage_of(timeline: &Changes, first: i32, last: i32) -> Coverage {
@@ -139,8 +140,13 @@ fn coverage_of(timeline: &Changes, first: i32, last: i32) -> Coverage {
 }
 
 impl FromForm<'_> {
-    fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
-        match forms::series_timeline(self.on.reader(), self.on.line(), self.generation, &self.name, self.form, from, through) {
+    fn timeline(&mut self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
+        let standings = match self.on.standings(TableId::Form(self.form), from, through, self.generation) {
+            Ok(s) => s,
+            Err(recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded) => return Ok(None),
+            Err(other) => return Err(format!("{} could not be read: {}", self.name, told(&other))),
+        };
+        match forms::series_timeline_with(self.on.reader(), self.on.line(), self.generation, &self.name, self.form, from, through, Some(&standings), Some(self.cursor)) {
             Ok(timeline) => Ok(Some(timeline)),
             Err(recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded) => Ok(None),
             Err(other) => Err(format!("{} could not be read: {}", self.name, told(&other))),
@@ -160,7 +166,10 @@ impl Buckets for FromForm<'_> {
         let span = self.span;
         let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
         let through = start(buckets.end) - 1;
-        let from = chart_read::chunk_first(span, start(buckets.start)).ok_or_else(|| format!("{} asked a window outside its line", self.name))?;
+        let from = start(buckets.start);
+        if !span.contains(from) {
+            return Err(format!("{} asked a window outside its line", self.name));
+        }
         let Some(timeline) = self.timeline(from, through)? else { return Ok(None) };
         self.on.counted(2, 0, 0);
         if !going() {
@@ -208,7 +217,10 @@ impl Buckets for FromWalk<'_> {
         let span = self.span;
         let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
         let through = start(buckets.end) - 1;
-        let from = chart_read::chunk_first(span, start(buckets.start)).ok_or_else(|| format!("{} asked a window outside its line", self.instance))?;
+        let from = start(buckets.start);
+        if !span.contains(from) {
+            return Err(format!("{} asked a window outside its line", self.instance));
+        }
         let timeline = self.timeline(from, through)?;
         if !going() {
             return Ok(None);
@@ -224,11 +236,20 @@ impl Buckets for FromWalk<'_> {
     }
 }
 
+pub(crate) struct ReaderCursor {
+    hour: i32,
+    run: u32,
+    rows: HashMap<u128, Box<[Option<i64>]>>,
+    holding: Holding,
+    shown: BTreeMap<u64, Held>,
+}
+
 pub(crate) struct FromReader<'a> {
     pub on: &'a OnReader,
     pub cells: Cells,
     pub generation: &'a Generation,
     pub span: Span,
+    pub cursor: &'a mut Option<ReaderCursor>,
 }
 
 pub(crate) struct Cells {
@@ -400,7 +421,7 @@ fn joint<'p>(sets: &[&'p [Piece]]) -> Vec<(i32, i32, Vec<&'p PieceKind>)> {
 }
 
 impl FromReader<'_> {
-    fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
+    fn timeline(&mut self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
         let (on, cells) = (self.on, &self.cells);
         let unreadable = |why: &recording::Refusal| format!("{} could not be read: {}", cells.instance, told(why));
         let refused = |why: recording::Refusal| match why {
@@ -415,23 +436,143 @@ impl FromReader<'_> {
             Key::Slot => vec![(cells.table, cells.source)],
             Key::Object => vec![(cells.table, cells.source), (holders, held_by)],
         };
-        let standings = {
-            let mut batch = reader.batch(self.generation);
-            let slots: Vec<_> = tables.iter().map(|&(table, _)| batch.standings(line, table, from..=through)).collect();
-            let mut answers = batch.run(None);
-            let mut out = Vec::with_capacity(slots.len());
-            for (slot, &(_, table)) in slots.into_iter().zip(&tables) {
-                match answers.take(slot) {
-                    Ok(standings) => out.push(pieces_of(&standings, table)),
-                    Err(why) => return refused(why),
-                }
+        let mut standings = Vec::with_capacity(tables.len());
+        for &(table, source) in &tables {
+            match on.standings(table, from, through, self.generation) {
+                Ok(s) => standings.push(pieces_of(&s, source)),
+                Err(why) => return refused(why),
             }
-            out
-        };
+        }
         let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
         let pieces = joint(&sets);
         let column = |table: TableId, field: Field| ColumnId { table, field };
+        let can_advance = self.cursor.as_ref().is_some_and(|held_cursor| {
+            pieces.len() == 1
+                && light_of(&pieces[0].2, cells.series.holders_first).is_none()
+                && pieces[0].0 == from
+                && pieces[0].1 == through
+                && matches!(pieces[0].2.first(), Some(PieceKind::Read(run)) if *run == held_cursor.run)
+                && (held_cursor.hour == from || held_cursor.hour + 1 == from)
+        });
+        if can_advance
+            && let Some(mut held_cursor) = self.cursor.take()
+        {
+            let start_from = held_cursor.hour;
+            let mut timeline = Timeline::default();
+            let mut shown = std::mem::take(&mut held_cursor.shown);
+            if start_from == from {
+                timeline.whole(from, shown);
+                shown = BTreeMap::new();
+            }
+            if through > start_from {
+                let (first_at, last_at) = (at(start_from), at(through));
+                let mut batch = reader.batch(self.generation);
+                batch.follow(recording::Follow::Own);
+                let mut asked = vec![batch.moves(&first_at, &last_at, column(cells.table, Field::Alive))];
+                asked.extend(cells.fields.iter().map(|&field| batch.moves(&first_at, &last_at, column(cells.table, Field::Value(field)))));
+                let held = (tables.len() > 1).then(|| batch.moves(&first_at, &last_at, column(holders, Field::Alive)));
+                let mut answers = batch.run(None);
+                let mut changes: Vec<(i32, Change)> = Vec::new();
+                for (at_i, slot) in asked.into_iter().enumerate() {
+                    match answers.take(slot) {
+                        Ok(recording::Moves::Set(set)) => changes.extend(set.into_iter().map(|(hour, key, cell)| match at_i {
+                            0 => (hour, Change::Alive(key, !matches!(cell, recording::Cell::Absent))),
+                            _ => (hour, Change::Value(key, at_i - 1, cell)),
+                        })),
+                        Ok(recording::Moves::Whole(why)) => return Err(format!("{} moved as a whole ({why:?}) inside hours of one standing", cells.instance)),
+                        Err(why) => return refused(why),
+                    }
+                }
+                if let Some(held) = held {
+                    match answers.take(held) {
+                        Ok(recording::Moves::Set(set)) => changes.extend(set.into_iter().map(|(hour, key, cell)| (hour, Change::Holder(key, !matches!(cell, recording::Cell::Absent))))),
+                        Ok(recording::Moves::Whole(why)) => return Err(format!("{} moved its holders as a whole ({why:?}) inside hours of one standing", cells.instance)),
+                        Err(why) => return refused(why),
+                    }
+                }
+                changes.sort_by_key(|(hour, change)| {
+                    (*hour, match change {
+                        Change::Holder(..) => 0,
+                        Change::Alive(..) => 1,
+                        Change::Value(..) => 2,
+                    })
+                });
+                let told = cells.series.parts.iter().map(|part| Told { unrecorded: Arc::from(part.unrecorded()), said: Vec::new() }).collect();
+                let mut state = State { cells, told, rows: std::mem::take(&mut held_cursor.rows), holding: std::mem::take(&mut held_cursor.holding) };
+                let mut moved: Vec<(u64, Held)> = Vec::new();
+                let mut slots: BTreeSet<u32> = BTreeSet::new();
+                let mut next = 0;
+                let mut emitted_first = start_from == from;
+                while next < changes.len() {
+                    let hour = changes[next].0;
+                    if !emitted_first && hour > from {
+                        timeline.whole(from, std::mem::take(&mut shown));
+                        emitted_first = true;
+                    }
+                    moved.clear();
+                    slots.clear();
+                    let mut rows: Vec<u128> = Vec::new();
+                    while next < changes.len() && changes[next].0 == hour {
+                        match &changes[next].1 {
+                            Change::Holder(key, alive) => state.holding.keyed(*key, *alive, &mut slots),
+                            Change::Alive(key, alive) => {
+                                state.put(*key, *alive);
+                                rows.push(state.row(*key));
+                            }
+                            Change::Value(key, field, cell) => {
+                                state.set(*key, *field, cell);
+                                rows.push(state.row(*key));
+                            }
+                        }
+                        next += 1;
+                    }
+                    rows.sort_unstable();
+                    rows.dedup();
+                    match cells.series.key {
+                        Key::Slot => {
+                            for row in rows {
+                                state.lines(row, Some(row), &mut moved);
+                            }
+                        }
+                        Key::Object => {
+                            for row in rows {
+                                slots.extend(state.holding.slots_of_id(row as u32));
+                            }
+                            for slot in std::mem::take(&mut slots) {
+                                state.slot(slot, &mut moved);
+                            }
+                        }
+                    }
+                    if !emitted_first && hour == from {
+                        for (key, held) in moved.drain(..) {
+                            if held == Held::Absent {
+                                shown.remove(&key);
+                            } else {
+                                shown.insert(key, held);
+                            }
+                        }
+                        timeline.whole(from, std::mem::take(&mut shown));
+                        emitted_first = true;
+                    } else {
+                        timeline.put(hour, std::mem::take(&mut moved));
+                    }
+                }
+                if !emitted_first {
+                    timeline.whole(from, std::mem::take(&mut shown));
+                }
+                held_cursor.rows = state.rows;
+                held_cursor.holding = state.holding;
+            } else if start_from != from {
+                timeline.whole(from, shown);
+            }
+            let (out, shown) = timeline.into_parts();
+            held_cursor.hour = through;
+            held_cursor.shown = shown;
+            *self.cursor = Some(held_cursor);
+            return Ok(Some(out));
+        }
         let mut batch = reader.batch(self.generation);
+        batch.follow(recording::Follow::Own);
         let planned: Vec<_> = pieces
             .iter()
             .map(|(first, last, kinds)| {
@@ -457,12 +598,18 @@ impl FromReader<'_> {
         let mut changes: Vec<(i32, Change)> = Vec::new();
         let mut moved: Vec<(u64, Held)> = Vec::new();
         let mut slots: BTreeSet<u32> = BTreeSet::new();
+        let mut last_run: Option<u32> = None;
         for ((first, _, kinds), asked) in pieces.iter().zip(planned) {
             let Some((alive, values, held, moves)) = asked else {
                 if let Some(dark) = light_of(kinds, cells.series.holders_first) {
                     timeline.whole(*first, BTreeMap::from([(RECORDED, Held::Dark(dark))]));
                 }
+                last_run = None;
                 continue;
+            };
+            last_run = match kinds.first() {
+                Some(PieceKind::Read(run)) => Some(*run),
+                _ => None,
             };
             state.rows.clear();
             state.holding = Holding::default();
@@ -559,7 +706,9 @@ impl FromReader<'_> {
                 timeline.put(hour, std::mem::take(&mut moved));
             }
         }
-        Ok(Some(timeline.finish()))
+        let (out, shown) = timeline.into_parts();
+        *self.cursor = last_run.map(|run| ReaderCursor { hour: through, run, rows: state.rows, holding: state.holding, shown });
+        Ok(Some(out))
     }
 }
 
@@ -572,16 +721,19 @@ impl Buckets for FromReader<'_> {
         if buckets.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let (span, instance) = (self.span, &self.cells.instance);
+        let span = self.span;
         let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
         let through = start(buckets.end) - 1;
-        let from = chart_read::chunk_first(span, start(buckets.start)).ok_or_else(|| format!("{instance} asked a window outside its line"))?;
+        let from = start(buckets.start);
+        if !span.contains(from) {
+            return Err(format!("{} asked a window outside its line", self.cells.instance));
+        }
         let Some(timeline) = self.timeline(from, through)? else { return Ok(None) };
         self.on.counted(2, 0, 0);
         if !going() {
             return Ok(None);
         }
-        let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{instance} could not be read: {why}"))?;
+        let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{} could not be read: {why}", self.cells.instance))?;
         Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (shown(read), coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
     }
 
@@ -593,26 +745,40 @@ impl Buckets for FromReader<'_> {
     }
 }
 
-pub(crate) fn log(on: &OnReader, decl: &'static Decl, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span) -> Result<Charted, Refusal> {
+pub(crate) fn log(on: &OnReader, decl: &'static Decl, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span, prev: Option<&forms::LogCursor>) -> Result<(Charted, forms::LogCursor), Refusal> {
     let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
         return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
     };
     let form = forms::log_form(on.reader(), decl, registration, instance, on.facts()).map_err(refusal)?;
-    let page = forms::page(on.reader(), on.line(), generation, &form, hour, &ask).map_err(refusal)?;
+    let cursor = forms::page_with_cursor(on.reader(), on.line(), generation, &form, hour, &ask, prev).map_err(refusal)?;
     on.counted(4, 0, 0);
     let first = span.first();
-    let window = Window::new(Base::Log(Box::new(page)), first, hour, Vec::new());
-    Ok(Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() })
+    let window = Window::new(Base::Log(Box::new(cursor.page.clone())), first, hour, Vec::new());
+    Ok((Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() }, cursor))
 }
 
-pub(crate) fn history(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span) -> Result<Charted, Refusal> {
-    let (first, last, shift) = shape(span, scope, hour);
+pub(crate) fn history_window(
+    on: &OnReader,
+    registration: Registration,
+    instance: &Instance,
+    first: i32,
+    end: i32,
+    prev: Option<(Arc<Window>, forms::HistoryCursor)>,
+    generation: &Generation,
+) -> Result<(Arc<Window>, forms::HistoryCursor), Refusal> {
     let form = forms::span_form(on.reader(), registration, instance).map_err(refusal)?;
-    let gains = forms::history(on.reader(), on.line(), generation, registration.name(), form, first, last).map_err(refusal)?;
+    if let Some((window, cursor)) = prev {
+        let (cursor, delta) = forms::history_from(on.reader(), on.line(), generation, registration.name(), form, first, end, Some(cursor)).map_err(refusal)?;
+        on.counted(2, 0, 0);
+        let gains = delta.into_iter().map(|(hour, records)| (hour, Gain::History { hour, records })).collect();
+        if window.extend(end, gains) {
+            return Ok((window, cursor));
+        }
+    }
+    let (cursor, gains) = forms::history_from(on.reader(), on.line(), generation, registration.name(), form, first, end, None).map_err(refusal)?;
     on.counted(2, 0, 0);
     let gains = gains.into_iter().map(|(hour, records)| (hour, Gain::History { hour, records })).collect();
-    let window = Window::new(Base::History { from: first }, first, last, gains);
-    Ok(Charted { first, last, shift, slice: Slice { window, through: last }, coverage: Vec::new() })
+    Ok((Window::new(Base::History { from: first }, first, end, gains), cursor))
 }
 
 fn light_of(kinds: &[&PieceKind], holders_first: bool) -> Option<Dark> {
@@ -661,7 +827,14 @@ fn position_of(lit: &[(recording::Stretch, Range<u64>)], stretch: recording::Str
     None
 }
 
-fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, generation: &Generation) -> Result<dataset::log_read::Page, Refusal> {
+pub(crate) struct RawLogCursor {
+    pub hour: i32,
+    pub page: dataset::log_read::Page,
+    pub gaps: Vec<dataset::log::Run>,
+    pub head: i32,
+}
+
+fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
     let (reader, line) = (on.reader(), on.line());
     let name = instance.to_string();
     let inputs = registration.inputs();
@@ -674,27 +847,132 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
     }
     let head = line.stretches.first().map_or(hour, |stretch| stretch.first);
     let at = |hour: i32| recording::At { revision: reader.revision(), line: line.id, hour };
-    let standings = {
-        let mut batch = reader.batch(generation);
-        let slots: Vec<_> = tables.iter().map(|&(table, _)| batch.standings(line, table, head..=hour)).collect();
-        let mut answers = batch.run(None);
-        slots.into_iter().zip(&tables).map(|(slot, &(_, table))| taken(&name, answers.take(slot)).map(|standings| pieces_of(&standings, table))).collect::<Result<Vec<_>, _>>()?
-    };
+    if let Some(prev) = prev
+        && ask.offset == 0
+        && prev.page.ask == *ask
+        && hour >= prev.hour
+    {
+        if hour == prev.hour {
+            return Ok(RawLogCursor { hour: prev.hour, page: prev.page.clone(), gaps: prev.gaps.clone(), head: prev.head });
+        }
+        let delta_standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, prev.hour + 1, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
+        let sets: Vec<&[Piece]> = delta_standings.iter().map(Vec::as_slice).collect();
+        let pieces = joint(&sets);
+        let mut gaps = prev.gaps.clone();
+        let mut lit_delta: Vec<(i32, i32)> = Vec::new();
+        for (first, last, kinds) in &pieces {
+            match light_of(kinds, true) {
+                Some(dark) => match gaps.last_mut() {
+                    Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
+                    _ => gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
+                },
+                None => lit_delta.push((*first, *last)),
+            }
+        }
+        let new_lit: Vec<(recording::Stretch, Range<u64>)> = if lit_delta.is_empty() {
+            Vec::new()
+        } else {
+            let mut batch = reader.batch(generation);
+            batch.follow(recording::Follow::Own);
+            let slots: Vec<_> = lit_delta.iter().map(|&(first, last)| batch.born(line, log, first..=last)).collect();
+            let mut answers = batch.run(None);
+            let mut out = Vec::new();
+            for slot in slots {
+                out.extend(taken(&name, answers.take(slot))?.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end));
+            }
+            out
+        };
+        let added_count: u64 = new_lit.iter().map(|(_, rows)| rows.end - rows.start).sum();
+        if added_count == 0 {
+            let mut page = prev.page.clone();
+            page.hour = hour;
+            page.bounded = !gaps.is_empty();
+            let lo = page.total.saturating_sub(u64::from(ask.limit));
+            let from = if lo == 0 { prev.head } else { page.rows.last().map_or(hour, |r| r.occurrence.born) };
+            let mut shown_gaps = gaps.clone();
+            shown_gaps.retain(|run| run.last >= from);
+            page.light = shown_gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
+            page.gaps = shown_gaps;
+            return Ok(RawLogCursor { hour, page, gaps, head: prev.head });
+        }
+        let mut hours: Vec<i32> = Vec::new();
+        {
+            let mut batch = reader.batch(generation);
+            batch.follow(recording::Follow::Own);
+            let slots: Vec<_> = new_lit.iter().map(|(stretch, rows)| batch.log(&at(stretch.last.min(hour)), log, rows.clone())).collect();
+            let mut answers = batch.run(None);
+            for slot in slots {
+                hours.extend(taken(&name, answers.take(slot))?.rows.iter().map(|row| row.born));
+            }
+        }
+        hours.sort_unstable();
+        hours.dedup();
+        let total = prev.page.total + added_count;
+        let limit = usize::try_from(ask.limit).unwrap_or(usize::MAX);
+        let mut added_rows: Vec<(u64, dataset::log::Occurrence)> = Vec::new();
+        if !hours.is_empty() {
+            on.declare(&[registration]);
+            let mut batch = reader.batch(generation);
+            batch.follow(recording::Follow::Own);
+            let planned: Vec<_> = hours.iter().map(|&h| (h, batch.born(line, log, h..=h), back::Rows::fresh(&mut batch, &[(registration, instance)], on.facts(), back::place_run(reader, line, h).unwrap_or(recording::RunId(0)), &at(h)))).collect();
+            let mut answers = batch.run(None);
+            for (h, born, rows) in planned {
+                let births = taken(&name, answers.take(born))?;
+                let Some((stretch, rows_born)) = births.stretches.into_iter().find(|(_, rows)| rows.start < rows.end) else {
+                    return Err(refused(UNREADABLE, format!("{name} holds no row born at hour {h}, where a row of its page was born")));
+                };
+                let first = position_of(&new_lit, stretch, rows_born.start).ok_or_else(|| refused(UNREADABLE, format!("{name}'s rows born at hour {h} lie outside its lit hours")))?;
+                let entries = taken(&name, rows.logged(&mut answers, reader, generation, on.facts()))?.into_iter().next().unwrap_or_else(|| Err(format!("{name} was not folded")));
+                let entries = entries.map_err(|why| refused(UNREADABLE, format!("{name} could not be read at hour {h}: {why}")))?;
+                let births: Vec<dataset::log::Birth> = entries
+                    .into_iter()
+                    .filter_map(|entry| match entry {
+                        dataset::log::Entry::Born(birth) => Some(birth),
+                        _ => None,
+                    })
+                    .collect();
+                if births.len() as u64 != rows_born.end - rows_born.start {
+                    return Err(refused(UNREADABLE, format!("{name} bears {} occurrences at hour {h}, where {} rows of its log were born", births.len(), rows_born.end - rows_born.start)));
+                }
+                for (i, birth) in births.into_iter().enumerate() {
+                    added_rows.push((prev.page.total + first + i as u64, dataset::log::Occurrence::of(h, birth)));
+                }
+            }
+        }
+        added_rows.sort_by_key(|(pos, _)| *pos);
+        let mut rows: Vec<dataset::log_read::Row> = added_rows.into_iter().rev().map(|(position, occurrence)| dataset::log_read::Row { position, occurrence }).collect();
+        if rows.len() < limit {
+            let need = limit - rows.len();
+            rows.extend(prev.page.rows.iter().take(need).cloned());
+        } else {
+            rows.truncate(limit);
+        }
+        let lo = total.saturating_sub(u64::from(ask.limit));
+        let from = if lo == 0 { prev.head } else { rows.last().map_or(hour, |r| r.occurrence.born) };
+        let mut shown_gaps = gaps.clone();
+        shown_gaps.retain(|run| run.last >= from);
+        let light = shown_gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
+        let page = dataset::log_read::Page { hour, ask: ask.clone(), total, bounded: !gaps.is_empty(), rows, gaps: shown_gaps, light, cost: dataset::log_read::Cost::default() };
+        on.counted(4, hours.len() as u64, hours.len() as u64);
+        return Ok(RawLogCursor { hour, page, gaps, head: prev.head });
+    }
+    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
     let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
     let pieces = joint(&sets);
-    let mut gaps: Vec<dataset::log::Run> = Vec::new();
+    let mut all_gaps: Vec<dataset::log::Run> = Vec::new();
     let mut lit: Vec<(i32, i32)> = Vec::new();
     for (first, last, kinds) in &pieces {
         match light_of(kinds, true) {
-            Some(dark) => match gaps.last_mut() {
+            Some(dark) => match all_gaps.last_mut() {
                 Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
-                _ => gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
+                _ => all_gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
             },
             None => lit.push((*first, *last)),
         }
     }
     let lit: Vec<(recording::Stretch, Range<u64>)> = {
         let mut batch = reader.batch(generation);
+        batch.follow(recording::Follow::Own);
         let slots: Vec<_> = lit.iter().map(|&(first, last)| batch.born(line, log, first..=last)).collect();
         let mut answers = batch.run(None);
         let mut out = Vec::new();
@@ -703,7 +981,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
         }
         out
     };
-    let bounded = !gaps.is_empty();
+    let bounded = !all_gaps.is_empty();
     let total: u64 = lit.iter().map(|(_, rows)| rows.end - rows.start).sum();
     let hi = total.saturating_sub(ask.offset);
     let lo = hi.saturating_sub(u64::from(ask.limit));
@@ -720,6 +998,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
     let mut hours: Vec<i32> = Vec::new();
     if !wanted.is_empty() {
         let mut batch = reader.batch(generation);
+        batch.follow(recording::Follow::Own);
         let slots: Vec<_> = wanted.iter().map(|(stretch, rows)| batch.log(&at(stretch.last.min(hour)), log, rows.clone())).collect();
         let mut answers = batch.run(None);
         for slot in slots {
@@ -732,6 +1011,7 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
     if !hours.is_empty() {
         on.declare(&[registration]);
         let mut batch = reader.batch(generation);
+        batch.follow(recording::Follow::Own);
         let planned: Vec<_> = hours.iter().map(|&hour| (hour, batch.born(line, log, hour..=hour), back::Rows::fresh(&mut batch, &[(registration, instance)], on.facts(), back::place_run(reader, line, hour).unwrap_or(recording::RunId(0)), &at(hour)))).collect();
         let mut answers = batch.run(None);
         for (hour, born, rows) in planned {
@@ -762,19 +1042,21 @@ fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour
     }
     found.sort_by_key(|(position, _)| *position);
     let from = if lo == 0 { head } else { found.first().map_or(hour, |(_, occurrence)| occurrence.born) };
+    let mut gaps = all_gaps.clone();
     gaps.retain(|run| run.last >= from);
     let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
     let rows = found.into_iter().rev().map(|(position, occurrence)| dataset::log_read::Row { position, occurrence }).collect();
     on.counted(4, hours.len() as u64, hours.len() as u64);
-    Ok(dataset::log_read::Page { hour, ask: ask.clone(), total, bounded, rows, gaps, light, cost: dataset::log_read::Cost::default() })
+    let page = dataset::log_read::Page { hour, ask: ask.clone(), total, bounded, rows, gaps, light, cost: dataset::log_read::Cost::default() };
+    Ok(RawLogCursor { hour, page, gaps: all_gaps, head })
 }
 
-pub(crate) fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span) -> Result<Charted, Refusal> {
+pub(crate) fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span, prev: Option<&RawLogCursor>) -> Result<(Charted, RawLogCursor), Refusal> {
     let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
         return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
     };
-    let page = raw_page(on, registration, instance, hour, &ask, generation)?;
+    let cursor = raw_page(on, registration, instance, hour, &ask, generation, prev)?;
     let first = span.first();
-    let window = Window::new(Base::Log(Box::new(page)), first, hour, Vec::new());
-    Ok(Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() })
+    let window = Window::new(Base::Log(Box::new(cursor.page.clone())), first, hour, Vec::new());
+    Ok((Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() }, cursor))
 }

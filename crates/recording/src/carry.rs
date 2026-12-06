@@ -276,6 +276,35 @@ fn continued(mut prior: Table, gone: &HashSet<Key>, local: Table) -> Table {
     prior
 }
 
+pub(crate) fn answer_view(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<crate::CarriedView, Refusal> {
+    if plan.log.is_some() {
+        return Ok(crate::CarriedView { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: crate::CarriedViewBody::Log });
+    }
+    if let [group] = plan.groups.as_slice() {
+        let alive = plane(planes, group.alive)?;
+        let columns = if alive.is_some() {
+            group.columns.iter().map(|&at| plane(planes, Some(at)).and_then(|held| held.ok_or(Refusal::Late))).collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
+        let keys = ctx.keys(group.run, TableId::Form(plan.form))?;
+        return Ok(crate::CarriedView {
+            at: *at,
+            form: plan.form,
+            carry: plan.carry,
+            standing: plan.standing,
+            note: plan.note,
+            body: crate::CarriedViewBody::Planes { keys, alive, columns, width: plan.width },
+        });
+    }
+    let carried = answer(ctx, at, plan, planes)?;
+    let body = match carried.body {
+        Carried::Table { columns, keys, cells } => crate::CarriedViewBody::Table { columns, keys, cells },
+        Carried::Log { .. } => crate::CarriedViewBody::Log,
+    };
+    Ok(crate::CarriedView { at: carried.at, form: carried.form, carry: carried.carry, standing: carried.standing, note: carried.note, body })
+}
+
 pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<CarriedAt, Refusal> {
     if let Some(walk) = &plan.log {
         let table = TableId::Form(plan.form);

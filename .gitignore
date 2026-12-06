@@ -22,7 +22,8 @@ node_modules/
 !.env.example
 !.env.*.example
 /.mcp.json
-/.claude/
+/.claude/*
+!/.claude/settings.json
 /.codex/
 /.aws/
 /.ssh/

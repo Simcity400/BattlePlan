@@ -155,6 +155,7 @@ struct Hosted {
     refused: Option<String>,
     opening: Option<u64>,
     reader: Option<u64>,
+    last_hour: Option<(replay_data::BranchId, i32)>,
     generations: Vec<(u64, u64)>,
 }
 
@@ -798,6 +799,7 @@ pub struct Viewer {
     overlay_hour: Option<replay_data::Hour>,
 
     shown_whole: bool,
+    scrubbing: bool,
     switch_trace: switch_trace::SwitchTrace,
     observing: observe::Observing,
     playhead_opening: Option<crate::playhead_host::Opening>,
@@ -814,7 +816,7 @@ pub struct Viewer {
     hovered_name_region: Option<u32>,
     last_frame: Instant,
     camera_step: Option<f32>,
-    label_report: LabelReport,
+    label_report: Arc<LabelReport>,
     faction_highlight: faction_highlight::Lane<faction_highlight::Prepared>,
     hover_rows: hover_rows::HoverRows,
     head_rows: head_rows::HeadRows,
@@ -848,7 +850,7 @@ pub struct Viewer {
     overlay_missed: Vec<replay_data::rows::TableId>,
     combat_rows: combat_rows::CombatRows,
     tooltip_refused: BTreeMap<String, usize>,
-    counter_report: CounterReport,
+    counter_report: Arc<CounterReport>,
     combat_painted: combat::Footprint,
     overlay_hits: crate::document::OverlayHits,
     map_hits: std::cell::RefCell<map_hits::Resolved>,
@@ -1108,10 +1110,10 @@ impl Viewer {
             lay_ins.lay(&mut full, now, camera, pixels, ui_scale, tables.ours());
         }
         let draw = |prepared: &mut crate::document::PreparedOverlay| {
-            let (mut batch, mut report) = (Batch::default(), CounterReport::default());
+            let (mut batch, mut report) = (Batch::default(), Arc::new(CounterReport::default()));
             prepared
                 .draw_into(now, camera, pixels, ui_scale, &layers, time, &mut batch, &mut report, &mut Default::default())
-                .map(|()| (batch, report, prepared.label_report().clone(), prepared.raid_report().clone()))
+                .map(|()| (batch, (*report).clone(), prepared.label_report().clone(), prepared.raid_report().clone()))
         };
         let settle = |prepared: &mut crate::document::PreparedOverlay| {
             let mut rounds = viewer_native_gui::icon_windows::DumpFrames::default();
@@ -1398,6 +1400,7 @@ impl Viewer {
             switch_trace: Default::default(),
             observing: Default::default(),
             playhead_opening: None,
+            scrubbing: false,
             playhead_refused: None,
             playhead_for: None,
             presented: MapPresented::default(),
@@ -1413,7 +1416,7 @@ impl Viewer {
             hovered_name_region: None,
             last_frame: Instant::now(),
             camera_step: None,
-            label_report: LabelReport::default(),
+            label_report: Arc::default(),
             faction_highlight: Default::default(),
             hover_rows: Default::default(),
             head_rows: Default::default(),
@@ -1449,7 +1452,7 @@ impl Viewer {
             overlay_missed: Vec::new(),
             combat_rows: Default::default(),
             tooltip_refused: Default::default(),
-            counter_report: CounterReport::default(),
+            counter_report: Arc::default(),
             combat_painted: Default::default(),
             overlay_hits: Default::default(),
             map_hits: Default::default(),
@@ -1822,6 +1825,10 @@ impl Viewer {
         side.anchor(hour, playing, speed, sought);
     }
 
+    pub(crate) fn set_scrubbing(&mut self, scrubbing: bool) {
+        self.scrubbing = scrubbing;
+    }
+
     pub(crate) fn follow_sample(&mut self, sample: playback_clock::Sample) {
         self.hosted.get_or_insert_with(Hosted::default).asked = Some(sample);
         let Some(extent) = self.extent_of(sample.branch) else { return };
@@ -1880,8 +1887,12 @@ impl Viewer {
     fn give_reader(&mut self) {
         let Some(sample) = self.head_sample() else { return };
         let (Some(hosted), Some(side)) = (self.hosted.as_mut(), self.playhead_map.as_ref()) else { return };
-        let sought = hosted.reader != Some(sample.generation);
-        let epoch = side.clock().follow(sample.position, sample.playing, sample.hours_per_second, Instant::now(), sought);
+        let hour = sample.hour();
+        let forward_scrub = self.scrubbing && hosted.last_hour.is_some_and(|(branch, prev)| branch == sample.branch && hour >= prev && hour - prev <= 240);
+        let sought = hosted.reader != Some(sample.generation) && !forward_scrub;
+        let playing = sample.playing || self.scrubbing;
+        let speed = if self.scrubbing { 1.0 } else { sample.hours_per_second };
+        let epoch = side.clock().follow(sample.position, playing, speed, Instant::now(), sought);
         if sought {
             hosted.generations.push((epoch, sample.generation));
             hosted.reader = Some(sample.generation);
@@ -1889,7 +1900,14 @@ impl Viewer {
             self.frame_head.forget();
             self.scene_target.request = None;
             self.presented.seek = side.on_screen().map(|on| on.resets);
+        } else if hosted.reader != Some(sample.generation) {
+            match hosted.generations.last_mut() {
+                Some((first, generation)) if *first == epoch => *generation = sample.generation,
+                _ => hosted.generations.push((epoch, sample.generation)),
+            }
+            hosted.reader = Some(sample.generation);
         }
+        hosted.last_hour = Some((sample.branch, hour));
     }
 
     fn stamp_picture(&mut self) {
@@ -2446,7 +2464,7 @@ impl Viewer {
         self.overlay_written += 1;
         self.overlay_clock_unavailable = false;
         self.overlay_shifts.clear();
-        self.counter_report = CounterReport::default();
+        self.counter_report = Arc::default();
         self.overlay_hits = Default::default();
         self.hits_stamp += 1;
         true
@@ -2525,7 +2543,7 @@ impl Viewer {
     }
 
     fn orders_owed(&self) -> bool {
-        !self.dashboard_map && !self.playing && self.playhead.is_some_and(|head| {
+        !self.dashboard_map && !self.playing && !self.scrubbing && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.names().contains(&"orders")
                 && !(self.orders_view_matches(side.view()) && side.on_screen().is_some_and(|on| {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
@@ -2534,7 +2552,7 @@ impl Viewer {
     }
 
     fn buildings_owed(&self) -> bool {
-        (!self.playing || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
+        (!(self.playing || self.scrubbing) || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.has_lagging_buildings()
                 && !(side.buildings_view_matches(&self.layer_view()) && side.on_screen().is_some_and(|on| {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
@@ -2544,7 +2562,7 @@ impl Viewer {
 
     fn scripts_owed(&self) -> bool {
         self.playhead.is_some_and(|head| self.live_map().is_some_and(|side| {
-            side.has_campaign_scripts() && (!self.playing || self.saves_a_frame() || side.scripts_still())
+            side.has_campaign_scripts() && (!(self.playing || self.scrubbing) || self.saves_a_frame() || side.scripts_still())
                 && !self.scripts_picture_matches(side, head.hour)
         }))
     }
@@ -3196,7 +3214,7 @@ impl Viewer {
         self.overlay = None;
         self.overlay_shifts.clear();
         self.overlay_written += 1;
-        self.counter_report = CounterReport::default();
+        self.counter_report = Arc::default();
         self.combat_painted = Default::default();
         self.overlay_hits = Default::default();
         self.hits_stamp += 1;
@@ -3881,7 +3899,7 @@ impl Viewer {
                     let inputs = self.hover_inputs(document, &vision, ctx);
                     let (mode, selected, rosters) = (viewer_counter_products::map::province_tooltips::ModeHover::OccupationMarker, self.unit_selection.ordered_units(), document.playback.roster_sampler());
                     let key = inputs.key(hover_rows::What::Province { province, mode: mode.clone(), routes: Vec::new() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-                    self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode, Vec::new(), Arc::clone(selected), rosters))?
+                    self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode, None, Vec::new(), Arc::clone(selected), rosters))?
                 }
             };
             return Some((text, rect, None));
@@ -4135,19 +4153,22 @@ impl Viewer {
         {
             *selected = Arc::clone(self.air_selection.wings());
         }
-        let dominance_sources = || match &self.overlay_tables {
-            Some(tables) => tables.naval_dominance_sources(),
-            None => Arc::new(Err("naval dominance sources: the overlay's tables at the head are loading".into())),
-        };
+        let mut dominance_on_demand = None;
         if let viewer_counter_products::map::province_tooltips::ModeHover::StrategicNavy(sources)
         | viewer_counter_products::map::province_tooltips::ModeHover::SeaRegion(sources) = &mut mode_hover
         {
-            *sources = dominance_sources();
+            match self.overlay_tables.as_ref() {
+                Some(tables) => match tables.prepared_naval_dominance_sources() {
+                    Some(prepared) => *sources = prepared,
+                    None => dominance_on_demand = Some(Arc::clone(&document.content)),
+                },
+                None => *sources = Arc::new(Err("naval dominance sources: the overlay's tables at the head are loading".into())),
+            }
         }
         let inputs = self.hover_inputs(document, &vision, ctx);
         let (selected, rosters) = (self.unit_selection.ordered_units(), document.playback.roster_sampler());
         let key = inputs.key(hover_rows::What::Province { province, mode: mode_hover.clone(), routes: route_lines.clone() }, [hover_rows::id(selected), hover_rows::id(&rosters)]);
-        let text = self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, route_lines, Arc::clone(selected), rosters))?;
+        let text = self.hover_rows.ask(hover_rows::Family::Province, head, key, |caches| inputs.province(caches, province, mode_hover, dominance_on_demand, route_lines, Arc::clone(selected), rosters))?;
         Some((text, [0.0, 0.0, extent[0], extent[1]], Some(province)))
     }
 
@@ -4269,7 +4290,7 @@ impl Viewer {
     }
 
     fn wanted_head(&self, drawing: bool) -> crate::playhead_host::Head {
-        let sample = self.head_sample().map(|sample| (sample.hour(), sample.playing));
+        let sample = self.head_sample().map(|sample| (sample.hour(), sample.playing || self.scrubbing));
         head_wanted(self.capture.as_ref().map(|capture| capture.paced), self.playhead.map(|head| head.hour), self.options.window_dump, drawing, sample)
     }
 
@@ -4416,10 +4437,10 @@ impl Viewer {
                         });
                         let wait = if settled {
                             Duration::ZERO
-                        } else if playing {
-                            Duration::from_millis(4)
-                        } else {
+                        } else if playing && !self.scrubbing {
                             Duration::from_millis(10)
+                        } else {
+                            Duration::from_millis(12)
                         };
                         side.window_for(serial, wait)
                     }
@@ -4480,15 +4501,15 @@ impl Viewer {
             }
             if let Some(scene) = self.scene.as_mut() {
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
-                let written = shown_head.map(|head| head.hour).filter(|_| !saved);
+                let written = self.playhead.map(|head| head.hour).filter(|_| !saved);
                 let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: through.is_none() };
                 side.install(&mut gpu, written);
                 if let Some(installed) = side.installed_through()
-                    && shown_head.is_some_and(|head| head.hour != installed)
+                    && shown_head.is_some_and(|head| head.hour > installed)
                 {
                     shown_head = Some(viewer_gpu::icon_tracks::Head { hour: installed, fraction: 0.0 });
                 }
-                side.views().show_through(taken.zip(shown_head).map(|(taken, head)| taken.min(head.hour)));
+                side.views().show_through(written.or(taken));
             }
             if let Some(retired) = self.combat.take_retired() {
                 self.retire(retired);
@@ -5799,6 +5820,7 @@ impl Viewer {
                             art_place_failed = true;
                             break;
                         }
+                        let prev_report = Arc::clone(&self.counter_report);
                         let prepared = self.prepared_overlay.as_mut().expect("held above");
                         prepared
                             .draw_into(
@@ -5813,12 +5835,16 @@ impl Viewer {
                                 &mut self.overlay_hits,
                             )
                             .map_err(|error| error.to_string())?;
-                        if self.label_report != *prepared.label_report() {
-                            self.label_report.clone_from(prepared.label_report());
+                        if !Arc::ptr_eq(&self.label_report, prepared.label_report_arc()) {
+                            self.label_report = Arc::clone(prepared.label_report_arc());
+                        }
+                        if !Arc::ptr_eq(&prev_report, &self.counter_report) {
+                            self.retire(prev_report);
                         }
                         if self.rendered.is_some() && !art_moved {
                             break;
                         }
+                        let prepared = self.prepared_overlay.as_ref().expect("held above");
                         let pending = prepared.retries();
                         if rounds.next(&pending) {
                             continue;
@@ -5883,6 +5909,7 @@ impl Viewer {
                                 ) {
                                     return Ok(false);
                                 }
+                                let prev_report = Arc::clone(&viewer.counter_report);
                                 let prepared = viewer.prepared_overlay.as_mut().expect("held above");
                                 prepared.set_pressed(viewer.counter_view.pressed, viewer.counter_view.plate_hovered);
                                 prepared
@@ -5898,8 +5925,11 @@ impl Viewer {
                                         &mut viewer.overlay_hits,
                                     )
                                     .map_err(|error| error.to_string())?;
-                                if viewer.label_report != *prepared.label_report() {
-                                    viewer.label_report.clone_from(prepared.label_report());
+                                if !Arc::ptr_eq(&viewer.label_report, prepared.label_report_arc()) {
+                                    viewer.label_report = Arc::clone(prepared.label_report_arc());
+                                }
+                                if !Arc::ptr_eq(&prev_report, &viewer.counter_report) {
+                                    viewer.retire(prev_report);
                                 }
                                 viewer.overlay_written += 1;
                                 Ok(true)

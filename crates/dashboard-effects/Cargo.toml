@@ -30,7 +30,7 @@ content-reader-events.workspace = true
 content-reader-focus.workspace = true
 content-reader-localisation.workspace = true
 content-reader-raids.workspace = true
-content-reader-save.workspace = true
+content-reader-save-core.workspace = true
 content-reader-state-categories.workspace = true
 content-reader-wargoals.workspace = true
 dashboard-core.workspace = true
@@ -79,7 +79,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -106,7 +105,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }

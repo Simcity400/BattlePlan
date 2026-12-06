@@ -19,6 +19,9 @@ replay-spool.workspace = true
 serde = { workspace = true, features = ["derive"] }
 engine-allocation.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true
 

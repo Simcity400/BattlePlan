@@ -74,7 +74,7 @@ fn a_named_country_baked_with_no_folders_shows_its_recorded_name() {
     assert!(matches!(cell(110, "ZZA#7", "art"), Cell::Art(art) if &*art.handle == "flag-chain/1/ZZA_zeal;ZZA"), "the recorded flag chain: {:?}", cell(110, "ZZA#7", "art"));
     assert_eq!(text(&cell(129, "ZZA#7", "name")).as_deref(), Some("Zedland"));
     assert_eq!(text(&cell(130, "ZZA#7", "name")).as_deref(), Some("New Zedland"), "a renamed country takes its new name at the hour of the change");
-    assert!(matches!(cell(110, "ZZC#9", "name"), Cell::Text(TextValue::NotRecorded(_) | TextValue::Partial { .. })), "a name the recording does not hold says so: {:?}", cell(110, "ZZC#9", "name"));
+    assert_eq!(text(&cell(110, "ZZC#9", "name")).as_deref(), Some("ZZC"), "a name the recording does not localise falls back to its raw tag: {:?}", cell(110, "ZZC#9", "name"));
 }
 
 #[test]

@@ -7,7 +7,7 @@ use dataset::level::{Held, Population};
 use dataset::stream::{Decoder, Kind};
 use dataset::keyed::NameKey;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Generation, Keys, LogAt, Reader, Refusal, Revision, RunId, Scalar, Slot, Standing, StringId, TableId};
+use recording::{AliveAt, Answers, At, Batch, CarriedView, Cell, ColumnAt, ColumnId, Field, Generation, Keys, LogAt, Reader, Refusal, Revision, RunId, Scalar, Slot, Standing, StringId, TableId};
 use recording_format::{FormKind, Key};
 use recording_format::forms::{total_number, total_status};
 use replay_columnar::manifest::Status;
@@ -329,6 +329,9 @@ impl Followed {
         let tables = driver.tables().len();
         let mut store = store()?;
         store.begin_run(hour);
+        for table in driver.keyed() {
+            store.index(table.index());
+        }
         let mut followed = Followed {
             fold: Folding::open(registration, &instance, facts),
             settled: Settled { log: registration.streams() == Some(Kind::Log), ..Settled::default() },
@@ -348,6 +351,7 @@ impl Followed {
             standing: Standing::Complete,
         };
         followed.fill_hour(hour, read, true, work)?;
+        followed.store.clear_run_first();
         work.built += 1;
         Ok(followed)
     }
@@ -383,7 +387,8 @@ impl Followed {
     }
 
     fn step_to(&mut self, hour: i32, read: &[Took<'_>], seed: bool, work: &mut Work) -> io::Result<bool> {
-        let Some(moves) = Followed::analyse(self.hour, &self.rows, read, &self.held, &self.seen, seed, work).filter(|moves| Followed::placeable(moves, read)) else { return Ok(false) };
+        let multi = seed || hour != self.hour + 1;
+        let Some(moves) = Followed::analyse(self.hour, &self.rows, read, &self.held, &self.seen, multi, work).filter(|moves| Followed::placeable(moves, read)) else { return Ok(false) };
         self.step(hour, &moves, read, work)?;
         self.hour = hour;
         self.standing = standing_at(self.registration, self.driver.tables(), read);
@@ -573,10 +578,11 @@ impl<'r> Rows<'r> {
         let plans = asked
             .into_iter()
             .map(|Asked { registration, instance, kept }| {
+                let needs_before = matches!(registration, Registration::Stream(dataset) if dataset.kind != Kind::Series);
                 let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
                 let way = match same {
                     Some(kept) if kept.hour == hour => Way::Reuse,
-                    Some(kept) if kept.steppable && before.is_some() && kept.built != hour && Some(kept.built) != before => Way::Step { from: kept.hour },
+                    Some(kept) if kept.steppable && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
                     _ => Way::Fresh,
                 };
                 let kept = match way {
@@ -587,10 +593,14 @@ impl<'r> Rows<'r> {
                     Some(kept) => kept.driver.tables().to_vec(),
                     None => Driver::new(&[registration], facts).tables().to_vec(),
                 };
-                let seeds = match way {
-                    Way::Reuse => None,
-                    Way::Step { from } => before.filter(|&before| before != from),
-                    Way::Fresh => before,
+                let seeds = if needs_before {
+                    match way {
+                        Way::Reuse => None,
+                        Way::Step { from } => before.filter(|&before| before != from),
+                        Way::Fresh => before,
+                    }
+                } else {
+                    None
                 };
                 let before = match (seeds, pre.as_deref_mut()) {
                     (Some(seed), Some(pre)) => Some((seed, ask_tables(pre, &At { hour: seed, ..*at }, &tables))),
@@ -603,7 +613,7 @@ impl<'r> Rows<'r> {
         Rows { plans, revision: at.revision, line: at.line, run, before, hour }
     }
 
-    pub fn seeds(&self) -> bool {
+    pub fn has_seeds(&self) -> bool {
         self.plans.iter().any(|plan| plan.before.is_some())
     }
 
@@ -682,6 +692,13 @@ impl<'r> Rows<'r> {
             let mut spent = Work::default();
             let Plan { registration, instance, kept, way, .. } = plan;
             let made = Rows::made(reader, generation, deadline, facts, (revision, line, run, before, hour), (registration, instance, kept, way), &read, &mut spent);
+            if let Ok(ref followed) = made {
+                if let Folding::Chain(fold) = &followed.fold
+                    && fold.fault().is_none()
+                {
+                    let _ = fold.state();
+                }
+            }
             (made, spent)
         });
         let mut out: Vec<Followed> = Vec::with_capacity(made.len());
@@ -1028,8 +1045,8 @@ pub struct Formed {
     hour: i32,
     totals: bool,
     by_key: bool,
-    cells: Slot<CarriedAt>,
-    attrs: Slot<CarriedAt>,
+    cells: Slot<CarriedView>,
+    attrs: Slot<CarriedView>,
     restarted: Option<Arc<str>>,
 }
 
@@ -1038,6 +1055,18 @@ pub(crate) fn restarted(reader: &Reader, line: &recording::Line, hour: i32, name
     line.joins.iter().find(|join| join.child == run && join.carried)?;
     let written = reader.run(run)?.tables.iter().filter(|held| matches!(held.table, TableId::Form(_))).filter_map(|held| crate::decl::version_of(&held.title, name)).max();
     written.is_none_or(|version| version < least).then(|| Arc::from(crate::decl::RESTARTED))
+}
+
+pub struct FormedRead {
+    registration: Registration,
+    decl: &'static Decl,
+    naming: Option<&'static Naming>,
+    hour: i32,
+    totals: bool,
+    by_key: bool,
+    cells: CarriedView,
+    attrs: CarriedView,
+    restarted: Option<Arc<str>>,
 }
 
 fn unites_across_a_join(reader: &Reader, line: &recording::Line, decl: &Decl, hour: i32) -> bool {
@@ -1064,8 +1093,8 @@ pub fn plan_form<'r>(batch: &mut Batch<'r>, reader: &Reader, line: &recording::L
         hour: at.hour,
         totals: kind_of(decl, registration) == FormKind::Totals,
         by_key: unites_across_a_join(reader, line, decl, at.hour),
-        cells: batch.carried(at, form),
-        attrs: batch.carried(at, attrs),
+        cells: batch.carried_view(at, form),
+        attrs: batch.carried_view(at, attrs),
         restarted: crate::decl::carried_from(registration.name()).and_then(|least| restarted(reader, line, at.hour, &name, least)),
     })
 }
@@ -1128,36 +1157,34 @@ fn damaged(name: &str, what: impl std::fmt::Display) -> Refusal {
 
 pub(crate) type FormRow = (u64, Option<RowKey>, Vec<Shown>, Option<NameKey>);
 
-fn packed_rows(name: &str, decl: &Decl, registration: Registration, body: &Carried, columns: &[Column]) -> Result<Vec<FormRow>, Refusal> {
-    let descriptor = registration.descriptor();
-    let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(decl, spec))).map(|(at, _)| at).collect();
-    let mut rows = Vec::new();
-    for at in 0.. {
-        let Some((_, held)) = body.row(at) else { break };
-        let rank = number_of(&held[usize::from(PACKED_RANK)]).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
-        let bytes = bytes_of(&held[usize::from(PACKED_ROW)]).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
-        let (key, cells, name_key) = crate::chain::unpack_row(bytes, &kept_columns, columns.len()).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
-        rows.push((rank, Some(key), cells, name_key));
-    }
-    Ok(rows)
-}
+type RowVisit<'v> = &'v mut dyn FnMut(Key, &[Cell<'_>]) -> Result<(), Refusal>;
 
-pub(crate) fn form_rows(name: &str, decl: &Decl, registration: Registration, naming: Option<&Naming>, totals: bool, body: &Carried, columns: &[Column]) -> Result<Vec<FormRow>, Refusal> {
-    if !totals && matches!(body, Carried::Table { columns: width, .. } if *width > usize::from(PACKED_ROW)) {
-        return packed_rows(name, decl, registration, body, columns);
+#[expect(clippy::too_many_arguments, reason = "the form's name, declaration, registration and naming, whether it holds totals, its width and its rows are one form read")]
+pub(crate) fn form_rows(name: &str, decl: &Decl, registration: Registration, naming: Option<&Naming>, totals: bool, width: usize, rows: impl FnOnce(RowVisit<'_>) -> Result<(), Refusal>, columns: &[Column]) -> Result<Vec<FormRow>, Refusal> {
+    if !totals && width > usize::from(PACKED_ROW) {
+        let descriptor = registration.descriptor();
+        let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(decl, spec))).map(|(at, _)| at).collect();
+        let mut out = Vec::new();
+        rows(&mut |_, held| {
+            let rank = number_of(&held[usize::from(PACKED_RANK)]).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
+            let bytes = bytes_of(&held[usize::from(PACKED_ROW)]).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
+            let (key, cells, name_key) = crate::chain::unpack_row(bytes, &kept_columns, columns.len()).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
+            out.push((rank, Some(key), cells, name_key));
+            Ok(())
+        })?;
+        return Ok(out);
     }
     let by_id: HashMap<u32, usize> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
     let name_key = naming.and_then(Naming::key).map(column_id);
     let key_field = usize::from(if totals { total_status(0) } else { 0 });
-    let mut rows: BTreeMap<Key, FormRow> = BTreeMap::new();
-    for at in 0.. {
-        let Some((key, held)) = body.row(at) else { break };
-        let row = rows.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()], None));
+    let mut out: BTreeMap<Key, FormRow> = BTreeMap::new();
+    rows(&mut |key, held| {
+        let row = out.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()], None));
         let column = column_of(key);
         if Some(column) == name_key {
             let bytes = bytes_of(&held[key_field]).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
             row.3 = Some(NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}")))?);
-            continue;
+            return Ok(());
         }
         if column == ROW {
             row.0 = if totals {
@@ -1166,13 +1193,13 @@ pub(crate) fn form_rows(name: &str, decl: &Decl, registration: Registration, nam
                 let bytes = bytes_of(&held[0]).ok_or_else(|| damaged(name, "a rank with no bytes"))?;
                 i64::from_le_bytes(bytes.try_into().map_err(|_| damaged(name, "a rank of other than eight bytes"))?) as u64
             };
-            continue;
+            return Ok(());
         }
         let target = match column {
             NAME => None,
             column => match by_id.get(&column) {
                 Some(&at) => Some(at),
-                None => continue,
+                None => return Ok(()),
             },
         };
         let cell = if totals {
@@ -1187,18 +1214,60 @@ pub(crate) fn form_rows(name: &str, decl: &Decl, registration: Registration, nam
             (None, Shown::Key(text)) => row.1 = Some(text),
             (None, _) => return Err(damaged(name, "a row's name that is not its key")),
         }
-    }
-    Ok(rows.into_values().collect())
+        Ok(())
+    })?;
+    Ok(out.into_values().collect())
 }
 
 impl Formed {
-    pub fn assemble(self, answers: &mut Answers<'_>, reader: &Reader, run: RunId, countries: Option<&State>, facts: &Facts) -> Result<(Arc<State>, Standing), Refusal> {
-        let name = self.registration.name();
+    pub fn take(self, answers: &mut Answers<'_>) -> Result<FormedRead, Refusal> {
         let cells = answers.take(self.cells)?;
         let attrs = answers.take(self.attrs)?;
+        Ok(FormedRead {
+            registration: self.registration,
+            decl: self.decl,
+            naming: self.naming,
+            hour: self.hour,
+            totals: self.totals,
+            by_key: self.by_key,
+            cells,
+            attrs,
+            restarted: self.restarted,
+        })
+    }
+
+    pub fn assemble(self, answers: &mut Answers<'_>, reader: &Reader, run: RunId, countries: Option<&State>, facts: &Facts) -> Result<(Arc<State>, Standing), Refusal> {
+        self.take(answers)?.assemble(reader, run, countries, facts)
+    }
+}
+
+impl FormedRead {
+    pub fn unchanged_since(&self, hour: i32) -> bool {
+        (self.hour == hour) || (self.cells.unchanged_since(hour) && self.attrs.unchanged_since(hour))
+    }
+
+    pub fn needs_countries(&self) -> bool {
+        needs_countries(self.decl, self.registration)
+    }
+
+    pub fn uses_identities(&self) -> bool {
+        self.naming.is_some_and(|naming| naming.country.is_some() || naming.resolver.is_some_and(|resolver| !resolver.pure))
+    }
+
+    pub fn standing(&self) -> Standing {
+        match (&self.cells.standing, self.cells.note.as_ref().or(self.attrs.note.as_ref()).or(self.restarted.as_ref())) {
+            (Standing::Complete, Some(note)) => Standing::NotRecorded(Arc::clone(note)),
+            (standing, _) => standing.clone(),
+        }
+    }
+
+    pub fn assemble(self, reader: &Reader, run: RunId, countries: Option<&State>, facts: &Facts) -> Result<(Arc<State>, Standing), Refusal> {
+        let name = self.registration.name();
         let text = |id: u32| reader.text(run, StringId(id));
-        let Carried::Table { .. } = &attrs.body else { return Err(damaged(name, "its attributes are a log")) };
-        let attr_row = (0..).map_while(|at| attrs.body.row(at)).find(|(key, _)| *key == ATTR_KEY).ok_or_else(|| damaged(name, "no attributes row"))?.1;
+        if self.attrs.is_log() {
+            return Err(damaged(name, "its attributes are a log"));
+        }
+        let attr_row = self.attrs.find_row(ATTR_KEY).ok_or_else(|| damaged(name, "no attributes row"))?;
         let columns: Vec<Column> = bytes_of(&attr_row[usize::from(ATTR_COLUMNS)]).ok_or_else(|| damaged(name, "no columns")).and_then(|bytes| cells::columns_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let mut columns = crate::named::labelled(name, columns, attr_row.get(usize::from(ATTR_LABELS)).and_then(bytes_of).unwrap_or_default(), facts).map_err(|why| damaged(name, why))?;
         self.registration.descriptor().word(&mut columns);
@@ -1208,7 +1277,7 @@ impl Formed {
         };
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
-        let mut ordered = form_rows(name, self.decl, self.registration, self.naming, self.totals, &cells.body, &columns)?;
+        let mut ordered = form_rows(name, self.decl, self.registration, self.naming, self.totals, self.cells.width(), |row| self.cells.for_each_row(row), &columns)?;
         if self.by_key {
             ordered.sort_by(|(_, a, ..), (_, b, ..)| a.as_ref().map(RowKey::as_str).cmp(&b.as_ref().map(RowKey::as_str)));
         } else {
@@ -1238,10 +1307,7 @@ impl Formed {
         for (key, held) in rows_out {
             table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
         }
-        let standing = match (cells.standing, cells.note.or(attrs.note).or(self.restarted)) {
-            (Standing::Complete, Some(note)) => Standing::NotRecorded(note),
-            (standing, _) => standing,
-        };
+        let standing = self.standing();
         Ok((Arc::new(State { table, missing, population }), standing))
     }
 }

@@ -31,7 +31,7 @@ setup = ["rust"]
 setup = ["rust", "apt"]
 
 [platform.linux]
-roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "bake", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux", "bake-app"]
+roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "bake", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux", "bake-app", "bake-check"]
 exclude = ["app-update"]
 cfg = ['target_family = "unix"', 'target_os = "linux"']
 
@@ -69,6 +69,14 @@ toolchain = "python"
 base = true
 inputs = ["AGENTS.md", "tools/agent-context-budget.json", "tools/check-agent-context.py"]
 command = ["{python}", "tools/check-agent-context.py", "--against", "{base}"]
+
+[[job]]
+name = "docs"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["**"]
+command = ["{python}", "tools/check-docs.py"]
 
 [[job]]
 name = "comments"
@@ -243,8 +251,8 @@ tier = "check"
 toolchain = "rust"
 package = "dashboard"
 ci-only = true
-command = ["cargo", "check", "--profile", "ci", "-p", "dashboard", "--lib"]
-warm = ["cargo", "check", "--profile", "ci", "-p", "dashboard", "--lib"]
+command = ["cargo", "check", "-p", "dashboard", "--lib"]
+warm = ["cargo", "check", "-p", "dashboard", "--lib"]
 
 [[job]]
 name = "rust-test"
@@ -252,10 +260,10 @@ group = "rust"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
-command = ["cargo", "nextest", "run", "--cargo-profile", "ci", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
+command = ["cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
 shards = 8
-warm = ["cargo", "test", "--profile", "ci", "--workspace", "--no-run", "--no-fail-fast"]
+warm = ["cargo", "test", "--workspace", "--no-run", "--no-fail-fast"]
 widen = [".config/nextest.toml"]
 
 [[job]]
@@ -265,10 +273,10 @@ tier = "check"
 kind = "crates"
 toolchain = "rust"
 platform = "linux"
-command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--cargo-profile", "ci", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
+command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
 shards = 2
-warm = ["cargo", "test", "--profile", "ci", "--no-run", "--no-fail-fast", "{packages}"]
+warm = ["cargo", "test", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml", "tools/linux-setup.sh"]
 
 [[job]]

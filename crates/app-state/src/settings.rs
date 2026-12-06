@@ -291,6 +291,29 @@ pub struct Settings {
     pub map: MapSettings,
     pub channel: Channel,
     pub export_backend: ExportBackend,
+    #[serde(default)]
+    pub catalogue: CatalogueView,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CatalogueLook {
+    #[default]
+    List,
+    Gallery,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GalleryColumns {
+    #[default]
+    Two,
+    Three,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CatalogueView {
+    pub look: CatalogueLook,
+    pub columns: GalleryColumns,
 }
 
 pub const DEFAULT_THEME: &str = "battleplan";
@@ -324,6 +347,7 @@ impl Default for Settings {
             map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: false, choices: crate::map_settings::MapChoices::default() },
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,
+            catalogue: CatalogueView::default(),
         }
     }
 }

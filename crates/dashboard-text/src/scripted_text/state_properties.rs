@@ -1,5 +1,4 @@
 use super::*;
-use replay_data::rows::TableId;
 
 fn recorded<T: TableSchema>(frame: HourFrame<'_>, mask: u64) -> Result<Rowset<'_, T::Row>, String> {
     frame.complete::<T>(mask).map_err(|why| why.to_string())

@@ -407,6 +407,10 @@ impl Fold for LineBreakdownFold {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 pub fn parse_line_subject(subject: &str) -> Option<(&str, u64)> {

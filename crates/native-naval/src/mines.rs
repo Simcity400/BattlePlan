@@ -479,6 +479,10 @@ impl Fold for MinesFold {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 #[cfg(test)]
@@ -625,7 +629,7 @@ mod tests {
         let r15 = h1.table.position(&RowKey::from("15")).expect("region 15 at h1");
         assert!(matches!(h1.table.cell(r10, h1.table.column(COL_TOTAL).unwrap()), Cell::Value(Value::NotRecorded(_))));
         assert_eq!(h1.table.cell(r10, h1.table.column(COL_UNKNOWN_OWNERS).unwrap()), &count(Some(1), None, None));
-        assert!(matches!(h1.table.cell(r15, h1.table.column(COL_NAME).unwrap()), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "Region 15"));
+        assert_eq!(h1.table.cell(r15, h1.table.column(COL_NAME).unwrap()), &Cell::Text(TextValue::Known(Text::new("ZZ_MINE_SEA_15").unwrap())));
         assert_eq!(h1.table.cell(r15, h1.table.column("part:1").unwrap()), &Cell::Value(Value::Zero));
 
         let h2 = &states[&2];

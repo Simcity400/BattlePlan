@@ -553,9 +553,9 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     let expected = fs::read(whole.recording()).unwrap();
     assert_eq!(recorded(&newest(&whole.recording())), 1_440 + 101);
     let live = live_forms();
-    assert_eq!(live.len(), 45);
+    assert_eq!(live.len(), 46);
     let written = forms_in_every_run(&whole.recording());
-    assert_eq!(written, live, "every run holds the forms of the 45 history datasets written live; missing: {:?}", live.difference(&written).collect::<Vec<_>>());
+    assert_eq!(written, live, "every run holds the forms of the 46 history datasets written live; missing: {:?}", live.difference(&written).collect::<Vec<_>>());
 
     let taken = std::cell::Cell::new(0_u32);
     let taken = &taken;
@@ -1401,7 +1401,11 @@ mod definitions {
         let form = file.root().forms.iter().position(|decl| decl.name.split('?').next() == Some(name)).expect("the form is declared");
         let table = recording_format::TableId::Form(recording_format::FormId(u16::try_from(form).unwrap()));
         let at = dir.tables.iter().position(|held| held.spec.table == table).expect("the form's cells");
-        let column = dir.tables[at].spec.column(recording_format::Field::Value(0)).expect("its bytes");
+        let column = dir.tables[at]
+            .spec
+            .column(recording_format::Field::Value(1))
+            .or_else(|| dir.tables[at].spec.column(recording_format::Field::Value(0)))
+            .expect("its bytes");
         let cells = recording_format::scan::column_at(&file, &dir, at, column, hour).unwrap().unwrap_or_default();
         cells
             .iter()

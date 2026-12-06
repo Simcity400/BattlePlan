@@ -1,4 +1,4 @@
-pub use app_harness::capture::{
+pub use app_capture::capture::{
     CaptureError, CaptureToken, FrameKey, PollMode, ReadbackPoll, ReadbackSlot, ReadbackState, RenderTarget,
 };
 
