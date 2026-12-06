@@ -1607,22 +1607,26 @@ fn parts_list_reclaims_value_slack_and_keeps_every_country_name_when_one_overflo
 
     let d2 = draw(&kit, &overflow, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 408.0, 260.0));
     let list2 = d2.layout.list.as_ref().expect("parts list");
-    let drawn_of = |key: &str| -> String {
+    let shown_of = |key: &str| -> Option<String> {
         let row = list2.rows.iter().find(|r| r.piece == Piece::Row(RowKey::from(key))).unwrap();
-        row.marks
-            .iter()
-            .find_map(|mk| match mk {
-                Mark::Text { key: mk_key, text, .. } if *mk_key == row.group.child("name") => {
-                    Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())
-                }
-                _ => None,
-            })
-            .expect("name drawn")
+        row.marks.iter().find_map(|mk| match mk {
+            Mark::Text { key: mk_key, text, .. } if *mk_key == row.group.child("name") => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
     };
+    let drawn_of = |key: &str| shown_of(key).expect("name drawn");
     assert_eq!(drawn_of("ENG#1"), uk, "a country that fits keeps its name beside one that overflows");
     let shortened = drawn_of("DRC#2");
-    assert!(shortened.ends_with('\u{2026}') && long.starts_with(shortened.trim_end_matches('\u{2026}')), "an overflowing country keeps the start of its name, never its tag: {shortened}");
-    assert!(drawn_of("unheld").ends_with('\u{2026}'), "a part with no tag shortens the same way");
+    assert!(
+        shortened.strip_suffix('\u{2026}').is_some_and(|cut| long.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' '))),
+        "an overflowing country keeps its name cut after a whole word, never its tag: {shortened}"
+    );
+    let unheld = "Extraordinarily Long Untagged Category Name";
+    assert!(
+        shown_of("unheld").is_none_or(|d| d.strip_suffix('\u{2026}').is_some_and(|cut| unheld.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' ')))),
+        "an untagged part is cut after a whole word, or left to its hover: {:?}",
+        shown_of("unheld")
+    );
 
     let node = d2
         .scene

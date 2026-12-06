@@ -230,6 +230,45 @@ fn a_line_that_has_not_changed_for_months_still_has_its_end_label() {
 }
 
 #[test]
+fn end_labels_print_compact_figures_keep_names_whole_or_drop_them_and_no_line_is_filled() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let play = H1936 + 400 * 24;
+    let mut b = TimeChartBuilder::lines(H1936, play, "Manpower", Format::Integer);
+    b.line("ITA", who("Greater Italy", 0)).readings([(H1936, known(900_000)), (play, known(2_961_060))]);
+    b.line("ENG", who("Protektorat Bohmen-Mahren", 1)).readings([(H1936, known(400_000)), (play, known(905_120))]);
+    b.follow("ITA");
+    let m = b.build().unwrap().into_model();
+    for width in [800.0, 340.0] {
+        let d = draw(&kit, &m, None, &ChartState::default(), width, 320.0);
+        let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line");
+        assert_eq!(label("ITA").value.width, cx.shape("2.96M", scene_style::TypeRole::Data, None).width, "at {width} px the end label prints 2.96M, not 2,961,060");
+        assert_eq!(label("ENG").value.width, cx.shape("905K", scene_style::TypeRole::Data, None).width, "and 905K for 905,120");
+        assert!(label("ITA").printed.contains("2,961,060"), "the spoken figure stays exact: {}", label("ITA").printed);
+        for e in &d.layout.labels {
+            if let Some(n) = &e.name {
+                assert_eq!(n.width, cx.shape(&e.full_name, kit.styles.time_chart.end_label_font, None).width, "at {width} px {} is named in full or not at all", e.full_name);
+            }
+        }
+        assert!(d.layout.lines.iter().all(|l| !l.area), "lines are plain: even the followed country gets no fill under its line");
+    }
+    let narrow = draw(&kit, &m, None, &ChartState::default(), 340.0, 320.0);
+    assert!(narrow.layout.labels.iter().any(|e| e.name.is_none()), "a name that does not fit at 340 px is dropped whole, leaving its swatch");
+}
+
+#[test]
+fn a_stack_whose_bands_trade_places_tops_out_at_its_tallest_column_not_the_sum_of_band_peaks() {
+    let kit = Kit::new();
+    let end = H1936 + 400 * 24;
+    let mut b = TimeChartBuilder::stacked(H1936, end, "Share of World Tension", Format::Integer);
+    b.full(Fixed::integer(100));
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(80)), (H1936 + 200 * 24, known(20))]);
+    b.line("B", who("Belmont", 1)).readings([(H1936, known(20)), (H1936 + 200 * 24, known(80))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    assert_eq!(d.layout.axis.hi, 100.0, "every column totals 100, so the axis tops out at 100, not at 80 + 80 rounded up");
+}
+
+#[test]
 fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
     let kit = Kit::new();
     let end = H1936 + 40 * 24;

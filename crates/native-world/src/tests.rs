@@ -1709,6 +1709,7 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         let named = |empty: Option<&str>| (empty == Some(crate::game_score::NO_SCORE)) == zeroed;
         let empty = bars.spec.0.empty.as_deref().map(str::to_owned);
         assert!(named(empty.as_deref()), "the race ranked by {by} under {raw:?} says there is no current score only when the multipliers zero it: {empty:?}");
+        assert!(!zeroed || bars.rows.len() == 0, "with no current score the race draws no bars at all, not a lone zero bar: {} rows", bars.rows.len());
         let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
         let empty = rows.spec().empty.as_ref().map(|e| e.message.to_string());
         assert!(named(empty.as_deref()), "and so does the table ranked by {by} under {raw:?}: {empty:?}");

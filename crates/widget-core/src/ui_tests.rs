@@ -72,12 +72,51 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
     sorted.sort_unstable();
     assert_eq!(stages, sorted, "stages only grow as the width falls");
     assert_eq!(stages.first(), Some(&0));
-    assert_eq!(stages.last(), Some(&3));
+    assert_eq!(stages.last(), Some(&8));
     let tight = frame::layout(&c, 120.0, 300.0, true, &cx);
     let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
-    assert_eq!(controls, vec![FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "the last stage compacts every control and tightens gaps without hiding them");
+    assert_eq!(controls, vec![FrameControl::Country, FrameControl::Time, FrameControl::Menu], "the last stage keeps the country and time icons and moves the view into the gear");
+    assert_eq!(tight.folded, vec![FrameControl::ViewMenu], "the gear offers what the header folded away");
     assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "the last stage tightens left padding to 8");
     assert_eq!(tight.controls.last().unwrap().rect.x1, 120.0 - k.styles.frame.tight_pad_right, "the last stage tightens right padding to 4");
+}
+
+#[test]
+fn the_header_keeps_its_title_whole_and_compacts_the_measure_then_the_view_before_folding_them_into_the_gear() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let c = FrameContent { title: "Military Production Spending".into(), measure: Some("Fielded Manpower".into()), ..content() };
+    let mut seen = Vec::new();
+    for w in (120..=1000).rev().step_by(10) {
+        let l = frame::layout(&c, w as f32, 300.0, true, &cx);
+        let measure = l.measure.as_ref().map(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. }));
+        let view = l.controls.iter().find(|p| p.control == FrameControl::ViewMenu).map(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. }));
+        let (_, title) = l.title.as_ref().expect("a title");
+        if let Some(frame::Look::Chip { text: Some(t), .. }) = l.measure.as_ref().map(|p| &p.look) {
+            assert!(!t.truncated, "at {w} px the measure is named in full or shown as its icon, never cut");
+        }
+        if let Some(frame::Look::Chip { text: None, glyph, chevron, .. }) = l.measure.as_ref().map(|p| &p.look) {
+            assert!(glyph.is_some() && *chevron, "at {w} px a compact measure is an icon and a chevron");
+        }
+        if title.truncated {
+            assert!(measure.is_none() && view.is_none(), "at {w} px the title is cut only once the measure and view are in the gear");
+        }
+        if view != Some(true) {
+            assert_ne!(measure, Some(true), "at {w} px the measure compacts before the view does");
+        }
+        if view.is_none() {
+            assert!(measure.is_none(), "at {w} px the measure folds into the gear before the view does");
+        }
+        assert_eq!(l.folded.contains(&FrameControl::Measure), measure.is_none(), "at {w} px the gear offers the measure exactly when the header folded it");
+        assert_eq!(l.folded.contains(&FrameControl::ViewMenu), view.is_none(), "at {w} px and the view likewise");
+        seen.push((measure, view));
+    }
+    for want in [(Some(true), Some(true)), (Some(false), Some(true)), (Some(false), Some(false)), (None, Some(false)), (None, None)] {
+        assert!(seen.contains(&want), "the header passes through {want:?} as it narrows: {seen:?}");
+    }
+    let compact = frame::layout(&FrameContent { title: "Army Size".into(), measure: Some("Fielded Manpower".into()), ..content() }, 340.0, 300.0, true, &cx);
+    assert!(matches!(compact.measure.as_ref().map(|p| &p.look), Some(frame::Look::Chip { text: None, glyph: Some(_), .. })), "a short title at 340 px keeps its measure as icon and chevron");
+    assert!(!compact.title.as_ref().is_some_and(|(_, t)| t.truncated), "and its title whole");
 }
 
 #[test]
@@ -1203,7 +1242,7 @@ fn a_label_on_a_fill_takes_the_light_ink_whenever_it_clears_the_mark_floor() {
 fn axis_tick_labels_never_overlap_while_the_axis_eases() {
     use crate::out::{TickLabel, Ticks};
     let labels: Vec<TickLabel> = (0..=8).map(|i| TickLabel { key: scene_marks::Key::of(("tick", i)), at: i as f32 * 250_000.0, width: 60.0 }).collect();
-    let ticks = Ticks { axis: AxisKey(scene_marks::Key::of("axis")), origin: 100.0, sign: 1.0, gap: 6.0, labels, opacity: 1.0 };
+    let ticks = Ticks { axis: AxisKey(scene_marks::Key::of("axis")), origin: 100.0, sign: 1.0, gap: 6.0, reach: 0.0, labels, opacity: 1.0 };
     for shown in [1_000_000.0_f32, 1_100_000.0, 1_400_000.0, 2_000_000.0, 3_000_000.0, 6_000_000.0] {
         let scale = 500.0 / shown;
         let placed: Vec<(f32, f32)> = ticks.placed(scale, shown).into_iter().zip(&ticks.labels).filter_map(|(left, l)| left.map(|x| (x, x + l.width))).collect();
@@ -1213,6 +1252,18 @@ fn axis_tick_labels_never_overlap_while_the_axis_eases() {
         }
         assert!(placed.iter().all(|&(l, r)| l >= 100.0 - 0.5 && r <= 600.0 + 0.5), "labels stay within the axis: {placed:?}");
     }
+}
+
+#[test]
+fn the_last_tick_label_sits_centred_on_its_tick_when_the_axis_has_reach_past_its_end() {
+    use crate::out::{TickLabel, Ticks};
+    let labels: Vec<TickLabel> = (0..=3).map(|i| TickLabel { key: scene_marks::Key::of(("tick", i)), at: i as f32 * 1_000_000.0, width: 20.0 }).collect();
+    let tight = Ticks { axis: AxisKey(scene_marks::Key::of("axis")), origin: 100.0, sign: 1.0, gap: 6.0, reach: 0.0, labels, opacity: 1.0 };
+    let roomy = Ticks { reach: 40.0, ..tight.clone() };
+    let (shown, scale) = (3_000_000.0_f32, 300.0 / 3_000_000.0);
+    let last = |t: &Ticks| t.placed(scale, shown)[3].expect("the last label is placed");
+    assert_eq!(last(&tight), 380.0, "with no reach the last label is pushed left off its tick");
+    assert_eq!(last(&roomy), 390.0, "with reach into the value gutter it is centred on its tick at 400");
 }
 
 #[test]
@@ -1323,7 +1374,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("ticks", |out| {
             let labels = vec![crate::out::TickLabel { key: Key::of("tick"), at: 25.0, width: 20.0 }];
-            out.ticks(crate::out::Ticks { axis: AxisKey(Key::of("x")), origin: 0.0, sign: 1.0, gap: 4.0, labels, opacity: 1.0 }, 4.0, 50.0);
+            out.ticks(crate::out::Ticks { axis: AxisKey(Key::of("x")), origin: 0.0, sign: 1.0, gap: 4.0, reach: 0.0, labels, opacity: 1.0 }, 4.0, 50.0);
         }),
     ]
 }
@@ -2702,4 +2753,30 @@ fn static_single_mode_time_chip_has_no_chevron_no_plate_and_is_not_clickable() {
     let compact_chip = compact.controls.iter().find(|p| p.control == FrameControl::Time).expect("compact time chip");
     assert_eq!(compact_chip.rect.width(), cx.styles.frame.control_height);
     assert_eq!(compact_chip.rect.height(), cx.styles.frame.control_height);
+}
+
+#[test]
+fn chart_labels_fit_whole_words_keep_the_name_cut_after_a_word_or_are_dropped_never_cut_mid_word_or_tagged() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let role = scene_style::TypeRole::Body;
+    let width = |s: &str| cx.shape(s, role, None).width;
+    let fit = |text: &str, room: f32| cx.fit_words(text, role, room).map(|t| t.width);
+    let name = "Second Brazilian Republic";
+    assert_eq!(fit(name, width(name)), Some(width(name)), "a name that fits is drawn whole");
+    assert_eq!(fit(name, width("Second Brazilian\u{2026}") + 1.0), Some(width("Second Brazilian\u{2026}")), "a name that does not fit is cut after its last whole word");
+    assert_eq!(fit(name, width("Second\u{2026}")), Some(width("Second\u{2026}")), "a name keeps its first whole word before it would ever become its tag");
+    assert_eq!(fit(name, width("Second\u{2026}") - 1.0), None, "with no whole word room it is dropped, never shown as Sec\u{2026} or its tag");
+    assert_eq!(fit("Communism", width("Communism") - 1.0), None, "a single word that does not fit is dropped, never shown as Comm\u{2026}");
+    assert!(cx.fit_words(name, role, width("Second Brazilian\u{2026}") + 1.0).is_some_and(|t| !t.truncated), "the cut is the drawn text, not the shaper's ellipsis");
+}
+
+#[test]
+fn axis_ticks_drop_decimals_only_when_every_tick_is_whole() {
+    use scene_marks::motion::Decimal;
+    let two = crate::Format::Number(crate::NumberFormat::new(2));
+    let at = |units: &[i128], scale: u8| units.iter().map(|&u| Decimal { units: u, scale }).collect::<Vec<_>>();
+    assert_eq!(crate::paint::tick_labels(&at(&[0, 5, 10, 15, 20], 0), &two), ["0", "5", "10", "15", "20"], "5, not 5.00");
+    let mixed = crate::paint::tick_labels(&at(&[0, 25, 50], 1), &two);
+    assert!(mixed.iter().any(|l| l.contains('.')), "a fractional tick keeps every tick's decimals so they line up: {mixed:?}");
 }
