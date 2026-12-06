@@ -39,6 +39,7 @@ pub static ACES: Descriptor = Descriptor {
 
 const ACE_FIELDS: [&str; 8] = ["country", "assigned_wing", "alive", "death", "name", "surname", "callsign", "presentation"];
 const DESIGNS_AT: usize = HOLDER_TABLES.len();
+const LINKS: usize = DESIGNS_AT + 3;
 const AIR_ACES: usize = DESIGNS_AT + designs::INPUTS.len();
 const AIR_WINGS: usize = AIR_ACES + 1;
 const WING_EQUIPMENT: usize = AIR_ACES + 2;
@@ -709,6 +710,8 @@ impl Fold for Aces {
         let aces_changed = self.update_aces(&aces_in, at.hour);
         let equip_changed = self.update_equipment(&equip_in);
         let wings_changed = wings_in.whole || wings_in.moved || !wings_in.quiet();
+        let links_in = at.input(LINKS);
+        let links_changed = links_in.whole || links_in.moved || !links_in.quiet();
 
         let refusal = holding
             .refused()
@@ -727,7 +730,7 @@ impl Fold for Aces {
             self.refused = false;
         }
 
-        let dirty = recovered || aces_changed || equip_changed || wings_changed || holders_changed || design_changes.all || !design_changes.variants.is_empty();
+        let dirty = recovered || aces_changed || equip_changed || wings_changed || links_changed || holders_changed || design_changes.all || !design_changes.variants.is_empty();
         if !dirty {
             return;
         }
