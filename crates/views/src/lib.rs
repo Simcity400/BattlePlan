@@ -180,6 +180,7 @@ pub enum Program {
     HeatMatrix(PerHour<widget_heat::MatrixModel>),
     TimeChart(Stepping<widget_time_chart::TimeChartModel>),
     Timeline(Stepping<widget_timeline::TimelineModel>),
+    HistoryTable(Stepping<widget_table::TableModel>),
     HeatLanes(Stepping<widget_heat::LanesModel>),
     Log(log::LogProgram),
     Stamped(Stamped),
@@ -209,6 +210,7 @@ impl Program {
         match self {
             Program::TimeChart(s) => Some((s.trailing)(options)),
             Program::Timeline(s) => Some((s.trailing)(options)),
+            Program::HistoryTable(s) => Some((s.trailing)(options)),
             Program::HeatLanes(s) => Some((s.trailing)(options)),
             Program::Log(_) | Program::Stamped(Stamped::Log(_)) => Some(None),
             Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) | Program::Stamped(_) => None,
@@ -229,6 +231,7 @@ impl fmt::Debug for Program {
             Program::HeatMatrix(_) => "HeatMatrix",
             Program::TimeChart(_) => "TimeChart",
             Program::Timeline(_) => "Timeline",
+            Program::HistoryTable(_) => "HistoryTable",
             Program::HeatLanes(_) => "HeatLanes",
             Program::Log(_) => "Log",
             Program::Stamped(Stamped::Bars(_)) => "Stamped(Bars)",
