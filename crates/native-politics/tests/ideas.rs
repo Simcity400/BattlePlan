@@ -668,7 +668,7 @@ fn politics_idea_names_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&NAMES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 4, "13413 bytes 2c3e0f34106ac35165c612b1e06f734a0d915e4ad6363b00ab194bf08c1a4042");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 5, "13413 bytes 2c3e0f34106ac35165c612b1e06f734a0d915e4ad6363b00ab194bf08c1a4042");
 }
 
 #[test]
