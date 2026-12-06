@@ -32,4 +32,6 @@ crates/app-harness/goldens/*.png offscreen pictures our scene renderer drew from
 crates/app-shell/goldens/*.png offscreen pictures the headless native app drew from the synthetic recording, the golden images of its look test
 crates/scene-text/fonts/Inter-*.ttf the Inter variable font (SIL OFL 1.1): the subsets the UI already ships through @fontsource-variable/inter 5.3.0, converted from woff2, and Inter-symbols.ttf, cut from InterVariable.ttf in the official Inter 4.1 release at optical size 14 with the weight axis kept, holding the nine non-ASCII characters the widgets print and the at-most sign that mirrors the at-least sign
 crates/scene-text/fonts/LICENSE-Inter.txt copied-text the Inter font's SIL Open Font License, the standard text every OFL font ships
+crates/scene-text/fonts/theme/*.ttf the theme fonts (SIL OFL 1.1): Fraunces, Source Serif 4, IBM Plex Mono, IBM Plex Sans Condensed, Space Grotesk, Space Mono and Manrope from their official releases, subset to Latin
+crates/scene-text/fonts/theme/LICENSE-*.txt copied-text the theme fonts' SIL Open Font Licenses, the standard text every OFL font ships
 packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt copied-text the AppImage Type 2 runtime's MIT licence and static-library notice, standard upstream licence text
