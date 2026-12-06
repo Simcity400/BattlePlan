@@ -1,37 +1,22 @@
 use dataset::State;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
-use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Fixed, Format, Reason, TextValue, Value};
-use widget_table::{Stock, StockForm, TableBuilder, TableModel, TipLine, Who};
+use widget_core::{Direction, Format, Reason, TextValue, Value};
+use widget_table::{Kind, TableBuilder, TableModel, TipLine, Who};
 use widget_time_chart::TimeChartModel;
 
 use crate::organisations::filter_country_rows;
 use crate::stockpile::{ABSENT, BALANCE, NEED, PRODUCED, STOCKPILE, STORED};
 
-pub const LAYOUT: OptionSpec = OptionSpec {
-    name: "layout",
-    label: "Layout",
-    kind: OptionKind::Choice { choices: &[("sum", "Sum"), ("parts", "Balance And Its Parts")], default: "sum" },
-};
-const OPTIONS: &[OptionSpec] = &[COUNTRY, LAYOUT];
+const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const TABLE_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }];
 const TIME_READS: &[Read] = &[Read { dataset: &STOCKPILE, params: &[] }, HOLDERS, Read { dataset: &STOCKPILE, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its equipment stockpile.";
 const MISSING: &str = "The dataset holds no equipment stockpile readings";
 const EMPTY: &str = "No equipment in stockpile at this date.";
 const NO_NAME: &str = "The recording holds no name for this equipment type.";
-
-fn share(balance: &Value, need: &Value) -> Option<Fixed> {
-    let (balance, need) = (balance.measured()?, need.measured()?);
-    if need.is_zero() || need.is_negative() {
-        return None;
-    }
-    let numerator = balance.units().checked_mul(10i128.checked_pow(u32::from(need.scale()))?)?;
-    let denominator = need.units().checked_mul(10i128.checked_pow(u32::from(balance.scale()))?)?;
-    Fixed::from_ratio(numerator, denominator)
-}
 
 fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
@@ -40,19 +25,13 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<
     let column = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (stored, produced, need, balance) = (column(STORED.key)?, column(PRODUCED.key)?, column(NEED.key)?, column(BALANCE.key)?);
     let (name, art) = (t.column(dataset::NAME.key), t.column(dataset::ART.key));
-    let format = t.columns()[produced].format.clone();
+    let format = |at: usize| t.columns()[at].format.clone();
     let absent = dataset::rows::reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     let first = b.who("item", "Equipment").pinned().id();
-    let net = b.stock("net", "Short Or Over", t.columns()[balance].format.clone(), StockForm::Net).unsortable().priority(1).id();
-    let figures = match options.choice(LAYOUT.name) {
-        "parts" => b.stock("sum", "Balance A Day", format, StockForm::Balance),
-        _ => b.stock("sum", "Produced \u{2212} Need = Balance", format, StockForm::Sum),
-    }
-    .unit("Units Per Day")
-    .unsortable()
-    .keep()
-    .id();
+    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(3).absent(absent.clone()).id();
+    let needed = b.figure(NEED.key, NEED.label, format(need)).unit("Units").priority(2).absent(absent.clone()).id();
+    let left = b.figure_as(BALANCE.key, BALANCE.label, format(balance), Kind::TwoWay).unit("Units").priority(1).keep().absent(absent.clone()).id();
     b.sort(first, Direction::Ascending);
     let read = |row: usize, at: usize| t.cell(row, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
     for row in 0..t.len() {
@@ -64,13 +43,12 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<
             Some(Cell::Art(a)) => Who::new(named).art(a.clone()),
             _ => Who::new(named),
         };
-        let (made, needed, left) = (read(row, produced), read(row, need), read(row, balance));
-        let stock = Stock { share: share(&left, &needed), produced: made, need: needed, balance: left, ai: false };
         b.row(t.rows()[row].key.as_str())
             .who(first, who)
-            .stock(net, stock.clone())
-            .stock(figures, stock)
-            .tips(vec![TipLine::value(t.columns()[stored].label.clone(), read(row, stored), t.columns()[stored].format.clone())]);
+            .value(made, read(row, produced))
+            .value(needed, read(row, need))
+            .value(left, read(row, balance))
+            .tips(vec![TipLine::value(t.columns()[stored].label.clone(), read(row, stored), format(stored))]);
     }
     if t.is_empty() {
         b.empty(EMPTY, None);
