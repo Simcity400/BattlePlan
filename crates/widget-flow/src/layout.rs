@@ -343,7 +343,7 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     };
     let name_room = room_beside(&figure);
     let name_ink = if l.muted { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let name = cx.fit_label(&l.name.drawn, st.name_font, name_room);
+    let name = cx.fit_whole(&l.name.drawn, st.name_font, name_room);
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
     let name_ink = ink_of(&l.name, name_ink, cx);
     let flag_y = (f32::midpoint(row.0, row.0 + row.1) - f32::midpoint(st.flag_h, 0.0)).round();
@@ -487,7 +487,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     pen.marks.push(Mark::Follow(Some(Tween::new(anchor(&g), anchor(&follows.unwrap_or(g))))));
     if e.side == Side::Centre {
         let room = (c.columns.right - c.columns.left - st.node_bar_width).max(0.0);
-        let text = cx.fit_label(&name.drawn, st.name_font, room);
+        let text = cx.fit_whole(&name.drawn, st.name_font, room);
         let tx = x + f32::midpoint(w, 0.0) - f32::midpoint(text.width, 0.0);
         let ink = ink_of(&name, cx.ink(st.name_ink), cx);
         pen.text(tx, (g.bar.0 - st.centre_label_gap - st.centre_label_height, st.centre_label_height), text, ink);
@@ -696,15 +696,15 @@ fn headers(model: &FlowModel, body: Rect, top: f32, columns: &Columns, cx: &Ctx<
     let ink = cx.ink(st.header_ink);
     let half = f32::midpoint(body.width(), 0.0);
     if !s.left.is_empty() {
-        pen.text(body.x0, row, cx.fit_label(&s.left, st.header_font, half), ink);
+        pen.text(body.x0, row, cx.fit_whole(&s.left, st.header_font, half), ink);
     }
     if let Some(u) = &s.unit {
-        let t = cx.fit_label(u, st.header_font, half);
+        let t = cx.fit_whole(u, st.header_font, half);
         let mid = if s.form == Form::Centred { columns.centre + f32::midpoint(st.centre_bar_width, 0.0) } else { f32::midpoint(body.x0, body.x1) };
         pen.text(mid - f32::midpoint(t.width, 0.0), row, t, ink);
     }
     if !s.right.is_empty() {
-        let t = cx.fit_label(&s.right, st.header_font, half);
+        let t = cx.fit_whole(&s.right, st.header_font, half);
         pen.text(body.x1 - t.width, row, t, ink);
     }
     Some(pen.marks)

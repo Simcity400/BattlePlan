@@ -339,6 +339,39 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
 }
 
 #[test]
+fn a_narrow_card_cuts_text_only_after_a_whole_word() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    b.hero("fac", "Military factories of the homeland", Format::Integer, known(96)).change(known(90));
+    b.section("ready", text("Readiness of the armed forces"));
+    b.meter("ws", None, Who::named("War support among the population"), fraction(640), known(1));
+    let m = b.build().unwrap().into_model();
+    let words_of = |d: &Drawn| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut push = |t: &scene_marks::ShapedText| out.push(t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>());
+        for mk in d.layout.head.heroes.iter().flat_map(|h| h.drawn.marks.iter()).chain(d.layout.visible.iter().flat_map(|p| p.marks.iter())) {
+            match mk {
+                crate::Mark::Text { text, .. } => push(text),
+                crate::Mark::Meter(row) => row.marks.iter().for_each(|m| if let widget_meter::row::Mark::Text { text, .. } = m { push(text) }),
+                _ => {}
+            }
+        }
+        out
+    };
+    let whole: std::collections::HashSet<String> = words_of(&draw(&kit, &m, 900.0, 400.0)).iter().flat_map(|t| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).collect();
+    let mut cut = 0;
+    for w in [320.0, 240.0, 200.0, 160.0] {
+        for t in words_of(&draw(&kit, &m, w, 400.0)) {
+            if let Some(kept) = t.strip_suffix('\u{2026}') {
+                cut += 1;
+                assert!(kept.split_whitespace().last().is_some_and(|last| whole.contains(last)), "at {w} px {t:?} is cut inside a word");
+            }
+        }
+    }
+    assert!(cut > 0, "some width is narrow enough to shorten a text");
+}
+
+#[test]
 fn a_change_wedge_is_drawn_upright_and_turned_by_its_eased_slot_so_a_reversal_turns_over_instead_of_snapping() {
     let kit = Kit::new();
     let wedge = |m: &CardModel| {

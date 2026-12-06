@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn wrap_clamped_wraps_onto_two_lines_and_ellipsizes_overflow() {
+    fn wrap_clamped_wraps_onto_two_lines_and_ellipsizes_overflow_after_a_whole_word() {
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
         let styles = FamilyStyles::at(Scale::ONE);
         let text = MonoMeasure { em: 0.6 };
@@ -226,13 +226,16 @@ mod tests {
         let max_w = 120.0;
         let lines = cx.wrap_clamped(full, TypeRole::Body, max_w, 2);
         assert_eq!(lines.len(), 2);
-        assert!(!lines[0].truncated);
-        assert!(lines[1].truncated);
         assert!(lines[0].width <= max_w + 0.01);
         assert!(lines[1].width <= max_w + 0.01);
-        let second = glyph_text(&lines[1]);
+        let (first, second) = (glyph_text(&lines[0]), glyph_text(&lines[1]));
+        assert!(!first.contains('\u{2026}') && full.starts_with(&format!("{first} ")), "the first line is whole words: {first:?}");
         assert!(second.ends_with('\u{2026}'), "second line should end with ellipsis: {second:?}");
         assert_eq!(second.matches('\u{2026}').count(), 1);
+        let kept = second.trim_end_matches('\u{2026}');
+        assert!(full.contains(&format!("{kept} ")), "the second line is cut after a whole word, never inside one: {second:?}");
+        let narrow = cx.wrap_clamped("Organization", TypeRole::Body, 30.0, 2);
+        assert!(narrow.is_empty(), "a word that cannot show whole is left to the hover, not cut: {:?}", narrow.iter().map(glyph_text).collect::<Vec<_>>());
     }
 
     #[test]

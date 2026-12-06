@@ -71,12 +71,16 @@ impl<'a> Ctx<'a> {
         fits.checked_sub(1).and_then(|n| whole(&format!("{}\u{2026}", words(ends[n]))))
     }
 
+    pub fn fit_whole(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
+        self.fit_words(text, role, max_width).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
+    }
+
     pub fn wrap_clamped(&self, text: &str, role: TypeRole, max_width: f32, max_lines: usize) -> Vec<ShapedText> {
         if text.is_empty() || max_width <= 0.0 || max_lines == 0 {
             return Vec::new();
         }
         if max_lines == 1 {
-            return vec![self.fit_label(text, role, max_width)];
+            return self.fit_words(text, role, max_width).into_iter().collect();
         }
         let style = self.ty(role);
         let mut lines = Vec::new();
@@ -102,7 +106,7 @@ impl<'a> Ctx<'a> {
                 candidate.push(' ');
                 candidate.push_str(word);
                 if self.text.width(&candidate, &style) > max_width {
-                    lines.push(self.text.shape(&current, &style, Some(max_width)));
+                    lines.extend(self.fit_words(&current, role, max_width));
                     current.clear();
                     current.push_str(word);
                     if lines.len() + 1 == max_lines {
@@ -118,7 +122,7 @@ impl<'a> Ctx<'a> {
             }
         }
         if !current.is_empty() {
-            lines.push(self.text.shape(&current, &style, Some(max_width)));
+            lines.extend(self.fit_words(&current, role, max_width));
         }
         lines
     }

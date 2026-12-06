@@ -134,7 +134,7 @@ impl Pen<'_, '_> {
         let st = &self.cx.styles.card;
         let ink = if f.look.is_missing() { self.ink(st.missing_ink) } else { ink };
         let width = width.max(0.0);
-        let shaped = self.cx.fit_label(&f.drawn, font, width);
+        let shaped = self.cx.fit_whole(&f.drawn, font, width);
         if shaped.glyphs.is_empty() {
             return (x, x);
         }
@@ -190,7 +190,7 @@ pub fn hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let (x, y) = (rect.x0, rect.y0);
     let w = (rect.width() - st.hero_gap).max(0.0);
     let x1 = x + w;
-    let label = cx.fit_label(facts.label, st.label_font, w);
+    let label = cx.fit_whole(facts.label, st.label_font, w);
     pen.text(x, y + st.hero_label_y, label, cx.ink(st.label_ink));
     pen.shows(Field::Label, Shown::Exact);
     let v = facts.value.text();
@@ -215,7 +215,7 @@ pub fn hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
             if c.way() != Way::Flat {
                 tx += st.triangle_width + st.triangle_gap;
             }
-            let s = cx.fit_label(&t.drawn, st.label_font, (x1 - tx).max(0.0));
+            let s = cx.fit_whole(&t.drawn, st.label_font, (x1 - tx).max(0.0));
             let end = tx + s.width;
             pen.text(tx, cy, s, cx.ink(st.delta_ink));
             end
@@ -407,7 +407,7 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     } else {
         let room = (x1 - x).max(0.0);
         let shown = fit(l, room, cx);
-        let text = cx.fit_label(&l.items_text(shown), st.list_font, room);
+        let text = cx.fit_whole(&l.items_text(shown), st.list_font, room);
         pen.text(x, cy, text, cx.ink(st.list_ink));
         pen.shows(Field::Items, Shown::Exact);
     }
