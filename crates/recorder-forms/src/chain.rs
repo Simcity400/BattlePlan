@@ -72,7 +72,6 @@ fn spread(count: usize) -> impl Iterator<Item = u64> {
 
 struct Hour<'t> {
     table: &'t mut StateTable,
-    totals: bool,
     written: HashSet<Key>,
     doomed: Vec<Key>,
 }
@@ -82,10 +81,6 @@ impl Hour<'_> {
         let key = cell_key(row, column);
         self.written.insert(key);
         let ordinal = self.table.born(key);
-        if !self.totals {
-            self.table.set(ordinal, 0, FileCell::bytes(&cells::bytes(cell)));
-            return;
-        }
         match cells::split(cell) {
             Some((number, status)) => {
                 self.table.set(ordinal, total_number(0), FileCell::number(number));
@@ -103,7 +98,7 @@ impl Hour<'_> {
         let key_cell = cell_key(row, column);
         self.written.insert(key_cell);
         let ordinal = self.table.born(key_cell);
-        self.table.set(ordinal, if self.totals { total_status(0) } else { 0 }, FileCell::bytes(&key.bytes()));
+        self.table.set(ordinal, total_status(0), FileCell::bytes(&key.bytes()));
     }
 
     fn rank(&mut self, row: &Row) {
@@ -111,12 +106,8 @@ impl Hour<'_> {
         self.written.insert(key);
         let ordinal = self.table.born(key);
         let rank = row.rank as i64;
-        if self.totals {
-            self.table.set(ordinal, total_number(0), FileCell::number(rank));
-            self.table.set(ordinal, total_status(0), FileCell::bytes(&rank_status()));
-        } else {
-            self.table.set(ordinal, 0, FileCell::bytes(&rank.to_le_bytes()));
-        }
+        self.table.set(ordinal, total_number(0), FileCell::number(rank));
+        self.table.set(ordinal, total_status(0), FileCell::bytes(&rank_status()));
     }
 
     fn kill_row(&mut self, row: &Row, columns: &[Option<u32>], key: Option<u32>) {
@@ -294,7 +285,7 @@ impl ChainWriter {
                 if !self.totals {
                     self.rekey_packed(tables, state, keys.as_ref());
                 } else {
-                    let mut hour = Hour { table: tables.state(self.cells), totals: self.totals, written: HashSet::new(), doomed: Vec::new() };
+                    let mut hour = Hour { table: tables.state(self.cells), written: HashSet::new(), doomed: Vec::new() };
                     self.rekey(&mut hour, keys.as_ref(), &[]);
                     hour.settle();
                 }
@@ -431,7 +422,7 @@ impl ChainWriter {
             let row = shown.get(at).ok_or_else(|| invalid(format!("{}: an inserted row {at} is past the table", self.decl.name)))?;
             ids.push(row_id(row.key.as_str()));
         }
-        let mut hour = Hour { table: tables.state(self.cells), totals: self.totals, written: HashSet::new(), doomed: Vec::new() };
+        let mut hour = Hour { table: tables.state(self.cells), written: HashSet::new(), doomed: Vec::new() };
         for &at in delta.removed.iter().rev() {
             if at >= self.rows.len() {
                 return Err(invalid(format!("{}: a removed row {at} is past the rows written", self.decl.name)));
@@ -524,7 +515,7 @@ impl ChainWriter {
             }
             return Ok(());
         }
-        let mut hour = Hour { table: tables.state(self.cells), totals: self.totals, written: HashSet::new(), doomed: Vec::new() };
+        let mut hour = Hour { table: tables.state(self.cells), written: HashSet::new(), doomed: Vec::new() };
         for row in &self.rows {
             hour.kill_row(row, &self.columns, self.key);
         }
