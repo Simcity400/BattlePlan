@@ -343,7 +343,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if response.is_pointer_button_down_on() {
             look.pressed = Some(*ctl);
         }
-        if response.has_focus() {
+        if response.has_focus() && kit_ui::keyboard_led(&ctx) {
             look.focused = Some(*ctl);
         }
         if *ctl == Ctl::Search {
