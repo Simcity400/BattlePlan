@@ -399,17 +399,16 @@ fn marked_from(origin: i32, hour: i32, markers: &[(&str, i32, bool)]) -> TimeCha
     b.build().unwrap().into_model()
 }
 
-fn press_release(kit: &Kit, panel: &mut widget_core::Panel<TimeChart>, at: Point) -> Vec<Intent> {
-    let cx = kit.cx();
-    let mut i = panel.press(&cx, at, widget_core::Button::Primary);
-    i.extend(panel.release(&cx, at, widget_core::Button::Primary));
+fn press_release(cx: &Ctx<'_>, panel: &mut widget_core::Panel<TimeChart>, at: Point) -> Vec<Intent> {
+    let mut i = panel.press(cx, at, widget_core::Button::Primary);
+    i.extend(panel.release(cx, at, widget_core::Button::Primary));
     i
 }
 
 #[test]
 fn an_icon_keeps_its_pixel_hit_width_when_the_campaign_window_grows() {
     let kit = Kit::new();
-    let cx = kit.cx();
+    let cx = kit.cx().with_art(&super::reading::Placed);
     let a = marked(H1936 + 100, &[("m", H1936 + 50, true)]);
     let mut b = a.clone();
     let mut st = a.step(H1936 + 200).unwrap();
@@ -425,13 +424,13 @@ fn an_icon_keeps_its_pixel_hit_width_when_the_campaign_window_grows() {
     panel.pose(&cx, &Clock::still(1.0));
     let centre = l.plot.x0 + (icon.at - l.window_next.0) * l.plot.width() / (l.window_next.1 - l.window_next.0);
     let at = Point::new(centre + 7.0, l.marker_lane.centre().y);
-    assert_eq!(press_release(&kit, &mut panel, at), vec![Intent::Seek { hour: H1936 + 50 }], "the icon is still 18 px wide at the end of the glide, so 7 px right of its centre is the icon");
+    assert_eq!(press_release(&cx, &mut panel, at), vec![Intent::Seek { hour: H1936 + 50 }], "the icon is still 18 px wide at the end of the glide, so 7 px right of its centre is the icon");
 }
 
 #[test]
 fn a_marker_cannot_take_a_tick_click_before_its_own_slot_is_half_visible() {
     let kit = Kit::new();
-    let cx = kit.cx();
+    let cx = kit.cx().with_art(&super::reading::Placed);
     let mut panel = shown_panel(&kit, marked(H1936 + 100, &[("tick", H1936 + 50, false)]), (700.0, 300.0));
     panel.set_model(widget_core::model::Valid::new(marked(H1936 + 100, &[("tick", H1936 + 50, false), ("icon", H1936 + 51, true)])).unwrap(), None);
     panel.rebuild(&cx, Fades { enter: 0.25, exit: 0.25 });
@@ -441,9 +440,9 @@ fn a_marker_cannot_take_a_tick_click_before_its_own_slot_is_half_visible() {
     let at = Point::new(icon.hit.centre().x, l.marker_lane.centre().y);
     assert!((l.to_px(tick.at) - at.x).abs() < f32::midpoint(kit.styles.time_chart.marker_icon, 0.0), "the tick reaches under the icon's centre");
     panel.pose(&cx, &Clock::still(0.0));
-    assert_eq!(press_release(&kit, &mut panel, at), vec![Intent::Seek { hour: H1936 + 50 }], "the entering icon is invisible, so the tick under it takes the click");
+    assert_eq!(press_release(&cx, &mut panel, at), vec![Intent::Seek { hour: H1936 + 50 }], "the entering icon is invisible, so the tick under it takes the click");
     panel.pose(&cx, &Clock { dt: 0.25, ..Clock::still(0.0) });
-    assert_eq!(press_release(&kit, &mut panel, at), vec![Intent::Seek { hour: H1936 + 51 }], "the icon has entered and is painted over the tick");
+    assert_eq!(press_release(&cx, &mut panel, at), vec![Intent::Seek { hour: H1936 + 51 }], "the icon has entered and is painted over the tick");
 }
 
 fn trailing_glide() -> (TimeChartModel, TimeChartModel) {

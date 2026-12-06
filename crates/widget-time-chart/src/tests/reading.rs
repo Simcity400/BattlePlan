@@ -194,7 +194,7 @@ impl widget_core::ArtAtlas for Placeholder {
     }
 }
 
-struct Placed;
+pub(super) struct Placed;
 
 impl widget_core::ArtAtlas for Placed {
     fn sprite(&self, _: &str, _: scene_marks::ArtSize) -> Option<scene_marks::ArtId> {
