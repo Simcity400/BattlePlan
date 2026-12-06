@@ -858,10 +858,11 @@ fn narrow_matrix_column_headers_keep_country_names_never_tags_with_full_tooltip_
     let per = d.layout.columns.iter().find(|c| &*c.key == "PER").unwrap();
     let unk = d.layout.columns.iter().find(|c| &*c.key == "UNK").unwrap();
     let afg_drawn = glyphs(&afg.label.as_ref().unwrap().1);
-    assert!(afg_drawn != "AFG" && "Afghanistan".starts_with(afg_drawn.trim_end_matches('\u{2026}')), "an overflowing column keeps the start of its name, never its tag: {afg_drawn:?}");
+    assert!(afg_drawn.is_empty() || afg_drawn == "Afghanistan", "a one-word name too long for its column is left to its hover, never cut inside the word or replaced by its tag: {afg_drawn:?}");
     assert_eq!(glyphs(&per.label.as_ref().unwrap().1), "Iran", "a name that fits is drawn whole beside one that overflows");
     let unk_drawn = glyphs(&unk.label.as_ref().unwrap().1);
-    assert!(unk_drawn.ends_with('\u{2026}'), "untagged column keeps ellipsis truncation, got {unk_drawn:?}");
+    let kept = unk_drawn.trim_end_matches('\u{2026}');
+    assert!(unk_drawn.is_empty() || (unk_drawn.ends_with('\u{2026}') && "Target not known".starts_with(&format!("{kept} "))), "an overflowing name is cut after a whole word: {unk_drawn:?}");
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::ColumnHeader && n.name == "Afghanistan"));
     assert!(nodes.iter().any(|n| n.role == Role::ColumnHeader && n.name == "Iran"));

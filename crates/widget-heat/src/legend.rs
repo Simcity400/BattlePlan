@@ -148,7 +148,7 @@ pub fn place(legend: &Legend, rect: Rect, step: f32, ramp_radius: f32, cx: &Ctx<
     let middle = |r: usize| f32::midpoint(band(r).0, band(r).0 + row_h);
     let sw = |x: f32, r: usize| Rect::from_size(x, (middle(r) - f32::midpoint(l.swatch, 0.0)).round(), l.swatch, l.swatch);
     let text = |marks: &mut Vec<Mark>, x: f32, r: usize, s: &str| -> f32 {
-        let t = cx.shape(s, l.font, Some((rect.x1 - x).max(0.0)));
+        let t = cx.fit_whole(s, l.font, (rect.x1 - x).max(0.0));
         let w = t.width;
         let (y, h) = band(r);
         marks.push(Mark::Text { origin: Point::new(x.round(), baseline(y, h, &t)), text: t, ink });

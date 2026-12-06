@@ -216,6 +216,36 @@ fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
 }
 
 #[test]
+fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let names = ["Strait of Gibraltar Approaches", "Western Mediterranean Sea", "Bay of Biscay"];
+    let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+    for (i, n) in names.iter().enumerate() {
+        let k = i.to_string();
+        b.lane(&k, LaneHead::named(n));
+        b.run(&k, s, None, level(known(40)));
+    }
+    let m = b.build().unwrap();
+    let mut cut = 0;
+    for w in [520.0, 360.0, 280.0, 220.0] {
+        let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(w, 220.0));
+        for p in &d.layout.visible {
+            let Some((_, t, _)) = &p.name else { continue };
+            let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
+            match t.strip_suffix('\u{2026}') {
+                Some(kept) => {
+                    cut += 1;
+                    assert!(names.iter().any(|n| n.starts_with(&format!("{kept} "))), "at {w} px {t:?} is cut inside a word");
+                }
+                None => assert!(t.is_empty() || names.contains(&t.as_str()), "at {w} px {t:?} is a name cut without saying so"),
+            }
+        }
+    }
+    assert!(cut > 0, "some width is narrow enough to shorten a name");
+}
+
+#[test]
 fn every_drawn_tile_eases_its_place_and_ramp_colour_on_the_shared_follower() {
     let kit = Kit::new();
     let d = draw::<HeatLanes>(&kit, &convoy(140), None, &LanesState::default(), body(720.0, 220.0));

@@ -574,6 +574,29 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
 }
 
 #[test]
+fn a_narrow_table_shows_a_name_whole_or_cut_after_a_whole_word_and_never_inside_one() {
+    let kit = Kit::new();
+    let names = ["Union of Soviet Socialist Republics", "Greater Germanic Reich", "Kingdom of Yugoslavia"];
+    let m = scoreboard(1, &[("SOV", names[0], known(30), known(1)), ("GER", names[1], known(20), known(2)), ("YUG", names[2], known(10), known(3))]);
+    let mut cut = 0;
+    for w in [420.0, 300.0, 240.0, 200.0, 170.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        for p in &d.layout.placed {
+            for t in texts(p).into_iter().filter(|t| t.chars().any(char::is_alphabetic)) {
+                match t.strip_suffix('\u{2026}') {
+                    Some(kept) => {
+                        cut += 1;
+                        assert!(names.iter().any(|n| n.starts_with(&format!("{kept} "))), "at {w} px {t:?} is cut inside a word");
+                    }
+                    None => assert!(names.contains(&t.as_str()) || !names.iter().any(|n| n.starts_with(&t) && n.len() > t.len()), "at {w} px {t:?} is a name cut without saying so"),
+                }
+            }
+        }
+    }
+    assert!(cut > 0, "some width is narrow enough to shorten a name");
+}
+
+#[test]
 fn a_pending_name_reads_as_loading_in_print_speech_and_tooltip() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
