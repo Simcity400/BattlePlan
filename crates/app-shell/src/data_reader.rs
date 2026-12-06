@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use dashboard_engine::given::{self, cell_reason, not_given};
 use dashboard_engine::{Content, Found, Live, OnReader, Request};
 use dataset::chart_read;
 use dataset::level::Held;
@@ -14,31 +15,17 @@ use recording_facts::session::NO_IDENTITIES;
 use replay::campaign::recorded::Recorded;
 use views::{Base, Gain, Scope};
 use widget_core::model::Cell;
-use widget_core::{TextValue, Value};
+use widget_core::TextValue;
 
 use super::{Reads, Refused};
 
 pub const NO_NUMBER: &str = "names no history number, so this command cannot name it";
-pub const NOT_GIVEN: &str = "is not given by this recording format yet";
 pub const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
 
-const NOT_READ_YET: [&str; 4] = [
-    NO_IDENTITIES,
-    recording_facts::session::NO_TENURES,
-    recording_facts::session::NO_COMMANDS,
-    recording_facts::definitions::NO_DEFINITIONS,
-];
+const WRITTEN_ONLY: [&str; 3] = [NO_IDENTITIES, recording_facts::session::NO_TENURES, recording_facts::session::NO_COMMANDS];
 
 fn not_read_yet(text: &str) -> Option<&'static str> {
-    NOT_READ_YET.into_iter().find(|why| text.contains(why))
-}
-
-fn cell_reason(cell: &Cell) -> Option<&str> {
-    match cell {
-        Cell::Value(Value::Partial { reason, .. } | Value::NotRecorded(reason) | Value::NotApplicable(reason) | Value::Pending(reason))
-        | Cell::Text(TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason)) => Some(reason.as_str()),
-        _ => None,
-    }
+    given::not_read_yet(text).or_else(|| WRITTEN_ONLY.into_iter().find(|why| text.contains(why)))
 }
 
 fn kind_of(descriptor: &Descriptor, key: &str) -> Option<CellKind> {
@@ -80,10 +67,6 @@ impl Reading {
             Found::Nothing | Found::Outside | Found::Gap(_) | Found::Failed(_) | Found::NotOverTime(_) | Found::NotShown(_) => None,
         }
     }
-}
-
-fn not_given(instance: &Instance, why: &str) -> String {
-    format!("{instance} {NOT_GIVEN}: {why}")
 }
 
 fn written_as_window(instance: &Instance) -> bool {
