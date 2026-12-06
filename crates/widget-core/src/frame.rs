@@ -235,10 +235,10 @@ fn country_icon(c: &CountryChip) -> Option<Icon> {
     c.art.as_ref().and_then(|a| Icon::from_handle(&a.handle))
 }
 
-fn country_art_size(c: &CountryChip, f: &FrameStyle) -> Option<(f32, f32)> {
+fn country_art_size(c: &CountryChip, f: &FrameStyle, form: Form) -> Option<(f32, f32)> {
     if country_icon(c).is_some() {
         Some((f.chip_icon_size, f.chip_icon_size))
-    } else if c.art.is_some() {
+    } else if c.art.as_ref().is_some_and(|a| form == Form::Full || a.why_missing().is_none()) {
         Some((f.chip_flag_w, f.chip_flag_h))
     } else {
         None
@@ -265,7 +265,7 @@ impl Measure<'_, '_> {
 
     fn country(&self, c: &CountryChip, form: Form) -> f32 {
         let f = &self.cx.styles.frame;
-        let art = country_art_size(c, f).or_else(|| (form == Form::Icon).then_some((f.chip_icon_size, f.chip_icon_size)));
+        let art = country_art_size(c, f, form).or_else(|| (form == Form::Icon).then_some((f.chip_icon_size, f.chip_icon_size)));
         if form != Form::Full && let Some((aw, _)) = art {
             let counted = c.count.map_or(f.country_compact_gap, |n| f.country_gap + self.w(&n.to_string(), TypeRole::Ui) + f.country_chevron_gap);
             return (f.country_pad_left + aw + counted + f.chevron_size + f.country_compact_pad_right).ceil();
@@ -510,7 +510,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
         FrameControl::Country => {
             let c = content.country.as_ref().expect("country chip");
             let compact = st.country != Form::Full;
-            let flag = country_art_size(c, f).map(|(w, h)| centred_box(rect.x0 + f.country_pad_left, w, h));
+            let flag = country_art_size(c, f, st.country).map(|(w, h)| centred_box(rect.x0 + f.country_pad_left, w, h));
             let glyph = (st.country == Form::Icon && flag.is_none()).then(|| (centred_box(rect.x0 + f.country_pad_left, f.chip_icon_size, f.chip_icon_size), Icon::Flag));
             let text = match (compact && (flag.is_some() || glyph.is_some()), c.count) {
                 (false, _) => Some(cx.shape(&c.label, TypeRole::Ui, None)),
