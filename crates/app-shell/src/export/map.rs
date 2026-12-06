@@ -4,7 +4,7 @@ use std::time::Duration;
 use app_capture::capture::{ReadbackSlot, RenderTarget};
 use app_state::map::{Camera, Kept};
 use scene_marks::{Fades, Rect, Scene};
-use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, WidgetId};
+use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
 use scene_style::{ColourRole, FamilyStyles, Scale, Tokens};
 use scene_text::TextSystem;
 use video_export::readiness::{Missing, Readiness, Waiting};
@@ -107,7 +107,7 @@ impl Map {
         let view = embed::View { area: embed::Area { x: 0, y: 0, width, height }, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false };
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
-        card.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));
+        card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
         card.set_tier(GlassTier::Full);
         let widget = card.add_widget(Placement { rect: Rect::new(0.0, 0.0, width as f32, height as f32), layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
