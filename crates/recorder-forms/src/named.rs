@@ -94,6 +94,7 @@ const SINKING: &str = "A sunk ship's name, class, picture, sea zone and cause co
 const DECISION: &str = "A decision, its category and its place are named by its token and state target with the deciding country's tag, cosmetic tag and ruling group at the hour, which the recorder does not keep per row in this format";
 const EVENT: &str = "An event's title, option, option letter, description and picture are named by its event token and option, which the recorder does not keep per row in this format";
 const CONSTRUCTION: &str = "A project's building and place are named by its building type token and state ids, which the recorder does not keep per row in this format";
+const MONTH_PART: &str = "A month's part is named from its source, its army group's recorded name or its equipment type, which this row keeps no key of";
 const SERVICE: &str = "A service record entry's title, picture and place come from its kind, medal token and province or state id, which the recorder does not keep per row in this format";
 const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
 const EQUIPMENT_PART: &str = "An equipment type, design or cause is named from its token, design or cause, which this row keeps none of";
@@ -245,6 +246,8 @@ pub const NAMINGS: &[Naming] = &[
     ),
     resolved(naming("production.construction-log", None, CONSTRUCTION), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
     resolved(naming("land.service-record", None, SERVICE), Some("title"), &["art", "title", "place"], native_land::service_record::named),
+    resolved(naming("land.losses-month-totals", None, MONTH_PART), Some(dataset::NAME.key), &[dataset::NAME.key], native_land::losses_month_totals::named),
+    resolved(naming("land.equipment-losses-months", None, MONTH_PART), Some(dataset::NAME.key), &[dataset::NAME.key], native_land::losses_month_totals::named),
     with_children(
         resolved(naming("diplomacy.peace-log", None, PEACE), Some("winner"), &["winner", "winner-art", "loser", "loser-art", "terms"], native_diplomacy::peace_log::named),
         native_diplomacy::peace_log::child_columns,

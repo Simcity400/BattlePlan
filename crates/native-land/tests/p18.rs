@@ -448,6 +448,12 @@ fn losses_months_campaign() -> Campaign {
                 CombatLogManpowerRow { country: 100, group: 3, ordinal: 0, reason: 0, date: LOSSES_JAN_END, losses_0: 999, losses_1: 999, losses_2: 999 },
                 CombatLogManpowerRow { country: 100, group: 4, ordinal: 0, reason: 0, date: LOSSES_JAN_END, losses_0: 888, losses_1: 888, losses_2: 888 },
             ];
+            if hour >= feb_start_u32 + 3 {
+                mp.retain(|row| row.group != 2);
+            }
+            if hour >= feb_start_u32 + 11 {
+                mp.retain(|row| row.date != LOSSES_JAN_END);
+            }
             if hour >= feb_start_u32 + 2 {
                 mp.push(CombatLogManpowerRow { country: 100, group: 1, ordinal: 1, reason: 0, date: LOSSES_FEB_START + 2, losses_0: 310, losses_1: 45, losses_2: 0 });
             }
@@ -505,7 +511,7 @@ fn land_losses_months_sums_surviving_armies_per_calendar_month_and_resets_at_mon
 }
 
 #[test]
-fn land_losses_months_stored_bytes_and_version_pin() {
+fn land_losses_months_stored_bytes_and_version_pins() {
     let ordinary = losses_months_campaign();
     let cuts = [6, 12];
     let reg = Registration::Stream(&losses_months::DATASET);
@@ -513,6 +519,17 @@ fn land_losses_months_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&ordinary, reg, &instance, &cuts).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&ordinary, reg, &instance, &cuts, 1, "2075 bytes b74dbc09bfa06219b9d69b59866a61086ff2160763f2c037673151cd6acdc6dc");
+
+    let totals = Registration::Chain(&losses_month_totals::DATASET);
+    for (stack, pin) in [("source", "1504 bytes 0512d02593210a4e3851d91b8657a999092bdc30e5c3da2f9a6714029c5c178c"), ("army-group", "1556 bytes baa4fd7f142421f40c73997cb0565514ecab5a8a4ea449feb4d79463a88f440d")] {
+        let instance = LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.params([("stack", stack)]).unwrap());
+        bake::testing::check_dataset(&ordinary, totals, &instance, &cuts).unwrap();
+        bake::testing::assert_pin(&ordinary, totals, &instance, &cuts, 2, pin);
+    }
+    let equipment = Registration::Chain(&equipment_losses_months::DATASET);
+    let instance = EQUIPMENT_LOSSES_MONTHS.instance(EQUIPMENT_LOSSES_MONTHS.defaults());
+    bake::testing::check_dataset(&equipment_campaign(), equipment, &instance, &cuts).unwrap();
+    bake::testing::assert_pin(&equipment_campaign(), equipment, &instance, &cuts, 2, "1566 bytes c2b46be305852bd7ac7dc2489a8be926ad9b4251b548a5be50f288b877365588");
 }
 
 fn whole_at(state: &State, key: &str, column: &str) -> Option<i64> {
@@ -530,7 +547,7 @@ fn named(value: Option<TextValue>) -> Option<String> {
 }
 
 #[test]
-fn land_losses_month_totals_lists_each_month_the_combat_log_holds_by_source_and_army_group() {
+fn land_losses_month_totals_keeps_each_month_the_combat_log_held_by_source_and_army_group() {
     let campaign = losses_months_campaign();
     let (jan, feb) = (month_bucket(LOSSES_JAN_END), month_bucket(LOSSES_FEB_START));
     let reg = Registration::Chain(&losses_month_totals::DATASET);
@@ -551,7 +568,10 @@ fn land_losses_month_totals_lists_each_month_the_combat_log_holds_by_source_and_
     assert_eq!(source[&LOSSES_JAN_END].table.rows().len(), 3, "before February's row is written, only January is held");
     assert!(source[&(LOSSES_FEB_START + 5)].missing.as_deref().is_some_and(|why| why.contains("Combat log manpower")), "an incomplete combat log refuses the hour");
     assert!(source[&(LOSSES_FEB_START + 8)].missing.is_some(), "a gap refuses the hour");
-    assert_eq!(source[&(LOSSES_FEB_START + 12)].table.rows().len(), 6, "after the gap the table is read again whole");
+    let after = &source[&(LOSSES_FEB_START + 12)];
+    let mut rows: Vec<(String, Option<i64>)> = after.table.rows().iter().map(|row| (row.key.as_str().to_owned(), whole_at(after, row.key.as_str(), "amount"))).collect();
+    rows.sort();
+    assert_eq!(rows, expected, "January keeps its figure at its last hour after an army's row leaves it, a gap passes and the log drops the month");
 
     let grouped = bake::testing::states(&campaign, reg, &LOSSES_MONTH_TOTALS.instance(LOSSES_MONTH_TOTALS.params([("stack", "army-group")]).unwrap()));
     let at = &grouped[&(LOSSES_FEB_START + 2)];

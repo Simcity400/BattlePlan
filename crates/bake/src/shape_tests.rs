@@ -63,6 +63,8 @@ shapes! {
     a_recorded_shape_assembles_land_leader_commands: "land.leader-commands",
     a_recorded_shape_assembles_land_leader_command_names: "land.leader-command-names",
     a_recorded_shape_assembles_land_service_record: "land.service-record",
+    a_recorded_shape_assembles_land_losses_month_totals: "land.losses-month-totals",
+    a_recorded_shape_assembles_land_equipment_losses_months: "land.equipment-losses-months",
     a_recorded_shape_assembles_intelligence_raids: "intelligence.raids",
     a_recorded_shape_assembles_air_aces: "air.aces",
     a_recorded_shape_assembles_air_bombing: "air.bombing",

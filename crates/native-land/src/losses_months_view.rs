@@ -24,7 +24,7 @@ pub const PARTS_SHOWN: usize = 8;
 pub const MANPOWER_STACK: OptionSpec = OptionSpec {
     name: STACK.name,
     label: "Stack",
-    kind: OptionKind::Choice { choices: &[("source", "By Source (Ground, Air, Navy)"), ("army-group", "By Army Group (Current)")], default: "source" },
+    kind: OptionKind::Choice { choices: &[("source", "By Source (Ground, Air, Navy)"), ("army-group", "By Army Group")], default: "source" },
 };
 
 pub const DETAIL: &str = "army:losses-month";
@@ -233,7 +233,7 @@ pub const LEDGER: OptionSpec = OptionSpec {
 pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
     name: EQUIPMENT_STACK_PARAM.name,
     label: "Stack",
-    kind: OptionKind::Choice { choices: &[("type", "By Equipment Type"), ("army-group", "By Army Group (Current)")], default: "type" },
+    kind: OptionKind::Choice { choices: &[("type", "By Equipment Type"), ("army-group", "By Army Group")], default: "type" },
 };
 
 const fn equipment(measure: &'static str, nothing: &'static str) -> MonthTable<'static> {
