@@ -1478,7 +1478,7 @@ fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
 }
 
 #[test]
-fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switches_back() {
+fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_page_then_switches_back() {
     use app_shell::arrange::*;
     let run = Run::new("edit");
     let recording = run.recording("campaign");
@@ -1498,8 +1498,8 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "snapshot": run.path("editing.json") }), json!({ "shot": run.path("editing.png") })],
         vec![json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowLeft" } }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "snapshot": run.path("moved.json") })],
-        vec![json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
-        vec![json!({ "press": "Layout: Tall" }), frames(2), json!({ "press": "Default" }), frames(2), json!("settle"), frames(1)],
+        vec![json!({ "press": app_shell::frame::input::SAVE_OPTIONS }), frames(2), json!({ "press": SAVE_AS_PAGE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Tall" }), frames(1), json!({ "press": SAVE }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("saved.json") })],
+        vec![json!({ "press": probe["app"]["page"]["label"].as_str().unwrap() }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
     let editing = run.snapshot("editing.json");
@@ -1510,11 +1510,13 @@ fn edit_mode_moves_and_resizes_a_widget_and_saves_it_as_a_new_layout_then_switch
     assert_eq!(cell(&moved)["h"].as_u64().unwrap(), cell(&probe)["h"].as_u64().unwrap() + 1, "one cell taller");
     let saved = run.snapshot("saved.json");
     assert_eq!(saved["app"]["page"]["state"], "viewing");
-    assert_eq!(saved["app"]["page"]["layout"], "Tall");
-    let layouts: Vec<String> = written_pages(&run)["pages"][0]["layouts"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(layouts, ["Default", "Tall"], "the new layout is saved beside the old one");
-    assert_eq!(end["app"]["page"]["layout"], "Default", "the layout menu switches back");
-    assert_eq!(cell(&end), cell(&probe));
+    assert_eq!(saved["app"]["page"]["label"], "Tall");
+    assert_eq!(cell(&saved), cell(&moved), "the new page holds the moved widget");
+    let written = written_pages(&run);
+    let labels: Vec<&str> = written["pages"].as_array().unwrap().iter().map(|page| page["label"].as_str().unwrap()).collect();
+    assert_eq!(&labels[..2], [probe["app"]["page"]["label"].as_str().unwrap(), "Tall"], "the new page is saved right after the page it came from");
+    assert_eq!(end["app"]["page"]["label"], probe["app"]["page"]["label"], "the sidebar switches back");
+    assert_eq!(cell(&end), cell(&probe), "the page it came from keeps its saved layout");
 }
 
 #[test]
@@ -1528,8 +1530,8 @@ fn discarding_and_resetting_an_edited_layout_ask_first() {
     let steps = script([
         opened(&recording),
         vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DISCARD }), frames(2), json!({ "snapshot": run.path("discarded.json") })],
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": RESET }), frames(2), json!({ "snapshot": run.path("reset-clean.json") }), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2), json!({ "key": { "name": "ArrowDown", "shift": true } }), frames(2), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": CONFIRM_RESET }), frames(2), json!({ "snapshot": run.path("reset-clean.json") }), json!({ "press": DISCARD }), frames(2), json!({ "press": CONFIRM_DISCARD }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
     assert_eq!(run.snapshot("asking.json")["app"]["page"]["state"], "confirming-discard");
@@ -1682,7 +1684,7 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
         vec![json!({ "resize": [1920, 1080] }), frames(2), json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2)],
         add(segmented),
         add(single),
-        vec![json!({ "press": CLOSE_PICKER }), frames(2), json!({ "press": DONE }), frames(2), json!({ "press": NAME }), frames(1), select_all.clone(), json!({ "text": "Switched" }), frames(1), json!({ "press": SAVE_NEW }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
+        vec![json!({ "press": CLOSE_PICKER }), frames(2), json!({ "press": DONE }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
     ];
     let added = run.play(script(steps(&recording)), &[]);
     assert_eq!(added["app"]["page"]["state"], "viewing", "the layout was saved: {:?}", notices(&added));
@@ -3609,12 +3611,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("map_mods.rs", "section", PLATE, &[]),
     ("map_mods.rs", "inherit", PANEL, &[]),
     ("map_mods.rs", "inherit", PLATE, &[]),
-    ("arrange.rs", "tool", CHROME, &[]),
-    ("arrange.rs", "labelled_tool", CHROME, &[]),
     ("icons.rs", "button", CHROME, &[]),
     ("popovers.rs", "page_actions", PLATE, &[]),
-    ("popovers.rs", "layout_menu", CHROME, &[]),
-    ("popovers.rs", "layout_popover", PLATE, &[]),
     ("popovers.rs", "speed_menu", CHROME, &[]),
     ("popovers.rs", "speed_popover", PLATE, &[]),
     ("popovers.rs", "custom_speed_form", PLATE, &[]),
@@ -3622,7 +3620,6 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("popovers.rs", "undo_toast", PLATE, &[]),
     ("popovers.rs", "rename_page_modal", PLATE, &[]),
     ("popovers.rs", "confirm_modal", PLATE, &[]),
-    ("popovers.rs", "naming_modal", PLATE, &[]),
     ("popovers.rs", "catalogue_modal", PLATE, &[]),
     ("popovers.rs", "catalogue_search_bar", PLATE, &[]),
     ("popovers.rs", "catalogue_rail_row", PLATE, &[]),
@@ -3694,7 +3691,6 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("settings_page.rs", "updates", PANEL, &[]),
     ("settings_page.rs", "diagnostics_page", PANEL, &[]),
     ("settings_page.rs", "prompt", PLATE, &[]),
-    ("details/aircraft.rs", "trigger", CHROME, &[]),
     ("details/aircraft.rs", "popover", PLATE, &[]),
     ("details/aircraft.rs", "icon_button", PLATE, &[]),
     ("details/aircraft.rs", "header_bar", PLATE, &[]),

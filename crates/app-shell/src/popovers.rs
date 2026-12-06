@@ -4,14 +4,14 @@ use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
 use app_state::layout::{Change, Countries, Group, OptionEntry, OptionKind, OptionValue, PageId, PickerTarget, Placement, PlacementId, PresetEntry, Reads, TimeKind, TimeMode, ViewEntry, ViewRef};
 use app_state::session::{Campaign, Slot};
-use app_state::pages::{PageTask, PagesEvent, Panel, SaveAs, Shift};
+use app_state::pages::{PageTask, PagesEvent, Panel, Shift};
 use app_state::playback::{PlaybackEvent, Speed};
 use egui::{Color32, CornerRadius, Id, Order, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
 
 use crate::arrange::{
     ADD, ADD_BELOW, CANCEL, CHOICES, CLEAR_COUNTRIES, CLEAR_COUNTRY, CLOSE, CLOSE_PICKER, CONFIRM_DELETE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
-    DELETE_PAGE, EDIT, FIND_VIEW, FOLLOW_HEADER, LAYOUT_MENU, NAME, NOT_AVAILABLE, NOT_READ_YET, NOTHING_TO_CHOOSE, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, SAVE_NEW, Spot,
+    DELETE_PAGE, FIND_VIEW, FOLLOW_HEADER, NAME, NOT_AVAILABLE, NOT_READ_YET, NOTHING_TO_CHOOSE, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, Spot,
     TITLE, UNDO, ZOOM, editing, own_views, view_name,
 };
 use crate::components::{
@@ -288,119 +288,6 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     }
 }
 
-pub fn layout_menu(ui: &mut Ui, kit: &Kit, app: &App, compact: bool, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    let id = Id::new("toolbar layout menu");
-    let current = app.pages().document().shown().layout().name.clone();
-    let name = format!("{LAYOUT_MENU}: {current}");
-    let icon = c.nav_action_glyph_size;
-    let chevron = c.nav_chevron_size;
-    let pad = c.button_small_pad_x;
-    let galley = ui.painter().layout_no_wrap(current.clone(), kit.font(c.button_font), kit.ink(c.button_ink));
-    let width = if compact { c.button_height } else { (pad + pad + icon + chevron + c.button_gap + c.button_gap + galley.size().x).clamp(c.layout_trigger_min_width, c.layout_trigger_max_width) };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.button_height), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name.as_str()));
-    let open = kit_ui::popover_is_open(ui.ctx(), id);
-    let fill = if response.is_pointer_button_down_on() || open {
-        c.button_press_band
-    } else if response.hovered() || response.has_focus() {
-        c.button_hover_band
-    } else {
-        c.button_band
-    };
-    let radius = kit.radius(c.chip_radius);
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, kit.ink(fill));
-    painter.rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.control_line)), StrokeKind::Inside);
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-    }
-    if compact {
-        icons::paint(painter, egui::Rect::from_center_size(rect.center(), Vec2::splat(icon)), Icon::Layers, kit.ink(c.button_ink));
-    } else {
-        let left = rect.left() + pad;
-        icons::paint(painter, egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(left, rect.center().y), Vec2::splat(icon)), Icon::Layers, kit.ink(c.quiet_ink));
-        let text_left = left + icon + c.button_gap;
-        let chevron_left = rect.right() - pad - chevron;
-        let text = egui::WidgetText::from(kit.text(current.as_str(), c.button_font, c.button_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), chevron_left - c.button_gap - text_left, egui::TextStyle::Button);
-        ui.painter().galley(egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(text_left, rect.center().y), text.size()).min, text, kit.ink(c.button_ink));
-        icons::paint(ui.painter(), egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(chevron_left, rect.center().y), Vec2::splat(chevron)), Icon::ChevronDown, kit.ink(c.quiet_ink));
-    }
-    let response = kit_ui::on_hover_tooltip(response, kit, &name, true);
-    if response.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), id, Some(response.id));
-    }
-    if kit_ui::popover_is_open(ui.ctx(), id) {
-        layout_popover(ui.ctx(), kit, app, id, AnchorRect::of(rect), acts);
-    }
-}
-
-fn layout_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    let page = app.pages().document().shown();
-    let edit = editing(app).is_some();
-    let config = PopoverConfig::new(id, anchor, "Saved Layouts")
-        .align(PopoverAlign::End)
-        .width(c.menu_width)
-        .padding(Vec2::splat(c.menu_pad))
-        .opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
-        ui.spacing_mut().item_spacing.y = c.menu_item_gap;
-        ui.horizontal(|ui| {
-            ui.add_space(c.menu_row_pad_x);
-            kit_ui::group(ui, kit, "Saved Layouts");
-        });
-        ui.add_space(c.menu_item_gap);
-        let mut enabled_ids = Vec::new();
-        let mut first_response = None;
-        for layout in &page.layouts {
-            let checked = layout.id == page.current;
-            let response = kit_ui::menu_row(ui, kit, &MenuItem::new(&layout.name).checked(checked));
-            enabled_ids.push(response.id);
-            if first_response.is_none() || checked {
-                first_response = Some(response.clone());
-            }
-            if response.clicked() {
-                if layout.id != page.current {
-                    acts.push(pages(PagesEvent::ChooseLayout(layout.id)));
-                }
-                scope.close();
-            }
-        }
-        if page.layouts.len() > 1 {
-            kit_ui::menu_separator(ui, kit);
-            for layout in &page.layouts {
-                let delete_label = format!("Delete “{}”", layout.name);
-                let response = kit_ui::menu_row(ui, kit, &MenuItem::new(&delete_label).icon(Icon::Trash).danger(true));
-                enabled_ids.push(response.id);
-                if response.clicked() {
-                    acts.push(pages(PagesEvent::DeleteLayout(layout.id)));
-                    scope.close();
-                }
-            }
-        }
-        kit_ui::menu_separator(ui, kit);
-        let action_item = if edit {
-            MenuItem::new("Save Layout…").icon(Icon::Check)
-        } else {
-            MenuItem::new(EDIT).icon(Icon::Edit)
-        };
-        let action_resp = kit_ui::menu_row(ui, kit, &action_item);
-        enabled_ids.push(action_resp.id);
-        if action_resp.clicked() {
-            acts.push(pages(if edit { PagesEvent::Done } else { PagesEvent::Edit }));
-            scope.close();
-        }
-        if let Some(first) = first_response {
-            scope.autofocus(&first);
-        }
-        kit_ui::menu_keys(ctx, &enabled_ids);
-    });
-    if out.closed {
-        kit_ui::popover_close(ctx, id, false);
-    }
-}
-
 fn speed_tooltip(speed: Speed) -> String {
     let hours = speed.hours_per_second();
     if hours == 1.0 {
@@ -611,7 +498,6 @@ pub fn panel_overlays(ctx: &egui::Context, kit: &Kit, app: &App, panel: &Panel, 
     match panel {
         Panel::Closed => {}
         Panel::Picker { query, chosen } => catalogue_modal(ctx, kit, app, query, chosen.as_ref(), unavailable, acts),
-        Panel::Naming { name } => naming_modal(ctx, kit, app, name, acts),
         Panel::ConfirmDiscard => confirm_modal(ctx, kit, "Discard your changes?", "The layout returns to how it was saved.", CONFIRM_DISCARD, acts),
         Panel::ConfirmReset => confirm_modal(ctx, kit, "Reset this layout?", "The page returns to its default widgets. Nothing is saved until you choose Done.", CONFIRM_RESET, acts),
     }
@@ -702,35 +588,6 @@ fn confirm_modal(ctx: &egui::Context, kit: &Kit, title: &str, detail: &str, act:
                 acts.push(pages(PagesEvent::Confirm));
             }
             if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CANCEL).clicked() {
-                acts.push(pages(PagesEvent::Back));
-            }
-        });
-    });
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-        acts.push(pages(PagesEvent::Back));
-    }
-}
-
-fn naming_modal(ctx: &egui::Context, kit: &Kit, app: &App, name: &str, acts: &mut Vec<Act>) {
-    let current = app.pages().document().shown().layout().name.clone();
-    kit_ui::modal(ctx, kit, "save layout", |ui, kit| {
-        kit_ui::heading(ui, kit, "Save Layout");
-        let mut text = name.to_owned();
-        let response = kit_ui::field(ui, kit, &mut text, NAME, Id::new("layout name"));
-        if response.changed() {
-            acts.push(pages(PagesEvent::Name(text)));
-        }
-        ui.horizontal_wrapped(|ui| {
-            if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE_NEW).clicked() {
-                acts.push(pages(PagesEvent::Save(SaveAs::New)));
-            }
-            if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, &format!("Update “{current}”")).clicked() {
-                acts.push(pages(PagesEvent::Save(SaveAs::Update)));
-            }
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Regular, CONFIRM_DISCARD).clicked() {
-                acts.push(pages(PagesEvent::Discard));
-            }
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Regular, CANCEL).clicked() {
                 acts.push(pages(PagesEvent::Back));
             }
         });

@@ -180,12 +180,16 @@ pub struct PopoverScope {
     pub just_opened: bool,
     keyboard: bool,
     autofocused: bool,
-    escape_consumed: bool,
-    close_requested: bool,
-    keep_open: bool,
+    pub(crate) escape_consumed: bool,
+    pub(crate) close_requested: bool,
+    pub(crate) keep_open: bool,
 }
 
 impl PopoverScope {
+    pub(crate) fn opened(just_opened: bool, keyboard: bool) -> Self {
+        Self { just_opened, keyboard, autofocused: false, escape_consumed: false, close_requested: false, keep_open: false }
+    }
+
     pub fn autofocus(&mut self, response: &Response) {
         let typed = egui::text_edit::TextEditState::load(&response.ctx, response.id).is_some();
         if self.just_opened && !self.autofocused && (self.keyboard || typed) {
@@ -597,7 +601,7 @@ pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewpo
     egui::pos2(left.clamp(min_x, max_x), top.clamp(min_y, max_y))
 }
 
-fn record_active_popover(ctx: &egui::Context, id: egui::Id, active: bool) {
+pub(crate) fn record_active_popover(ctx: &egui::Context, id: egui::Id, active: bool) {
     let frame = ctx.cumulative_frame_nr();
     ctx.data_mut(|data| {
         let mut list: Vec<(egui::Id, u64)> = data.get_temp(egui::Id::new(ACTIVE_POPOVERS_KEY)).unwrap_or_default();
@@ -1014,7 +1018,10 @@ pub fn menu_keys(ctx: &egui::Context, enabled_ids: &[egui::Id]) {
         }
     });
     if let Some(at) = next {
-        ctx.memory_mut(|memory| memory.request_focus(enabled_ids[at]));
+        ctx.memory_mut(|memory| {
+            memory.request_focus(enabled_ids[at]);
+            memory.move_focus(egui::FocusDirection::None);
+        });
     }
 }
 

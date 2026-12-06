@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::check::Explore;
 use crate::layout::{self, Catalogue, Cell, Change, Countries, DefaultPage, LayoutId, OptionEntry, OptionKind, OptionValue, PageId, Placement, PlacementId, PresetEntry, PresetId, Size, TimeKind, TimeMode, ViewEntry, ViewRef, COLUMNS};
 use crate::machine::{Ignored, Machine, Outcome};
-use crate::pages::{Edit, Pages, PagesEffect, PagesEvent, SaveAs, Shift, FINISH_EDITING, KEEP_A_PAGE};
+use crate::pages::{Edit, Pages, PagesEffect, PagesEvent, SaveAs, Shift, KEEP_A_PAGE};
 
 pub fn view(kind: &str) -> ViewRef {
     ViewRef { kind: kind.into(), view: "main".into() }
@@ -125,8 +125,6 @@ fn placement_id(pages: &Pages, pick: u32) -> PlacementId {
 fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
     let doc = pages.document();
     let page = doc.pages.get(pick as usize % (doc.pages.len() + 1)).map_or(PageId("gone".into()), |p| p.id.clone());
-    let layouts = &doc.shown().layouts;
-    let layout = layouts.get(pick as usize % (layouts.len() + 1)).map_or(LayoutId(99), |l| l.id);
     let kinds = ["bars", "table", "chart", "missing"];
     let some_view = view(kinds[pick as usize % 4]);
     let some_preset = PresetId(["bars:divisions", "missing"][pick as usize % 2].into());
@@ -139,8 +137,8 @@ fn decode(pages: &Pages, choice: u8, pick: u32) -> PagesEvent {
         4 => PagesEvent::MovePage(page, if pick % 2 == 0 { Shift::Up } else { Shift::Down }),
         5 => PagesEvent::DeletePage(page),
         6 => PagesEvent::ResetPages,
-        7 => PagesEvent::ChooseLayout(layout),
-        8 => PagesEvent::DeleteLayout(layout),
+        7 => PagesEvent::Done,
+        8 => PagesEvent::Save(SaveAs::New),
         9 | 10 => PagesEvent::Edit,
         11 => PagesEvent::Done,
         12 => PagesEvent::Discard,
@@ -218,20 +216,38 @@ fn f10_editing_saving_and_discarding_are_one_state_and_dirty_is_derived() {
     pages.step(PagesEvent::Reset);
     assert_eq!(pages.kind(), "confirming-reset", "a dirty reset asks first");
     pages.step(PagesEvent::Back);
-    pages.step(PagesEvent::Done);
-    assert_eq!(pages.kind(), "naming", "done while dirty opens the save choice, never saving and discarding at once");
-    assert_eq!(pages.step(PagesEvent::Save(SaveAs::New)), Outcome::refuse(crate::pages::taken("Default")));
-    pages.step(PagesEvent::Name("Wide".into()));
-    let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
-    assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc.shown().layouts.len() == 2));
+    let draft = pages.placements().to_vec();
+    let effects = pages.step(PagesEvent::Done).effects();
+    assert!(matches!(&effects[..], [PagesEffect::Save(doc)] if doc.shown().layout().placements == draft && doc.shown().layouts.len() == 1), "done while dirty saves the layout at once, never asking for a name");
     assert_eq!(pages.kind(), "viewing", "a save commits at once");
-    let page = pages.document().shown();
-    assert_eq!((page.layouts.len(), page.layout().name.as_str()), (2, "Wide"));
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::none());
     assert_eq!(pages.step(PagesEvent::Reset), Outcome::none());
     assert_eq!(pages.kind(), "editing", "with nothing unsaved a reset has nothing to lose, so it does not ask");
     assert!(pages.dirty(&overview), "the reset draft is the default arrangement, not the saved one");
-    assert_eq!(pages.step(PagesEvent::ChooseLayout(LayoutId(1))), Outcome::refuse(FINISH_EDITING));
+}
+
+#[test]
+fn save_as_a_new_page_puts_the_draft_on_a_page_after_this_one_and_leaves_this_page_as_saved() {
+    let mut pages = pages();
+    let overview = pages.shown().clone();
+    let saved = pages.document().shown().layout().placements.clone();
+    assert_eq!(pages.step(PagesEvent::Save(SaveAs::New)), Outcome::Ignored(Ignored::NotNow), "only a draft can be saved as a page");
+    pages.step(PagesEvent::Edit);
+    pages.step(PagesEvent::Remove(pages.placements()[0].id));
+    let draft = pages.placements().to_vec();
+    let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
+    let [PagesEffect::Save(doc)] = &effects[..] else { panic!("saving as a page writes the document: {effects:?}") };
+    let labels: Vec<&str> = doc.pages.iter().map(|page| page.label.as_str()).collect();
+    assert_eq!(labels, ["Overview", layout::NEW_PAGE, "Army"], "the new page sits right after the page it came from");
+    assert_eq!(doc.pages[0].layout().placements, saved, "the page it came from keeps its saved layout");
+    assert_eq!((doc.shown().layout().placements.clone(), doc.shown().layouts.len()), (draft, 1), "the new page shows the draft as its one layout");
+    assert_ne!(doc.shown, overview);
+    assert_eq!(pages.kind(), "renaming-page", "the new page opens for its name");
+    assert!(!pages.dirty(&overview) && matches!(pages.edit(&overview), Edit::Viewing), "the draft left the page it came from");
+    assert!(crate::document::Document::check(doc).is_ok());
+    pages.step(PagesEvent::Name("Logistics".into()));
+    pages.step(PagesEvent::Confirm);
+    assert_eq!((pages.kind(), pages.document().shown().label.as_str()), ("viewing", "Logistics"));
 }
 
 #[test]
@@ -426,6 +442,37 @@ fn an_idea_timeline_saved_before_version_5_keeps_its_one_category_as_a_choice_of
 }
 
 #[test]
+fn every_extra_layout_saved_before_version_6_becomes_its_own_page_after_its_page_and_the_move_runs_once() {
+    use crate::document::{Document, Stored};
+    use crate::layout::PagesDocument;
+    let mut doc = catalogue().document();
+    let first = doc.pages[0].layouts[0].clone();
+    let named = |id: u32, name: &str, keep: usize| {
+        let mut layout = first.clone();
+        layout.id = LayoutId(id);
+        layout.name = name.into();
+        layout.placements.truncate(keep);
+        layout
+    };
+    doc.pages[0].layouts = vec![named(1, "Default", 2), named(2, "Wide", 1), named(3, "Bare", 0)];
+    doc.pages[0].current = LayoutId(2);
+    doc.pages.push(crate::layout::Page { id: PageId("page-1".into()), label: "Mine".into(), layouts: vec![named(1, "Only", 1)], current: LayoutId(1) });
+    let written = serde_json::to_string(&Stored(doc.clone())).unwrap().replacen(&format!("\"version\":{}", PagesDocument::VERSION), "\"version\":5", 1);
+    let read = serde_json::from_str::<Stored<PagesDocument>>(&written).unwrap().0;
+    let pages: Vec<(&str, &str, &str, usize)> = read.pages.iter().map(|page| (page.id.0.as_str(), page.label.as_str(), page.layout().name.as_str(), page.layout().placements.len())).collect();
+    assert_eq!(
+        pages,
+        [("overview", "Overview", "Wide", 1), ("page-2", "Overview · Default", "Default", 2), ("page-3", "Overview · Bare", "Bare", 0), ("land", "Army", "Default", 1), ("page-1", "Mine", "Only", 1)],
+        "the page keeps the layout it showed; each other layout follows it as a page named for both, with a fresh id"
+    );
+    assert!(read.pages.iter().all(|page| page.layouts.len() == 1), "no page holds more than one layout");
+    assert_eq!(read.shown, doc.shown, "the shown page stays shown");
+    assert!(read.check().is_ok());
+    let again = serde_json::from_str::<Stored<PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved since loads unchanged, so the move runs once");
+}
+
+#[test]
 fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
     let catalogue = catalogue();
     let mut placement = catalogue.placement(&view("bars"), PlacementId(1), None).unwrap();
@@ -444,7 +491,6 @@ fn a_save_commits_the_draft_into_the_document_at_once() {
     pages.step(PagesEvent::Edit);
     pages.step(PagesEvent::Remove(pages.placements()[0].id));
     let draft = pages.placements().to_vec();
-    pages.step(PagesEvent::Done);
     assert!(matches!(pages.step(PagesEvent::Save(SaveAs::Update)).effects()[..], [PagesEffect::Save(_)]));
     assert_eq!((pages.kind(), pages.dirty(&overview)), ("viewing", false));
     assert_eq!(pages.document().shown().layout().placements, draft);
@@ -621,8 +667,7 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     assert!(pages.step(PagesEvent::PickPreset(preset.id.clone())).applied());
     assert!(pages.step(PagesEvent::AddPreset(preset.id.clone())).applied());
     pages.step(PagesEvent::Back);
-    pages.step(PagesEvent::Done);
-    let effects = pages.step(PagesEvent::Save(SaveAs::Update)).effects();
+    let effects = pages.step(PagesEvent::Done).effects();
     let [PagesEffect::Save(saved)] = &effects[..] else { panic!("saving the preset layout emits Save: {effects:?}") };
 
     let restored: crate::layout::PagesDocument = serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();

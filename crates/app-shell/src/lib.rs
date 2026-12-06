@@ -31,6 +31,7 @@ pub mod map_gear;
 pub mod map_mods;
 pub mod map_settings;
 pub mod measure;
+pub mod menu;
 pub mod missing;
 pub mod native;
 pub mod passes;
