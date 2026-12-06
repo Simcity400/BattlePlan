@@ -19,6 +19,8 @@ pub trait Family {
 
     const FADES_IN_PLAY: bool = true;
 
+    const OWN_CRUMBS: bool = false;
+
     fn played(state: &mut Self::State, hour: Option<i32>) -> bool {
         let _ = (state, hour);
         false
@@ -79,12 +81,22 @@ pub trait Family {
         false
     }
 
-    fn back(state: &Self::State) -> Option<crate::BackChip> {
-        let _ = state;
+    fn back(model: Option<&Self::Model>, state: &Self::State) -> Option<crate::frame::Drill> {
+        let _ = (model, state);
         None
     }
 
     fn leave(state: &Self::State) -> Self::State {
+        state.clone()
+    }
+
+    fn root_of(model: Option<&Self::Model>, state: &Self::State) -> Vec<String> {
+        let _ = (model, state);
+        Vec::new()
+    }
+
+    fn rooted(state: &Self::State, root: &[String]) -> Self::State {
+        let _ = root;
         state.clone()
     }
 

@@ -2,14 +2,15 @@ use views::chart::{COLUMNS, MONTH_AXIS, WINDOW};
 use views::common::COUNTRY;
 use views::months::{MonthTable, month_bars};
 use views::series::HOLDERS;
-use views::{Beside, Choose, Family, Gain, Options, Param, Program, Read, Slice, Stepping, View};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::TimeChartModel;
 
 use crate::month_totals::MONTH_TOTALS;
 use crate::months::{ABSENT, MONTHS};
-use crate::rings::EQUIPMENT;
+
+pub const EQUIPMENT: OptionSpec = OptionSpec { name: "equipment", label: views::MEASURE, kind: OptionKind::Choice { choices: &[("air", "Air"), ("land", "Land")], default: "air" } };
 
 const DOCKYARD_PROMPT: &str = "Choose a country to see its dockyard spending over time.";
 const FACTORY_PROMPT: &str = "Choose a country to see its military factory spending over time.";
@@ -18,6 +19,7 @@ const DOCKYARD: MonthTable<'static> = MonthTable {
     table: &MONTH_TOTALS,
     prompt: DOCKYARD_PROMPT,
     measure: "Dockyard IC Spent",
+    unit: Some("IC"),
     nothing: "No dockyard spending at this date.",
     absent: ABSENT,
     fixed: Some(&["new", "refit", "repair", "unrecorded", "converted"]),
