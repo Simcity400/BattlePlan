@@ -159,3 +159,69 @@ impl Synthetic {
         Ok(seen)
     }
 }
+
+pub struct JournalStore {
+    store: replay_columnar::store::Store,
+    journal: replay_columnar::store::journal::Journal,
+    writers: recorder_derive_framework::framework::Writers,
+    columns: Vec<usize>,
+}
+
+impl JournalStore {
+    pub fn new(writers: recorder_derive_framework::framework::Writers) -> Self {
+        let kinds = schema().unwrap();
+        let columns = kinds.iter().map(Vec::len).collect();
+        let mut store = replay_columnar::store::Store::new(kinds, replay_recording::schema::keeps_last().to_vec());
+        store.declare_logs(&replay_data::rows::logs()).unwrap();
+        let journal = replay_columnar::store::journal::Journal::leaving(&writers.tables(), replay_recording::schema::names());
+        Self { store, journal, writers, columns }
+    }
+
+    pub fn empty() -> Self {
+        Self::new(recorder_derive_framework::framework::Writers::new(Vec::new()))
+    }
+
+    pub fn begin(&mut self, first: i32) {
+        self.store.begin_run(first);
+        self.journal = replay_columnar::store::journal::Journal::leaving(&self.writers.tables(), replay_recording::schema::names());
+        self.writers.start_run();
+    }
+
+    pub fn apply(&mut self, header: &[u8], sections: &[u8]) -> &replay_columnar::store::Store {
+        let manifest = Manifest::read(header, &self.columns).unwrap();
+        self.journal.begin_hour(&mut self.store, &manifest).unwrap();
+        let mut at = 0;
+        for section in &manifest.sections {
+            let end = at + section.bytes as usize;
+            self.journal.section(&mut self.store, section, &sections[at..end]).unwrap();
+            at = end;
+        }
+        assert_eq!(at, sections.len());
+        self.journal.applied(&mut self.store);
+        self.writers.hour(manifest.branch, manifest.hour, self.store.first_of_run(), &mut self.store).unwrap();
+        self.store.end_hour(&mut replay_columnar::unit::Discard).unwrap();
+        self.journal.moved(&mut self.store);
+        &self.store
+    }
+
+    pub fn store(&self) -> &replay_columnar::store::Store {
+        &self.store
+    }
+}
+
+pub fn stores_at(first: i32, count: u32, mut write: impl FnMut(&mut Synthetic, u32), mut seen: impl FnMut(&replay_columnar::store::Store, i32)) {
+    let mut journal = JournalStore::empty();
+    journal.begin(first);
+    let mut synthetic = Synthetic::new(1, first).unwrap();
+    for ordinal in 0..count {
+        write(&mut synthetic, ordinal);
+        synthetic.end_encoded(|header, sections| {
+            let store = journal.apply(header, sections);
+            seen(store, store.hour());
+        }).unwrap();
+    }
+}
+
+pub fn stores(count: u32, write: impl FnMut(&mut Synthetic, u32), seen: impl FnMut(&replay_columnar::store::Store, i32)) {
+    stores_at(0, count, write, seen);
+}

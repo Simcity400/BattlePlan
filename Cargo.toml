@@ -396,7 +396,6 @@ replay-settings = { path = "crates/replay-settings" }
 replay-recording = { path = "crates/replay-recording" }
 replay-journal = { path = "crates/replay-journal" }
 replay-capture-spool = { path = "crates/replay-capture-spool" }
-replay-lanes = { path = "crates/replay-lanes" }
 replay-files = { path = "crates/replay-files" }
 replay-tools = { path = "crates/replay-tools", default-features = false }
 replay-looks = { path = "crates/replay-looks" }

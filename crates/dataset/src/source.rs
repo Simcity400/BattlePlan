@@ -5,129 +5,80 @@ use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind;
 use replay_columnar::store::{Store, TableState, TableView, Value};
 use replay_data::rows::TableId;
-use replay_recording::cells::TableReader;
 use widget_core::model::{CodecError, Reader, Writer};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Source<'a> {
-    Reader(&'a TableReader),
-    Store(&'a StoreInput, &'a Store),
+pub(crate) struct Source<'a> {
+    pub(crate) input: &'a StoreInput,
+    pub(crate) store: &'a Store,
 }
 
 impl<'a> Source<'a> {
     pub(crate) fn table(self) -> TableId {
-        match self {
-            Source::Reader(reader) => reader.table(),
-            Source::Store(input, _) => input.table,
-        }
+        self.input.table
     }
 
     pub(crate) fn status(self) -> Status {
-        match self {
-            Source::Reader(reader) => reader.status(),
-            Source::Store(input, store) => store.table_state(input.index).map_or(Status::NotRecorded, TableState::status),
-        }
+        self.store.table_state(self.input.index).map_or(Status::NotRecorded, TableState::status)
     }
 
     pub(crate) fn anew(self) -> bool {
-        match self {
-            Source::Reader(reader) => reader.changes().anew,
-            Source::Store(input, _) => input.anew,
-        }
+        self.input.anew
     }
 
     pub(crate) fn resumed(self) -> bool {
-        match self {
-            Source::Reader(_) => false,
-            Source::Store(input, _) => input.resumed,
-        }
+        self.input.resumed
     }
 
     pub(crate) fn inserted(self) -> &'a [u32] {
-        match self {
-            Source::Reader(reader) => &reader.changes().inserted,
-            Source::Store(input, _) => &input.inserted,
-        }
+        &self.input.inserted
     }
 
     pub(crate) fn deleted(self) -> &'a [(u32, u128)] {
-        match self {
-            Source::Reader(reader) => &reader.changes().deleted,
-            Source::Store(input, _) => &input.deleted,
-        }
+        &self.input.deleted
     }
 
     pub(crate) fn written(self) -> (&'a [Vec<u32>], &'a [usize]) {
-        match self {
-            Source::Reader(reader) => (&reader.changes().written, reader.columns()),
-            Source::Store(input, _) => (&input.written, &input.columns),
-        }
+        (&self.input.written, &self.input.columns)
     }
 
     pub(crate) fn columns(self) -> &'a [usize] {
-        match self {
-            Source::Reader(reader) => reader.columns(),
-            Source::Store(input, _) => &input.columns,
-        }
+        &self.input.columns
     }
 
     pub(crate) fn witnessed(self) -> &'a [u32] {
-        match self {
-            Source::Reader(reader) => &reader.changes().witnessed,
-            Source::Store(input, _) => &input.witnessed,
-        }
+        &self.input.witnessed
     }
 
     pub(crate) fn view(self) -> TableView<'a> {
-        match self {
-            Source::Reader(reader) => reader.view(),
-            Source::Store(input, store) => match &input.log {
-                Some(log) => TableView::new(&log.cells, store.kinds(input.index), store.strings()),
-                None => store.view(input.index),
-            },
+        match &self.input.log {
+            Some(log) => TableView::new(&log.cells, self.store.kinds(self.input.index), self.store.strings()),
+            None => self.store.view(self.input.index),
         }
     }
 
     pub(crate) fn read_rows(self) -> Option<&'a [u32]> {
-        match self {
-            Source::Reader(reader) => reader.read_rows(),
-            Source::Store(input, store) => match &input.log {
-                Some(log) => matches!(self.status(), Status::Truncated { .. }).then_some(log.view.as_slice()),
-                None => store.table_state(input.index).and_then(TableState::view),
-            },
+        match &self.input.log {
+            Some(log) => matches!(self.status(), Status::Truncated { .. }).then_some(log.view.as_slice()),
+            None => self.store.table_state(self.input.index).and_then(TableState::view),
         }
     }
 
     pub(crate) fn reason(self) -> Option<&'a str> {
-        match self {
-            Source::Reader(reader) => reader.reason(),
-            Source::Store(_, store) => match self.status() {
-                Status::Unavailable { reason } => Some(store.strings().get(reason).and_then(|text| std::str::from_utf8(text).ok()).unwrap_or("A table's reason is not text")),
-                _ => None,
-            },
+        match self.status() {
+            Status::Unavailable { reason } => Some(self.store.strings().get(reason).and_then(|text| std::str::from_utf8(text).ok()).unwrap_or("A table's reason is not text")),
+            _ => None,
         }
     }
 
     pub(crate) fn slot(self, key: u128) -> Option<u32> {
-        match self {
-            Source::Reader(reader) => reader.slot(key),
-            Source::Store(..) => self.view().slot(key),
-        }
+        self.view().slot(key)
     }
 
     pub(crate) fn kinds(self) -> &'a [Kind] {
-        match self {
-            Source::Reader(reader) => reader.kinds(),
-            Source::Store(input, store) => store.kinds(input.index),
-        }
+        self.store.kinds(self.input.index)
     }
 
-    pub(crate) fn format(self) -> u16 {
-        match self {
-            Source::Reader(reader) => reader.format(),
-            Source::Store(..) => replay_data::FORMAT_VERSION,
-        }
-    }
 }
 
 struct LogMirror {
@@ -287,7 +238,7 @@ impl StoreInputs {
 
     pub fn statuses(&self, store: &Store, out: &mut [Option<Status>]) {
         for (held, input) in out.iter_mut().zip(&self.inputs) {
-            *held = Some(Source::Store(input, store).status());
+            *held = Some(Source { input, store }.status());
         }
     }
 

@@ -1,6 +1,5 @@
 
 use crate::{
-    columnar_file::{RestartState, referenced_ids},
     native_columns::{self, Pair, RowCells, TableHour, TableInput as Native},
 };
 use replay_data::{
@@ -17,7 +16,6 @@ use replay_frame::frame::{
 use replay_recording::schema::LAST_COMPLETE;
 use replay_columnar::{
     manifest::{self, Manifest, Section, Status},
-    restart::Last,
     state::Cell,
     writer::{Dictionary, Prepared, Sample, Strings, Sweep, TableWriter},
 };
@@ -79,6 +77,7 @@ pub struct FrameWriter {
     absent: Vec<Option<String>>,
     starting: bool,
     poisoned: bool,
+    #[cfg(test)]
     since_restart_from: u32,
     pending: bool,
     table_ns: Vec<u64>,
@@ -284,6 +283,7 @@ impl FrameWriter {
             absent,
             starting: true,
             poisoned: false,
+            #[cfg(test)]
             since_restart_from: 0,
             pending: false,
             table_ns: engine_allocation::filled(TABLE_COUNT, 0)?,
@@ -862,32 +862,6 @@ impl FrameWriter {
             *total += wall;
         }
         Ok(())
-    }
-
-    pub fn restart(&mut self) -> io::Result<(Vec<Box<[u8]>>, Vec<RestartState>)> {
-        if self.poisoned {
-            return Err(invalid("A failed hour ended this columnar run"));
-        }
-        if self.pending {
-            return Err(invalid("A restart follows the last hour's commit"));
-        }
-        let mut tables = Vec::new();
-        engine_allocation::reserve(&mut tables, self.tables.len())?;
-        for writer in &self.tables {
-            let mut ids = referenced_ids(writer.table(), writer.acquisition().refusal)?;
-            if let Some(Last::Apart(apart, _)) = writer.last() {
-                let more = referenced_ids(apart, None)?;
-                engine_allocation::reserve(&mut ids, more.len())?;
-                ids.extend(more);
-            }
-            tables.push(RestartState {
-                bytes: writer.restart()?,
-                ids,
-            });
-        }
-        let appends = self.dictionary.slice_from(self.since_restart_from)?;
-        self.since_restart_from = self.dictionary.len() as u32;
-        Ok((appends, tables))
     }
 
     pub fn hour_with(

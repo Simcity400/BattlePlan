@@ -36,7 +36,7 @@ The append-only journal is the cross-process source for the live writer. Each `c
 
 Rotation gives the caller the ended file to sync and opens the next segment without waiting for that sync. A liveness probe releases its own reader handle first. It holds a segment it found free while listing again so a concurrent rotation can show its new segment and a concurrent retirement can be retried. Read-only fixture readers never retire or move a segment. A live-smoke build can archive retired segments for comparison with the final recording.
 
-[Live writer](../../crates/replay/src/campaign/live.rs) · [Control records](../../crates/replay-recording/src/records.rs) · [Offline revisions](../../crates/replay/src/campaign/writer.rs) · [Columnar file](../../crates/replay-journal/src/columnar_file.rs) · [File writer](../../crates/replay-journal/src/columnar_file/writer.rs) · [Journal](../../crates/replay-journal/src/columnar_journal.rs)
+
 
 ## Read one committed revision with independent table state
 
@@ -52,7 +52,7 @@ An unchanged table can share its last view across frame consumers. After buildin
 
 Reader pools can use threads isolated by priority and lifetime. Each executes the startup callback once. Pool destruction tells Rayon to terminate before joining thread handles. Dropping the final owner on one of its own workers skips the join, because waiting there would deadlock. A failed pool construction releases and joins any workers it started.
 
-[Byte source](../../crates/replay-recording/src/columnar_frames/input.rs) · [Recording reader](../../crates/replay-recording/src/columnar_frames/reader.rs) · [Table cells](../../crates/replay-recording/src/cells.rs) · [Frame builder](../../crates/replay-recording/src/columnar_frames.rs)
+
 
 ## Identify recordings independently of their file names and acknowledge durable saves
 

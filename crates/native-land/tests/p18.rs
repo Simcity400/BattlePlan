@@ -6,7 +6,7 @@ use dataset::army::{ARMY, Groups, Part};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
-use dataset::testing::{Campaign, holder, recording, recording_with_derived, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Registration, State};
 use native_land::army_parts_view;
 use native_land::losses_months::{self, AIR_PART, GROUND_PART, LOSSES_MONTHS, NAVY_PART, month_bucket};
@@ -282,8 +282,8 @@ fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_sa
     }
 }
 
-fn supply_campaign_with(derived: &[(TableId, u32)]) -> Campaign {
-    let recording = recording_with_derived(1, derived, |synthetic, hour| {
+fn supply_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
         if hour != 16 {
             let mut rows = vec![
                 SupplyHealthRow {
@@ -307,10 +307,6 @@ fn supply_campaign_with(derived: &[(TableId, u32)]) -> Campaign {
     Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 19), (0, 23, 40)], span: Span::new(0, 40).unwrap(), witnessed: BTreeMap::new() }
 }
 
-fn supply_campaign() -> Campaign {
-    supply_campaign_with(&[(TableId::SupplyHealth, 2)])
-}
-
 #[test]
 fn land_supply_records_division_supply_bands_with_missing_negative_refusal_and_gap() {
     let campaign = supply_campaign();
@@ -330,14 +326,6 @@ fn land_supply_records_division_supply_bands_with_missing_negative_refusal_and_g
     assert!(matches!(read.dark(21), Some(Dark::Gap(_))));
     assert_eq!(read.at(26, key(1, NO_SUPPLY_PART)), Held::Absent);
     assert_eq!(read.at(35, key(0, IN_SUPPLY_PART)), Held::Value(50));
-}
-
-#[test]
-fn land_supply_withholds_unstamped_v1_supply_health_by_name() {
-    let campaign = supply_campaign_with(&[]);
-    let withheld = campaign.recording.withheld_reason(TableId::SupplyHealth.index());
-    assert!(withheld.is_some_and(|why| why.contains("SupplyHealth") && why.contains("version 1")), "expected SupplyHealth v1 withholding, got {withheld:?}");
-
 }
 
 #[test]
@@ -681,7 +669,7 @@ fn variant(id: u64) -> u64 {
 }
 
 fn equipment_campaign() -> Campaign {
-    let recording = recording_with_derived(2, &[(TableId::CombatLogDropped, 5)], move |synthetic, _| {
+    let recording = recording(2, move |synthetic, _| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
         snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);

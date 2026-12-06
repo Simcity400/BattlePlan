@@ -246,7 +246,6 @@
     "replay-frame": {"build": 19.8, "test": 68.8},
     "replay-identity": {"build": 0.6, "test": 0.6},
     "replay-journal": {"build": 45.7, "test": 66.7},
-    "replay-lanes": {"build": 7.5, "test": 200.8},
     "replay-looks": {"build": 1.0, "test": 3.3},
     "replay-recording": {"build": 5.5, "test": 217.2},
     "replay-rows": {"build": 8.4, "test": 6.2},

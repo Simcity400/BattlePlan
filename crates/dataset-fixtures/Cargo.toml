@@ -16,7 +16,6 @@ fold-shapes.workspace = true
 proptest.workspace = true
 recording-facts.workspace = true
 replay-capture-spool.workspace = true
-replay-columnar.workspace = true
 replay-data.workspace = true
 replay-recording.workspace = true
 timeline.workspace = true

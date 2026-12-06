@@ -557,44 +557,18 @@ fn the_army_table_is_hosted_beside_the_bars_on_one_source_and_a_header_press_sor
     assert!(page.hosted(1).scene().faults().is_empty());
 }
 
-fn folded(dataset: &str, hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32)) -> Vec<State> {
-    use dataset::fold::{self, Facts};
-    use replay_recording::cells::TableReader;
-    use replay_recording::columnar_frames::Recording;
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let (bytes, _) = replay_journal::fixtures::written(writers, b"engine tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
-    let recording = Recording::open(bytes).unwrap();
+fn folded(dataset: &str, hours: u32, write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32)) -> Vec<State> {
+    use dataset::fold::Facts;
+    let recording = dataset::testing::recording(hours, write);
     let Some(dataset::Registration::Chain(dataset)) = ::catalogue::dataset(dataset) else { panic!("{dataset} is a registered table chain") };
     let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
     let mut fold = (dataset.open)(&instance, &Facts::default());
-    let mut readers: Vec<TableReader> = dataset
-        .inputs
-        .iter()
-        .map(|input| {
-            let columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
-            let mut reader = TableReader::new(&recording, 0, input.table, Some(&columns)).unwrap();
-            if input.keyed {
-                reader.index_keys();
-            }
-            reader.seek(&recording, 0).unwrap();
-            reader
-        })
-        .collect();
-    let map: Vec<usize> = (0..readers.len()).collect();
-    let mut before = vec![None; readers.len()];
+    let mut cursor = recording.cursor(0, dataset.inputs);
     let mut out = Vec::new();
     for hour in 0..hours {
-        if hour > 0 {
-            for reader in &mut readers {
-                assert!(reader.step(&recording).unwrap());
-            }
-        }
-        fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
+        fold.hour(&cursor.at(hour as i32, hour == 0));
         fold.take(&mut Vec::new());
         out.push(fold.shown().clone());
-        for (b, r) in before.iter_mut().zip(&readers) {
-            *b = Some(r.status());
-        }
     }
     out
 }

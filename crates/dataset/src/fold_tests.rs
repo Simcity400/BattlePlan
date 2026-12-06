@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, LexicalTokenRow, Recorded, TableId, TagHolderRow};
-use replay_recording::cells::TableReader;
-use replay_recording::columnar_frames::Recording;
+use crate::testing::Recording;
 use widget_core::model::{Cell, Column, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue, Value};
 
@@ -21,36 +20,18 @@ fn drive_counted(recording: &Recording, dataset: &'static Dataset, facts: &Facts
 fn drive_gapped(recording: &Recording, dataset: &'static Dataset, facts: &Facts, params: &[(&str, &str)], hours: u32, gaps: &[u32]) -> (Vec<State>, Vec<u64>) {
     let instance = dataset.descriptor.instance(dataset.descriptor.params(params.iter().copied()).unwrap());
     let mut fold = (dataset.open)(&instance, facts);
-    let mut readers: Vec<TableReader> = dataset
-        .inputs
-        .iter()
-        .map(|input| {
-            let columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
-            let mut reader = TableReader::new(recording, 0, input.table, Some(&columns)).unwrap();
-            if input.keyed {
-                reader.index_keys();
-            }
-            reader.seek(recording, 0).unwrap();
-            reader
-        })
-        .collect();
-    let map: Vec<usize> = (0..readers.len()).collect();
-    let mut before = vec![None; readers.len()];
+    let mut cursor = recording.cursor(0, dataset.inputs);
     let mut out = Vec::new();
     let mut visits = Vec::new();
     let mut held = fold.state();
     let mut bytes = Vec::new();
     for hour in 0..hours {
-        if hour > 0 {
-            for reader in &mut readers {
-                assert!(reader.step(recording).unwrap());
-            }
-        }
+        let at = cursor.at(hour as i32, hour == 0 || gaps.contains(&(hour - 1)));
         let start = fold::VISITS.with(std::cell::Cell::get);
         if gaps.contains(&hour) {
             fold.gap_at(i32::try_from(hour).unwrap(), "no session at this hour");
         } else {
-            fold.hour(&fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0 || gaps.contains(&(hour - 1)), &readers, &map, &before));
+            fold.hour(&at);
         }
         bytes.clear();
         let changed = fold.take(&mut bytes);
@@ -60,9 +41,6 @@ fn drive_gapped(recording: &Recording, dataset: &'static Dataset, facts: &Facts,
         }
         assert_eq!(*held, *fold.shown(), "hour {hour}: the fold's own deltas rebuild what it shows");
         out.push(fold.shown().clone());
-        for (b, r) in before.iter_mut().zip(&readers) {
-            *b = Some(r.status());
-        }
     }
     (out, visits)
 }
@@ -167,17 +145,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     }
 }
 
-fn stores(hours: u32,mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"holder spellings", 0), |_| {});
-    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
-    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
-    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-        write(&mut synthetic, ordinal);
-        let recorded = ordinal < hours;
-        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
-    }
-}
+use replay_journal::synthetic::stores;
 
 fn taken_up_after(dataset: &'static Dataset, hours: u32, write: fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Vec<State> {
     use crate::source::{Listings, StoreInputs};
@@ -200,7 +168,7 @@ fn taken_up_after(dataset: &'static Dataset, hours: u32, write: fn(&mut replay_j
     let mut held: Option<(Listings, Vec<_>)> = None;
     let mut recorded = 0usize;
     let mut shown = Vec::new();
-    stores(hours, write, &mut |store, hour| {
+    stores(hours, write, |store, hour| {
         let first = recorded == 0;
         let rebuilt = first || inputs.is_none();
         let mut resumed = false;
@@ -480,7 +448,7 @@ fn a_session_longer_than_one_unit_is_written_whole() {
     hours[729] = crate::testing::HourPlan::recorded(vec![crate::testing::Op::Factories { slot: 0, military: Some(17) }]);
     let campaign = crate::testing::Plan::new(vec![crate::testing::RunPlan::new(hours)]).write();
     assert_eq!(campaign.span.last() - campaign.span.first(), 729);
-    assert!(campaign.recording.run(0).unwrap().ordinals >= 730, "a 730-hour session is written whole, not cut at one unit");
+    assert!(campaign.recording.hours(0) >= 730, "a 730-hour session is written whole, not cut at one unit");
 }
 
 #[test]
@@ -838,13 +806,9 @@ fn a_complete_table_does_not_witness_a_deleted_slot() {
         }
         snapshot(synthetic, TableId::TagHolders, &holders);
     });
-    let mut reader = TableReader::new(&held, 0, TableId::TagHolders, None).unwrap();
-    reader.index_keys();
-    reader.seek(&held, 0).unwrap();
-    let before = vec![Some(reader.status())];
-    assert!(reader.step(&held).unwrap());
-    let readers = [reader];
-    let at = fold::Hour::new(1, false, &readers, &[0], &before);
+    let mut cursor = held.cursor(0, &[fold::Input { table: TableId::TagHolders, columns: &[], keyed: true }]);
+    cursor.at(0, true);
+    let at = cursor.at(1, false);
     let tags = at.input(0);
     assert!(tags.complete(), "the table is complete at hour 1");
     let &[(gone, _)] = tags.deleted() else { panic!("one row left the table: {:?}", tags.deleted()) };
@@ -989,22 +953,8 @@ fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_
     assert!(matches!(cell(&host_states[0], "AAA#7", "strength"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("strength")));
 
     let mut army_fold = (crate::army::DATASET.open)(&crate::army::ARMY.instance(crate::army::ARMY.params([("parts", "line")]).unwrap()), &army_facts());
-    let readers: Vec<TableReader> = crate::army::DATASET
-        .inputs
-        .iter()
-        .map(|input| {
-            let cols: Vec<usize> = input.columns.iter().map(|n| fold::column(input.table, n)).collect();
-            let mut r = TableReader::new(&held, 0, input.table, Some(&cols)).unwrap();
-            if input.keyed {
-                r.index_keys();
-            }
-            r.seek(&held, 0).unwrap();
-            r
-        })
-        .collect();
-    let map: Vec<usize> = (0..readers.len()).collect();
-    let before = vec![None; readers.len()];
-    army_fold.hour(&fold::Hour::new(0, true, &readers, &map, &before));
+    let mut cursor = held.cursor(0, crate::army::DATASET.inputs);
+    army_fold.hour(&cursor.at(0, true));
     let mut seed = Vec::new();
     army_fold.series().unwrap().take(&mut Vec::new());
     army_fold.series().unwrap().seed(&mut seed);
@@ -1021,25 +971,10 @@ fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_
     assert_eq!(state.lines.get(&group("group:zq_foot")).map(|(r, _)| r), Some(&crate::stream::Reading::Value(20)), "each unit group of line battalions is a series beside the totals, keyed by its part column's key");
     assert!(!state.lines.contains_key(&group("group:zq_support")), "support companies are no part of line battalions");
     assert_eq!(state.lines.keys().filter(|&&key| crate::parts::is_series_part(key as u32)).count(), 1);
-    drop(readers);
 
     let mut fac_fold = (crate::factories::DATASET.open)(&crate::factories::FACTORIES.instance(crate::factories::FACTORIES.defaults()), &Facts::default());
-    let fac_readers: Vec<TableReader> = crate::factories::DATASET
-        .inputs
-        .iter()
-        .map(|input| {
-            let cols: Vec<usize> = input.columns.iter().map(|n| fold::column(input.table, n)).collect();
-            let mut r = TableReader::new(&held, 0, input.table, Some(&cols)).unwrap();
-            if input.keyed {
-                r.index_keys();
-            }
-            r.seek(&held, 0).unwrap();
-            r
-        })
-        .collect();
-    let fac_map: Vec<usize> = (0..fac_readers.len()).collect();
-    let fac_before = vec![None; fac_readers.len()];
-    fac_fold.hour(&fold::Hour::new(0, true, &fac_readers, &fac_map, &fac_before));
+    let mut cursor = held.cursor(0, crate::factories::DATASET.inputs);
+    fac_fold.hour(&cursor.at(0, true));
     let mut fseed = Vec::new();
     fac_fold.series().unwrap().take(&mut Vec::new());
     fac_fold.series().unwrap().seed(&mut fseed);
@@ -1060,11 +995,9 @@ fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_
 mod lists {
     use std::io;
 
-    use replay_columnar::manifest::Status;
     use replay_data::rows::{CountryMarketRow, Field, MarketEquipment, MarketPool, NativeValue, Opaque, ProductionLicenseRecordRow, RailwayConstructionRow, SharedMarketPool, TableId};
     use replay_journal::synthetic::{Input, Sample};
-    use replay_recording::cells::TableReader;
-    use replay_recording::columnar_frames::Recording;
+    use crate::testing::Recording;
 
     use crate::fold::{self, column};
     use crate::testing::{recording, snapshot};
@@ -1116,28 +1049,10 @@ mod lists {
     const READ: [(TableId, &[&str]); 3] = [(TableId::CountryMarket, &["inventory", "prices"]), (TableId::RailwayConstruction, &["route"]), (TableId::ProductionLicenseRecords, &["equipment"])];
 
     fn hours(held: &Recording, hours: u32, mut read: impl FnMut(u32, &fold::Hour<'_>)) {
-        let mut readers: Vec<TableReader> = READ
-            .iter()
-            .map(|&(table, names)| {
-                let columns: Vec<usize> = names.iter().map(|name| column(table, name)).collect();
-                let mut reader = TableReader::new(held, 0, table, Some(&columns)).unwrap();
-                reader.index_keys();
-                reader.seek(held, 0).unwrap();
-                reader
-            })
-            .collect();
-        let map: Vec<usize> = (0..readers.len()).collect();
-        let mut before: Vec<Option<Status>> = vec![None; readers.len()];
+        let inputs = READ.map(|(table, columns)| fold::Input { table, columns, keyed: true });
+        let mut cursor = held.cursor(0, &inputs);
         for hour in 0..hours {
-            if hour > 0 {
-                for reader in &mut readers {
-                    assert!(reader.step(held).unwrap());
-                }
-            }
-            read(hour, &fold::Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before));
-            for (b, r) in before.iter_mut().zip(&readers) {
-                *b = Some(r.status());
-            }
+            read(hour, &cursor.at(hour as i32, hour == 0));
         }
     }
 
@@ -1149,7 +1064,7 @@ mod lists {
     #[test]
     fn a_fold_reads_opaque_and_list_columns_at_each_hour_with_the_recordings_format() {
         let held = campaign();
-        let format = held.format();
+        let format = replay_data::FORMAT_VERSION;
         let inventory = column(TableId::CountryMarket, "inventory");
         let prices = column(TableId::CountryMarket, "prices");
         let route = column(TableId::RailwayConstruction, "route");
@@ -1258,16 +1173,6 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not read")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig { cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48), failure_persistence: None, ..proptest::prelude::ProptestConfig::default() })]
-    #[test]
-    fn tenures_from_spans_equal_tenures_stepped(plan in crate::testing::plans()) {
-        let campaign = plan.write();
-        let stepped = crate::tenures::stepped::read(&campaign.recording, &campaign.stretches).expect("the hour walk reads the generated holders");
-        proptest::prop_assert_eq!(crate::tenures::Tenures::read(&campaign.recording, &campaign.stretches), crate::tenures::Tenures::new(stepped));
-    }
-}
-
 #[test]
 fn tenures_from_spans_cross_blocks_and_break_where_the_holders_were_not_recorded() {
     let held = recording(3, |synthetic, hour| {
@@ -1283,7 +1188,6 @@ fn tenures_from_spans_cross_blocks_and_break_where_the_holders_were_not_recorded
     });
     let stretches = [(0, 0, 1500), (0, 1600, 2159)];
     let tenures = crate::tenures::Tenures::read(&held, &stretches);
-    assert_eq!(tenures, crate::tenures::Tenures::new(crate::tenures::stepped::read(&held, &stretches).unwrap()), "the spans read what stepping every hour reads");
     let spans: Vec<(&str, u32, i32, i32)> = tenures.list().iter().map(|t| (&*t.tag, t.slot, t.first, t.last)).collect();
     assert_eq!(
         spans,
