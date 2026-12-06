@@ -261,12 +261,6 @@ impl PresetEntry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum PickerTarget {
-    View(ViewRef),
-    Preset(PresetId),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefaultPage {
     pub id: PageId,
@@ -420,26 +414,6 @@ impl Catalogue {
 
     pub fn preset_placement(&self, id: &PresetId, placement_id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
         self.place_preset(self.preset(id)?, placement_id, cell)
-    }
-
-    pub fn matches_view_entry(&self, placement: &Placement, view: &ViewRef) -> bool {
-        if placement.view != *view {
-            return false;
-        }
-        let Some(entry) = self.view(view) else {
-            return false;
-        };
-        let fixed_keys: BTreeSet<&str> = self
-            .presets
-            .iter()
-            .filter(|preset| preset.view == *view)
-            .flat_map(|preset| preset.options.keys().map(String::as_str))
-            .collect();
-        entry
-            .options
-            .iter()
-            .filter(|option| fixed_keys.contains(option.name.as_str()))
-            .all(|option| placement.options.get(&option.name) == Some(&option.kind.default_value()))
     }
 
     pub fn migrated(&self, mut document: PagesDocument) -> PagesDocument {

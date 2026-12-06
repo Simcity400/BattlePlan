@@ -1609,33 +1609,43 @@ fn a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option() {
 }
 
 #[test]
-fn the_picker_lists_every_view_grouped_and_searchable_and_adds_the_chosen_one() {
+fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_chosen_view() {
+    use app_shell::add_widgets::{ADD_TO_PAGE, NOT_IN_RECORDING, cards, view_label};
     use app_shell::arrange::*;
     let run = Run::new("picker");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let catalogue = app_shell::catalogue::build();
+    let every = cards(&catalogue);
     let pick = fixture::entry(&catalogue, fixture::VIEWS.len() - 1);
+    let card = every.iter().find(|card| card.kind == pick.view.kind).expect("the picked view has a card");
+    let mut choose = vec![json!({ "press": card.title }), frames(1)];
+    if card.views.len() > 1 {
+        choose.extend([json!({ "press": view_label(pick) }), frames(1)]);
+    }
     let steps = script([
         opened(&recording),
-        vec![json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("all.json") }), json!({ "shot": run.path("picker.png") })],
-        vec![json!({ "press": FIND_VIEW }), frames(1), json!({ "text": view_name(pick) }), frames(2), json!({ "snapshot": run.path("found.json") }), json!({ "press": view_name(pick) }), frames(1), json!({ "press": ADD }), frames(2), json!({ "press": CLOSE_PICKER }), frames(2)],
+        vec![json!({ "resize": [1920, 1080] }), frames(2), json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("all.json") }), json!({ "shot": run.path("picker.png") })],
+        vec![json!({ "press": FIND_VIEW }), frames(1), json!({ "text": card.title }), frames(2), json!({ "snapshot": run.path("found.json") })],
+        choose,
+        vec![json!({ "press": ADD_TO_PAGE }), frames(2), json!({ "snapshot": run.path("added.json") }), json!({ "press": CLOSE_PICKER }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
     let all = run.snapshot("all.json");
     let unavailable = app_shell::catalogue::unavailable();
     let groups: std::collections::BTreeSet<&str> = catalogue.views.iter().map(|e| e.category.as_str()).collect();
     for group in groups {
-        assert!(find(&all, group).is_some(), "the picker shows the group {group}");
+        assert!(find(&all, group).is_some(), "the catalogue shows the group {group}");
     }
-    let listed = |snapshot: &Value| catalogue.views.iter().filter(|e| find(snapshot, &view_name(e)).is_some() || find(snapshot, &format!("{} · {NOT_AVAILABLE}", view_name(e))).is_some()).count();
+    let listed = |snapshot: &Value| every.iter().filter(|card| find(snapshot, card.title).is_some() || find(snapshot, &format!("{} · {NOT_IN_RECORDING}", card.title)).is_some()).count();
     assert!(listed(&all) > 0);
-    for view in unavailable.keys() {
-        let title = view_name(catalogue.view(view).unwrap());
-        assert!(find(&all, &format!("{title} · {NOT_AVAILABLE}")).is_some(), "{title} is listed as not available");
+    for card in every.iter().filter(|card| !card.available(&unavailable)) {
+        assert!(find(&all, &format!("{} · {NOT_IN_RECORDING}", card.title)).is_some(), "{} is listed as not in this recording", card.title);
     }
     let found = run.snapshot("found.json");
-    assert!(listed(&found) < listed(&all) && find(&found, &view_name(pick)).is_some(), "the search narrows the list and keeps the match");
+    assert!(listed(&found) < listed(&all) && find(&found, card.title).is_some(), "the search narrows the list and keeps the match");
+    let added = run.snapshot("added.json");
+    assert!(find(&added, CLOSE_PICKER).is_some(), "adding keeps the catalogue open");
     let before = all["app"]["page"]["widgets"].as_array().unwrap().len();
     assert_eq!(end["app"]["page"]["widgets"].as_array().unwrap().len(), before + 1, "the chosen view was added");
     let picked = |snapshot: &Value| snapshot["app"]["page"]["widgets"].as_array().unwrap().iter().filter(|w| w["kind"] == pick.view.kind.as_str() && w["view"] == pick.view.view.as_str()).count();
@@ -1678,7 +1688,14 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
     let current = app_shell::catalogue::view_label(app_shell::catalogue::find(&segmented.view).unwrap());
     let other = labels.iter().find(|label| *label != current).unwrap().clone();
     let select_all = json!({ "key": { "name": "A", "ctrl": true } });
-    let add = |entry: &app_state::layout::ViewEntry| vec![json!({ "press": FIND_VIEW }), frames(1), select_all.clone(), json!({ "text": view_name(entry) }), frames(2), json!({ "press": view_name(entry) }), frames(1), json!({ "press": ADD }), frames(2)];
+    let add = |entry: &app_state::layout::ViewEntry| {
+        let mut steps = vec![json!({ "press": FIND_VIEW }), frames(1), select_all.clone(), json!({ "text": entry.title }), frames(2), json!({ "press": entry.title }), frames(1)];
+        if app_shell::catalogue::kin(&entry.view.kind).len() > 1 {
+            steps.extend([json!({ "press": app_shell::add_widgets::view_label(entry) }), frames(1)]);
+        }
+        steps.extend([json!({ "press": app_shell::add_widgets::ADD_TO_PAGE }), frames(2)]);
+        steps
+    };
     let steps = |recording: &str| vec![
         opened(recording),
         vec![json!({ "resize": [1920, 1080] }), frames(2), json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2)],
@@ -3610,12 +3627,14 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("popovers.rs", "undo_toast", PLATE, &[]),
     ("popovers.rs", "rename_page_modal", PLATE, &[]),
     ("popovers.rs", "confirm_modal", PLATE, &[]),
-    ("popovers.rs", "catalogue_modal", PLATE, &[]),
-    ("popovers.rs", "catalogue_search_bar", PLATE, &[]),
-    ("popovers.rs", "catalogue_rail_row", PLATE, &[]),
-    ("popovers.rs", "catalogue_card", PLATE, &[]),
-    ("popovers.rs", "catalogue_details", PLATE, &[]),
-    ("popovers.rs", "detail_tag", PLATE, &[]),
+    ("add_widgets.rs", "modal", PLATE, &[]),
+    ("add_widgets.rs", "rail_row", PLATE, &[]),
+    ("add_widgets.rs", "marked", PLATE, &[]),
+    ("add_widgets.rs", "card_row", PLATE, &[]),
+    ("add_widgets.rs", "details_pane", PLATE, &[]),
+    ("add_widgets.rs", "switch", PLATE, &[]),
+    ("add_widgets.rs", "tile", PLATE, &[]),
+    ("menu/build.rs", "search", PLATE, &[]),
     ("popovers.rs", "header_tooltips", PLATE, &[]),
     ("table_menu.rs", "line", PLATE, &[]),
     ("popovers.rs", "count_option", PLATE, &[]),

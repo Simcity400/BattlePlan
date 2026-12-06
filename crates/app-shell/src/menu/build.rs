@@ -9,6 +9,13 @@ use super::{Kind, Laid, Lines, Live, Look, Node};
 use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind as ButtonKind, Kit, MenuItem, PopoverHeadingActions, PopoverHeadingOutcome, PopoverScope, Size as ButtonSize};
 use crate::icons::Icon;
 
+pub const CLEAR_SEARCH: &str = "Clear Search";
+
+pub struct Search {
+    pub field: Response,
+    pub cleared: bool,
+}
+
 pub struct Menu<'u> {
     pub ui: &'u mut egui::Ui,
     pub kit: Kit,
@@ -47,7 +54,7 @@ pub fn fixed(w: f32, h: f32) -> Style {
     Style { size: sq(w, h), flex_shrink: 0.0, ..Default::default() }
 }
 
-fn centred(style: Style) -> Style {
+pub fn centred(style: Style) -> Style {
     Style { align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, ..style }
 }
 
@@ -77,6 +84,10 @@ impl<'u> Menu<'u> {
         self.nodes.push(Node { key, parent, style, kind });
         self.counts.push(0);
         self.nodes.len() - 1
+    }
+
+    pub fn keyed(&mut self, key: Id, style: Style, kind: Kind) -> usize {
+        self.put(key, style, kind)
     }
 
     pub fn add(&mut self, style: Style, kind: Kind) -> usize {
@@ -558,6 +569,55 @@ impl<'u> Menu<'u> {
             m.inside(leaf, |_| {});
         });
         response
+    }
+
+    pub fn search(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, hint: &str) -> Search {
+        let c = self.kit.c;
+        let hit = id.with("search");
+        let holding = !text.is_empty();
+        let style = Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.catalogue_search_pad_x, 0.0), flex_shrink: 0.0, ..row(c.catalogue_search_gap) };
+        let at = self.put(hit, style, Kind::Hit { id: hit, look: Look::Search { holding }, live: Live::default() });
+        let band = self.interact(hit, Sense::click());
+        let slot = id.with("slot");
+        let rect = self.shown_rect(slot);
+        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(self.kit.font(c.field_font)).text_color(self.kit.ink(c.overlay_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0));
+        let field = self.surface().put(rect, edit);
+        field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
+        if band.clicked() {
+            field.request_focus();
+        }
+        let keyboard = kit_ui::keyboard_led(&field.ctx);
+        if let Kind::Hit { live, .. } = &mut self.nodes[at].kind {
+            *live = Live { hovered: band.hovered() || field.hovered(), pressed: band.is_pointer_button_down_on(), focused: field.has_focus() && keyboard, lit: false, dim: false };
+        }
+        let empty = text.is_empty();
+        let mut cleared = false;
+        self.in_hit += 1;
+        self.inside(at, |m| {
+            m.icon(Icon::Search, c.catalogue_search_icon_size, c.overlay_quiet_ink, false);
+            let leaf = m.put(slot, grow(Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty });
+            m.inside(leaf, |_| {});
+            if holding {
+                let size = c.catalogue_clear_size;
+                let (clear, ()) = m.hit(id.with("clear"), Look::Bare, Sense::click(), centred(fixed(size, size)), |m, response| {
+                    let ink = if response.hovered() { c.overlay_ink } else { c.overlay_quiet_ink };
+                    let at = m.add(Style { size: sq(size, size), ..centred(row(0.0)) }, Kind::Shape { fill: Some(c.row_selected_band), line: None, radius: f32::midpoint(size, 0.0), corners: scene_marks::Corners::ROUND });
+                    m.inside(at, |m| m.icon(Icon::Close, c.catalogue_clear_glyph_size, ink, false));
+                });
+                clear.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, CLEAR_SEARCH));
+                cleared = clear.clicked();
+            } else if !hint.is_empty() {
+                let at = m.add(Style { size: Size { width: auto(), height: length(c.catalogue_kbd_height) }, padding: pad(c.catalogue_kbd_pad_x, 0.0), ..centred(row(0.0)) }, Kind::Shape { fill: None, line: Some(c.control_line), radius: m.kit.tokens.radius.get(scene_style::RadiusRole::Mark), corners: scene_marks::Corners::ROUND });
+                m.inside(at, |m| m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: hint.to_owned(), role: TypeRole::Micro, ink: c.overlay_quiet_ink, lines: Lines::One, dim: false }));
+            }
+        });
+        self.in_hit -= 1;
+        self.reveal(&field);
+        if cleared {
+            text.clear();
+            field.request_focus();
+        }
+        Search { field, cleared }
     }
 
     pub fn segments(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool) -> Option<usize> {

@@ -142,7 +142,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
     }
     let rect = egui::Rect::from_min_size(origin, Vec2::new(laid.size.0, laid.size.1));
     ctx.data_mut(|data| data.insert_temp(laid_id(config.id), Arc::clone(&laid)));
-    fill(ctx, slot, Sheet { id: config.id, origin: (origin.x, origin.y), laid, opacity });
+    fill(ctx, slot, Sheet { id: config.id, origin: (origin.x, origin.y), laid, opacity, radius: c.overlay_radius, scrim: None });
     let escape = !scope.escape_consumed && ctx.input(|input| input.key_pressed(egui::Key::Escape));
     let outside_click = !just_opened && !scope.keep_open && ctx.input(|input| input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(|pt| !rect.contains(pt) && !config.anchor.rect.contains(pt)));
     let close_reason = if scope.close_requested {
@@ -169,4 +169,96 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         kit_ui::record_active_popover(ctx, config.id, true);
     }
     PopoverResponse { inner, rect, closed, close_reason }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Modal<'a> {
+    pub id: Id,
+    pub label: &'a str,
+    pub size: Vec2,
+    pub radius: scene_style::RadiusRole,
+}
+
+pub struct ModalOut<R> {
+    pub inner: R,
+    pub laid: Arc<Laid>,
+    pub origin: egui::Pos2,
+    pub just_opened: bool,
+}
+
+impl<R> ModalOut<R> {
+    pub fn rect_of(&self, key: Id) -> Option<egui::Rect> {
+        self.laid.shown(key).map(|rect| super::egui_rect(rect.translate(self.origin.x, self.origin.y)))
+    }
+
+    pub fn whole_rect_of(&self, key: Id) -> Option<egui::Rect> {
+        self.laid.get(key).map(|placed| super::egui_rect(placed.rect.translate(self.origin.x, self.origin.y)))
+    }
+}
+
+pub fn modal<R>(ctx: &egui::Context, kit: &Kit, config: Modal<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> ModalOut<R> {
+    let kit = kit.floating();
+    let frame_nr = ctx.cumulative_frame_nr();
+    let now = ctx.input(|input| input.time);
+    let session_key = config.id.with("modal session");
+    let previous = ctx.data(|data| data.get_temp::<Session>(session_key));
+    let just_opened = previous.is_none_or(|s| s.last_frame.saturating_add(1) < frame_nr);
+    let opened_at = if just_opened { now } else { previous.map_or(now, |s| s.opened_at) };
+    let prev = if just_opened { Arc::new(Laid::default()) } else { last_laid(ctx, config.id).unwrap_or_default() };
+    let viewport = ctx.content_rect();
+    let in_seconds = f64::from(kit.tokens.motion.overlay_in.seconds());
+    let (opacity, rise) = if kit.reduced || in_seconds <= 0.0 {
+        (1.0, 0.0)
+    } else {
+        let elapsed = (now - opened_at).max(0.0);
+        if elapsed < in_seconds {
+            ctx.request_repaint();
+            let eased = kit.tokens.motion.overlay_in.progress(elapsed as f32);
+            (eased, kit.c.popover_in_offset * (1.0 - eased))
+        } else {
+            (1.0, 0.0)
+        }
+    };
+    let origin = egui::pos2((viewport.center().x - config.size.x / 2.0).round(), (viewport.center().y - config.size.y / 2.0).round() + rise);
+    wheel(ctx, &prev, origin, egui::LayerId::new(egui::Order::Foreground, config.id));
+    let slot = reserve(ctx);
+    let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
+    let root = Style {
+        display: Display::Flex,
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::STRETCH,
+        size: Size { width: length(config.size.x), height: length(config.size.y) },
+        overflow: taffy::Point { x: taffy::Overflow::Clip, y: taffy::Overflow::Clip },
+        ..Default::default()
+    };
+    let area = egui::Area::new(config.id).kind(egui::UiKind::Modal).order(egui::Order::Foreground).fixed_pos(origin).constrain(false).interactable(true);
+    let shown = egui::Modal::new(config.id).area(area).frame(egui::Frame::NONE).backdrop_color(egui::Color32::TRANSPARENT).show(ctx, |ui| {
+        ctx.accesskit_node_builder(ui.unique_id(), |node| {
+            node.set_role(egui::accesskit::Role::Dialog);
+            node.set_label(config.label);
+        });
+        ui.allocate_rect(egui::Rect::from_min_size(origin, config.size), egui::Sense::hover());
+        let mut menu = Menu::new(ui, kit.clone(), scope, config.id.with("menu root"), root, Arc::clone(&prev), origin);
+        let inner = add(&mut menu);
+        let (nodes, _) = menu.finish();
+        (inner, nodes)
+    });
+    let (inner, nodes) = shown.inner;
+    let measure = super::measure(ctx);
+    let text = Text { tokens: &kit.tokens, measure: &*measure };
+    let bounds = Bounds { width: Some(config.size.x), min_width: config.size.x, max: (config.size.x, config.size.y) };
+    let laid = Arc::new(super::lay_out(&nodes, bounds, &text, &|id| super::build::offset_of(ctx, id)));
+    if laid.items.len() != prev.items.len() || laid.items.iter().zip(&prev.items).any(|(now, was)| now.key != was.key || now.rect != was.rect) {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|data| data.insert_temp(laid_id(config.id), Arc::clone(&laid)));
+    ctx.data_mut(|data| data.insert_temp(session_key, Session { opened_at, last_frame: frame_nr, opener: None }));
+    kit_ui::record_active_popover(ctx, config.id, true);
+    fill(ctx, slot, Sheet { id: config.id, origin: (origin.x, origin.y), laid: Arc::clone(&laid), opacity, radius: config.radius, scrim: Some(super::from_egui(viewport)) });
+    ModalOut { inner, laid, origin, just_opened }
+}
+
+pub fn modal_closed(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|data| data.remove::<Session>(id.with("modal session")));
+    kit_ui::record_active_popover(ctx, id, false);
 }

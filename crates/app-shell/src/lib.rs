@@ -1,4 +1,5 @@
 pub mod access;
+pub mod add_widgets;
 pub mod args;
 pub mod arrange;
 pub mod art;

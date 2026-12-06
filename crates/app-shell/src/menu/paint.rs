@@ -22,6 +22,7 @@ struct Sheeted<'p> {
     p: &'p Painter<'p>,
     opacity: f32,
     origin: (f32, f32),
+    corner: RadiusRole,
 }
 
 impl Sheeted<'_> {
@@ -54,7 +55,7 @@ impl Sheeted<'_> {
         material.flat_tint = material.tint;
         material.edge = fade(tokens.colour(c.overlay_edge));
         material.highlight = fade(tokens.colour(c.overlay_highlight));
-        material.radius = self.radius(c.overlay_radius);
+        material.radius = self.radius(self.corner);
         for layer in &mut material.shadow {
             layer.colour = fade(layer.colour);
         }
@@ -157,6 +158,34 @@ impl Sheeted<'_> {
                     self.ring(b, key, rect, f32::midpoint(rect.height(), 0.0), false);
                 }
             }
+            Look::Card { selected } => {
+                let radius = self.radius(c.control_radius);
+                let s = self.p.s;
+                let style = if selected {
+                    RectStyle::fill(self.ink(c.placeholder_band)).stroke(c.catalogue_card_selected_stroke * s, self.ink(c.guide_line))
+                } else {
+                    let fill = if active || live.pressed { self.ink(c.row_hover_band) } else { Color::TRANSPARENT };
+                    RectStyle::fill(fill).stroke(c.control_stroke * s, self.ink(c.control_line))
+                };
+                b.rect(key, rect, &style.radius(radius));
+                if live.focused {
+                    self.ring(b, key, rect, radius, false);
+                }
+            }
+            Look::Search { holding } => {
+                let radius = self.radius(c.control_radius);
+                let s = self.p.s;
+                if holding {
+                    let halo = c.catalogue_search_halo * s;
+                    b.rect(key.child("halo"), Rect::new(rect.x0 - halo, rect.y0 - halo, rect.x1 + halo, rect.y1 + halo), &RectStyle::fill(self.ink(c.placeholder_band)).radius(radius + halo));
+                    b.rect(key, rect, &RectStyle::fill(self.ink(c.overlay_plate)).radius(radius).stroke(c.control_stroke * s, self.ink(c.guide_line)));
+                } else if active || live.pressed {
+                    b.rect(key, rect, &RectStyle::fill(self.ink(c.row_hover_band)).radius(radius));
+                }
+                if live.focused && !holding {
+                    self.ring(b, key, rect, radius, true);
+                }
+            }
             Look::Bare => {}
         }
     }
@@ -208,7 +237,7 @@ impl Painter<'_> {
     pub fn build(&self, sheets: &[Sheet]) -> (Build, Vec<(Arc<str>, ArtSize)>) {
         let mut out: Out<()> = Out::new();
         for (n, sheet) in sheets.iter().enumerate() {
-            let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin };
+            let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin, corner: sheet.radius };
             self.sheet(&mut out, n, &at, sheet);
         }
         let (build, picture) = out.finish();
@@ -221,6 +250,11 @@ impl Painter<'_> {
             let key = Key::of(("menu", n, k));
             let rect = at.r(placed.rect);
             if k == 0 {
+                if let Some(scrim) = sheet.scrim {
+                    let s = self.s;
+                    let shade = faded(at.ink(c.scrim_band), c.scrim_opacity);
+                    out.b.rect(key.child("scrim"), Rect::new(scrim.x0 * s, scrim.y0 * s, scrim.x1 * s, scrim.y1 * s), &RectStyle::fill(shade));
+                }
                 at.plate(&mut out.b, key, rect);
                 continue;
             }
@@ -241,6 +275,14 @@ impl Painter<'_> {
                 }
                 Kind::Art { art, radius } => widget_core::art::art(out, key, rect, art, radius * self.s, self.cx),
                 Kind::Fill { role, radius, opacity } => out.b.rect(key, rect, &RectStyle::fill(faded(at.ink(*role), *opacity)).radius(radius * self.s)),
+                Kind::Shape { fill, line, radius, corners } => {
+                    let style = RectStyle::fill(fill.map_or(Color::TRANSPARENT, |role| at.ink(role))).radius(radius * self.s).corners(*corners);
+                    let style = match line {
+                        Some(role) => style.stroke(c.control_stroke * self.s, at.ink(*role)),
+                        None => style,
+                    };
+                    out.b.rect(key, rect, &style);
+                }
                 Kind::Hatch { radius } => {
                     let hatch = scene_marks::Hatch { pitch: c.picker_hatch_pitch * self.s, width: c.picker_hatch_stroke * self.s, radius: radius * self.s, line: at.ink(ColourRole::MissingHatch), ground: at.ink(ColourRole::MissingFill) };
                     out.b.hatch(key, rect, &hatch);
