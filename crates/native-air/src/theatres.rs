@@ -62,7 +62,7 @@ pub static REGIONS_DATASET: Dataset = Dataset {
     open: |_, _| Box::new(TheatreRegions::new()),
 };
 
-pub static THEATRE_CHOICES: Choices = Choices { dataset: &THEATRES, key: "", label: "name", art: None, group: None, choose: "Choose air theatres", find: "Find an air theatre", every: None, unset: Unset::Every };
+pub static THEATRE_CHOICES: Choices = Choices { dataset: &THEATRES, key: "", label: "name", art: None, group: None, choose: "Choose air theatres", find: "Find An Air Theatre", every: None, unset: Unset::Every };
 
 pub const THEATRES_OPTION: OptionSpec = OptionSpec { name: "theatres", label: "Air Theatres", kind: OptionKind::Rows(&THEATRE_CHOICES) };
 

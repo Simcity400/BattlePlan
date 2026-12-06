@@ -397,7 +397,9 @@ impl Builder<'_> {
                     vec![],
                 ));
             }
-            kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(0.0) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
+            let pages_min = if pages_content > 0.0 { c.nav_child_height.min(pages_content) } else { 0.0 };
+            let nav_min = c.nav_parent_height + c.nav_parent_height + c.side_sep_stroke + c.side_sep_margin_y + c.side_sep_margin_y + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
+            kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(nav_min) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
             kids.push(el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Box, vec![]));
             let add = el(centred(c.lib_add_size, c.lib_add_size), Kind::Control(Ctl::AddRecording, Skin::glass(Face::Plain, Hover::Lift { raise: true, shadow: true }, c.lib_add_radius)), vec![self.icon(Icon::Plus, c.lib_add_glyph_size, Ink::Faint)]);
             let head = el(
@@ -414,12 +416,14 @@ impl Builder<'_> {
                 ],
             );
             library_content = side.library.len() as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap;
+            let list_min = (LIBRARY_KEPT * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(library_content.max(0.0));
+            let library_min = c.lib_pad_top + c.lib_head_height + c.lib_search_height + c.lib_search_gap + c.lib_list_gap + c.lib_list_gap + list_min;
             let list = el(
-                Style { flex_basis: length(library_content.max(0.0)), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(c.lib_row_height.min(library_content.max(0.0))) }, ..Default::default() },
+                Style { flex_basis: length(library_content.max(0.0)), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(list_min) }, ..Default::default() },
                 Kind::Region(Region::Library),
                 vec![],
             );
-            kids.push(el(Style { padding: pad(0.0, 0.0, c.lib_pad_top, 0.0), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(0.0) }, ..column(c.lib_list_gap) }, Kind::Box, vec![head, search, list]));
+            kids.push(el(Style { padding: pad(0.0, 0.0, c.lib_pad_top, 0.0), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(library_min) }, ..column(c.lib_list_gap) }, Kind::Box, vec![head, search, list]));
         }
         let mut foot = vec![self.nav(Ctl::Settings, Icon::Sliders, crate::chrome::SETTINGS, side.settings_current, false, vec![])];
         foot[0].style.flex_grow = 1.0;
@@ -732,6 +736,10 @@ fn ancestor(items: &[Placed], at: usize, of: usize) -> bool {
     false
 }
 
+/// Library lines that stay in view however many pages crowd the sidebar: enough for a recording,
+/// a note and its action.
+const LIBRARY_KEPT: f32 = 3.0;
+
 fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from: usize, contents: (f32, f32), scroll: &Scroll, laid: &mut Laid) {
     let c = b.c;
     if contents.0 > 0.0
@@ -895,6 +903,22 @@ mod tests {
         assert!(scrolled.rect_of(Ctl::Line(0)).is_none_or(|rect| rect.height() < 1.0), "scrolled to the end, the first row is clipped away");
         assert!(scrolled.rect_of(Ctl::Line(199)).is_some_and(|rect| rect.y1 <= library.y1 + 0.5 && rect.height() > 1.0), "and the last row is shown");
         assert!(first.y0 >= library.y0 - 0.5);
+    }
+
+    #[test]
+    fn many_pages_scroll_in_their_own_region_above_a_short_library_and_settings() {
+        let m = model(Location::Analytics, 40, 3, false);
+        let l = laid(&m, (1600.0, 1000.0), &Scroll::default());
+        let (pages, content) = l.pages.expect("a pages region");
+        assert!(pages.height() < content, "forty pages scroll inside their region");
+        let (library, _) = l.library.expect("a library region");
+        let search = l.rect_of(Ctl::Search).expect("the library search");
+        assert!(pages.y1 <= search.y0 - 0.5, "the page list stops above the Library: {pages:?} {search:?}");
+        let settings = l.rect_of(Ctl::Settings).expect("settings");
+        for at in 0..3 {
+            let line = l.rect_of(Ctl::Line(at)).expect("every library line is shown");
+            assert!(line.y0 >= library.y0 - 0.5 && line.y1 <= library.y1 + 0.5 && line.y1 <= settings.y0 + 0.5, "library line {at} sits in its region above Settings: {line:?} {library:?} {settings:?}");
+        }
     }
 
     #[test]

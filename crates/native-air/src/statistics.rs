@@ -118,7 +118,7 @@ pub(crate) fn channel_label(names: &Names, channel: usize, fallback: &str) -> St
 pub fn table_columns(names: &Names) -> Vec<Column> {
     let mut cols = Vec::with_capacity(COLUMNS.len());
     cols.push(Column::new(COL_VIEWER, "Country").format(Format::Integer));
-    cols.push(Column::new(COL_REGION, "Region id").format(Format::Integer));
+    cols.push(Column::new(COL_REGION, "Region ID").format(Format::Integer));
     cols.push(Column::new(COL_NAME, "Region"));
     for (channel, spec) in COLUMNS[3..].iter().enumerate() {
         let label = channel_label(names, channel, spec.label);

@@ -33,6 +33,12 @@ const fn figure(key: &'static str, label: &'static str, meaning: &'static str) -
 pub const WON: ColumnSpec = figure("won", "Battles won", "a sentence");
 fn row(label: &str) -> Row { Row { label } }
 const SAID: Row = row("Look around");
+pub fn table() -> Table { Table::new(vec![Column::new("days", "Days until"), Column::new("next", "Election")]) }
+fn card(b: &mut CardBuilder) { b.section("sec", "Research pool"); b.figure("fill", "Equipment fill", Format::Progress).unit("per day"); }
+fn bars() -> BarsBuilder { BarsBuilder::butterfly(hour, "Taken from them", DEALT, Format::Integer) }
+const DEALT: &str = "Dealt To Them";
+fn log(t: &mut TableBuilder) { t.counted(total, "peace deal", "Peace Deals"); }
+const GO: Named = Named::button("Go to Date"); const PICK: Entry = unset_entry("Follow the Player", Icon::Globe, true); const C: Calendar = Calendar { commit_label: "Go to Date", other: 1 };
 """
 
 
@@ -44,20 +50,42 @@ class Refusals(unittest.TestCase):
             (2, "choice label", "Lines over time"),
             (3, "OptionSpec label", "Rank by"),
             (3, "choice label", "Fielded manpower"),
+            (5, "View label", "Share of the World"),
             (6, "ColumnSpec unit", "people"),
+            (7, "ColumnSpec unit", "pp per Day"),
             (8, "StaticPreset title", "Factories: By type"),
+            (9, "Choices find", "Find a region"),
             (10, "choice label", "Imports in"),
             (17, "ColumnDef label", "Fielded manpower"),
             (19, "figure label", "Battles won"),
+            (36, "new label", "Days until"),
+            (37, "figure label", "Equipment fill"),
+            (37, "section label", "Research pool"),
+            (37, "unit label", "per day"),
+            (38, "butterfly label", "Taken from them"),
+            (40, "counted label", "peace deal"),
+            (41, "button label", "Go to Date"),
+            (41, "commit_label", "Go to Date"),
+            (41, "unset_entry label", "Follow the Player"),
         ])
 
-    def test_small_words_pass_only_between_the_first_and_last_word_and_known_units_pass(self):
-        self.assertIsNone(lc.lowercase_word("Share of the World"))
-        self.assertIsNone(lc.lowercase_word("pp per Day"))
+    def test_the_call_sites_are_read_only_where_they_build_what_the_user_sees(self):
+        found = [label for _, _, label, _ in lc.refusals('fn f(w: &mut Writer) { w.section("facts", "facts"); }', calls=False)]
+        self.assertEqual(found, [])
+        self.assertTrue(lc.product(Path("crates/native-land/src/view.rs")))
+        self.assertTrue(lc.product(Path("crates/app-shell/src/chrome.rs")))
+        self.assertFalse(lc.product(Path("crates/replay/src/campaign/writer.rs")))
+
+    def test_every_word_is_capitalised_small_words_too_and_known_units_pass(self):
+        self.assertIsNone(lc.lowercase_word("Share Of The World"))
+        self.assertIsNone(lc.lowercase_word("Find A Country"))
+        self.assertIsNone(lc.lowercase_word("pp Per Day"))
         self.assertIsNone(lc.lowercase_word("eAPM"))
         self.assertIsNone(lc.lowercase_word("Day/Night Cycle (HP)"))
-        self.assertEqual(lc.lowercase_word("Of the World"), None)
+        self.assertEqual(lc.lowercase_word("Share of the World"), "of")
+        self.assertEqual(lc.lowercase_word("Of the World"), "the")
         self.assertEqual(lc.lowercase_word("of the World"), "of")
+        self.assertEqual(lc.lowercase_word("pp per Day"), "per")
         self.assertEqual(lc.lowercase_word("Taken by"), "by")
         self.assertEqual(lc.lowercase_word("Losses (ours)"), "(ours)")
         self.assertEqual(lc.lowercase_word("Kills/losses"), "losses")
@@ -73,6 +101,17 @@ class Scan(unittest.TestCase):
             (source / "view_tests.rs").write_text('const B: OptionSpec = OptionSpec { name: "b", label: "lower", kind: K };\n', encoding="utf-8")
             lines = [line for line in lc.scan(root) if "PENDING" not in line]
         self.assertEqual(lines, ["crates/native-demo/src/view.rs:2: OptionSpec label 'Area fill': 'fill' starts in lowercase; write it in Title Case"])
+
+    def test_a_constant_another_file_defines_is_read_where_it_is_used_unless_two_files_define_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "crates" / "app-shell" / "src"
+            source.mkdir(parents=True)
+            (source / "header.rs").write_text('pub const FOLLOW: &str = "Follow the Player";\npub const TWICE: &str = "Go to date";\n', encoding="utf-8")
+            (source / "other.rs").write_text('pub const TWICE: &str = "Go elsewhere";\n', encoding="utf-8")
+            (source / "chrome.rs").write_text('fn entries() {\n    picker::unset_entry(crate::header::FOLLOW, Icon::Globe, true);\n    Named::button(TWICE);\n}\n', encoding="utf-8")
+            lines = lc.scan(root)
+        self.assertEqual(lines, ["crates/app-shell/src/chrome.rs:2: unset_entry label 'Follow the Player': 'the' starts in lowercase; write it in Title Case"])
 
     def test_a_pending_file_is_skipped_while_it_refuses_and_fails_once_it_does_not(self):
         name = "crates/native-demo/src/rebuilt.rs"

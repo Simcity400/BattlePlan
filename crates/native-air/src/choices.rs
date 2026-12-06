@@ -125,7 +125,7 @@ pub static STRATEGIC_CHOICES: Choices = Choices {
     art: None,
     group: None,
     choose: "Choose regions",
-    find: "Find a region",
+    find: "Find A Region",
     every: None,
     unset: Unset::Every,
 };

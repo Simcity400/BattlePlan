@@ -70,7 +70,7 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     assert_eq!(pending.reason, Some(reason("Name is loading")));
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
-    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Data missing");
+    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Not recorded");
     assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "\u{2014}");
     assert_eq!(
         spoken(
@@ -212,7 +212,7 @@ fn missing_vocabulary_and_compact_suffixes_keep_the_exact_figure() {
     .unwrap();
     assert_eq!(
         (named.look, named.drawn.as_str(), named.spoken.as_str()),
-        (Look::NotRecorded, "\u{2014}", "Data missing"),
+        (Look::NotRecorded, "\u{2014}", "Not recorded"),
         "a named figure is a dash too; its name and reason go to the recording details"
     );
 

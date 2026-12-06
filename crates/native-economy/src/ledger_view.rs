@@ -143,8 +143,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
                 .status(state, status(&cells[ledger::STATUS]));
         }
     }
-    let shown = format!("{} contracts", page.total);
-    t.end_note(&shown);
+    t.counted(page.total, "Contract", "Contracts");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         t.empty(EMPTY, None);

@@ -7,7 +7,7 @@ use widget_meter::{MeterBuilder, MeterDelta, MeterModel, MeterState, Meters, Who
 use super::{Bench, note};
 
 fn meters(hour: i32, n: usize, set: Option<(usize, i64)>) -> Valid<MeterModel> {
-    let mut b = MeterBuilder::new(hour, "Within level", Format::Number(NumberFormat::new(0).percent(Percent::Fraction)));
+    let mut b = MeterBuilder::new(hour, "Within Level", Format::Number(NumberFormat::new(0).percent(Percent::Fraction)));
     b.ends();
     for i in 0..n {
         let e = i % NAMES.len();

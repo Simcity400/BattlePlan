@@ -94,7 +94,7 @@ pub static DIVISION_CHOICES: Choices = Choices {
     art: Some(ART.key),
     group: Some(COUNTRY.key),
     choose: "Choose a division",
-    find: "Find a division",
+    find: "Find A Division",
     every: None,
     unset: Unset::Choose,
 };

@@ -507,7 +507,7 @@ fn row_names_carry_their_value_state_into_print_and_speech() {
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 500.0, 200.0));
     let p = &d.layout.visible[0];
     assert!(texts(&d.layout, "X").contains(&"\u{2014}".to_owned()), "a name the recording cannot give is a dash");
-    assert_eq!(p.spoken.name, "Data missing");
+    assert_eq!(p.spoken.name, "Not recorded");
     let missing = kit.cx().ink(ColourRole::Missing);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == missing)), "an unnamed row's bar is grey, not a guessed colour");
 }
@@ -2645,7 +2645,7 @@ fn a_bar_part_takes_the_pointer_over_the_full_height_of_its_row() {
 }
 
 #[test]
-fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overflows() {
+fn paired_bars_keep_every_country_name_and_shorten_one_that_overflows_never_to_its_tag() {
     let kit = Kit::new();
     let uk = "United Kingdom";
     let long = "Democratic Republic of the Very Long Federation Name";
@@ -2656,7 +2656,6 @@ fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overfl
     let l = layout_of(&kit, &fitting, None, 404.0, 200.0);
     assert!(l.geo.name_w >= kit.styles.bars.paired_name_narrow, "paired name column keeps at least its narrow width: {}", l.geo.name_w);
     assert_eq!(l.geo.gutter_left, kit.styles.bars.paired_value_narrow, "short values keep the narrow value column, so the sides line up");
-    assert!(!l.geo.use_tags, "when every country fits, keep full names");
     let uk_drawn: String = l.visible[0]
         .marks
         .iter()
@@ -2676,22 +2675,26 @@ fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overfl
     let overflow = b2.build().unwrap();
 
     let l2 = layout_of(&kit, &overflow, None, 404.0, 200.0);
-    assert!(l2.geo.use_tags, "one overflowing country switches country group to tags");
-    let drawn_of = |key: &str| -> String {
+    let shown_of = |key: &str| -> Option<String> {
         let row = l2.visible.iter().find(|r| r.key == RowKey::from(key)).unwrap();
-        row.marks
-            .iter()
-            .find_map(|mk| match mk {
-                Mark::Text { origin, text, .. } if (origin.from.x - l2.geo.name_x).abs() < 2.0 => {
-                    Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())
-                }
-                _ => None,
-            })
-            .expect("label drawn")
+        row.marks.iter().find_map(|mk| match mk {
+            Mark::Text { origin, text, .. } if (origin.from.x - l2.geo.name_x).abs() < 2.0 => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
     };
-    assert_eq!(drawn_of("uk"), "ENG", "group consistency switches all tagged countries to their tags");
-    assert_eq!(drawn_of("long"), "DRC", "overflowing country draws its tag, never an ellipsis");
-    assert!(drawn_of("untagged").ends_with('\u{2026}'), "untagged row keeps ellipsis fallback");
+    let drawn_of = |key: &str| shown_of(key).expect("label drawn");
+    assert_eq!(drawn_of("uk"), uk, "a country that fits keeps its name beside one that overflows");
+    let shortened = drawn_of("long");
+    assert!(
+        shortened.strip_suffix('\u{2026}').is_some_and(|cut| long.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' '))),
+        "an overflowing country keeps its name cut after a whole word, never its tag: {shortened}"
+    );
+    let untagged = "Extraordinarily Long Non Country Category Row Name";
+    assert!(
+        shown_of("untagged").is_none_or(|d| d.strip_suffix('\u{2026}').is_some_and(|cut| untagged.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' ')))),
+        "an untagged row is cut after a whole word, or left to its hover: {:?}",
+        shown_of("untagged")
+    );
 
     let long_row = l2.visible.iter().find(|r| r.key == RowKey::from("long")).unwrap();
     assert_eq!(long_row.spoken.name, long, "accessible name remains the full country name");
@@ -2719,7 +2722,7 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
 }
 
 #[test]
-fn a_pair_too_long_for_its_row_draws_its_short_label_never_an_ellipsis_and_is_no_country() {
+fn a_pair_too_long_for_its_row_keeps_the_start_of_its_names_never_its_tags_and_is_no_country() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Operatives", Format::Integer);
     b.row("AUS>PNG", who("Australia → Papua New Guinea", 1), known(3)).short("AUS → PNG");
@@ -2736,7 +2739,11 @@ fn a_pair_too_long_for_its_row_draws_its_short_label_never_an_ellipsis_and_is_no
             })
         })
         .collect();
-    assert_eq!(drawn, ["AUS → PNG", "ISR → SYR"], "the pairs switch to their short labels together");
+    assert_eq!(drawn.len(), 2);
+    for (shown, full) in drawn.iter().zip(["Australia → Papua New Guinea", "Israel → Syria"]) {
+        assert!(full.starts_with(shown.trim_end_matches('\u{2026}')), "a pair keeps its names, shortened at the end if it must be, never its tags: {shown}");
+    }
+    assert!(drawn[0].ends_with('\u{2026}'), "the long pair is shortened: {}", drawn[0]);
     assert_eq!(l.visible[0].spoken.name, "Australia → Papua New Guinea", "the full pair stays the accessible name");
     assert!(m.rows.column(crate::col::COUNTRY).is_none_or(|c| m.rows.cell(0, c).text().is_none()), "a short label is not a country to show");
 }
@@ -2842,4 +2849,109 @@ fn a_hatched_part_is_drawn_hatched_in_its_own_colour_keyed_in_the_legend_named_i
     assert!(m.admits(&delta).is_err(), "and a delta that hatches a part the model does not hold");
     let plain = BarsBuilder::shares(9, "Factories", Format::Integer, &parts[..1]).build().unwrap().into_model();
     assert!(plain.spec.0.hatched.is_empty(), "nothing is hatched unless a part asks");
+}
+
+fn army_race() -> Valid<BarsModel> {
+    let mut b = BarsBuilder::race(1, "Manpower", Format::Integer);
+    b.unit("Manpower").ranked().top(10);
+    let rows = [("ITA", "Greater Italy", 2_961_060), ("JAP", "Imperial Japan", 2_832_600), ("GER", "German Reich", 2_750_520), ("SOV", "Soviet Union", 2_354_040), ("CZE", "Protektorat Bohmen-Mahren", 1_470_345), ("SPR", "Nationalist Spain", 17_900)];
+    for (i, (key, name, v)) in rows.into_iter().enumerate() {
+        b.row(key, who(name, u8::try_from(i).unwrap()), known(v));
+    }
+    b.build().unwrap()
+}
+
+fn value_label(l: &BarsLayout, key: &str) -> (String, Rect) {
+    let p = l.placed(&RowKey::from(key)).unwrap();
+    let text = p.marks.iter().find_map(|m| match m {
+        Mark::Text { text, .. } if glyph_string(text).chars().next().is_some_and(|c| c.is_ascii_digit()) => Some(glyph_string(text)),
+        _ => None,
+    });
+    (text.expect("a value label"), *p.labels.last().expect("the value label's settled rect"))
+}
+
+#[test]
+fn ranked_values_are_never_cut_narrow_widths_print_compact_figures_and_the_top_value_sits_outside_its_bar() {
+    let kit = Kit::new();
+    let m = army_race();
+    for (w, short, top) in [(680.0, false, "2,961,060"), (340.0, true, "2.96M")] {
+        let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, w, 300.0));
+        let l = &d.layout;
+        assert_eq!(l.geo.short, short, "at {w} px compact figures are {short}");
+        let (text, rect) = value_label(l, "ITA");
+        assert_eq!(text, top, "at {w} px the top bar prints {top}");
+        assert!(rect.x0 >= l.axes[0].px(2_961_060.0), "at {w} px the top value sits outside its bar: {rect:?}");
+        for key in ["ITA", "JAP", "GER", "SOV", "CZE", "SPR"] {
+            let (text, rect) = value_label(l, key);
+            assert!(rect.x1 <= l.geo.right + 0.5, "at {w} px {key}'s {text} ends inside the widget: {rect:?} past {}", l.geo.right);
+        }
+        assert_eq!(value_label(l, "SPR").0, if short { "17.9K" } else { "17,900" });
+        let plot = l.geo.plot_right - l.geo.plot_left;
+        assert!(plot >= ((l.geo.right - l.geo.name_x) * kit.styles.bars.race_plot_ratio).floor(), "at {w} px the name column gives width back so the bars keep {plot} px");
+        let spr = l.placed(&RowKey::from("SPR")).unwrap();
+        assert!(bar_rects(spr).iter().all(|r| r.from.width() * l.axes[0].scale() >= kit.styles.bars.min_bar - 1e-3), "at {w} px a small bar keeps a visible width");
+
+        let ticks = l.ticks.as_ref().expect("a ranked race draws its axis");
+        let labels: Vec<String> = ticks.ticks.iter().map(|(_, t)| glyph_string(t)).collect();
+        assert!(labels.iter().all(|t| !t.contains(',')), "at {w} px the axis prints compact ticks: {labels:?}");
+        let declared = &d.picture.ticks[0];
+        let a = l.axes[0];
+        let shown = a.target.max(a.data.from).max(a.data.to);
+        let placed: Vec<(usize, f32)> = declared.placed(a.scale(), shown).into_iter().enumerate().filter_map(|(i, x)| x.map(|x| (i, x))).collect();
+        assert!(placed.len() >= 2, "at {w} px the axis keeps at least two labels: {labels:?} placed {placed:?}");
+        let (last, left) = *placed.last().unwrap();
+        let at = a.origin + declared.labels[last].at * a.scale();
+        assert!((left - (at - declared.labels[last].width * 0.5).round()).abs() <= 1.0, "at {w} px the last tick label {} sits centred on its tick", labels[last]);
+    }
+    let wide = layout_of(&kit, &m, None, 680.0, 300.0);
+    let labels: Vec<String> = wide.ticks.as_ref().unwrap().ticks.iter().map(|(_, t)| glyph_string(t)).collect();
+    assert_eq!(labels, ["0", "1M", "2M", "3M"], "1M, 2M, 3M, not 1,000,000");
+}
+
+#[test]
+fn a_fixed_set_of_bars_spreads_over_the_plot_and_marks_its_need_even_when_use_meets_it() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Received", Format::Integer);
+    b.unit("Fuel Per Day");
+    b.row("army", who("Army", 0), known(48)).target(known(48));
+    b.row("air", who("Air", 1), known(0));
+    b.row("navy", who("Navy", 2), known(10)).target(known(20));
+    let l = layout_of(&kit, &b.build().unwrap(), None, 680.0, 330.0);
+    let last = l.visible.last().unwrap();
+    assert!(last.top + last.height >= l.viewport * 0.75, "three branches use the plot's height, not its top third: rows end at {} of {}", last.top + last.height, l.viewport);
+    let army = l.placed(&RowKey::from("army")).unwrap();
+    assert!(army.marks.iter().any(|m| matches!(m, Mark::Tick { .. })), "use that meets its need still marks the need");
+    let ranked = layout_of(&kit, &army_race(), None, 680.0, 600.0);
+    assert_eq!(ranked.row_height, kit.styles.bars.row_height.get(scene_style::Density::Comfortable), "a ranked list keeps its row pitch so rows glide");
+}
+
+#[test]
+fn split_race_bars_carry_their_legend_on_top() {
+    let kit = Kit::new();
+    let parts = [PartSpec::new("bb", "Battleships", Paint::Series(1)), PartSpec::new("dd", "Destroyers", Paint::Series(2))];
+    let mut b = BarsBuilder::race_with_parts(1, "Ships", Format::Integer, &parts);
+    b.unit("Ships").ranked();
+    b.row("ENG", who("United Kingdom", 0), known(30)).parts([(Arc::from("bb"), known(10)), (Arc::from("dd"), known(20))]);
+    let l = layout_of(&kit, &b.build().unwrap(), None, 600.0, 300.0);
+    let (rect, entries) = l.legend.as_ref().expect("split bars name their colours");
+    assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["Battleships", "Destroyers"]);
+    assert!(rect.y1 <= l.rows_top, "the legend sits above the bars");
+}
+
+#[test]
+fn a_ranking_withheld_for_every_row_draws_no_column_of_dashes_and_a_readout_names_its_figures() {
+    let kit = Kit::new();
+    let parts = [PartSpec::new("won", "Succeeded", Paint::Series(1)), PartSpec::new("rest", "Other Launched", Paint::Series(2))];
+    let mut b = BarsBuilder::race_with_parts(1, "Raids Launched", Format::Integer, &parts);
+    b.ranked().unranked("The counts are known only as a lower bound.").readout_header("Launched \u{b7} Succeeded");
+    b.row("a", who("Arvenia", 0), known(5)).readout(Readout::of(tv("5 \u{b7} 2"))).parts([(Arc::from("won"), known(2)), (Arc::from("rest"), known(3))]);
+    b.row("b", who("Belmont", 1), known(3)).readout(Readout::of(tv("3 \u{b7} 3"))).parts([(Arc::from("won"), known(3)), (Arc::from("rest"), known(0))]);
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 700.0, 240.0));
+    let l = &d.layout;
+    assert!(!l.geo.ranked && l.geo.media_x == l.geo.left, "no rank column is reserved when no row can be ranked");
+    assert!(l.visible.iter().all(|p| !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if glyph_string(text) == widget_core::missing::DASH))), "no column of dashes");
+    assert_eq!(shown_as(&m, l, "a", "rank"), Some(Shown::Withheld), "the withheld rank is still in the reading");
+    assert!(l.geo.show_readout, "the readout is shown at 700 px");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == "Launched \u{b7} Succeeded"), "the readout column says which figure is which");
 }

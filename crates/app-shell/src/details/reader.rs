@@ -231,7 +231,7 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> To
 }
 
 pub fn missing(title: &str, hour: i32, reason: &str) -> Tooltip {
-    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::DATA_MISSING, TipValue::NotRecorded(why(reason)))], NOWHERE)
+    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::NOT_RECORDED, TipValue::NotRecorded(why(reason)))], NOWHERE)
 }
 
 fn unit_of(descriptor: &Descriptor, key: &str) -> Option<&'static str> {
@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(facts.title, "Build Bridge");
         assert!(shown.contains(&(TIME_LEFT.to_owned(), "30 days".to_owned())), "time left at the window's hour by the view's own rule: {shown:?}");
         assert!(shown.contains(&(PLACE_LABEL.to_owned(), dash)) && shown.iter().any(|(label, value)| label == HISTORY && value.is_empty()));
-        assert_eq!(read(&Fake { tables: Vec::new(), page: Some(page(Vec::new(), Vec::new())), runs: Vec::new() }, DECISION, "4-1@0", 20).rows[0].label, crate::missing::DATA_MISSING, "another occurrence is not shown as this one");
+        assert_eq!(read(&Fake { tables: Vec::new(), page: Some(page(Vec::new(), Vec::new())), runs: Vec::new() }, DECISION, "4-1@0", 20).rows[0].label, crate::missing::NOT_RECORDED, "another occurrence is not shown as this one");
 
         let dash = crate::missing::DASH.to_owned();
         use native_wars::contributions::CONTRIBUTIONS;
@@ -954,7 +954,7 @@ mod tests {
         let fallen = read(&fake, war_windows::CONTRIBUTOR, "10.0:ZZB#2", 20);
         assert_eq!(row_of(&fallen, war_windows::SIDE).as_deref(), Some("Defenders"));
         assert_eq!((row_of(&fallen, war_windows::LEFT), row_of(&fallen, war_windows::CAPITULATED)), (Some(widget_core::date::format_date_time(15)), Some(widget_core::date::format_date_time(15))));
-        assert_eq!(read(&fake, war_windows::CONTRIBUTOR, "10.0:ZZC#3", 20).rows[0].label, crate::missing::DATA_MISSING, "a member the table does not hold is not shown as another");
+        assert_eq!(read(&fake, war_windows::CONTRIBUTOR, "10.0:ZZC#3", 20).rows[0].label, crate::missing::NOT_RECORDED, "a member the table does not hold is not shown as another");
 
         let mut losses = Table::new(vec![Column::new(views::series::KEY, "Key"), Column::new("manpower", "Manpower")]);
         let navy_unread = Cell::Value(Value::NotRecorded(why("navy losses were not recorded")));

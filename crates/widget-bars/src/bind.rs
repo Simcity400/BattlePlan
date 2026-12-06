@@ -41,11 +41,13 @@ pub struct Bind {
     pub ranks: bool,
     pub top: Option<u32>,
     pub followed: Option<RowKey>,
+    pub followed_who: Option<Who>,
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
     pub info: Option<Arc<str>>,
     pub readout: Option<Arc<str>>,
+    pub readout_header: Option<Arc<str>>,
     pub hatched: Vec<Arc<str>>,
     pub counts: bool,
     pub segment_labels: bool,
@@ -70,11 +72,13 @@ impl Bind {
             ranks: false,
             top: None,
             followed: None,
+            followed_who: None,
             only: None,
             detail: None,
             facts: Vec::new(),
             info: None,
             readout: None,
+            readout_header: None,
             hatched: Vec::new(),
             counts: false,
             segment_labels: true,
@@ -153,8 +157,11 @@ fn no_row() -> Value {
     Value::NotRecorded(Reason::new(NO_ROW).expect("fixed reason"))
 }
 
-fn absent_who(key: &RowKey) -> Who {
-    Who::unpainted(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason")))
+fn absent_who(bind: &Bind, key: &RowKey) -> Who {
+    match &bind.followed_who {
+        Some(who) if bind.followed.as_ref() == Some(key) => who.clone(),
+        _ => Who::unpainted(TextValue::from_option(Some(key.as_str()), Reason::new(NO_ROW).expect("fixed reason"))),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -433,7 +440,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         }
                     }
                     Pick::Missing { key, value } => {
-                        let mut r = b.row(key.as_str(), absent_who(&key), value.clone());
+                        let mut r = b.row(key.as_str(), absent_who(bind, &key), value.clone());
                         if need.is_some() {
                             r = r.target(value.clone());
                         }
@@ -470,7 +477,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 let i = match pick {
                     Pick::Row(i) => i,
                     Pick::Missing { key, value } => {
-                        b.share_row(key.as_str(), absent_who(&key), value.clone(), declared.iter().map(|p| (p.key.clone(), value.clone())));
+                        b.share_row(key.as_str(), absent_who(bind, &key), value.clone(), declared.iter().map(|p| (p.key.clone(), value.clone())));
                         continue;
                     }
                 };
@@ -517,7 +524,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         b.sides_row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), left, right);
                     }
                     Pick::Missing { key, value } => {
-                        b.sides_row(key.as_str(), absent_who(&key), value.clone(), value);
+                        b.sides_row(key.as_str(), absent_who(bind, &key), value.clone(), value);
                     }
                 }
             }
@@ -537,7 +544,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         b.row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), value_of(&cells[v])).in_out(value_of(&cells[inward]), value_of(&cells[outward]));
                     }
                     Pick::Missing { key, value } => {
-                        b.row(key.as_str(), absent_who(&key), value.clone()).in_out(value.clone(), value);
+                        b.row(key.as_str(), absent_who(bind, &key), value.clone()).in_out(value.clone(), value);
                     }
                 }
             }
@@ -561,7 +568,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         b.pair_row(row.key.as_str(), Some((who(table, i, name, paint, art), value_of(&row.cells[v]))), Some(them));
                     }
                     Pick::Missing { key, value } => {
-                        b.pair_row(key.as_str(), Some((absent_who(&key), value)), None);
+                        b.pair_row(key.as_str(), Some((absent_who(bind, &key), value)), None);
                     }
                 }
             }
@@ -578,6 +585,9 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         if bind.ranks {
             builder.ranked();
         }
+    }
+    if let Some(header) = bind.readout_header.as_deref().filter(|_| bind.readout.is_some()) {
+        builder.readout_header(header);
     }
     if let Some(unit) = &bind.unit {
         builder.unit(unit);

@@ -67,7 +67,7 @@ fn columns() -> Vec<Column> {
         .columns
         .iter()
         .map(|c| match c.kind {
-            CellKind::Value => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
+            CellKind::Value => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2).fixed())),
             _ => Column::new(c.key, c.label),
         })
         .collect()

@@ -92,7 +92,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     b.axis(AxisChoice::Off);
     let summary = format!("{} sharing", members.len());
     b.caption(faction.name, Some(&summary));
-    b.section("sec:base", "Research pool");
+    b.section("sec:base", "Research Pool");
     let exact_base = exact_resource_readout(&base_val);
     let mut base_row = b.row(&header_key, Who::unpainted(known_text("Scientist base")), base_val);
     if let Some(readout) = exact_base {
@@ -100,7 +100,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     }
     let _ = base_row;
     if !members.is_empty() {
-        b.section("sec:members", "Sharing members");
+        b.section("sec:members", "Sharing Members");
         for (key, member_who) in members {
             b.row(key, member_who, Value::NotApplicable(reason(SHARING_NO_VALUE))).readout(Readout::of(known_text("Sharing")));
         }

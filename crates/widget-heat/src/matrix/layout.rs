@@ -128,8 +128,6 @@ pub struct Geo {
     pub flags: bool,
     pub wide: bool,
     pub column_names: bool,
-    pub use_row_tags: bool,
-    pub use_col_tags: bool,
     pub trailing: f32,
     pub extent_x: f32,
     pub extent_y: f32,
@@ -422,51 +420,6 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         let side = clamp(fit_w.min(fit_h), st.cell_min, st.cell_max);
         (side, side)
     };
-    let sample = cx.styles.frame.label_sample_count as usize;
-    let row_name_room = fits(gutter - flag_part - st.pad);
-    let row_name_style = cx.ty(st.name_font);
-    let use_row_tags = if names {
-        let row_indices: Vec<usize> = (0..model.rows.len()).collect();
-        widget_core::fit::use_alt_for_group_with(
-            &row_indices,
-            sample,
-            |&i| {
-                let h = facts::row_head(model, i);
-                if !h.name.look.is_missing() && h.short.is_some_and(|t| !t.is_empty()) { h.name.drawn.len() } else { 0 }
-            },
-            |&i| {
-                let h = facts::row_head(model, i);
-                if h.name.look.is_missing() || !h.short.is_some_and(|t| !t.is_empty()) {
-                    return None;
-                }
-                Some(cx.text.width(&h.name.drawn, &row_name_style) <= fits(row_name_room))
-            },
-        )
-    } else {
-        false
-    };
-    let col_label_room = fits(cw - st.cell_gap);
-    let col_head_style = cx.ty(st.head_font);
-    let use_col_tags = if column_names {
-        let col_indices: Vec<usize> = (0..model.columns.len()).collect();
-        widget_core::fit::use_alt_for_group_with(
-            &col_indices,
-            sample,
-            |&c| {
-                let h = facts::column_head(model, c);
-                if !h.name.look.is_missing() && h.short.is_some_and(|t| !t.is_empty()) { h.name.drawn.len() } else { 0 }
-            },
-            |&c| {
-                let h = facts::column_head(model, c);
-                if h.name.look.is_missing() || !h.short.is_some_and(|t| !t.is_empty()) {
-                    return None;
-                }
-                Some(cx.text.width(&h.name.drawn, &col_head_style) <= col_label_room)
-            },
-        )
-    } else {
-        false
-    };
     let extent_x = model.columns.len() as f32 * cw + trailing_w;
     let extent_y = model.rows.len() as f32 * ch;
     Geo {
@@ -485,8 +438,6 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         flags,
         wide: spec.wide,
         column_names,
-        use_row_tags,
-        use_col_tags,
         trailing: trailing_w,
         extent_x,
         extent_y,
@@ -598,15 +549,11 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     let ink = if name_look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let name_room = fits(name_right - x);
     let name = if g.names {
-        let tag = (!name_look.is_missing()).then_some(rf.head.short).flatten();
-        let t = cx.fit_group_label(&rf.head.name.drawn, tag, g.use_row_tags, st.name_font, name_room);
-        Some((x, t, ink))
+        Some((x, cx.fit_label(&rf.head.name.drawn, st.name_font, name_room), ink))
     } else if g.flags && art.is_some() {
         None
     } else {
-        let s = rf.head.short.map_or_else(|| rf.head.name.drawn.clone(), str::to_owned);
-        let t = cx.fit_label(&s, st.name_font, name_room);
-        Some((x, t, ink))
+        Some((x, cx.fit_label(&rf.head.name.drawn, st.name_font, name_room), ink))
     };
     let name_shown = Shown::of(name_look);
     let group_at = m.rows.column(col::GROUP);
@@ -670,8 +617,7 @@ fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<
         let x = c as f32 * geo.cw;
         let paint = model.columns.column(col::PAINT).and_then(|p| model.columns.get(c, p)).and_then(|p| p.paint());
         let label = geo.column_names.then(|| {
-            let tag = (!h.name.look.is_missing()).then_some(h.short).flatten();
-            let t = cx.fit_group_label(&h.name.drawn, tag, geo.use_col_tags, st.head_font, fits(geo.cw - st.cell_gap));
+            let t = cx.fit_label(&h.name.drawn, st.head_font, fits(geo.cw - st.cell_gap));
             ((x + f32::midpoint(geo.cw, -t.width)).round(), t, cx.ink(st.muted_ink))
         });
         let art = h.art.filter(|_| geo.flags).map(|a| {
@@ -680,8 +626,7 @@ fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<
             (Rect::from_size((x + f32::midpoint(geo.cw, -w)).round(), (head_y0 + f32::midpoint(geo.col_head_h, -fh) - lift).round(), w, fh), a.clone())
         });
         let code = (art.is_none() && !geo.column_names).then(|| {
-            let s = h.short.map_or_else(|| h.name.drawn.clone(), str::to_owned);
-            let t = cx.fit_label(&s, st.head_font, fits(geo.cw - st.cell_gap));
+            let t = cx.fit_label(&h.name.drawn, st.head_font, fits(geo.cw - st.cell_gap));
             let ink = if h.name.look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
             ((x + f32::midpoint(geo.cw, -t.width)).round(), t, ink)
         });

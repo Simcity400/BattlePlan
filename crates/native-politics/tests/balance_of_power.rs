@@ -208,7 +208,7 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
 #[test]
 fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_country_without_balance_and_steps() {
     let view: &View = &balance_of_power_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("balance-of-power", "default", "Balance of Power", "Politics", "Lines"));
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("balance-of-power", "default", "Balance Of Power", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("balance of power is a time chart") };
 
     let council = part_of(b"krr_council_bop");

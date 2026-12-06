@@ -135,7 +135,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             .then_with(|| a.key.cmp(&b.key))
     });
 
-    let mut b = MeterBuilder::new(hour, "Within level", Format::RecordedPercent);
+    let mut b = MeterBuilder::new(hour, "Within Level", Format::RecordedPercent);
     b.max_label("Level ceiling").note_label("Score").ends();
     let count_text = format!("{} {}", rows.len(), if rows.len() == 1 { "subject" } else { "subjects" });
     b.section(SECTION_KEY, TextValue::Known(Text::new(SECTION_TITLE).expect("fixed section title")))

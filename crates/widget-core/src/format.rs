@@ -2,10 +2,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
-use crate::missing::{BUSY, DASH, DATA_MISSING};
+use crate::missing::{BUSY, DASH, NOT_RECORDED};
 use crate::value::{Reason, TextValue, Value};
 
-pub const NOT_RECORDED_LABEL: &str = "Not recorded";
 pub const NOT_APPLICABLE_LABEL: &str = DASH;
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
@@ -789,7 +788,7 @@ fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted 
 
 fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
     met(reason, options);
-    missing(Look::NotRecorded, DASH, DATA_MISSING, reason)
+    missing(Look::NotRecorded, DASH, NOT_RECORDED, reason)
 }
 
 fn not_applicable(reason: &Reason) -> Formatted {

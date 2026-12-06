@@ -53,7 +53,7 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     assert_eq!(labels, ["Allies", "Axis"], "column groups are labelled over their span");
     let nodes = d.scene.semantics();
     let cell = nodes.iter().find(|n| n.role == Role::Cell && n.name == "German Reich → France").expect("the cell is a node");
-    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Data missing"));
+    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Not recorded"));
 }
 
 #[test]
@@ -829,7 +829,7 @@ fn glyphs(shaped: &scene_marks::ShapedText) -> String {
 }
 
 #[test]
-fn narrow_matrix_column_headers_use_country_tags_consistently_with_full_tooltip_and_accessible_name() {
+fn narrow_matrix_column_headers_keep_country_names_never_tags_with_full_tooltip_and_accessible_name() {
     let kit = Kit::new();
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     b.wide().corner("Spy ↓ · Target →");
@@ -854,12 +854,12 @@ fn narrow_matrix_column_headers_use_country_tags_consistently_with_full_tooltip_
     let m = b.build().unwrap();
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(640.0, 320.0));
     assert!(d.layout.geo.column_names, "wide matrix shows column header labels");
-    assert!(d.layout.geo.use_col_tags, "overflowing country column switches the whole column header group to tags");
     let afg = d.layout.columns.iter().find(|c| &*c.key == "AFG").unwrap();
     let per = d.layout.columns.iter().find(|c| &*c.key == "PER").unwrap();
     let unk = d.layout.columns.iter().find(|c| &*c.key == "UNK").unwrap();
-    assert_eq!(glyphs(&afg.label.as_ref().unwrap().1), "AFG");
-    assert_eq!(glyphs(&per.label.as_ref().unwrap().1), "PER", "short country name switches with its column header group");
+    let afg_drawn = glyphs(&afg.label.as_ref().unwrap().1);
+    assert!(afg_drawn != "AFG" && "Afghanistan".starts_with(afg_drawn.trim_end_matches('\u{2026}')), "an overflowing column keeps the start of its name, never its tag: {afg_drawn:?}");
+    assert_eq!(glyphs(&per.label.as_ref().unwrap().1), "Iran", "a name that fits is drawn whole beside one that overflows");
     let unk_drawn = glyphs(&unk.label.as_ref().unwrap().1);
     assert!(unk_drawn.ends_with('\u{2026}'), "untagged column keeps ellipsis truncation, got {unk_drawn:?}");
     let nodes = d.scene.semantics();
@@ -871,7 +871,7 @@ fn narrow_matrix_column_headers_use_country_tags_consistently_with_full_tooltip_
 }
 
 #[test]
-fn matrix_row_headers_expand_gutter_first_and_switch_group_to_tags_on_overflow() {
+fn matrix_row_headers_expand_gutter_first_and_keep_country_names_on_overflow() {
     let kit = Kit::new();
     let mut fits_b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     fits_b.wide().column("A", Head::named("Alpha").short("ALP"));
@@ -879,7 +879,6 @@ fn matrix_row_headers_expand_gutter_first_and_switch_group_to_tags_on_overflow()
     fits_b.row("PER", Head::named("Iran").short("PER")).cell("A", Entry::value(known(5)));
     let fits_m = fits_b.build().unwrap();
     let fits_d = draw::<HeatMatrix>(&kit, &fits_m, None, &MatrixState::default(), body(640.0, 260.0));
-    assert!(!fits_d.layout.geo.use_row_tags);
     assert_eq!(glyphs(&fits_d.layout.placed(&RowKey::from("ENG")).unwrap().name.as_ref().unwrap().1), "United Kingdom");
 
     let mut over_b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
@@ -889,9 +888,9 @@ fn matrix_row_headers_expand_gutter_first_and_switch_group_to_tags_on_overflow()
     over_b.row("PER", Head::named("Iran").short("PER")).cell("A", Entry::value(known(5)));
     let over_m = over_b.build().unwrap();
     let over_d = draw::<HeatMatrix>(&kit, &over_m, None, &MatrixState::default(), body(640.0, 260.0));
-    assert!(over_d.layout.geo.use_row_tags, "overflowing country row switches the whole row axis to tags");
-    assert_eq!(glyphs(&over_d.layout.placed(&RowKey::from("COG")).unwrap().name.as_ref().unwrap().1), "COG");
-    assert_eq!(glyphs(&over_d.layout.placed(&RowKey::from("PER")).unwrap().name.as_ref().unwrap().1), "PER");
+    let cog = glyphs(&over_d.layout.placed(&RowKey::from("COG")).unwrap().name.as_ref().unwrap().1);
+    assert!(cog.ends_with('\u{2026}') && long_country.starts_with(cog.trim_end_matches('\u{2026}')), "an overflowing row keeps the start of its name, never its tag: {cog:?}");
+    assert_eq!(glyphs(&over_d.layout.placed(&RowKey::from("PER")).unwrap().name.as_ref().unwrap().1), "Iran", "a name that fits is drawn whole");
     let nodes = over_d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Row && n.name == long_country));
 }

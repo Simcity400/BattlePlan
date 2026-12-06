@@ -61,7 +61,7 @@ impl Default for Licences {
 
 impl Licences {
     pub fn new() -> Self {
-        let columns = vec![Column::new(FROM, "Licensed from").format(Format::Integer), Column::new(TO, "Licensed to").format(Format::Integer), Column::new(COL_LICENCES, "Licences").format(Format::Integer)];
+        let columns = vec![Column::new(FROM, "Licensed From").format(Format::Integer), Column::new(TO, "Licensed To").format(Format::Integer), Column::new(COL_LICENCES, "Licences").format(Format::Integer)];
         Self { shown: Shown::new(columns), link: fold::column(TableId::CountryLinks, "canonical_slot"), giver: fold::column(TableId::ProductionLicenseRecords, "giver"), refused: None }
     }
 

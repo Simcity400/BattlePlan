@@ -23,7 +23,7 @@ pub static FOLDER_CHOICES: Choices = Choices {
     art: None,
     group: None,
     choose: "Choose folders",
-    find: "Find a research folder",
+    find: "Find A Research Folder",
     every: None,
     unset: Unset::Every,
 };

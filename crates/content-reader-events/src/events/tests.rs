@@ -50,6 +50,9 @@ fn event_presentation_keeps_description_picture_and_each_option_admission_trigge
     assert_eq!(event.original_recipient_only, [Some(true)]);
     assert_eq!(event.options[0].len(), 1);
     assert!(event.options[0][0].keyword_is("custom_effect_tooltip"));
+    assert!(!event.hidden, "an event is shown unless it says hidden");
+    let hidden = parse(b"add_namespace=synthetic country_event={id=synthetic.4 hidden=yes is_triggered_only=yes}", "synthetic.txt", &KeyNames::default());
+    assert!(hidden.get(b"synthetic.4").unwrap().hidden, "hidden = yes is read");
 }
 
 #[test]

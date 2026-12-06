@@ -179,7 +179,7 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
             Shown::Figure(key_column) => {
                 let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).absent(absent.clone()), key)));
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()), key)));
             }
             Shown::OutOf { value, of, label, tips } => {
                 let c = column(value)?;
@@ -190,7 +190,7 @@ fn built(look: &TableLook, link: Option<&Link>, tips: &[&str], options: &Options
             }
             Shown::Family(prefix) => {
                 for (c, spec) in t.columns().iter().enumerate().filter(|(_, spec)| spec.key.starts_with(prefix)) {
-                    columns.push(Column::Figure(c, b.figure(&spec.key, &spec.label, spec.format.clone()).absent(absent.clone()).id()));
+                    columns.push(Column::Figure(c, b.figure(&spec.key, &spec.label, spec.format.clone()).bars().absent(absent.clone()).id()));
                 }
             }
             Shown::Text(key_column) => {

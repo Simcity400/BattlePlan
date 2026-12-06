@@ -356,6 +356,7 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let named = states(&campaign, Registration::Chain(&NAMES_DATASET), &NAMES);
     let at4 = &named[&4];
     let row = |token: &str| format!("#{}", idea_of(token));
+    assert_eq!(words(cell(&named[&11], &row("synth_spirit_rain"), ideas::NAME_AT)).as_deref(), Some("Rain Spirit"), "a spirit that ended before a gap keeps its name, so a history can still name it");
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::NAME_AT)).as_deref(), Some("Open Ledger"));
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::KIND_AT)).as_deref(), Some(ideas::LAW));
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::CATEGORY_AT)).as_deref(), Some("Ledger Laws"));

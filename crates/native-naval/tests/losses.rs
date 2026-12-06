@@ -511,8 +511,8 @@ fn naval_losses_race_and_lines_wire_period_kind_attribution_and_split() {
     let split_model = project_population(&bind_fn(&month_opts), &by_hour[&(FEB + 1)].table, &bar_pop(&by_hour[&(FEB + 1)]), FEB + 1).unwrap();
     let value_col = split_model.rows.column(widget_bars::col::VALUE).unwrap();
     assert_eq!(split_model.rows.columns()[value_col].label.as_ref(), "Ships and Convoys Lost");
-    assert_eq!(split_model.spec.0.unit.as_deref(), Some("Ships and Convoys"));
-    assert_eq!(split_model.spec.0.info.as_deref(), Some(losses_view::NOTE), "the race carries the old sinking note as its information line");
+    assert_eq!(split_model.spec.0.unit.as_deref(), Some("Ships And Convoys"));
+    assert_eq!(split_model.spec.0.info, None, "the race carries no footnote under its bars");
     let split_labels: Vec<&str> = split_model
         .rows
         .columns()
@@ -618,7 +618,7 @@ fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_runnin
     let both_model = project_population(&bind_fn(&mix_both), &h_feb1.table, &bar_pop(h_feb1), FEB + 1).unwrap();
     let both_whole = both_model.rows.column(widget_bars::col::WHOLE).unwrap();
     assert_eq!(both_model.rows.columns()[both_whole].label.as_ref(), "Ships and Convoys Lost");
-    assert_eq!(both_model.spec.0.info.as_deref(), Some(losses_view::NOTE), "the mix carries the old sinking note as its information line");
+    assert_eq!(both_model.spec.0.info, None, "nor does the mix");
     let both_parts: Vec<&str> = both_model
         .rows
         .columns()

@@ -282,7 +282,7 @@ pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Category(CODES), decimals:
 
 const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset: &WEATHER, params: &[] }];
 
-pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose regions", find: "Find a region", every: None, unset: Unset::Every };
+pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose regions", find: "Find A Region", every: None, unset: Unset::Every };
 pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
 const OPTIONS: &[OptionSpec] = &[REGIONS, views::chart::follow(true), views::chart::days(7)];
 
@@ -301,7 +301,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
 pub static DEFAULT: View = View {
     kind: "weather-by-region",
     view: "default",
-    title: "Weather by Region",
+    title: "Weather By Region",
     group: "Air",
     label: "Heat Lanes",
     family: Family::HeatLanes,
@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn weather_by_region_view_projects_named_category_lanes_and_steps_identically() {
-        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group, DEFAULT.family), ("weather-by-region", "default", "Weather by Region", "Heat Lanes", "Air", Family::HeatLanes));
+        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group, DEFAULT.family), ("weather-by-region", "default", "Weather By Region", "Heat Lanes", "Air", Family::HeatLanes));
         assert_eq!(DEFAULT.hosted(), Ok(()));
 
         let camp = campaign(true);

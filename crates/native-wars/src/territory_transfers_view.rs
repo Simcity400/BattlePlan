@@ -152,8 +152,7 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
     }
 
     if transfers > 0 {
-        let word = if transfers == 1 { "transfer" } else { "transfers" };
-        b.end_note(&format!("{transfers} {word}"));
+        b.counted(u64::try_from(transfers).unwrap_or(u64::MAX), "Transfer", "Transfers");
     }
 
     if rows.is_empty() {

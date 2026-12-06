@@ -15,7 +15,7 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let reason = spec.refused.as_ref()?;
     widget_core::missing::met(reason, None, Some(model.hour));
     let body = Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } };
-    Some((body, StateText { title: Some(widget_core::missing::DATA_MISSING.to_owned()), ..StateText::default() }))
+    Some((body, StateText { title: Some(widget_core::missing::NOT_RECORDED.to_owned()), ..StateText::default() }))
 }
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
@@ -242,7 +242,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             let mut said: Vec<String> = Vec::new();
             if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
                 said.extend(parts.iter().map(|part| match &part.missing {
-                    Some(_) => format!("{}, {}", part.label, widget_core::missing::DATA_MISSING),
+                    Some(_) => format!("{}, {}", part.label, widget_core::missing::NOT_RECORDED),
                     None => part.label.to_string(),
                 }));
             }

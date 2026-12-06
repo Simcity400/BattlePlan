@@ -356,6 +356,10 @@ fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_colou
         assert_eq!(kind_of(&wars.lanes.rows()[at]), Some(Kind::Group));
     }
     assert_eq!(lane_text(&wars, "war:10.0", L::Name).as_deref(), Some("Y00-zq_red_adj claim on Vale Eleven"), "a war is shown by its name");
+    let opens = |key: &str| widget_timeline::opens_of(&wars.lanes.rows()[wars.lanes.position(&RowKey::from(key)).unwrap()]);
+    assert_eq!((opens("war:55.0"), opens("war:10.0")), (Some(widget_timeline::Opens::Open), Some(widget_timeline::Opens::Closed)), "the war being fought opens; ended wars wait closed");
+    assert_eq!(crate::war_histories::opened(&[false, false]), [true, true], "with no war being fought, every war opens rather than leaving closed rows");
+    assert_eq!(crate::war_histories::opened(&[true, false, true]), [true, false, true]);
     assert!(lane_text(&wars, "war:55.0", L::Sub).is_some_and(|text| text.ends_with("\u{2013} Ongoing")), "{:?}", lane_text(&wars, "war:55.0", L::Sub));
     assert!(lane_text(&wars, "war:10.0", L::Sub).is_some_and(|text| text.contains("Last Recorded")), "a war cut by a gap was last recorded, not ended");
     assert!(["war:10.0", "war:30.0", "war:55.0"].iter().all(|war| lane_text(&wars, war, L::Outcome).is_none() && lane_text(&wars, war, L::Pair).is_none()), "a war's row is its name and dates");

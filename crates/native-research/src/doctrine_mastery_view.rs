@@ -29,7 +29,7 @@ pub static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
     art: Some(ART.key),
     group: None,
     choose: "Choose doctrine folders",
-    find: "Find a doctrine folder",
+    find: "Find A Doctrine Folder",
     every: None,
     unset: Unset::Every,
 };

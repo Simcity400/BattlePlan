@@ -27,7 +27,7 @@ pub const ORDINAL: ColumnSpec = ColumnSpec::new("ordinal", CellKind::Value, "The
 
 pub const WAVES: ColumnSpec = ColumnSpec::new("waves", CellKind::Value, "On an order's row, the serial waves it still has to train as recorded, negative when the order repeats without end; not applicable on a division's row").label("Serial Waves Remaining");
 pub const CLOSED: ColumnSpec = ColumnSpec::new("closed", CellKind::Value, "On an order's row, one when the order is recorded as closed, zero when it is not; not applicable on a division's row").label("Closed");
-pub const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government in Exile");
+pub const EXILE: ColumnSpec = ColumnSpec::new("exile", CellKind::Text, "On an order's row, the tag of the government in exile it trains for, as world.countries shows it; empty when it trains for none; not applicable on a division's row").label("Government In Exile");
 
 pub const LOCATION: ColumnSpec = ColumnSpec::new("location", CellKind::Text, "On an order's row, the province its divisions deploy to, named from the recording's place tables and definitions as the game names it at the hour; not applicable on a division's row").label("Location");
 pub const HELD: ColumnSpec = ColumnSpec::new("held", CellKind::Value, "On an equipment type's row under a division, the items of the type the division holds, five decimals; not recorded with the reason while the held equipment cannot be compared with the need; not applicable on an order's or a division's row").label("Held").unit("Items").decimals(5);
