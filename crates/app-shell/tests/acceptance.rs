@@ -2667,7 +2667,8 @@ fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes
     let run = Run::new("cache-size");
     let open = || vec![app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2)];
     let leave = || vec![app(json!({ "Go": { "Settings": "Folders" } })), frames(2)];
-    let steps = script([vec![frames(1), json!({ "fail-jobs": 1 })], open(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
+    let probe_and_measure = 2;
+    let steps = script([vec![frames(1), json!({ "fail-jobs": probe_and_measure })], open(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
     run.play(steps, &[]);
     let failed = diagnostics_report(&run.snapshot("failed.json"));
     assert!(failed["cache"]["bytes"].is_null() && failed["cache"]["failed"].is_string(), "a measure that failed is not a size: {:#}", failed["cache"]);
@@ -2711,13 +2712,14 @@ fn appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion
     use app_state::settings::{ChartMotion, Settings};
     let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
     let tree = vec![
-        node(6, "GenericContainer", None, None),
-        node(7, "Label", None, Some("Themes")),
-        node(8, "TextRun", None, Some("Themes")),
-        node(7, "Slider", Some("Glass"), None),
-        node(7, "SpinButton", None, Some("78.0")),
-        node(7, "CheckBox", Some("Large header flag"), None),
-        node(7, "Button", Some("Something new"), None),
+        node(1, "Dialog", Some("Settings"), None),
+        node(2, "Button", Some(app_shell::settings_page::CLOSE_SETTINGS), None),
+        node(2, "Label", None, Some("Themes")),
+        node(3, "TextRun", None, Some("Themes")),
+        node(2, "Slider", Some("Glass"), None),
+        node(2, "SpinButton", None, Some("78.0")),
+        node(2, "CheckBox", Some("Large header flag"), None),
+        node(2, "Button", Some("Something new"), None),
     ];
     assert_eq!(appearance_controls(&tree), ["Glass", "Large header flag", "Something new"], "a checkbox and a stray button are controls the table must name");
 
@@ -2756,7 +2758,7 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
     use scene_style::Mode;
     [
         ("Colour Scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
-        ("Themes", |s| s.appearance.theme = "atlas".into(), "the theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
+        ("Theme", |s| s.appearance.theme = "atlas".into(), "the theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
         ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s, false).to_string()))),
         ("Chart Motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
         ("Playback Frame Rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
@@ -2768,31 +2770,35 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
 const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
-    use app_shell::settings_page::{IMPORT_THEME, NEW_THEME, RESET_PAGES, THEME_ACTIONS};
+    use app_shell::settings_page::{CLOSE_SETTINGS, IMPORT_THEME, NEW_THEME, RESET_PAGES, THEME_ACTIONS};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
     let action = |label: &str| [NEW_THEME, IMPORT_THEME, RESET_PAGES].contains(&label) || label.starts_with(&format!("{THEME_ACTIONS}: "));
-    let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
-    let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
-    let mut offered = Vec::new();
-    let mut grouped = std::collections::BTreeSet::new();
-    for at in (page + 1..tree.len()).take_while(|&at| depth(at) > depth(page)) {
+    let close = tree.iter().position(|node| node["label"].as_str() == Some(CLOSE_SETTINGS)).expect("the settings dialog has its close button before the page");
+    let mut offered: Vec<String> = Vec::new();
+    let mut offer = |control: String| {
+        if offered.last() != Some(&control) {
+            offered.push(control);
+        }
+    };
+    let mut row: Option<String> = None;
+    for at in (close + 1..tree.len()).take_while(|&at| depth(at) >= depth(close)) {
         match role(at) {
-            r if VALUE_ROLES.contains(&r) => offered.push(name(at)),
-            "SpinButton" if role(at - 1) == "Slider" => {}
-            "SpinButton" => offered.push(name(at)),
+            "TextRun" => continue,
             "Label" => {
-                let track = (at + 1..tree.len()).find(|&next| role(next) != "TextRun").filter(|&next| depth(next) == depth(at) && role(next) == "GenericContainer");
-                let Some(track) = track else { continue };
-                let tabs: Vec<usize> = (track + 1..tree.len()).take_while(|&next| depth(next) > depth(at)).filter(|&next| role(next) == "Button").collect();
-                if !tabs.is_empty() {
-                    offered.push(name(at));
-                    grouped.extend(tabs);
-                }
+                row = Some(name(at));
+                continue;
             }
-            "Button" if !grouped.contains(&at) && !action(&name(at)) => offered.push(name(at)),
+            "Button" if action(&name(at)) => continue,
+            "Button" => offer(row.clone().unwrap_or_else(|| name(at))),
+            "RadioButton" => offer(name(at).split_once(": ").map_or_else(|| name(at), |(group, _)| group.to_owned())),
+            "SpinButton" if role(at - 1) == "Slider" => {}
+            r if r == "SpinButton" || VALUE_ROLES.contains(&r) => offer(name(at)),
             _ => {}
+        }
+        if role(at) != "Button" {
+            row = None;
         }
     }
     offered
@@ -3578,14 +3584,14 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
 fn appearance_controls_include_a_checkbox_before_the_themes_heading() {
     let node = |depth: u64, role: &str, label: Option<&str>, value: Option<&str>| json!({ "depth": depth, "role": role, "label": label, "value": value });
     let tree = vec![
-        node(5, "GenericContainer", None, None),
-        node(6, "Button", Some("Settings sidebar row"), None),
-        node(6, "GenericContainer", None, None),
-        node(7, "CheckBox", Some("Before the themes"), None),
-        node(7, "Label", None, Some("Themes")),
-        node(8, "TextRun", None, Some("Themes")),
-        node(7, "Slider", Some("Glass"), None),
-        node(5, "CheckBox", Some("Outside the page"), None),
+        node(1, "Dialog", Some("Settings"), None),
+        node(2, "Button", Some("Settings sidebar row"), None),
+        node(2, "Button", Some(app_shell::settings_page::CLOSE_SETTINGS), None),
+        node(2, "CheckBox", Some("Before the themes"), None),
+        node(2, "Label", None, Some("Themes")),
+        node(3, "TextRun", None, Some("Themes")),
+        node(2, "Slider", Some("Glass"), None),
+        node(1, "CheckBox", Some("Outside the page"), None),
     ];
     assert_eq!(appearance_controls(&tree), ["Before the themes", "Glass"], "the whole page is enumerated, and nothing outside it");
 }
