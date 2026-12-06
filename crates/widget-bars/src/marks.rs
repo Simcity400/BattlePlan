@@ -80,7 +80,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let offset = l.rows_top - l.scroll;
     let st = &cx.styles.bars;
     let ranking = spec.ranks && spec.form == Form::Race || matches!(spec.form, Form::Shares | Form::Paired);
-    let cued = spec.form == Form::Race;
+    let cued = spec.form == Form::Race && l.geo.ranked;
     let below = (l.extent <= l.viewport).then_some(l.extent);
     let place = |p: &Placed| u32::try_from(p.slot).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());
