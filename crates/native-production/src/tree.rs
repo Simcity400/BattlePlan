@@ -72,6 +72,10 @@ impl Sum {
         self.partial.get_or_insert_with(|| reason(why));
     }
 
+    pub(crate) fn at_least(&mut self, why: &str) {
+        self.missing.get_or_insert_with(|| reason(why));
+    }
+
     pub(crate) fn value(&self) -> Value {
         let total = self.total.unwrap_or(Fixed::ZERO);
         match (&self.missing, &self.partial) {
@@ -131,9 +135,6 @@ impl Part {
         Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named) }
     }
 
-    pub(crate) fn designed_only(code: u64, key: String, design: Design) -> Part {
-        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: None }
-    }
 }
 
 pub(crate) fn part_cells(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {
@@ -179,6 +180,10 @@ impl Tree {
 
     pub(crate) fn qualify(&mut self, why: &str) {
         self.whole.qualify(why);
+    }
+
+    pub(crate) fn at_least(&mut self, why: &str) {
+        self.whole.at_least(why);
     }
 
     pub(crate) fn whole(&self) -> &Sum {

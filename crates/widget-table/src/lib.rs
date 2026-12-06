@@ -44,6 +44,6 @@ pub use fit::{Col as FitCol, Fit};
 pub use layout::{CellOut, Geometry, Head, Mark, PaneGeo, Placed, PlacedKind, RowCx, Spoken, Resize, TableLayout, TableRows, TableState, TableTarget};
 pub use model::{
     BarsMode, Detail, Empty, Figure, FlagList, Glyph, Group, HeadGroup, Icon, Icons, Kind, Look, Mark as MarkCell, Narrow, NarrowMode, Order, Paged, Pane, Part, Ranks, RowInfo, Segment, Status,
-    StatusMark, Stock, StockForm, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,
+    StatusMark, Store, StoreDelta, TableCell, TableModel, TableModelDelta, TableSpec, TipFigure, TipLine, TipTone, Tone, Who, Width, WinRate,
 };
 pub use order::{Line, LineId, LineKind, Ordered, Scale};

@@ -8,13 +8,6 @@ use widget_core::{Art, Fixed, Format, Ratio, Text, TextValue, Value};
 use crate::codec::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StockForm {
-    Net,
-    Sum,
-    Balance,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Figure,
     OutOf,
@@ -29,7 +22,6 @@ pub enum Kind {
     Icons,
     Date,
     WinRate,
-    Stock(StockForm),
     Status,
     Action,
     Pair,
@@ -50,9 +42,6 @@ const KINDS: &[Kind] = &[
     Kind::Icons,
     Kind::Date,
     Kind::WinRate,
-    Kind::Stock(StockForm::Net),
-    Kind::Stock(StockForm::Sum),
-    Kind::Stock(StockForm::Balance),
     Kind::Status,
     Kind::Action,
     Kind::Pair,
@@ -63,7 +52,7 @@ impl Kind {
     pub fn numeric(self) -> bool {
         matches!(
             self,
-            Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill | Kind::WinRate | Kind::Stock(_) | Kind::Pair
+            Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill | Kind::WinRate | Kind::Pair
         )
     }
 
@@ -76,7 +65,7 @@ impl Kind {
     }
 
     pub fn grows(self) -> bool {
-        matches!(self, Kind::Figure | Kind::OutOf | Kind::Text | Kind::Who | Kind::Icons | Kind::Flags | Kind::Stock(_) | Kind::Pair)
+        matches!(self, Kind::Figure | Kind::OutOf | Kind::Text | Kind::Who | Kind::Icons | Kind::Flags | Kind::Pair)
     }
 
     pub fn decorative(self) -> bool {
@@ -611,15 +600,6 @@ pub enum Icons {
     Absent(Value),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Stock {
-    pub produced: Value,
-    pub need: Value,
-    pub balance: Value,
-    pub share: Option<Fixed>,
-    pub ai: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StatusMark {
     Dot,
@@ -672,7 +652,6 @@ pub enum TableCell {
     Icons(Icons),
     Hour(Value),
     WinRate(Box<WinRate>),
-    Stock(Box<Stock>),
     Status(Box<Status>),
     Action(Text),
     Pair(Box<PairCell>),
@@ -706,7 +685,6 @@ impl TableCell {
         match self {
             TableCell::Figure(f) => Some(&f.value),
             TableCell::Hour(v) => Some(v),
-            TableCell::Stock(s) => Some(&s.balance),
             TableCell::Pair(p) => Some(&p.a),
             _ => None,
         }
@@ -723,7 +701,6 @@ impl TableCell {
                 | (TableCell::Icons(_), Kind::Icons)
                 | (TableCell::Hour(_), Kind::Date)
                 | (TableCell::WinRate(_), Kind::WinRate)
-                | (TableCell::Stock(_), Kind::Stock(_))
                 | (TableCell::Status(_), Kind::Status)
                 | (TableCell::Action(_), Kind::Action)
                 | (TableCell::Pair(_), Kind::Pair)
@@ -1420,20 +1397,6 @@ impl Codec for Icon {
     }
 }
 
-impl Codec for Stock {
-    fn encode(&self, w: &mut Writer) {
-        for v in [&self.produced, &self.need, &self.balance] {
-            v.encode(w);
-        }
-        w.opt(&self.share, |w, s| s.encode(w));
-        w.bool(self.ai);
-    }
-
-    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Stock { produced: Value::decode(r)?, need: Value::decode(r)?, balance: Value::decode(r)?, share: r.opt(Fixed::decode)?, ai: r.bool()? })
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CellTag {
     Info,
@@ -1446,7 +1409,6 @@ enum CellTag {
     IconsAbsent,
     Hour,
     WinRate,
-    Stock,
     Status,
     Action,
     Pair,
@@ -1467,7 +1429,6 @@ const CELL_TAGS: &[CellTag] = &[
     CellTag::IconsAbsent,
     CellTag::Hour,
     CellTag::WinRate,
-    CellTag::Stock,
     CellTag::Status,
     CellTag::Action,
     CellTag::Pair,
@@ -1491,7 +1452,6 @@ impl Codec for TableCell {
             TableCell::Icons(Icons::Absent(_)) => CellTag::IconsAbsent,
             TableCell::Hour(_) => CellTag::Hour,
             TableCell::WinRate(_) => CellTag::WinRate,
-            TableCell::Stock(_) => CellTag::Stock,
             TableCell::Status(_) => CellTag::Status,
             TableCell::Action(_) => CellTag::Action,
             TableCell::Pair(_) => CellTag::Pair,
@@ -1523,7 +1483,6 @@ impl Codec for TableCell {
                 r.won.encode(w);
                 r.lost.encode(w);
             }
-            TableCell::Stock(s) => s.encode(w),
             TableCell::Status(s) => {
                 s.word.encode(w);
                 put_tag(w, STATUS_MARKS, &s.mark);
@@ -1553,7 +1512,6 @@ impl Codec for TableCell {
             CellTag::IconsAbsent => TableCell::Icons(Icons::Absent(Value::decode(r)?)),
             CellTag::Hour => TableCell::Hour(Value::decode(r)?),
             CellTag::WinRate => TableCell::WinRate(Box::new(WinRate::new(Value::decode(r)?, Value::decode(r)?))),
-            CellTag::Stock => TableCell::Stock(Box::new(Stock::decode(r)?)),
             CellTag::Status => TableCell::Status(Box::new(Status { word: TextValue::decode(r)?, mark: read_tag(r, STATUS_MARKS)?, tone: read_tag(r, TONES)? })),
             CellTag::Action => TableCell::Action(read_text(r)?),
             CellTag::Pair => TableCell::Pair(Box::new(PairCell { a: Value::decode(r)?, b: Value::decode(r)?, split: arc_list(r)? })),

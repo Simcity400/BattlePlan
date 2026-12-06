@@ -632,6 +632,11 @@ mod tests {
 
         let unset = MODIFIERS_VIEW.options([]).unwrap();
         assert_eq!(wm::project(&unset, &slice, &beside, 7).unwrap_err(), "Choose a modifier");
+        assert_eq!(
+            MODIFIERS_VIEW.prompt(&unset),
+            Some(widget_core::body::Choice::Row { prompt: "Choose a modifier".to_owned(), action: "Choose a modifier" }),
+            "with no modifier chosen the widget asks for one, rather than saying nothing was recorded"
+        );
         let detection = MODIFIERS_VIEW.options([("modifier".to_owned(), OptionValue::Row(Some(Arc::from("0"))))]).unwrap();
         let mut model = wm::project(&detection, &slice, &beside, 7).unwrap();
         let lanes: Vec<String> = model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect();

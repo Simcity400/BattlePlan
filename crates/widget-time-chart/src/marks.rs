@@ -317,13 +317,17 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
         return;
     }
     let col = &cols[0];
+    if cols.iter().all(|c| c.outside) {
+        out.still();
+        return;
+    }
     if s.folded() || !col.read {
         out.still();
         out.b.rect(key.child("unread"), column, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
         return;
     }
     out.b.select_slot(bars);
-    let faded = if col.open { st.month_partial_opacity } else { 1.0 };
+    let faded = if col.open || !col.whole() { st.month_partial_opacity } else { 1.0 };
     for (i, p) in col.parts.iter().enumerate().filter(|(_, p)| p.hi > p.lo) {
         let edges = BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo };
         out.eased(Eased::band(key.child((i, "eased")), bars, Tween::from(edges)));
@@ -1456,6 +1460,7 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
             for c in &m.cols[s.cols.0..=s.cols.1] {
                 match &c.dark {
                     Some(gap) => add(gap.as_str(), "gap", Shown::Missing),
+                    None if c.outside => {}
                     None if !c.read || s.folded() => add("month", "column", Shown::Missing),
                     None => {
                         for p in &c.parts {
