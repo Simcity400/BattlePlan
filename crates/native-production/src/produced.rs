@@ -552,7 +552,9 @@ impl Stream for Produced {
     }
 
     fn joined(&mut self, missed: bool) {
-        self.bank.joined(missed);
+        if self.measure == Measure::Total {
+            self.bank.joined(missed);
+        }
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

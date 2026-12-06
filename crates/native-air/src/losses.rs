@@ -366,6 +366,9 @@ impl AirLosses {
         handover::bytes(|w| {
             w.bool(self.stale);
             w.bool(self.refused);
+            w.u64(self.seen_holders);
+            w.bool(self.unattributed_flags.0);
+            w.bool(self.unattributed_flags.1);
         })
     }
 
@@ -698,20 +701,20 @@ impl Fold for AirLosses {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the air losses' loose fields are not one record".to_owned());
         };
-        (self.stale, self.refused) = handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?)))?;
+        (self.stale, self.refused, self.seen_holders, self.unattributed_flags) = handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?))))?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.series.import(handover::SERIES, records)?;
+        self.bank.import(BANK, records)?;
         let mut raw = Kept::new();
         raw.import(RAW, records, raw_of)?;
-        self.raw_rows = Kept::new();
         self.by_holder.clear();
         self.extra_causes.clear();
-        for (&key, &entry) in raw.iter() {
-            self.insert_raw(key, entry);
+        for (&(slot, id, _, cause), &entry) in raw.iter() {
+            self.bump_extra_cause(cause, true);
+            self.by_holder.entry((slot, id)).or_default().apply(cause, entry, 1);
         }
         self.raw_rows = raw;
-        self.bank.import(BANK, records)?;
         self.rebank();
         self.causes = self.desired_causes();
         Ok(())

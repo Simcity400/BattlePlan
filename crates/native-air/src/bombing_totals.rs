@@ -170,6 +170,10 @@ fn put_raw(entry: &RawEntry, w: &mut Writer) {
     w.opt(&entry.taken, |w, v| w.i128(*v));
 }
 
+fn raw_of(r: &mut Reader<'_>) -> Result<RawEntry, CodecError> {
+    Ok(RawEntry { dealt: r.opt(|r| r.i128())?, taken: r.opt(|r| r.i128())?, kind: CauseKind::Air })
+}
+
 fn banked_of(entry: RawEntry) -> [i64; 4] {
     let part = |value: Option<i128>| value.and_then(|v| i64::try_from(v).ok());
     let (dealt, taken) = (part(entry.dealt), part(entry.taken));
@@ -281,6 +285,10 @@ impl BombingTotals {
         handover::bytes(|w| {
             w.bool(self.stale);
             w.bool(self.refused);
+            w.u64(self.seen_holders);
+            w.bool(self.global_flags.0);
+            w.bool(self.global_flags.1);
+            w.bool(self.global_flags.2);
         })
     }
 
@@ -289,8 +297,8 @@ impl BombingTotals {
             return false;
         }
         self.bank.hold(key, banked_of(entry));
-        let (slot, id, _) = key;
-        if let Some(old) = self.raw_rows.insert(key, entry) {
+        let (slot, id, cause) = key;
+        if let Some(old) = self.raw_rows.insert(key, entry).map(|old| RawEntry { kind: classify_cause(cause), ..old }) {
             if old == entry {
                 return false;
             }
@@ -304,7 +312,7 @@ impl BombingTotals {
 
     fn remove_raw(&mut self, key: (u32, u32, u8)) -> bool {
         self.bank.release(&key);
-        let Some(old) = self.raw_rows.remove(&key) else {
+        let Some(old) = self.raw_rows.remove(&key).map(|old| RawEntry { kind: classify_cause(key.2), ..old }) else {
             return false;
         };
         let (slot, id, _) = key;
@@ -534,17 +542,18 @@ impl Fold for BombingTotals {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the bombing totals' loose fields are not one record".to_owned());
         };
-        (self.stale, self.refused) = handover::read("bombing totals' fields", bytes, |r| Ok((r.bool()?, r.bool()?)))?;
+        (self.stale, self.refused, self.seen_holders, self.global_flags) = handover::read("bombing totals' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?, r.bool()?))))?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
-        let mut raw: Kept<RawKey, (Option<i128>, Option<i128>)> = Kept::new();
-        raw.import(RAW, records, |r: &mut Reader<'_>| -> Result<_, CodecError> { Ok((r.opt(|r| r.i128())?, r.opt(|r| r.i128())?)) })?;
-        self.raw_rows = Kept::new();
-        self.by_holder.clear();
-        for (&key, &(dealt, taken)) in raw.iter() {
-            self.insert_raw(key, RawEntry { dealt, taken, kind: classify_cause(key.2) });
-        }
         self.bank.import(BANK, records)?;
+        let mut raw: Kept<RawKey, RawEntry> = Kept::new();
+        raw.import(RAW, records, raw_of)?;
+        self.by_holder.clear();
+        let entries: Vec<(RawKey, RawEntry)> = raw.iter().map(|(&key, &entry)| (key, RawEntry { kind: classify_cause(key.2), ..entry })).collect();
+        for ((slot, id, _), entry) in entries {
+            self.by_holder.entry((slot, id)).or_default().apply(entry, 1);
+        }
+        self.raw_rows = raw;
         self.rebank();
         Ok(())
     }
