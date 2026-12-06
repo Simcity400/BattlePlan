@@ -5157,7 +5157,7 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
 }
 
 #[test]
-fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() {
+fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_open() {
     use app_state::layout::Cell;
     let run = Run::new("multi-country-picker");
     let recording = run.recording("campaign");
@@ -5210,7 +5210,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() 
     let two = run.snapshot("two.json");
     assert_eq!(two["popover"].as_u64(), Some(1), "multi-country popover stays open after picking a second country");
     assert!(find(&two, "Remove Zedland").is_some() && find(&two, "Remove Bexmark").is_some());
-    assert_eq!(chip_value(&two).as_deref(), Some("Zedland +1"), "several countries show the +N chip form");
+    assert_eq!(chip_value(&two).as_deref(), Some("2 Countries"), "several countries show the globe and their count, as the signed-off line chart header does");
 
     let removed = run.snapshot("removed.json");
     assert!(find(&removed, "Remove Zedland").is_none() && find(&removed, "Remove Bexmark").is_some());
