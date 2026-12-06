@@ -109,11 +109,8 @@ fn synthetic_aces_campaign() -> Campaign {
             let krr_holder = if hour >= 9 { holder("QRR", 2, 0, KRR_ID) } else { holder("KRR", 0, 0, KRR_ID) };
             snapshot(synthetic, TableId::TagHolders, &[krr_holder, holder("MNN", 1, 1, MNN_ID)]);
         }
-        snapshot(
-            synthetic,
-            TableId::CountryLinks,
-            &[CountryLinkRow { id: KRR_ID, canonical_slot: 0 }, CountryLinkRow { id: MNN_ID, canonical_slot: 1 }],
-        );
+        let links = [CountryLinkRow { id: KRR_ID, canonical_slot: 0 }, CountryLinkRow { id: MNN_ID, canonical_slot: 1 }];
+        snapshot(synthetic, TableId::CountryLinks, &links[..if hour >= 12 { 1 } else { 2 }]);
         snapshot(
             synthetic,
             TableId::CountryAppearance,
@@ -287,6 +284,13 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     assert_eq!(cell(h11, "ace#101", SINCE.key), &Cell::Value(Value::known(Fixed::from(11))));
     assert!(matches!(cell(h11, "ace#102", KILLED_AT.key), Cell::Value(Value::NotRecorded(_))), "an ace first read already killed has no recorded hour of death");
     assert_eq!(cell(h11, "ace#102", KILLER.key), &Cell::Text(TextValue::Known(Text::new("Vorr, Trell (Qorrland)").unwrap())), "and its killer country is named at that first read");
+    assert_eq!(cell(h11, "ace#102", COUNTRY_TAG.key), &Cell::Text(TextValue::Known(Text::new("MNN#1").unwrap())));
+    assert_eq!(h11.population.unplaced, 1);
+
+    let h12 = &by_hour[&12];
+    assert_eq!(cell(h12, "ace#102", COUNTRY_TAG.key), &Cell::Empty, "an hour whose only change is the ace's country losing its link places the ace nowhere");
+    assert!(matches!(cell(h12, "ace#102", COUNTRY.key), Cell::Text(TextValue::NotRecorded(_))));
+    assert_eq!(h12.population.unplaced, 2);
 }
 
 #[test]
