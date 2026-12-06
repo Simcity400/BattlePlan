@@ -730,19 +730,29 @@ fn clicking_the_centre_of_an_event_seeks_its_hour_with_a_nearby_later_event() {
     let cx = kit.cx();
     let size = (640.0, 200.0);
     let hours = (plot_width(&kit, size) * 1.2).ceil() as i32;
-    let mut b = TimelineBuilder::new(FIRST + hours - 1, FIRST);
-    b.lane("l", text("Lane"));
-    b.event("l", "early", FIRST + 40);
-    b.event("l", "late", FIRST + 46);
-    let mut p = panel(size);
-    p.set_model(v(b.build().unwrap().into_model()), None);
-    p.rebuild(&cx, Fades::NONE);
+    let at = |later: i32| {
+        let mut b = TimelineBuilder::new(FIRST + hours - 1, FIRST);
+        b.lane("l", text("Lane"));
+        b.event("l", "early", FIRST + 40);
+        b.event("l", "late", FIRST + 40 + later);
+        let mut p = panel(size);
+        p.set_model(v(b.build().unwrap().into_model()), None);
+        p.rebuild(&cx, Fades::NONE);
+        p
+    };
+    let p = at(1);
     let l = p.layout().unwrap();
     let per = (l.geo.plot.1 - l.geo.plot.0) / (l.window.hours() as f32);
     assert!((1.0..2.0).contains(&(1.0 / per)), "about one hour per pixel and at least one: {per} px per hour");
-    let centre = Point::new(l.x(FIRST + 40) + 0.5 * per, l.lane_rect(&l.lines[0]).centre().y);
-    let intents = click(&mut p, &cx, centre);
-    assert_eq!(intents, vec![Intent::Seek { hour: FIRST + 40 }], "the event drawn under the pointer is the one at hour 40");
+    let drawn = kit.styles.timeline.event_size * std::f32::consts::FRAC_1_SQRT_2;
+    let later = ((drawn + 0.5) / per).ceil() as i32;
+    let mut p = at(later);
+    let l = p.layout().unwrap();
+    let y = l.lane_rect(&l.lines[0]).centre().y;
+    let (early, late) = (Point::new(l.x(FIRST + 40) + 0.5 * per, y), Point::new(l.x(FIRST + 40 + later) + 0.5 * per, y));
+    assert!(late.x - early.x > drawn, "the later diamond ends before the earlier one's centre");
+    assert_eq!(click(&mut p, &cx, early), vec![Intent::Seek { hour: FIRST + 40 }], "the event drawn under the pointer is the one at hour 40");
+    assert_eq!(click(&mut p, &cx, late), vec![Intent::Seek { hour: FIRST + 40 + later }], "the later event takes a click on its own centre");
 }
 
 #[test]
@@ -1899,7 +1909,7 @@ fn an_event_is_a_diamond_the_axis_starts_at_the_quarter_of_the_first_bar_and_a_t
     let d = draw(&kit, &m, 640.0, 200.0);
     let war = d.layout.placed(&RowKey::from("war")).unwrap();
     assert_eq!(war.points.len(), 1, "the capitulation is one diamond on the war's row");
-    assert!(matches!(war.points[0].marks.as_slice(), [Mark::Diamond { .. }]));
+    assert!(matches!(war.points[0].marks.as_slice(), [Mark::Own(Some(TimelineTarget::Run(..))), Mark::Diamond { .. }]), "the diamond is the event's own hit");
     let rule = war.live.iter().find_map(|mk| if let Mark::Rect { ink, rect, .. } = mk { Some((*ink, rect.from.height())) } else { None }).unwrap();
     assert_ne!(rule.0, Paint::Series(0).resolve(&kit.tokens), "a group's bar is a neutral rule, never its lead's colour");
     assert!(rule.1 < kit.styles.timeline.bar_height);

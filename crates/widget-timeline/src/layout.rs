@@ -317,6 +317,10 @@ impl TimelineLayout {
             for (marks, data) in [(&p.head, false), (&p.runs, true), (&p.live, true)] {
                 out.extend(owned_boxes(marks).into_iter().map(|(t, r)| (t, self.to_panel(p, r, data))));
             }
+            for point in &p.points {
+                let x = self.to_panel(p, Rect::new(point.at, 0.0, point.at, 0.0), true).x0;
+                out.extend(owned_boxes(&point.marks).into_iter().map(|(t, r)| (t, self.to_panel(p, Rect::new(r.x0 + x, r.y0, r.x1 + x, r.y1), false))));
+            }
         }
         out.extend(owned_boxes(&self.gaps.marks).into_iter().map(|(t, r)| {
             let per = crate::window::hours_px(self.window, self.geo.plot);
@@ -355,6 +359,7 @@ fn owned_boxes(marks: &[Mark]) -> Vec<(TimelineTarget, Rect)> {
             }
             Mark::Rect { rect, .. } | Mark::Hatch { rect, .. } => rect.from,
             Mark::Plate { .. } => continue,
+            Mark::Diamond { centre, half, .. } => Rect::new(centre.x - half, centre.y - half, centre.x + half, centre.y + half),
             Mark::Line { ends, width, .. } => {
                 let (a, b) = ends.from;
                 Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)).inset(-f32::midpoint(0.0, *width))
@@ -1075,7 +1080,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         .iter()
         .zip(&inside)
         .filter(|(it, shown)| it.shape == Shape::Event && **shown)
-        .filter_map(|(it, _)| run_point(c, line, it))
+        .filter_map(|(it, _)| run_point(c, line, &lane.key, it))
         .map(|a| match old_points.iter().find(|o| o.key == a.key && o.at == a.at && o.marks == a.marks) {
             Some(o) => RunPoint { stamp: o.stamp, ..a },
             None => a,
@@ -1121,14 +1126,14 @@ fn run_art(c: &Context<'_, '_>, line: &Line, it: &Item<'_>) -> Option<RunArt> {
     Some(RunArt { key: Key::of(("timeline", "run art", last.key.as_str())), at: c.data(start), rect, art, stamp: Stamp::fresh() })
 }
 
-fn run_point(c: &Context<'_, '_>, line: &Line, it: &Item<'_>) -> Option<RunPoint> {
+fn run_point(c: &Context<'_, '_>, line: &Line, lane: &RowKey, it: &Item<'_>) -> Option<RunPoint> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     let first = it.facts.first()?;
     let mid = f32::midpoint(0.0, line.height);
     let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
     let fill: Color = cx.tokens.colour(scene_style::ColourRole::GlassPanel).over(cx.tokens.colour(scene_style::ColourRole::SurfaceCanvas)).into();
-    let marks = vec![Mark::Diamond { centre: Point::new(0.0, mid), half, fill, edge: cx.ink(st.sub_ink), stroke: st.mark_stroke }];
+    let marks = vec![Mark::Own(Some(TimelineTarget::Run(lane.clone(), first.key.clone()))), Mark::Diamond { centre: Point::new(0.0, mid), half, fill, edge: cx.ink(st.sub_ink), stroke: st.mark_stroke }];
     Some(RunPoint { key: Key::of(("timeline", "run point", first.key.as_str())), at: c.data(it.start) + f32::midpoint(0.0, 1.0), marks, stamp: Stamp::fresh() })
 }
 
@@ -1298,7 +1303,6 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         Shape::Event => {
             let band = (mid - f32::midpoint(0.0, st.event_size), mid + f32::midpoint(0.0, st.event_size));
             out.push(run(first));
-            out.push(Mark::Area { target: TimelineTarget::Run(lane.key.clone(), first.key.clone()), rect: Rect::new(hx0, band.0, hx1, band.1) });
             if in_gap {
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(hx0, band.0, hx1, band.1)), radius: 0.0 });
             }
