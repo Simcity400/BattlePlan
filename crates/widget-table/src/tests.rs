@@ -2627,6 +2627,20 @@ fn a_kept_table_refits_its_columns_to_the_rows_it_draws_after_a_reorder() {
     kept_case(spec, &changes, false, (802.83936, 208.8229), 5566942444673794403).unwrap();
 }
 
+#[test]
+fn an_unchanged_step_after_a_wheel_past_the_end_rebuilds_nothing() {
+    let spec = KSpec { rows: vec![], hour: 1000, gaps: vec![], sorted: None, grouped: false, ranks: 0, top: None, shape: 4, paned: false, followed: None, track_b: false, cols: vec!['a', 'b', 't'] };
+    let changes = vec![
+        (KStep::Grow, vec![]),
+        (KStep::Cells(vec![(0, Value::Zero)]), vec![]),
+        (KStep::Add(0, Value::Zero), vec![]),
+        (KStep::Grow, vec![KPoke::Leave]),
+        (KStep::Grow, vec![KPoke::Key(0)]),
+        (KStep::Flip, vec![KPoke::Wheel(0.0, 1.0e6)]),
+    ];
+    kept_case(spec, &changes, false, (866.4529, 300.5839), 12653678487387617808).unwrap();
+}
+
 fn tv(s: &str) -> TextValue {
     TextValue::Known(Text::new(s).unwrap())
 }
@@ -3389,6 +3403,18 @@ fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_
     assert_eq!(top(&second, anchor.as_str()), top(&first, anchor.as_str()), "the rows on screen hold still");
     assert!(second.scroll > first.scroll && top(&first, anchor.as_str()).is_some(), "the list grew above the view");
     assert!(second.fresh.is_some(), "a New Events pill offers the newer rows");
+    let cx = kit.cx();
+    let mut p = table_panel();
+    p.set_model(widget_core::model::Valid::new(before).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.wheel(&cx, Point::new(100.0, 200.0), Point::new(0.0, 200.0));
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(widget_core::model::Valid::new(after.clone()).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let (pill, ..) = p.layout().unwrap().fresh.clone().expect("the panel offers the pill too");
+    let spoken = p.semantics().into_iter().find(|n| n.name == crate::layout::FRESH).expect("the pill is named");
+    assert_eq!(spoken.bounds, pill, "the pill is drawn where its layout puts it, not moved with a row");
+    assert!(matches!(p.pick(pill.centre()).map(|h| h.target), Some(widget_core::Target::Body(TableTarget::Fresh))), "and a press there reaches it");
     let mut back = TableFamily::settle(&after, &second, &settled);
     back.list.scroll = 0.0;
     let at_top = draw(&kit, &after, None, &back, body(600.0, 300.0)).layout;

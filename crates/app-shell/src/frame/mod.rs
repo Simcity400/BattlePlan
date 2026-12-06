@@ -326,6 +326,7 @@ pub struct Frame {
     pub laid: Option<Arc<Laid>>,
     pub look: Look,
     pub scroll: Scroll,
+    pub current_page: Option<usize>,
     pub view: Option<(u64, line::View, line::View)>,
     pub least: f64,
 }

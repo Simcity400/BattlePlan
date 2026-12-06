@@ -14,6 +14,7 @@ pub struct Toast<'a> {
     pub tone: ColourRole,
     pub text: &'a str,
     pub action: Option<&'a str>,
+    pub countdown: Option<u32>,
     pub lasts: bool,
 }
 
@@ -37,10 +38,18 @@ pub fn body(m: &mut Menu<'_>, toast: &Toast<'_>) -> Outcome {
     m.boxed(build::row(c.notice_gap), |m| {
         m.icon(toast.icon, c.menu_icon_size, toast.tone, false);
         m.said(toast.text, TypeRole::BodyStrong, c.overlay_ink, egui::accesskit::Role::Status);
-        if let Some(action) = toast.action
-            && m.button_as(toast.id.with("action"), ButtonKind::Quiet, ButtonSize::Small, None, action, true).clicked()
-        {
-            outcome = Outcome::Action;
+        if let Some(action) = toast.action {
+            let shown = toast.countdown.map_or_else(|| action.to_owned(), |left| format!("{action} ({left})"));
+            let response = m.button_as(toast.id.with("action"), ButtonKind::Quiet, ButtonSize::Small, None, &shown, true);
+            if let Some(left) = toast.countdown {
+                m.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_label(action);
+                    node.set_description(format!("{left} seconds left"));
+                });
+            }
+            if response.clicked() {
+                outcome = Outcome::Action;
+            }
         }
         if toast.lasts && m.ghost(toast.id.with("close"), Icon::Close, CLOSE, false, c.button_small_height, c.popover_small_icon_size).clicked() {
             outcome = Outcome::Closed;

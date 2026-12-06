@@ -941,7 +941,7 @@ pub fn fixture_projects_recording(path: &std::path::Path, campaign: &[u8]) {
 }
 
 pub fn fixture_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
-    fixture_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], "", &|_, _| {});
+    fixture_loads(path, campaign, &[(0..hours, 0), (reload..hours, lift)]);
 }
 
 pub fn fixture_faction_recording(path: &std::path::Path, campaign: &[u8], hours: i32, dissolves: i32) {
