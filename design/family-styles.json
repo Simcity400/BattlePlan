@@ -1876,7 +1876,7 @@
   },
   "warningMark": {
    "role": "warning",
-   "on": ["chrome", "overlay", "backdrop+overlayPlate"]
+   "on": ["chrome", "overlay", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate"]
   },
   "warningInk": {
    "role": "text-warning",
@@ -1885,12 +1885,12 @@
   "noticeBand": {"role": "warning", "opacity": "noticeOpacity"},
   "noticeInk": {
    "role": "text-primary",
-   "on": ["chrome+overlayGround+noticeBand", "chrome+overlayPlate+overlayGround+noticeBand", "backdrop+overlayGround+noticeBand", "panel+overlayGround+noticeBand"]
+   "on": ["chrome+overlayGround+noticeBand", "chrome+overlayPlate+overlayGround+noticeBand", "backdrop+overlayGround+noticeBand", "backdrop+overlayGround+overlayPlate+noticeBand", "panel+overlayGround+noticeBand"]
   },
   "errorBand": {"role": "negative", "opacity": "noticeOpacity"},
   "errorInk": {
    "role": "text-primary",
-   "on": ["chrome+overlayGround+errorBand", "chrome+overlayPlate+overlayGround+errorBand", "backdrop+overlayGround+errorBand", "backdrop+overlayPlate+overlayGround+errorBand", "backdrop+overlayPlate", "panel", "panel+overlayGround+errorBand"]
+   "on": ["chrome+overlayGround+errorBand", "chrome+overlayPlate+overlayGround+errorBand", "backdrop+overlayGround+errorBand", "backdrop+overlayPlate+overlayGround+errorBand", "backdrop+overlayGround+overlayPlate+errorBand", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate", "panel", "panel+overlayGround+errorBand"]
   },
   "scrimBand": {"role": "surface-canvas", "opacity": "scrimOpacity"},
   "guideLine": "accent",
@@ -2440,9 +2440,18 @@
   "lineTickMajorFont": "type-shell-tick-major",
   "lineDayFont": "type-shell-day",
   "lineYearFont": "type-shell-year",
-  "shellInk": "text-primary",
-  "shellQuietInk": "text-secondary",
-  "shellFaintInk": "text-tertiary",
+  "shellInk": {
+   "role": "text-primary",
+   "on": ["chrome"]
+  },
+  "shellQuietInk": {
+   "role": "text-secondary",
+   "on": ["chrome"]
+  },
+  "shellFaintInk": {
+   "role": "text-tertiary",
+   "on": ["chrome"]
+  },
   "shellRule": "hairline",
   "shellTrack": "bar-track",
   "shellHoverGround": "row-hover",
