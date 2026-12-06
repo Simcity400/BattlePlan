@@ -4470,6 +4470,9 @@ impl Shell {
         if !self.chrome.context().content_rect().contains(at) {
             return Err(format!("“{label}” is not on screen: it is outside the window, so a press would press nothing."));
         }
+        if let Some(cover) = self.chrome.cover(label, at) {
+            return Err(format!("“{label}” is covered by {cover}, so a press would reach that instead."));
+        }
         Ok(at)
     }
 
