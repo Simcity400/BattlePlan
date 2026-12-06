@@ -1611,3 +1611,19 @@ fn every_live_fold_hands_over_its_state() {
     assert!(silent.is_empty(), "{} live folds keep no state they can hand over: {silent:?}", silent.len());
 }
 
+
+#[test]
+fn a_form_written_before_its_resolved_columns_existed_reads_with_them_after_its_stored_columns() {
+    let categories = ["factory", "category", "category-art", "category-key"];
+    for name in ["production.produced-models", "production.produced-types", "production.spending", "production.losses", "production.repairs"] {
+        let registration = crate::registration(name).unwrap_or_else(|| panic!("{name} is registered"));
+        let decl = crate::decl::decl_of(name).unwrap_or_else(|| panic!("{name} is a form"));
+        let older: Vec<Column> = registration.descriptor().columns.iter().filter(|spec| !categories.contains(&spec.key)).map(|spec| Column::new(spec.key, spec.label)).collect();
+        let read = crate::back::with_resolved_columns(older.clone(), decl, registration, crate::named::naming_of(name));
+        let keys: Vec<&str> = read.iter().map(|column| &*column.key).collect();
+        assert_eq!(keys[..older.len()], older.iter().map(|column| &*column.key).collect::<Vec<_>>()[..], "{name}: the stored columns keep their places, so stored cells land where they were written");
+        assert_eq!(keys[older.len()..], categories, "{name}: the reader adds the columns it resolves that an older form lacks");
+        let current: Vec<Column> = registration.descriptor().columns.iter().map(|spec| Column::new(spec.key, spec.label)).collect();
+        assert_eq!(crate::back::with_resolved_columns(current.clone(), decl, registration, crate::named::naming_of(name)).len(), current.len(), "{name}: a form written with them gains none twice");
+    }
+}

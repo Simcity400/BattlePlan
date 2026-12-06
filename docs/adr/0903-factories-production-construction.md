@@ -61,7 +61,7 @@ Each category is named by the game's own filter heading, read from the recording
 
 "Military Factories" (infantry and artillery, armour, air) and "Dockyards" (the three ship categories) are app labels for the two kinds of production line, not game text.
 
-Datasets that name a design or an equipment type carry `factory`, `category`, `category-art` and `category-key` columns, the key being the game token for grouping in any language. Type rows give the type's own category; design rows give the design's, so a capital-classified design may sit under a type of another category. Stored forms keep these as display columns, rebuilt on read from the kept type spelling or design key, so their stored layout and versions are unchanged.
+Datasets that name a design or an equipment type carry `factory`, `category`, `category-art` and `category-key` columns, the key being the game token for grouping in any language. Type rows give the type's own category; design rows give the design's, so a capital-classified design may sit under a type of another category. Stored forms keep these as display columns, rebuilt on read from the kept type spelling or design key, so their stored layout and versions are unchanged. A form written before a resolved column existed reads with it: the reader appends each column its resolver names that the form's stored column list lacks, after the stored columns, so stored cells keep their places.
 
 ## Preserve production credit and settled fuel observations
 
