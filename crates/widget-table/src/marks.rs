@@ -1,4 +1,6 @@
-use scene_marks::{ClipId, Color, Grid, Key, Node, Point, Rect, RectStyle, Role, SlotId};
+use std::hash::{Hash, Hasher};
+
+use scene_marks::{ClipId, Color, Grid, Key, Node, Point, Rect, RectStyle, Role, SlotId, Stamp};
 use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
@@ -174,10 +176,15 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     if let Some((rect, text)) = &l.fresh {
         let key = Key::of(("table", "fresh"));
         let st = &cx.styles.table;
-        out.b.rect(key, *rect, &RectStyle::fill(cx.ink(st.accent_mark)).radius(f32::midpoint(rect.height(), 0.0)));
-        out.b.text(key.child("text"), Point::new((rect.x0 + st.action_pad_x).round(), baseline(rect.y0, rect.height(), text)), text, cx.ink(scene_style::ColourRole::TextOnAccent));
-        out.area(TableTarget::Fresh, *rect);
-        out.b.node_in(Node::new(key, Role::Button, *rect).name(crate::layout::FRESH), table_key());
+        let (fill, ink) = (cx.ink(st.accent_mark), cx.ink(scene_style::ColourRole::TextOnAccent));
+        let mut drawn = std::hash::DefaultHasher::new();
+        ([rect.x0, rect.y0, rect.x1, rect.y1].map(f32::to_bits), fill, ink).hash(&mut drawn);
+        out.group(key.child("group"), Stamp::of(drawn.finish()), |out| {
+            out.b.rect(key, *rect, &RectStyle::fill(fill).radius(f32::midpoint(rect.height(), 0.0)));
+            out.b.text(key.child("text"), Point::new((rect.x0 + st.action_pad_x).round(), baseline(rect.y0, rect.height(), text)), text, ink);
+            out.area(TableTarget::Fresh, *rect);
+            out.b.node_in(Node::new(key, Role::Button, *rect).name(crate::layout::FRESH), table_key());
+        });
     }
     out.still();
 }
