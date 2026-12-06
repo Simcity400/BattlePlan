@@ -643,3 +643,20 @@ fn breakdown_widgets_saved_before_version_8_read_as_the_three_view_breakdowns_on
     let older = serde_json::to_string(&Stored(catalogue.document())).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":6", 1);
     assert!(serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&older).is_err(), "versions before 7 stay refused by name");
 }
+
+#[test]
+fn a_drill_added_as_a_widget_sits_below_its_source_keeps_its_root_and_reloads_with_it() {
+    use crate::document::Stored;
+    let mut pages = pages();
+    let source = pages.placements()[0].clone();
+    let root = vec!["r:land".to_owned(), "r:land\u{1f}heavy".to_owned(), "n:Heavy Tank".to_owned()];
+    assert!(matches!(pages.step(PagesEvent::AddRooted { source: source.id, root: root.clone(), title: "Heavy Tank Spending".into() }).effects()[..], [PagesEffect::Save(_)]));
+    let added = pages.placements().iter().find(|p| !p.root.is_empty()).expect("the drilled widget").clone();
+    assert_ne!(added.id, source.id);
+    assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.as_deref(), added.root.clone()), (source.view.clone(), source.options.clone(), source.time, Some("Heavy Tank Spending"), root.clone()), "same view, options and time, the drilled title, rooted at the drilled part");
+    assert!(added.cell.y >= source.cell.y + source.cell.h && added.cell.x == source.cell.x, "directly below its source");
+    assert!(pages.placements().iter().find(|p| p.id == source.id).is_some_and(|p| p.root.is_empty()), "the source stays as it was");
+    let written = serde_json::to_string(&Stored(pages.document().clone())).unwrap();
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    assert_eq!(read.shown().layout().placements.iter().find(|p| p.id == added.id).map(|p| p.root.clone()), Some(root), "the root is saved by part ids and read back as it was");
+}

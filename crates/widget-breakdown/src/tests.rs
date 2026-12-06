@@ -449,3 +449,32 @@ fn each_earlier_crumb_in_the_foot_steps_back_to_its_level() {
     p.rebuild(&cx, Fades::NONE);
     assert!(p.state().path.is_empty(), "the widget title steps back to the top");
 }
+
+#[test]
+fn a_widget_rooted_at_a_drilled_part_starts_there_never_steps_above_it_and_says_when_the_part_is_gone() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut source = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    click(&mut source, &kit, &row("land"));
+    click(&mut source, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
+    let (root, title) = source.drilled_root().expect("a drilled widget can become its own widget");
+    assert_eq!(title, "Heavy Tank Spending");
+    assert_eq!(root.last().map(String::as_str), Some("n:Heavy Tank"), "the part's name rides along for an honest message; the keys are ids");
+    let mut p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    p.set_root(&root);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().level.parts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["New Production", "Conversions"], "the widget opens at its root");
+    assert!(p.drill().is_none(), "no back button at its own root");
+    let _ = p.key(&cx, Nav::Escape, Mods::default(), 0);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.state().path.len(), 2, "Escape never steps above the root");
+    let mut b = BreakdownBuilder::new(11, Form::Parts, "Used", Format::Integer);
+    b.whole(known(500));
+    b.part("land", plain("Land"), known(500));
+    b.child("land", "medium", plain("Medium Tank"), known(300));
+    b.child("land", "light", plain("Light Tank"), known(200));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().missing_root.as_deref(), Some("Heavy Tank Is Not In This Recording"), "never the parent shown silently");
+    assert!(p.semantics().iter().any(|n| n.name.contains("Heavy Tank Is Not In This Recording")));
+}

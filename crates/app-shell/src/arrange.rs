@@ -38,6 +38,7 @@ pub const SAVE: &str = "Save";
 pub const RESET_WIDGET: &str = "Reset Widget";
 pub const REMOVE: &str = "Remove Widget";
 pub const ADD_BELOW: &str = "Add Below";
+pub const ADD_AS_WIDGET: &str = "Add As Widget";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom";
 pub const NOT_AVAILABLE: &str = "Not available";
@@ -108,6 +109,7 @@ pub struct Spot {
     pub rect: egui::Rect,
     pub controls: SpotControls,
     pub table: Option<widget_table::Menu>,
+    pub drilled: Option<(Vec<String>, String)>,
 }
 
 pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {

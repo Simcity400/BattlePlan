@@ -8,7 +8,7 @@ use egui::{Id, Vec2, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
 
 use crate::arrange::{
-    ADD_BELOW, CANCEL, CHOICES, CLEAR_COUNTRIES, CLEAR_COUNTRY, CLOSE, CONFIRM_DELETE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
+    ADD_AS_WIDGET, ADD_BELOW, CANCEL, CHOICES, CLEAR_COUNTRIES, CLEAR_COUNTRY, CLOSE, CONFIRM_DELETE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
     DELETE_PAGE, FOLLOW_HEADER, NAME, NOT_READ_YET, NOTHING_TO_CHOOSE, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, Spot,
     TITLE, UNDO, ZOOM, editing, own_views, view_name,
 };
@@ -398,7 +398,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), &folded(spot, placement), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), spot.drilled.as_ref(), &folded(spot, placement), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -719,7 +719,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, folded: &[Popover], acts
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, folded: &[Popover], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, drilled: Option<&(Vec<String>, String)>, folded: &[Popover], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -798,10 +798,18 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     m.separator();
     let buttons = Id::new(("widget buttons", id.0));
-    let (export, add_below_btn) = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.popover_gap) }, |m| {
+    let (export, add_below_btn, rooted) = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.popover_gap) }, |m| {
         let export = editing(app).is_none().then(|| m.button_as(buttons.with("export"), Kind::Secondary, Size::Small, Some(Icon::Upload), crate::export::dialog::EXPORT_WIDGET, true));
-        (export, m.button_as(buttons.with("below"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_BELOW, true))
+        let below = m.button_as(buttons.with("below"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_BELOW, true);
+        let rooted = drilled.map(|_| m.button_as(buttons.with("rooted"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_AS_WIDGET, true));
+        (export, below, rooted)
     });
+    if let (Some(button), Some((root, title))) = (rooted, drilled)
+        && button.clicked()
+    {
+        acts.push(pages(PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() }));
+        m.scope.close();
+    }
     if export.is_some_and(|button| button.clicked()) {
         acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
         m.scope.close();
@@ -1944,6 +1952,7 @@ pub(crate) mod tests {
             placement: PlacementId(1),
             title: "Factories".to_owned(),
             rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), Vec2::new(400.0, 300.0)),
+            drilled: None,
             controls: SpotControls {
                 grip: None,
                 menu: Some(menu),

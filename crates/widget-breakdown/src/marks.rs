@@ -60,6 +60,11 @@ fn draw(marks: &[Mark], within: Key, cx: &Ctx<'_>, out: &mut Out<Piece>) {
 }
 
 pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
+    if let Some(text) = &l.missing_root {
+        let said = widget_core::states::Nothing { said: Some(text), ranked: false };
+        widget_core::states::nothing("breakdown", model.hour, &said, l.body, cx, out);
+        return;
+    }
     if layout::says_nothing(model) {
         let said = widget_core::states::Nothing { said: model.spec.0.empty.as_deref(), ranked: false };
         widget_core::states::nothing("breakdown", model.hour, &said, l.body, cx, out);

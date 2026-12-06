@@ -589,10 +589,6 @@ pub fn merge(old: &[(RowKey, u8)], new: &[(RowKey, u8)]) -> Vec<(RowKey, u8)> {
     out
 }
 
-pub fn path_names(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Option<usize>)> {
-    crumbs(m, tree, path).into_iter().map(|(name, row, _)| (name, row)).collect()
-}
-
 pub fn crumbs(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Option<usize>, usize)> {
     let t = &m.rows;
     let mut out = Vec::new();

@@ -53,6 +53,8 @@ pub struct Seen2 {
 pub struct BreakdownState {
     pub list: ListState<Piece>,
     pub path: Vec<Step>,
+    pub root: usize,
+    pub root_label: Option<String>,
     pub colours: Vec<(RowKey, u8)>,
     pub opened: Vec<RowKey>,
     pub seen: Option<Seen2>,
@@ -128,7 +130,10 @@ pub struct BreakdownLayout {
     pub dial: Option<Rect>,
     pub drilled: Option<Drilled>,
     pub fresh: bool,
+    pub missing_root: Option<String>,
 }
+
+pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
 
 impl BreakdownLayout {
     pub fn rows(&self) -> EntryRows<'_> {
@@ -316,6 +321,13 @@ pub fn relayout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &
 
 fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, prior: Option<BreakdownLayout>) -> BreakdownLayout {
     let tree = Tree::of(&model.rows);
+    if state.root > 0 && level::resolve(model, &tree, &state.path).depth < state.root {
+        let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false });
+        let c = Cx { model, state, cx, tree, size: Size::of(body, cx), level };
+        let mut l = empty_layout(&c, body);
+        l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
+        return l;
+    }
     let size = Size::of(body, cx);
     let fresh = fresh_memory(model, state);
     let memory = if fresh { Memory { colours: &[], opened: &state.opened } } else { Memory { colours: &state.colours, opened: &state.opened } };
@@ -366,33 +378,27 @@ fn fit_small(mut level: Level, rows: usize, size: Size) -> Level {
     level
 }
 
-pub fn path_titles(model: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, String)> {
-    let t = &model.rows;
-    let mut out = Vec::new();
-    for (name, row) in level::path_names(model, tree, path) {
-        let title = row.and_then(|i| level::text_of(t, i, col::TITLE).map(str::to_owned)).unwrap_or_else(|| name.clone());
-        out.push((name, title));
-    }
-    out
-}
-
 fn drilled(c: &Cx<'_, '_>) -> Option<Drilled> {
     drilled_of(c.model, c.state)
 }
 
 pub fn drilled_of(model: &BreakdownModel, state: &BreakdownState) -> Option<Drilled> {
-    if state.path.is_empty() {
+    if state.path.len() <= state.root {
         return None;
     }
     let tree = Tree::of(&model.rows);
-    if level::resolve(model, &tree, &state.path).depth == 0 {
+    let depth = level::resolve(model, &tree, &state.path).depth;
+    if depth <= state.root {
         return None;
     }
-    let titles = path_titles(model, &tree, &state.path);
-    let (_, title) = titles.last()?.clone();
-    let parent = titles.len().checked_sub(2).and_then(|i| titles.get(i)).map(|(_, t)| t.clone());
-    let mut path = vec![model.spec.0.title.to_string()];
-    path.extend(titles.iter().map(|(n, _)| n.clone()));
+    let crumbs = level::crumbs(model, &tree, &state.path);
+    let titled = |name: &str, row: Option<usize>| row.and_then(|i| level::text_of(&model.rows, i, col::TITLE).map(str::to_owned)).unwrap_or_else(|| name.to_owned());
+    let (name, row, _) = crumbs.last()?.clone();
+    let title = titled(&name, row);
+    let below: Vec<&(String, Option<usize>, usize)> = crumbs.iter().filter(|(_, _, d)| *d > state.root).collect();
+    let parent = (below.len() > 1).then(|| below[below.len() - 2]).map(|(n, r, _)| titled(n, *r));
+    let mut path = if state.root == 0 { vec![model.spec.0.title.to_string()] } else { Vec::new() };
+    path.extend(below.iter().map(|(n, _, _)| n.clone()));
     Some(Drilled { title, parent, path })
 }
 
@@ -425,11 +431,12 @@ pub fn foot_plan(c: &Cx<'_, '_>) -> FootPlan {
         }
     }
     let mut crumbs = Vec::new();
-    let left = if !c.state.path.is_empty() && c.level.depth > 0 {
-        if c.size != Size::Tiny {
+    let root = c.state.root;
+    let left = if c.state.path.len() > root && c.level.depth > root {
+        if c.size != Size::Tiny && root == 0 {
             crumbs.push((spec.title.to_string(), Some(0)));
         }
-        let all = level::crumbs(c.model, &c.tree, &c.state.path);
+        let all: Vec<(String, Option<usize>, usize)> = level::crumbs(c.model, &c.tree, &c.state.path).into_iter().filter(|(_, _, d)| *d >= root.max(1) || root == 0).collect();
         let last = all.len().saturating_sub(1);
         for (n, (name, _, depth)) in all.into_iter().enumerate() {
             crumbs.push((name, (n < last).then(|| u16::try_from(depth).unwrap_or(u16::MAX))));
@@ -852,6 +859,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         dial: None,
         drilled: None,
         fresh: false,
+        missing_root: None,
     }
 }
 

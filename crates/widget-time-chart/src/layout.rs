@@ -72,6 +72,7 @@ pub struct ChartState {
     pub playback: Option<i32>,
     pub exact: Option<Exactly>,
     pub drill: Option<i32>,
+    pub root: Option<i32>,
 }
 
 #[derive(Clone, Debug)]
