@@ -843,13 +843,17 @@ fn a_form_written_before_its_fold_carried_across_a_load_says_it_counts_from_the_
     let reader = opened(&recorded);
     let tip = recorded.stretches.last().expect("a run").run;
     let line = reader.line(u64::from(tip.0), &recording::Choices::default()).expect("the line to the last run");
-    for name in crate::decl::CARRIED_FROM.iter().map(|(name, _)| *name) {
-        let written = registration(name).expect("a registered dataset").descriptor().version;
-        for stretch in &recorded.stretches {
-            let loaded = stretch.run != recorded.stretches[0].run;
-            assert_eq!(crate::back::restarted(&reader, &line, stretch.last, name, written), None, "{name} in run {}: this recorder's fold carries across a load", stretch.run.0);
-            let older = crate::back::restarted(&reader, &line, stretch.last, name, written + 1);
-            assert_eq!(older.as_deref(), loaded.then_some(crate::decl::RESTARTED), "{name} in run {}: a form older than the fold that carries says so after a load, and only there", stretch.run.0);
+    for dataset in crate::decl::CARRIED_FROM.iter().map(|(name, _)| *name) {
+        let descriptor = registration(dataset).expect("a registered dataset").descriptor();
+        let written = descriptor.version;
+        for instance in crate::instances(descriptor) {
+            let name = crate::form_name(&instance);
+            for stretch in &recorded.stretches {
+                let loaded = stretch.run != recorded.stretches[0].run;
+                assert_eq!(crate::back::restarted(&reader, &line, stretch.last, &name, written), None, "{name} in run {}: this recorder's fold carries across a load", stretch.run.0);
+                let older = crate::back::restarted(&reader, &line, stretch.last, &name, written + 1);
+                assert_eq!(older.as_deref(), loaded.then_some(crate::decl::RESTARTED), "{name} in run {}: a form older than the fold that carries says so after a load, and only there", stretch.run.0);
+            }
         }
     }
 }
@@ -1269,15 +1273,15 @@ fn charted_over_time(registration: &Registration) -> bool {
 #[test]
 fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 55);
+    assert_eq!(names.len(), 57);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 55);
+    assert_eq!(unique.len(), 57);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
-    assert_eq!(fold_shapes_names().len(), 54);
+    assert_eq!(fold_shapes_names().len(), 56);
     for (name, _, _) in dataset_fixtures::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }

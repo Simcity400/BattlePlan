@@ -15,7 +15,7 @@ use widget_core::{Bound, Fixed, Value};
 use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, NOT_RECORDED, design_part};
 use crate::tree::{self, Id, Part, Tree, Whole, not_recorded};
 
-const REPAIRED: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Dockyard IC spent on repairs from the stretch's first hour: each hour's recorded repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour")
+const REPAIRED: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Dockyard IC spent on repairs since the branch began, across loads: each recorded hour's repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour")
     .label("Used")
     .decimals(5)
     .unit("IC");
@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(REPAIRED);
 
 pub static REPAIRS: Descriptor = Descriptor {
     name: "production.repairs",
-    version: 1,
+    version: 2,
     title: "Dockyard repairs",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the equipment type (TAG#slot/type) and the design under it (TAG#slot/type/design), with \"Unattributed\" for repair the recording did not split by design",
@@ -32,7 +32,7 @@ pub static REPAIRS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The sums start again at every stretch. A country is listed from the first hour its total repair rate is recorded in the stretch. An hour whose total rate is not recorded, whose row is missing or whose DockyardRepairRates is not complete is not counted, and from then on the country's repairs are partial with that reason and an \"Unrecorded hours\" part; repair the recording did not split by design is counted as unattributed and the designs are partial. A sum that is not a whole number of hundred-thousandths of an IC is shown to six decimals, partial with that reason",
+    missing: "The sums run from the branch's first hour, across loads. A country is listed from the first hour its total repair rate is recorded in the branch. An hour whose total rate is not recorded, whose row is missing, whose DockyardRepairRates is not complete or that the recording does not cover (a gap, or hours missed at a load) is not counted, and from then on the country's repairs are partial with that reason and an \"Unrecorded hours\" part; repair the recording did not split by design is counted as unattributed and the designs are partial. A sum that is not a whole number of hundred-thousandths of an IC is shown to six decimals, partial with that reason",
 };
 
 const RATE_FIELDS: [&str; 2] = ["rate", "split_known"];
@@ -59,7 +59,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DockyardRepairRates, columns: &RATE_FIELDS, keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(Repairs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
@@ -267,7 +267,6 @@ impl Fold for Repairs {
         let holders = at.holders();
         self.designs.changes(at, holders.whole() || holders.renamed() || !holders.changed().is_empty());
         if at.fresh {
-            self.held.clear();
             self.kinds.forget();
         }
         let _ = self.kinds.touched(&at.input(DEFINITIONS), &at.input(LEXICAL));
@@ -286,7 +285,7 @@ impl Fold for Repairs {
     }
 
     fn gap(&mut self, why: &str) {
-        self.held.clear();
+        gap_all(&mut self.held, why);
         self.shown.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
