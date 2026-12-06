@@ -229,12 +229,6 @@ impl Service {
         Ok(())
     }
 
-    pub fn upgrade_recording(&self, path: &std::path::Path) {
-        if let Ok(path) = path.canonicalize() {
-            self.inner.upgrade(&path);
-        }
-    }
-
     pub fn content_bound(&self) -> bool {
         self.inner
             .content()

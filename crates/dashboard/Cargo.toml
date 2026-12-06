@@ -50,7 +50,6 @@ engine-executable = { workspace = true }
 engine-heap = { workspace = true }
 job-priority = { workspace = true }
 playhead = { path = "../playhead" }
-recording-upgrade = { workspace = true }
 replay-data = { workspace = true }
 replay-frame = { workspace = true }
 shader-pipeline.workspace = true
@@ -108,7 +107,6 @@ recorder-derive = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
-replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
@@ -137,7 +135,6 @@ recorder-derive = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
-replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }

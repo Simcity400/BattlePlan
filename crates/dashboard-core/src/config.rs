@@ -11,8 +11,6 @@ use std::{
 pub struct Config {
     pub game_dir: PathBuf,
     pub user_dir: PathBuf,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub older_game_dirs: Vec<PathBuf>,
 }
 
 const MISSING_GAME: &str = if cfg!(windows) {
@@ -62,10 +60,7 @@ impl Config {
 
     fn save_folders_at(&self, path: &Path) -> io::Result<replay_settings::exit::Applied> {
         replay_settings::exit::EXIT.under_lock(&path.with_extension("lock"), replay_settings::exit::What::Change, |receipt| {
-            let mut config = Config::load_from(path)?;
-            config.game_dir = self.game_dir.clone();
-            config.user_dir = self.user_dir.clone();
-            receipt.replace(path, |out| serde_json::to_writer_pretty(out, &config).map_err(io::Error::from))
+            receipt.replace(path, |out| serde_json::to_writer_pretty(out, self).map_err(io::Error::from))
         })
     }
 
@@ -150,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_save_keeps_the_other_preferences() {
+    fn a_folder_save_replaces_the_game_and_user_folders() {
         let folder = folder();
         let path = folder.join("BattlePlan").join("content.json");
         assert_eq!(Config::load_from(&path).unwrap(), Config::default());
@@ -158,7 +153,6 @@ mod tests {
             let _ = Config {
                 game_dir: format!("G{round}").into(),
                 user_dir: format!("U{round}").into(),
-                older_game_dirs: vec!["old".into()],
             }
             .save_folders_at(&path)
             .unwrap();
@@ -181,7 +175,6 @@ mod tests {
             Config {
                 game_dir: game_dir.into(),
                 user_dir: user_dir.into(),
-                older_game_dirs: Vec::new(),
             }
             .resolve_options()
             .unwrap_err()

@@ -206,7 +206,6 @@ recorder-oracle = { path = "crates/recorder-oracle" }
 recorder-movement-oracle = { path = "crates/recorder-movement-oracle" }
 recorder-derived = { path = "crates/recorder-derived" }
 recorder-replay = { path = "crates/recorder-replay" }
-recording-upgrade = { path = "crates/recording-upgrade" }
 recorder-sizes = { path = "crates/recorder-sizes" }
 recorder-metrics = { path = "crates/recorder-metrics" }
 recorder-test-support = { path = "crates/recorder-test-support" }
