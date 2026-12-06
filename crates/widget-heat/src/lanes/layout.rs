@@ -69,8 +69,7 @@ pub struct PlacedReadout {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DateChip {
-    pub label: String,
-    pub text: ShapedText,
+    pub date: widget_core::states::SlottedDate,
     pub rect: Rect,
 }
 
@@ -275,14 +274,14 @@ fn date_chip(hour: i32, x: f32, geo: &Geo, prior: Option<&DateChip>, cx: &Ctx<'_
         return None;
     }
     let label = format_day(hour);
-    let text = match prior.filter(|c| c.label == label) {
-        Some(c) => c.text.clone(),
-        None => cx.shape(&label, st.date_chip_font, None),
+    let date = match prior.filter(|c| c.date.label == label) {
+        Some(c) => c.date.clone(),
+        None => widget_core::states::slotted_date(hour, true, st.date_chip_font, cx),
     };
-    let w = (text.width + st.date_chip_pad + st.date_chip_pad).ceil();
+    let w = (date.width + st.date_chip_pad + st.date_chip_pad).ceil();
     let x0 = (x - f32::midpoint(w, 0.0)).round().min(geo.plot.x1 - w).max(geo.plot.x0);
     let y0 = geo.axis.y0 + st.date_chip_lift;
-    Some(DateChip { label, text, rect: Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height) })
+    Some(DateChip { date, rect: Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height) })
 }
 
 fn ticks(geo: &Geo, chips: &[Rect], cx: &Ctx<'_>) -> Vec<(f32, ShapedText)> {

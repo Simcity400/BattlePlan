@@ -92,7 +92,7 @@ impl Map {
             }
         }));
         let tokens = Tokens::resolve(&inputs.theme, Scale::ONE);
-        let styles = FamilyStyles::at(Scale::ONE);
+        let styles = tokens.styles();
         map.restyle(&tokens, &styles);
         let showing = app_state::map::Showing { recording: job.recording.clone(), path: run.reader.path(), branch: job.branch, revision: run.reader.revision(), joins: app_state::session::Joins::new() };
         let source = (embed::on_reader::Held::Reader(native.map_reader(job.branch)?), run.reader.revision());

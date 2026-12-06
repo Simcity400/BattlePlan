@@ -50,6 +50,9 @@ pub struct Backdrop {
     pub canvas: Colour,
     pub lights: [Colour; BACKDROP_LIGHTS.len()],
     pub bake_blur: f32,
+    pub pattern: crate::library::Pattern,
+    pub pattern_ink: Colour,
+    pub scale: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

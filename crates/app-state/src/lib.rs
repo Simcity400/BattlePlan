@@ -10,6 +10,7 @@ pub mod input;
 pub mod layout;
 pub mod leaving;
 pub mod library;
+pub mod look;
 pub mod machine;
 pub mod map;
 pub mod map_settings;

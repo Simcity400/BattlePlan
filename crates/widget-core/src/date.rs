@@ -77,20 +77,23 @@ pub struct DateSlots {
     pub width: f32,
 }
 
-pub fn date_slots(hour: i32, time: bool, gap: f32, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
+pub fn date_slots(hour: i32, year: bool, time: bool, gap: f32, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
     let date = game_date(hour)?;
     let widest = |part: Part, texts: &mut dyn Iterator<Item = String>| texts.map(|t| width(part, &t)).fold(0.0_f32, f32::max);
     let day_slot = widest(Part::Day, &mut (1..=31).map(|d: u8| d.to_string()));
     let month_slot = widest(Part::Month, &mut (1..=12).map(|m: u8| short_month(m).to_owned()));
     let day = date.day.to_string();
-    let year = date.year.to_string();
     let mut parts = vec![
         PlacedPart { part: Part::Day, x: day_slot - width(Part::Day, &day), text: day },
         PlacedPart { part: Part::Month, text: short_month(date.month).to_owned(), x: day_slot + gap },
     ];
-    let year_x = day_slot + gap + month_slot + gap;
-    let mut end = year_x + width(Part::Year, &year);
-    parts.push(PlacedPart { part: Part::Year, text: year, x: year_x });
+    let mut end = day_slot + gap + month_slot;
+    if year {
+        let text = date.year.to_string();
+        let x = end + gap;
+        end = x + width(Part::Year, &text);
+        parts.push(PlacedPart { part: Part::Year, text, x });
+    }
     if time {
         let text = format!("· {}", format_time(date.hour));
         let x = end + gap;

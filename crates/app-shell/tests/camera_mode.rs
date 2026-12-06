@@ -53,7 +53,6 @@ fn ready_map_app() -> (App, Token, u64) {
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: PathSyntax::Unix,
         grid: GridMetrics { row: 48.0, gap: 8.0 },
     };
@@ -560,7 +559,7 @@ fn a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_ag
     use app_state::document::SaveEvent;
     use app_state::map_settings::{MapChange, MapScope, Switch};
     let (mut app, _, _) = ready_map_app();
-    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Graphics)));
+    app.step(AppEvent::Go(Location::Settings(app_state::app::Section::Map)));
     let mut chrome = offscreen_chrome();
     run_chrome(&mut chrome, &app, None, Vec::new());
     let shadows = click_label(&chrome, "Shadows");
@@ -660,7 +659,6 @@ fn playing_page(entries: usize, added_pages: usize) -> App {
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,
-        built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
         paths: PathSyntax::Unix,
         grid: GridMetrics { row: 48.0, gap: 8.0 },
     };

@@ -3,7 +3,7 @@ use widget_core::out::{TickLabel, Ticks};
 use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::out::{Axis, AxisKey, Moving, Out, Ranked};
+use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Ranked};
 use widget_core::paint::{band, focus_ring, legend, sort_arrow, triangle};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
@@ -23,6 +23,10 @@ struct Cue {
 
 fn cue_keys(row: &str) -> Cue {
     Cue { up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
+}
+
+fn segmented(marks: &[Mark], axis: usize) -> bool {
+    marks.iter().filter(|m| matches!(m, Mark::Bar { axis: a, .. } if *a == axis)).count() > 1
 }
 
 fn length(marks: &[Mark], axis: usize) -> Option<Tween<f32>> {
@@ -86,7 +90,9 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             if p.axes & (1 << ai) != 0 {
                 let key = p.ids.bar.child(ai);
                 out.moving(Moving { key, x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
-                if let Some(length) = length(&p.marks, ai) {
+                if !segmented(&p.marks, ai)
+                    && let Some(length) = length(&p.marks, ai)
+                {
                     out.length(key, length);
                 }
                 bars[ai] = Some(key);
@@ -285,10 +291,11 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
         let Some(key) = *key else { continue };
         let slot = out.b.select_slot(key);
         out.b.set_slot(slot);
+        let within = segmented(&p.marks, ai).then_some(key);
         let mut rest = &p.marks[..];
         while let Some((m, after)) = rest.split_first() {
             let Mark::Own(Some(t)) = m else {
-                on_axis(l, ai, m, rows, &mut next_key, out);
+                on_axis(l, ai, m, rows, within, &mut next_key, out);
                 rest = after;
                 continue;
             };
@@ -297,7 +304,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
             if run.iter().any(|m| m.axis() == Some(ai)) {
                 out.owned(t.clone(), Reach::EXACT.span_y(0.0, p.height), |out| {
                     for m in run {
-                        on_axis(l, ai, m, rows, &mut next_key, out);
+                        on_axis(l, ai, m, rows, within, &mut next_key, out);
                     }
                 });
             }
@@ -306,7 +313,7 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     }
 }
 
-fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl FnMut(&'static str) -> Key, out: &mut Out<BarTarget>) {
+fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, within: Option<Key>, next_key: &mut impl FnMut(&'static str) -> Key, out: &mut Out<BarTarget>) {
     match m {
         Mark::Bar { axis, rect, colour, corners, radius, sign } if *axis == ai => {
             let a = l.axes[ai];
@@ -319,7 +326,14 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl 
                 let c = out.b.clip(h);
                 out.b.set_clip(c);
             }
-            out.b.rect(next_key("bar"), *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
+            let key = next_key("bar");
+            if let Some(bar) = within {
+                out.eased(Eased::rect(key.child("eased"), bar, *rect));
+            }
+            out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
+            if let Some(bar) = within {
+                out.b.select_slot(bar);
+            }
             if half.is_some() {
                 let c = out.b.clip(rows);
                 out.b.set_clip(c);

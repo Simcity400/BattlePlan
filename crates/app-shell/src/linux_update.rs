@@ -234,7 +234,6 @@ mod tests {
             launch: None,
             session: Folders::default(),
             set_aside: Folders::default(),
-            built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
             paths: PathSyntax::Unix,
             grid: GridMetrics { row: 16.0, gap: 8.0 },
         });

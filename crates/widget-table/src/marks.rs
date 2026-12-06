@@ -3,7 +3,7 @@ use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::out::{Moving, Out, Ranked};
+use widget_core::out::{Eased, Moving, Out, Ranked};
 use widget_core::paint::{band, focus_ring, hatch, triangle};
 use widget_core::states::{Nothing, nothing};
 
@@ -18,10 +18,18 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     Some((body, StateText { title: Some(widget_core::missing::DATA_MISSING.to_owned()), ..StateText::default() }))
 }
 
-fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
+fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
     match m {
         Mark::Band { rect, role } => band(out, key, *rect, *role, cx),
-        Mark::Fill { rect, colour, radius } => out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius)),
+        Mark::Fill { rect, colour, radius, eased } => {
+            if *eased {
+                out.eased(Eased::rect(key.child("eased"), within, *rect));
+            }
+            out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius));
+            if *eased {
+                out.b.select_slot(within);
+            }
+        }
         Mark::Ring { rect, colour, width, radius } => out.b.rect(key, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(*radius).stroke(*width, *colour)),
         Mark::Focus { rect } => focus_ring(out, key, *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(key, *rect, &RectStyle::fill(cx.ink(*role))),
@@ -124,7 +132,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     for &i in &paint {
         let p = &l.placed[i];
         let opacity = if p.ghost { 0.0 } else { 1.0 };
-        slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: l.sort.is_some() || spec.log.is_some(), axis: None, opacity });
+        slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity });
     }
     let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
     let below = (l.extent <= l.viewport).then_some(l.extent);
@@ -281,13 +289,13 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
             let own = if pinned { &p.marks } else { &p.scrolled };
             for (tag, m) in own.iter().filter(|(_, m)| !m.is_shown() && m.is_text() == text) {
                 let k = keys.next(*tag, kind_of(m));
-                emit(out, k, m, cx);
+                emit(out, k, m, base, cx);
             }
             for c in p.outs.iter().filter(|c| c.pinned == pinned) {
                 let tag = u16::try_from(c.column).unwrap_or(CELL);
                 for m in c.marks.iter().filter(|m| !m.is_shown() && m.is_text() == text) {
                     let k = keys.next(tag, kind_of(m));
-                    emit(out, k, m, cx);
+                    emit(out, k, m, base, cx);
                 }
             }
         }

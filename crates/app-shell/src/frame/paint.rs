@@ -579,7 +579,7 @@ impl Painter<'_> {
         let hour = timeline.position.floor() as i32;
         let font = |part: Part| if part == Part::Year { c.line_year_font } else { c.line_day_font };
         let space = self.shape("0 0", c.line_day_font, None).width - self.shape("00", c.line_day_font, None).width;
-        let Some(slots) = widget_core::date::date_slots(hour, false, space, |part, text| self.shape(text, font(part), None).width) else { return };
+        let Some(slots) = widget_core::date::date_slots(hour, true, false, space, |part, text| self.shape(text, font(part), None).width) else { return };
         let r = self.r(rect);
         let gap = c.line_date_gap * self.s - space;
         let total = slots.width + gap;
