@@ -25,6 +25,7 @@ pub static KIND_CHOICES: Choices = Choices {
     group: None,
     choose: "Choose kinds",
     find: "Find an agreement kind",
+    every: None,
     unset: Unset::Every,
 };
 pub const KINDS: OptionSpec = OptionSpec { name: "kinds", label: "Kinds", kind: OptionKind::Rows(&KIND_CHOICES) };

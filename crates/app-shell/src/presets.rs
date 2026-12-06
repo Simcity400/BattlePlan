@@ -86,7 +86,6 @@ const STATIC_PRESETS: &[StaticPreset] = &[
     StaticPreset { id: "division-equipment:view=template", kind: "division-equipment", view: "template", title: "Division Equipment by Template", category: "Army", choices: &[] },
     StaticPreset { id: "air-force-size:view=lines", kind: "air-force-size", view: "lines", title: "Air Force Size Over Time", category: "Air", choices: &[] },
     StaticPreset { id: "air-force-size:view=mix", kind: "air-force-size", view: "mix", title: "Air Force Size: By Type", category: "Air", choices: &[] },
-    StaticPreset { id: "air-kills-losses:view=paired", kind: "air-kills-losses", view: "paired", title: "Air Kills & Losses: Paired Bars", category: "Air", choices: &[] },
     StaticPreset { id: "air-kills-losses:view=lines", kind: "air-kills-losses", view: "lines", title: "Air Kills & Losses Over Time", category: "Air", choices: &[] },
     StaticPreset { id: "air-kills-losses:view=breakdown", kind: "air-kills-losses", view: "breakdown", title: "Aircraft Loss Causes", category: "Air", choices: &[] },
     StaticPreset { id: "navy-size:view=lines", kind: "navy-size", view: "lines", title: "Navy Size Over Time", category: "Navy", choices: &[] },

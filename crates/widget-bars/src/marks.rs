@@ -3,7 +3,8 @@ use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
 use widget_core::out::{Axis, AxisKey, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, legend, shadow, triangle};
+use widget_core::paint::{band, focus_ring, legend, shadow, sort_arrow, triangle};
+use widget_core::value::Direction;
 use widget_core::pose::Lift;
 use widget_core::states::{Nothing, nothing};
 
@@ -48,7 +49,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         let role = if spec.form == Form::Net { cx.styles.bars.net_baseline } else { cx.styles.bars.paired_divider };
         let x = l.geo.centre;
         out.group(Key::of(("bars", "centre-group")), l.chrome, |out| {
-            out.b.rect(Key::of(("bars", "centre")), Rect::new(x, l.rows_top, x + cx.hairline(), rows_bottom), &RectStyle::fill(cx.ink(role)));
+            out.b.rect(Key::of(("bars", "centre")), Rect::new(x, l.rows_top, x + cx.hairline(), l.rows_end()), &RectStyle::fill(cx.ink(role)));
         });
     }
     out.clock(model.hour);
@@ -63,10 +64,10 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     let offset = l.rows_top - l.scroll;
     let st = &cx.styles.bars;
-    let ranking = spec.ranks && spec.form == Form::Race || spec.form == Form::Shares;
+    let ranking = spec.ranks && spec.form == Form::Race || matches!(spec.form, Form::Shares | Form::Paired);
     let cued = spec.form == Form::Race;
     let below = (l.extent <= l.viewport).then_some(l.scroll + l.viewport);
-    let place = |p: &Placed| u32::try_from(p.index).unwrap_or(u32::MAX);
+    let place = |p: &Placed| u32::try_from(p.slot).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());
     for p in &l.visible {
         let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
@@ -124,11 +125,20 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         let note = spec.unit.as_deref().filter(|_| spec.form != Form::Shares);
         out.group(Key::of(("bars", "legend-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend")), *rect, entries, note, cx));
     }
-    if let Some((rect, unit)) = &l.foot {
+    if let Some(foot) = &l.foot {
         out.group(Key::of(("bars", "foot-group")), l.chrome, |out| {
-            let ls = &cx.styles.legend;
-            let t = cx.fit_label(unit, ls.font, rect.width());
-            out.b.text(Key::of(("bars", "foot")), Point::new((rect.x1 - t.width).round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(ls.ink));
+            let (font, ink) = if foot.left.is_some() { (st.foot_font, cx.ink(st.head_ink)) } else { (cx.styles.legend.font, cx.ink(cx.styles.legend.ink)) };
+            let rect = foot.rect;
+            let right = foot.right.as_ref().map(|unit| cx.fit_label(unit, font, rect.width()));
+            if let Some(t) = &right {
+                out.b.text(Key::of(("bars", "foot")), Point::new((rect.x1 - t.width).round(), baseline(rect.y0, rect.height(), t)), t, ink);
+            }
+            if let Some(text) = &foot.left {
+                let room = rect.width() - right.as_ref().map_or(0.0, |t| t.width + st.name_gap);
+                let t = cx.fit_label(text, font, room.max(0.0));
+                out.b.text(Key::of(("bars", "foot-left")), Point::new(rect.x0, baseline(rect.y0, rect.height(), &t)), &t, ink);
+                out.node(Node::new(Key::of(("bars", "foot-left")), Role::Label, rect).name(text.clone()));
+            }
         });
     }
 }
@@ -139,23 +149,12 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
     let ink = cx.ink(st.primary_ink);
     let muted = cx.ink(st.secondary_ink);
     let rows_bottom = l.rows_top + l.viewport;
+    if let Some(h) = l.head_rect {
+        heads(l, h, cx, out);
+    }
     if let Some(c) = l.caption {
         let row = (c.y0, c.height());
         match spec.form {
-            Form::Paired => {
-                let g = &l.geo;
-                for (text, x0, x1, k) in [(&spec.left_header, g.plot_left, g.centre, "left"), (&spec.right_header, g.centre, g.plot_right, "right")] {
-                    if let Some(h) = text {
-                        let t = cx.shape(h, TypeRole::Data, Some((x1 - x0).max(0.0)));
-                        let x = (f32::midpoint(x0, x1) - f32::midpoint(t.width, 0.0)).round();
-                        out.b.text(Key::of(("bars", "header", k)), Point::new(x, baseline(row.0, row.1, &t)), &t, ink);
-                    }
-                }
-                if let (true, Some(h)) = (l.geo.show_readout, &spec.readout_header) {
-                    let t = cx.shape(h, TypeRole::Label, Some(l.geo.readout_w));
-                    out.b.text(Key::of(("bars", "header", "readout")), Point::new((l.geo.readout_x + l.geo.readout_w - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
-                }
-            }
             Form::StackedPair => {
                 let entries: Vec<widget_core::paint::LegendEntry> = [&spec.right_header, &spec.left_header]
                     .into_iter()
@@ -215,6 +214,35 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
         }
         out.still();
     }
+}
+
+fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+    let st = &cx.styles.bars;
+    let mid = f32::midpoint(h.y0, h.y1);
+    for (k, head) in l.heads.iter().enumerate() {
+        let key = Key::of(("bars", "head", k));
+        if let Some(t) = &head.text {
+            out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), t)), t, head.ink);
+        }
+        if let Some((rect, colour)) = head.swatch {
+            out.b.rect(key.child("swatch"), rect, &RectStyle::fill(colour).radius(cx.radius(st.bar_radius).min(f32::midpoint(rect.height(), 0.0))));
+        }
+        if let Some((x, d)) = head.arrow {
+            sort_arrow(out, key, Point::new(x, mid), d == Direction::Descending, cx);
+        }
+        let mut node = Node::new(key.child("node"), Role::ColumnHeader, head.rect).name(head.name.clone());
+        if let Some(which) = head.head {
+            out.area(BarTarget::Head(which), head.rect);
+            let said = match head.arrow.map(|(_, d)| d) {
+                Some(Direction::Ascending) => "sorted ascending",
+                Some(Direction::Descending) => "sorted descending",
+                None => "sortable",
+            };
+            node = node.value(String::new(), said.to_owned());
+        }
+        out.node(node);
+    }
+    out.b.rect(Key::of(("bars", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
 }
 
 fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>) {

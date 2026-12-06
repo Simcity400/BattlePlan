@@ -172,7 +172,7 @@ fn resource_balance_computes_net_supply_and_demand_for_each_country_and_resource
 }
 
 #[test]
-fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
+fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first_and_hides_unused_by_default() {
     let campaign = resource_campaign();
     let instance = RESOURCES.instance(RESOURCES.defaults());
     let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
@@ -192,17 +192,18 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
     let krr = BARS_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = program(&krr, h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(model.spec.0.form, Form::Net);
-    assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
-    assert_eq!(model.spec.0.caption_right.as_deref(), Some("2 short"));
+    assert_eq!((model.spec.0.caption.as_ref(), model.spec.0.balance), (None, true), "the country is named by its chip; surplus and shortage take their own colours");
+    assert_eq!((model.spec.0.name_header.as_deref(), model.spec.0.unit.as_deref()), (Some("Resource"), Some("Units Per Day")));
+    assert_eq!(model.spec.0.foot.as_deref(), Some("2 Short \u{b7} 1 Not Recorded"));
     let withheld = h0.population.refused.as_ref().expect("the undefined resource row is withheld");
     assert_eq!(&*model.spec.0.warnings, [Arc::<str>::from(withheld.as_str())], "the bars say what the dataset withholds");
 
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["4", "2", "1", "5"], "Hide Unused Resources is on by default: it leaves out a resource with nothing coming in or going out, and keeps one not recorded");
+    let every = BARS_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("hideEmpty".to_owned(), OptionValue::Toggle(false))]).unwrap();
+    let all = program(&every, h0, &h0.population, &beside, 0).unwrap();
+    let keys: Vec<&str> = all.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["4", "2", "1", "3", "5"], "shortages largest first, then surpluses largest first, then balanced, then unrecorded");
-    let hidden = BARS_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("hideEmpty".to_owned(), OptionValue::Toggle(true))]).unwrap();
-    let used = program(&hidden, h0, &h0.population, &beside, 0).unwrap();
-    let keys: Vec<&str> = used.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["4", "2", "1", "5"], "Hide unused resources leaves out a resource with nothing coming in or going out, and keeps one not recorded");
 
     let cell_of = |key: &str, col: &str| {
         let r = model.rows.position(&RowKey::from(key)).unwrap();
@@ -219,8 +220,7 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
     let sides15 = [Side::Read(Arc::new(at(&countries, HANDOVER).clone()))];
     let beside15 = Beside::new(BARS_VIEW.beside(), &sides15);
     let handed = program(&qrr, h15, &h15.population, &beside15, i32::try_from(HANDOVER).unwrap()).unwrap();
-    assert_eq!(handed.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Qorr Commonwealth"));
-    assert_eq!(handed.spec.0.caption_right.as_deref(), Some(widget_core::missing::DASH));
+    assert!(handed.spec.0.foot.as_deref().is_some_and(|f| f.ends_with("Not Recorded")), "{:?}", handed.spec.0.foot);
     let handed_warnings: Vec<&str> = handed.spec.0.warnings.iter().map(|w| &**w).collect();
     assert_eq!(handed_warnings, h15.population.refused.iter().map(|w| w.as_str()).collect::<Vec<_>>());
 

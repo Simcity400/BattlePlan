@@ -33,6 +33,7 @@ pub static FACTION_CHOICES: Choices = Choices {
     group: None,
     choose: "Choose a faction",
     find: "Find a faction",
+    every: None,
     unset: Unset::Follow(faction_of),
 };
 
