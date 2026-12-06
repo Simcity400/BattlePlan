@@ -389,6 +389,7 @@ struct Run {
     taken: HashMap<usize, u64>,
     best: [Option<(u64, (i32, u8))>; WIDGETS],
     newest: [Option<u64>; WIDGETS],
+    hours: [Option<i32>; WIDGETS],
     motion: Option<(f64, bool, f64)>,
     hidden: [bool; WIDGETS],
     blind: [Vec<Drawn>; WIDGETS],
@@ -428,6 +429,7 @@ impl Run {
         taken: HashMap::new(),
             best: [None; WIDGETS],
             newest: [None; WIDGETS],
+            hours: [None; WIDGETS],
             motion: None,
             hidden: [false; WIDGETS],
             blind: std::array::from_fn(|_| Vec::new()),
@@ -714,9 +716,21 @@ impl Run {
             invariant_1_shown_says_what_it_is(self, widget, &shown, &at).map_err(tag)?;
             invariant_2_never_worse(self, widget, &shown, &at).map_err(tag)?;
             invariant_3_no_older_generation(self, widget, &shown, &at).map_err(tag)?;
+            self.hours[widget] = self.panel_hour(widget);
             self.last[widget] = Some(shown);
         }
         Ok(())
+    }
+
+    fn panel_hour(&self, widget: usize) -> Option<i32> {
+        let index = self.index(widget);
+        if let Some(panel) = self.page.panel_of::<Bars>(index) {
+            return panel.hour();
+        }
+        if let Some(panel) = self.page.panel_of::<TimeChart>(index) {
+            return panel.hour();
+        }
+        self.page.panel_of::<TableFamily>(index).and_then(Panel::hour)
     }
 
     fn cut_is_clean(&self, widget: usize, at: &Expected) -> Result<(), String> {
@@ -927,7 +941,7 @@ fn invariant_3_no_older_generation(run: &mut Run, widget: usize, s: &Shown, at: 
         if shown < newest {
             return Err(format!("generation {shown} shown after generation {newest}"));
         }
-        if shown > newest {
+        if shown > newest && run.hours[widget].is_none() {
             run.cut_is_clean(widget, at)?;
         }
     }

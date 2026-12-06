@@ -106,7 +106,7 @@ fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_re
 }
 
 #[test]
-fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
+fn item_5_a_seek_into_a_refusal_fades_the_old_rows_out_with_an_interactive_callers_fades() {
     let kit = Kit::new();
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     let held = Arc::clone(&refused);
@@ -124,7 +124,14 @@ fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
     fresh.read(&mut other, &c);
     fresh.update(&kit.cx(), &c, 1.0 / 60.0, kit.fades(), |_, _| {});
     assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }));
-    assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "the old rows are still fading out over the refusal");
+    let clean = fresh.panel(0).scene().draw_list().len();
+    assert!(page.panel(0).scene().draw_list().len() > clean, "a picture that knows its hour settles into the new generation, so the old rows fade over the refusal");
+    let mut waited = 0.0;
+    while waited <= kit.fades().exit + 1.0 / 60.0 {
+        page.update(&kit.cx(), &c, 1.0 / 60.0, kit.fades(), |_, _| {});
+        waited += 1.0 / 60.0;
+    }
+    assert_eq!(page.panel(0).scene().draw_list().len(), clean, "once the fade has run the refusal stands alone");
 }
 
 #[test]

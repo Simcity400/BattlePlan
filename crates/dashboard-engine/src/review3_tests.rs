@@ -74,7 +74,7 @@ fn race_page() -> Page {
 }
 
 #[test]
-fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes() {
+fn r3_1_a_seek_into_a_late_refusal_fades_the_old_rows_out_like_playback() {
     for playing in [true, false] {
         let kit = Kit::new();
         let speed = if playing { 30.0 } else { 0.0 };
@@ -106,7 +106,14 @@ fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes(
         }
         fresh.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
         assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "playing {playing}: {:?}", page.panel(0).body());
-        assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "playing {playing}: the old rows fade over the first reading of the new generation");
+        let clean = fresh.panel(0).scene().draw_list().len();
+        assert!(page.panel(0).scene().draw_list().len() > clean, "playing {playing}: a picture that knows its hour settles into the new generation, so the old rows fade over the refusal");
+        let mut waited = 0.0;
+        while waited <= kit.fades().exit + dt {
+            page.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
+            waited += dt;
+        }
+        assert_eq!(page.panel(0).scene().draw_list().len(), clean, "playing {playing}: once the fade has run the refusal stands alone");
     }
 }
 
