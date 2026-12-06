@@ -160,7 +160,7 @@ fn icon_of(name: &TextValue, art: &Art) -> Option<Icon> {
 
 fn token_tip(cell: &Cell) -> Option<TipLine> {
     match cell {
-        Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content identity", token.clone())),
+        Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content Identity", token.clone())),
         _ => None,
     }
 }
@@ -265,7 +265,7 @@ fn lifecycle(o: &dataset::log::Occurrence, hour: i32) -> String {
 fn decision_tips(o: &dataset::log::Occurrence, hour: i32) -> Vec<TipLine> {
     let mut tips = vec![TipLine::text("Lifecycle", known(&lifecycle(o, hour)))];
     if let Some(failed) = o.children.iter().find(|child| word_of(&child.cells[decision::STATUS]) == Some(feed_logs::FAILED_WORD)) {
-        tips.push(TipLine::text("Failure observed", known(&format_date_time(failed.hour))));
+        tips.push(TipLine::text("Failure Observed", known(&format_date_time(failed.hour))));
     }
     tips.extend(token_tip(&o.cells[decision::TOKEN]));
     tips
