@@ -203,6 +203,29 @@ pub struct Spent {
     pub ending: std::time::Duration,
 }
 
+fn open_for_writing(options: &fs::OpenOptions, path: &Path) -> io::Result<File> {
+    let busy = || io::Error::new(io::ErrorKind::ResourceBusy, format!("{}: another writer has this recording open", path.display()));
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::{Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ}};
+        let mut options = options.clone();
+        match options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Err(busy()),
+            opened => opened?,
+        }
+    };
+    #[cfg(not(windows))]
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    }
+    Ok(file)
+}
+
 fn held() -> fs::OpenOptions {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true);
@@ -252,7 +275,7 @@ fn hour_settings(mode: CaptureMode) -> HourSettings {
 }
 
 pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]) -> io::Result<Revision> {
-    let file = super::writer::open_for_writing(held().create_new(true), path)?;
+    let file = open_for_writing(held().create_new(true), path)?;
     let mut writer = HourWriter::create(FileSink::new(file)?, hour_settings(mode), Box::new(NoForms))?;
     records::append(writer.file(), &records_chunk(records, &[])?)?;
     let revision = writer.commit(None, &ResumeState::outside(campaign).encode()?)?;
@@ -261,7 +284,7 @@ pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]
 }
 
 pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, saved: bool) -> io::Result<Revision> {
-    let file = super::writer::open_for_writing(&held(), path)?;
+    let file = open_for_writing(&held(), path)?;
     let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(path)?);
     let recording = RecordingFile::open(read)?;
     file.set_len(recording.revision().length)?;
@@ -309,7 +332,7 @@ pub fn cut_back(path: &Path, revision: Revision) -> io::Result<()> {
     if !holds_revision(path, revision)? {
         return Err(invalid(format!("{} does not hold revision {}", path.display(), revision.number)));
     }
-    let file = super::writer::open_for_writing(&held(), path)?;
+    let file = open_for_writing(&held(), path)?;
     file.set_len(revision.length)?;
     file.sync_all()
 }
@@ -672,7 +695,7 @@ impl LiveWriter {
     }
 
     fn take_up(&mut self, newest_kept: bool) -> io::Result<()> {
-        let file = super::writer::open_for_writing(&held(), &self.path)?;
+        let file = open_for_writing(&held(), &self.path)?;
         let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(&self.path)?);
         let recording = match RecordingFile::open(read) {
             Ok(recording) => recording,
@@ -1396,7 +1419,7 @@ impl LiveWriter {
     fn file(&mut self) -> io::Result<&mut HourWriter<Disk>> {
         if self.file.is_none() {
             let forms = forms(self.pack.as_ref(), self.session().ok().map(|session| &session.identity));
-            let file = super::writer::open_for_writing(held().create_new(true), &self.path)?;
+            let file = open_for_writing(held().create_new(true), &self.path)?;
             let writer = HourWriter::create(self.disk(file)?, self.settings()?, forms)?;
             self.file = Some(writer);
         }

@@ -1,7 +1,6 @@
 use replay_recording::control::ControlRecord;
 use replay_recording::command_packet::{Actor, Category, Origin, Span};
-use replay_data::codec::{Decoder, invalid_static as invalid};
-use crate::spool::decode_record;
+use replay_data::codec::invalid_static as invalid;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,81 +15,6 @@ pub use index::{ClockMeasurement, CountSeries, Counts, Index, Measurement, Timel
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-
-pub struct Recording {
-    pub sessions: Vec<replay_data::identity::SessionStart>,
-    pub branches: Vec<replay_frame::branches::BranchStart>,
-    pub controls: Vec<ControlRecord>,
-}
-
-impl Recording {
-    pub fn from_columnar(capture: replay_recording::capture::Capture) -> io::Result<Self> {
-        use replay_data::identity::IdentityCodec;
-        replay_data::format::FormatVersion::read(capture.format)?;
-        let mut sessions = engine_allocation::vec(capture.sessions.len())?;
-        for bytes in capture.sessions {
-            let mut input = Decoder::new(&bytes);
-            input.format = capture.format;
-            let session = replay_data::identity::SessionStart::decode(&mut input)?;
-            input.finish()?;
-            sessions.push(session);
-        }
-        let mut branches = BTreeMap::new();
-        let mut controls = engine_allocation::vec(capture.controls.len())?;
-        for bytes in capture.controls {
-            match decode_record(&bytes)? {
-                crate::spool::Record::BranchStart(start) => {
-                    if let Some(previous) = branches.insert(start.id, start.clone()) {
-                        if previous.session != start.session {
-                            return Err(invalid("conflicting columnar command branch identity"));
-                        }
-                    }
-                }
-                crate::spool::Record::Control(control) => controls.push(control),
-                crate::spool::Record::Gap(_) => {}
-                _ => return Err(invalid("unexpected columnar command metadata record")),
-            }
-        }
-        for control in &controls {
-            if let ControlRecord::PlayerCommands { session, packet } = control
-                && let Some(phase) = &packet.phase
-            {
-                phase.validate()?;
-                if phase.start.session != *session
-                    || phase.start.id != packet.branch
-                    || !phase.campaign.eq_ignore_ascii_case(&capture.campaign_id)
-                {
-                    return Err(invalid("conflicting columnar command phase identity"));
-                }
-                if let Some(previous) = branches.insert(phase.start.id, phase.start.clone())
-                    && previous != phase.start
-                {
-                    return Err(invalid("conflicting columnar command branch declaration"));
-                }
-            }
-        }
-        for control in &controls {
-            if !sessions
-                .iter()
-                .any(|session| session.id == control.session())
-            {
-                return Err(invalid("columnar command metadata has an unknown session"));
-            }
-            if let ControlRecord::PlayerCommands { session, packet } = control {
-                if branches.get(&packet.branch).map(|branch| branch.session) != Some(*session) {
-                    return Err(invalid(
-                        "columnar commands refer to another session's branch",
-                    ));
-                }
-            }
-        }
-        Ok(Self {
-            sessions,
-            branches: branches.into_values().collect(),
-            controls,
-        })
-    }
-}
 
 pub fn player_id(timeline: &Timeline, actor: u64, history: &[Actor]) -> String {
     let user = &history[0].user;

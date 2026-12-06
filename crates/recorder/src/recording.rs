@@ -922,7 +922,7 @@ recorder refresh [--out <directory>]
 recorder finalize <session-directory> [--out <directory>]
 recorder inspect <campaign.battleplan>
 recorder recompress <campaign.battleplan> --level N
-recorder commands <recording.battleplan|recording.h4col> [--branch <id>] [--events]
+recorder commands <recording.battleplan> [--branch <id>] [--events]
 recorder inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
 {}
 {}

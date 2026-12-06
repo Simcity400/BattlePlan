@@ -6,7 +6,6 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use replay::{campaign::QuietHours, campaign::TableFields};
 use replay_data::{
     BranchId, Hour, rows::DeltaRow, rows::TableId, rows::full_mask, rows::tables,
 };
@@ -360,70 +359,6 @@ pub enum TableChange<'a> {
 
 pub trait TableChanges {
     fn table(&self, table: TableId) -> TableChange<'_>;
-}
-
-fn watched(fields: &[TableFields], table: TableId) -> Option<u64> {
-    fields
-        .iter()
-        .filter(|watch| watch.table == table)
-        .map(|watch| watch.fields)
-        .reduce(|all, fields| all | fields)
-}
-
-pub struct BlockTables<'a> {
-    watched: &'a [TableFields],
-    changed: &'a [TableId],
-    rebuilt: &'a [TableId],
-}
-
-impl<'a> BlockTables<'a> {
-    pub fn new(watched: &'a [TableFields], changed: &'a [TableId], rebuilt: &'a [TableId]) -> Self {
-        Self {
-            watched,
-            changed,
-            rebuilt,
-        }
-    }
-}
-
-impl TableChanges for BlockTables<'_> {
-    fn table(&self, table: TableId) -> TableChange<'_> {
-        if self.changed.contains(&table) {
-            TableChange::Any
-        } else if !self.rebuilt.contains(&table) {
-            TableChange::Same
-        } else {
-            watched(self.watched, table)
-                .map_or(TableChange::Any, |fields| TableChange::Fields(!fields))
-        }
-    }
-}
-
-pub struct QuietTables<'a> {
-    watched: &'a [TableFields],
-    quiet: &'a QuietHours,
-    hours: usize,
-}
-
-impl<'a> QuietTables<'a> {
-    pub fn new(watched: &'a [TableFields], quiet: &'a QuietHours, hours: usize) -> Self {
-        Self {
-            watched,
-            quiet,
-            hours,
-        }
-    }
-}
-
-impl TableChanges for QuietTables<'_> {
-    fn table(&self, table: TableId) -> TableChange<'_> {
-        if !(0..self.hours).any(|position| self.quiet.rebuilt(position, table)) {
-            TableChange::Same
-        } else {
-            watched(self.watched, table)
-                .map_or(TableChange::Any, |fields| TableChange::Fields(!fields))
-        }
-    }
 }
 
 pub struct Between<'a>(kept::Between<'a>);

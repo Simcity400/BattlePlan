@@ -708,24 +708,6 @@ fn check_mode_reports_a_dependence_that_misses_a_read() {
     assert!(failed.is_err());
 }
 
-#[test]
-fn block_changes_name_what_may_have_changed() {
-    let watched = [TableFields::named(TableId::Countries, &["tag"]).unwrap()];
-    let tag = TableRead::fields(TableId::Countries, &["tag"]);
-    let power = TableRead::fields(TableId::Countries, &["political_power_raw"]);
-    let flags = TableRead::keys(TableId::ScriptFlags);
-    let frame = crate::test_fixtures::source(1, 10, None);
-    let changed = |changed: &[TableId], rebuilt: &[TableId], read: &TableRead| {
-        let block = BlockTables::new(&watched, changed, rebuilt);
-        Since::hour_before(&frame, &block).unwrap().changed(read)
-    };
-    assert!(!changed(&[], &[TableId::Countries], &tag));
-    assert!(changed(&[], &[TableId::Countries], &power));
-    assert!(changed(&[TableId::Countries], &[TableId::Countries], &tag));
-    assert!(changed(&[], &[TableId::ScriptFlags], &flags));
-    assert!(!changed(&[], &[], &flags));
-}
-
 fn rich_frame() -> DecodedFrame {
     let mut frame = frame(100, BASE);
     set::<tables::PartyLeaders>(

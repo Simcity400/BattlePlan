@@ -339,7 +339,7 @@ pub fn with_commands(
     controls: &[ControlRecord],
     branch: u64,
 ) -> Campaign {
-    let index = replay::campaign::commands::index_pieces(sessions, controls, &[], branch, || Ok(())).unwrap();
+    let index = replay_capture_spool::commands::index_line(sessions, controls, &[], branch, || Ok(())).unwrap();
     let commands = crate::commands::from_index(&campaign.recording, &campaign.stretches, &index);
     campaign.facts.commands = Arc::new(commands);
     campaign
@@ -352,16 +352,16 @@ pub fn with_command_pieces(
     pieces: &[(u64, i32, i32)],
     branch: u64,
 ) -> Campaign {
-    let pieces: Vec<replay::campaign::timelines::Piece> = pieces
+    let pieces: Vec<replay_capture_spool::commands::LinePiece> = pieces
         .iter()
-        .map(|&(segment, first_hour, last_hour)| replay::campaign::timelines::Piece {
+        .map(|&(segment, first_hour, last_hour)| replay_capture_spool::commands::LinePiece {
             segment,
             first_hour,
             last_hour,
             declared: first_hour,
         })
         .collect();
-    let index = replay::campaign::commands::index_pieces(sessions, controls, &pieces, branch, || Ok(())).unwrap();
+    let index = replay_capture_spool::commands::index_line(sessions, controls, &pieces, branch, || Ok(())).unwrap();
     let commands = crate::commands::from_index(&campaign.recording, &campaign.stretches, &index);
     campaign.facts.commands = Arc::new(commands);
     campaign
