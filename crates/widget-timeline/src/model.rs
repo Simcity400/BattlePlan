@@ -17,6 +17,7 @@ pub mod col {
     pub const OPENS: &str = "opens";
     pub const FLAG: &str = "flag";
     pub const ICON: &str = "icon";
+    pub const TONE: &str = "tone";
     pub const SWATCH: &str = "swatch";
     pub const PAIR: &str = "pair";
     pub const PAIR_FLAG: &str = "pair.flag";
@@ -24,6 +25,7 @@ pub mod col {
     pub const BLANK: &str = "blank";
     pub const DETAIL: &str = "detail";
     pub const SUBJECT: &str = "subject";
+    pub const SUB_ICON: &str = "sub.icon";
 
     pub const LANE: &str = "lane";
     pub const START: &str = "start";
@@ -45,8 +47,8 @@ pub mod col {
     }
 }
 
-pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT];
-pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON];
+pub const LANES: &[&str] = &[col::NAME, col::SUB, col::KIND, col::PARENT, col::OPENS, col::FLAG, col::ICON, col::SWATCH, col::PAIR, col::PAIR_FLAG, col::OUTCOME, col::BLANK, col::DETAIL, col::SUBJECT, col::SUB_ICON];
+pub const RUNS: &[&str] = &[col::LANE, col::START, col::END, col::LABEL, col::PAINT, col::SHAPE, col::SINCE, col::UNTIL, col::ICON, col::TONE];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum L {
@@ -64,6 +66,7 @@ pub enum L {
     Blank,
     Detail,
     Subject,
+    SubIcon,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,6 +80,7 @@ pub enum R {
     Since,
     Until,
     Icon,
+    Tone,
 }
 
 impl L {
@@ -123,11 +127,19 @@ pub enum Opens {
     Open,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tone {
+    Full,
+    Light,
+    Lighter,
+}
+
 pub const KINDS: &[Kind] = &[Kind::Lane, Kind::Group, Kind::Heading];
 pub const SHAPES: &[Shape] = &[Shape::Bar, Shape::Event];
 pub const SINCES: &[Since] = &[Since::Seen, Since::HeldBefore, Since::By];
 pub const UNTILS: &[Until] = &[Until::Seen, Until::Unseen];
 pub const OPENINGS: &[Opens] = &[Opens::Closed, Opens::Open];
+pub const TONES: &[Tone] = &[Tone::Full, Tone::Light, Tone::Lighter];
 
 pub fn tag<T: PartialEq>(all: &[T], v: &T) -> i64 {
     all.iter().position(|x| x == v).and_then(|i| i64::try_from(i).ok()).unwrap_or(i64::MAX)
@@ -382,7 +394,7 @@ fn check_lane(lanes: &Table, i: usize) -> Result<(), BuildError> {
             return Err(wrong(name));
         }
     }
-    for (l, name) in [(L::Flag, col::FLAG), (L::Icon, col::ICON), (L::PairFlag, col::PAIR_FLAG)] {
+    for (l, name) in [(L::Flag, col::FLAG), (L::Icon, col::ICON), (L::PairFlag, col::PAIR_FLAG), (L::SubIcon, col::SUB_ICON)] {
         if !art_or_empty(c(l)) {
             return Err(wrong(name));
         }
@@ -457,6 +469,9 @@ fn check_run(lanes: &Table, hour: i32, first: i32, row: &Row) -> Result<i64, Bui
     }
     if !art_or_empty(c(R::Icon)) {
         return Err(wrong(col::ICON));
+    }
+    if !matches!(c(R::Tone), Cell::Empty) && pick(TONES, c(R::Tone)).is_none() {
+        return Err(wrong(col::TONE));
     }
     if row.cells.get(RUNS.len()..).unwrap_or_default().iter().any(|cell| !text_or_empty(cell)) {
         return Err(wrong(col::FACT));
@@ -748,6 +763,10 @@ impl LaneMut<'_> {
         self.set(L::Sub, Cell::Text(text))
     }
 
+    pub fn sub_icon(self, art: Art) -> Self {
+        self.set(L::SubIcon, Cell::Art(art))
+    }
+
     pub fn flag(self, art: Art) -> Self {
         self.set(L::Flag, Cell::Art(art))
     }
@@ -812,6 +831,10 @@ impl RunMut<'_> {
 
     pub fn label(self, text: TextValue) -> Self {
         self.set(R::Label, Cell::Text(text))
+    }
+
+    pub fn tone(self, tone: Tone) -> Self {
+        self.set(R::Tone, Cell::Int(tag(TONES, &tone)))
     }
 
     pub fn paint(self, paint: Paint) -> Self {

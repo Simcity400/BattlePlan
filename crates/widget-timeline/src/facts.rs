@@ -7,7 +7,7 @@ use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::{Bound, Reason, Text};
 use widget_core::{Art, Formatted, Look, Shown, TextValue};
 
-use crate::model::{Gap, Kind, L, Opens, R, RUNS, SHAPES, SINCES, Shape, Since, TimelineModel, TimelineSpec, UNTILS, Until, kind_of, opens_of, pick, run_id};
+use crate::model::{Gap, Kind, L, Opens, R, RUNS, SHAPES, SINCES, Shape, Since, TONES, TimelineModel, TimelineSpec, Tone, UNTILS, Until, kind_of, opens_of, pick, run_id};
 
 pub const STARTED_BY: &str = "It was first seen after a recording gap, so it started during the gap.";
 pub const ENDED_UNSEEN: &str = "It was last seen here, so it ended during the recording gap that follows.";
@@ -57,6 +57,7 @@ pub struct LaneFacts<'a> {
     pub kind: Kind,
     pub name: &'a TextValue,
     pub sub: Option<&'a TextValue>,
+    pub sub_icon: Option<&'a Art>,
     pub pair: Option<&'a TextValue>,
     pub outcome: Option<&'a TextValue>,
     pub flag: Option<&'a Art>,
@@ -87,6 +88,7 @@ pub fn lane(t: &Table, i: usize) -> LaneFacts<'_> {
         kind: kind_of(row).unwrap_or(Kind::Lane),
         name,
         sub: text_at(row, L::Sub),
+        sub_icon: art_at(row, L::SubIcon),
         pair: text_at(row, L::Pair),
         outcome: text_at(row, L::Outcome),
         flag: art_at(row, L::Flag),
@@ -199,6 +201,7 @@ pub struct RunFacts<'a> {
     pub since: Since,
     pub until: Until,
     pub icon: Option<&'a Art>,
+    pub tone: Option<Tone>,
     pub facts: Vec<(&'a str, &'a TextValue)>,
     pub gaps: Vec<GapFacts<'a>>,
 }
@@ -228,6 +231,7 @@ pub fn run<'a>(m: &'a TimelineModel, row: &'a Row) -> Option<RunFacts<'a>> {
         },
         until: c(R::Until).and_then(|x| pick(UNTILS, x)).unwrap_or(Until::Seen),
         icon: c(R::Icon).and_then(Cell::art),
+        tone: c(R::Tone).and_then(|x| pick(TONES, x)),
         facts: m.runs.columns().iter().zip(&row.cells).skip(RUNS.len()).filter_map(|(column, cell)| cell.text().map(|t| (&*column.label, t))).collect(),
         gaps: gaps_over(&m.spec.0, m.hour, start, reach).collect(),
     })
@@ -251,6 +255,24 @@ pub fn blanks(runs: impl Iterator<Item = (i32, i32)>, spec: &TimelineSpec, hour:
     }
     out.retain(|(a, z)| a < z);
     out
+}
+
+const DAYS_PER_YEAR: i32 = 365;
+const MONTHS_FROM_DAYS: i32 = 60;
+const DAYS_PER_MONTH: f64 = 30.4;
+
+pub fn lasted(hours: i32) -> String {
+    let days = hours.max(0) / game_base::calendar::HOURS_PER_DAY;
+    let plural = |n: &str, one: &str, many: &str| if n == "1" { format!("{n} {one}") } else { format!("{n} {many}") };
+    if days >= DAYS_PER_YEAR {
+        let tenths = (days * 10 + DAYS_PER_YEAR / 2) / DAYS_PER_YEAR;
+        let n = if tenths % 10 == 0 { (tenths / 10).to_string() } else { format!("{}.{}", tenths / 10, tenths % 10) };
+        plural(&n, "Year", "Years")
+    } else if days >= MONTHS_FROM_DAYS {
+        plural(&((f64::from(days) / DAYS_PER_MONTH).round() as i32).to_string(), "Month", "Months")
+    } else {
+        plural(&days.to_string(), "Day", "Days")
+    }
 }
 
 pub fn fact_row(label: &str, t: &TextValue) -> TipRow {
@@ -322,17 +344,34 @@ impl RunFacts<'_> {
         out.join(", ")
     }
 
-    pub fn tip_rows(&self, lane: &LaneFacts<'_>) -> Vec<TipRow> {
-        let name = said(lane.name, LANE);
-        let mut rows = vec![TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) })];
+    pub fn titled(&self, lane: &LaneFacts<'_>) -> (String, bool) {
+        match (self.label_said(), lane.kind, lane.flag) {
+            (Some(l), Kind::Lane, Some(_)) => (format!("{} \u{b7} {}", lane.title(), l.drawn), true),
+            (Some(l), ..) => (l.drawn, false),
+            (None, ..) => (lane.title(), true),
+        }
+    }
+
+    pub fn tip_rows(&self, lane: &LaneFacts<'_>, named: bool, hour: i32) -> Vec<TipRow> {
+        let mut rows = Vec::new();
+        if !named {
+            let name = said(lane.name, LANE);
+            rows.push(TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) }));
+        }
         if let Some(l) = self.label_said().filter(|l| l.look != Look::Figure || l.reason.is_some()) {
             rows.push(TipRow::of(LABEL, &l));
         }
+        let began = said(&self.began(), STARTED);
+        let ended = said(&self.ended(), ENDED);
+        let exact = |f: &Formatted| f.look == Look::Figure && f.reason.is_none();
         match self.shape {
             Shape::Event => rows.push(TipRow::of(ON, &said(&self.began(), ON))),
+            Shape::Bar if exact(&began) && exact(&ended) => {
+                let end = self.end.map_or(hour, |e| e).saturating_add(1);
+                rows.push(TipRow::new(format!("{} \u{2013} {}", began.drawn, ended.drawn), TipValue::Text(lasted(end.saturating_sub(self.start)))));
+            }
             Shape::Bar => {
-                rows.push(TipRow::of(STARTED, &said(&self.began(), STARTED)));
-                let ended = said(&self.ended(), ENDED);
+                rows.push(TipRow::of(STARTED, &began));
                 rows.push(TipRow::new(ENDED, if self.ongoing() { TipValue::Text(ended.drawn) } else { TipValue::of(&ended) }));
             }
         }

@@ -13,7 +13,7 @@ use widget_core::{Drawn, ListState, Look, Previous, Rows, Shown, TextValue};
 use crate::axis::{Tick, ticks};
 use crate::facts::{self, GapFacts, LaneFacts, RunFacts, said};
 use crate::family::Timeline;
-use crate::model::{Height, Kind, L, Opens, Shape, Since, TimelineModel, Until, end_of, kind_of, lane_of, opens_of, start_of};
+use crate::model::{Height, Kind, L, Opens, Shape, Since, TimelineModel, Tone, Until, end_of, kind_of, lane_of, opens_of, start_of};
 use crate::window::{Scale, Span, Zoom, hour_at, shown, x_of};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +49,7 @@ pub enum Mark {
     Art { rect: Rect, art: widget_core::Art, radius: f32 },
     Ring { rect: Rect },
     Plate { rect: Rect, radius: f32, ink: Color, edge: Color },
+    Diamond { centre: Point, half: f32, fill: Color, edge: Color, stroke: f32 },
     Own(Option<TimelineTarget>),
     Area { target: TimelineTarget, rect: Rect },
     Node { key: Key, role: Role, rect: Rect, name: String, value: Option<(String, String)>, parent: Key },
@@ -112,6 +113,7 @@ pub struct Placed {
     pub edge_stamp: Stamp,
     pub edge_at: Option<Tween<f32>>,
     pub arts: Vec<RunArt>,
+    pub points: Vec<RunPoint>,
     pub cache: Vec<RunCache>,
     pub live_basis: Option<LiveBasis>,
 }
@@ -157,6 +159,14 @@ impl RunArt {
     fn same(&self, other: &RunArt) -> bool {
         self.key == other.key && self.at == other.at && self.rect == other.rect && self.art == other.art
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunPoint {
+    pub key: Key,
+    pub at: f32,
+    pub marks: Vec<Mark>,
+    pub stamp: Stamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -492,7 +502,8 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
                 lane.sub.map_or(0.0, |s| {
                     let f = said(s, facts::DETAIL);
                     let stub = if f.look.is_missing() { cx.styles.missing.stub_width + cx.styles.missing.gap } else { 0.0 };
-                    stub + cx.text.width(&f.drawn, &sub_style)
+                    let icon = if lane.sub_icon.is_some() { st.sub_icon_size + st.pair_gap } else { 0.0 };
+                    icon + stub + cx.text.width(&f.drawn, &sub_style)
                 })
             };
             let pair_w = lane.pair.map_or(0.0, |p| {
@@ -705,6 +716,7 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
         edge_stamp: Stamp::fresh(),
         edge_at: None,
         arts: Vec::new(),
+        points: Vec::new(),
         cache: Vec::new(),
         live_basis: None,
     };
@@ -861,7 +873,19 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
     }
     if two && let Some(s) = lane.sub {
-        let (_, shown) = words(&mut m, (x, room, sub_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), c);
+        let mut sx = x;
+        if let Some(a) = lane.sub_icon {
+            let size = st.sub_icon_size;
+            if sx + size <= right {
+                m.push(Mark::Art { rect: Rect::from_size(sx, (sub_mid - f32::midpoint(size, 0.0)).round(), size, size), art: a.clone(), radius: 0.0 });
+                if let Some(name) = unshown(a, cx) {
+                    names.push(name);
+                    m.push(Mark::Shown { subject: subject.clone(), fact: "sub art".to_owned(), shown: Shown::Missing });
+                }
+                sx += size + st.pair_gap;
+            }
+        }
+        let (_, shown) = words(&mut m, (sx, (right - sx).max(0.0), sub_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), c);
         shows(&mut m, "sub", shown);
     }
     if let (Some(o), Some(t)) = (geo.outcome, lane.outcome) {
@@ -1022,7 +1046,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
             _ => Stamp::fresh(),
         };
         let edge_tween = |list: &[&Item<'_>]| list.iter().any(|it| it.shape == Shape::Bar && f64::from(it.end - it.start) >= f64::from(cx.styles.timeline.min_run) * scale.grain);
-        if edge_tween(&live) {
+        if edge_tween(&live) && lane.kind != Kind::Group {
             let now = c.data(m.hour.saturating_add(1));
             let then = c.next.filter(|_| c.next_window.is_some()).map_or(now, |n| c.data(n.hour.saturating_add(1)));
             p.edge_at = Some(Tween::new(now, then));
@@ -1042,6 +1066,17 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         .filter_map(|((it, _), _)| run_art(c, line, it))
         .map(|a| match old_arts.iter().find(|o| o.same(&a)) {
             Some(o) => RunArt { stamp: o.stamp, ..a },
+            None => a,
+        })
+        .collect();
+    let old_points = before.as_mut().map(|b| std::mem::take(&mut b.points)).unwrap_or_default();
+    p.points = items
+        .iter()
+        .zip(&inside)
+        .filter(|(it, shown)| it.shape == Shape::Event && **shown)
+        .filter_map(|(it, _)| run_point(c, line, it))
+        .map(|a| match old_points.iter().find(|o| o.key == a.key && o.at == a.at && o.marks == a.marks) {
+            Some(o) => RunPoint { stamp: o.stamp, ..a },
             None => a,
         })
         .collect();
@@ -1083,6 +1118,18 @@ fn run_art(c: &Context<'_, '_>, line: &Line, it: &Item<'_>) -> Option<RunArt> {
     let size = icon_size(st);
     let rect = Rect::from_size(lead + st.run_label_gap, (mid - f32::midpoint(size, 0.0)).round(), size, size);
     Some(RunArt { key: Key::of(("timeline", "run art", last.key.as_str())), at: c.data(start), rect, art, stamp: Stamp::fresh() })
+}
+
+fn run_point(c: &Context<'_, '_>, line: &Line, it: &Item<'_>) -> Option<RunPoint> {
+    let cx = c.cx;
+    let st = &cx.styles.timeline;
+    let first = it.facts.first()?;
+    let mid = f32::midpoint(0.0, line.height);
+    let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
+    let panel = cx.ink(scene_style::ColourRole::GlassPanelFlat);
+    let fill = Color::rgba(panel.r(), panel.g(), panel.b(), u8::MAX);
+    let marks = vec![Mark::Diamond { centre: Point::new(0.0, mid), half, fill, edge: cx.ink(st.sub_ink), stroke: st.mark_stroke }];
+    Some(RunPoint { key: Key::of(("timeline", "run point", first.key.as_str())), at: c.data(it.start) + f32::midpoint(0.0, 1.0), marks, stamp: Stamp::fresh() })
 }
 
 fn continues(c: &Context<'_, '_>, it: &Item<'_>) -> bool {
@@ -1133,6 +1180,9 @@ fn place_of(c: &Context<'_, '_>, scale: Scale, step: i32, kind: Kind, items: &[I
     let st = &c.cx.styles.timeline;
     let it = &items[k];
     let Some((text, _)) = label_of(it, caches) else { return Place::Hidden };
+    if it.shape == Shape::Event || c.geo.compact {
+        return Place::Hidden;
+    }
     let end_now = if it.open { m_end(c) } else { it.end };
     let start = it.start.max(c.window.start);
     let hours = f64::from(end_now - start);
@@ -1204,6 +1254,20 @@ fn faded(c: Color, by: f32) -> Color {
     Color::rgba(c.r(), c.g(), c.b(), (f32::from(c.a()) * by).round() as u8)
 }
 
+fn tone_ink(c: &Context<'_, '_>, kind: Kind, it: &Item<'_>, first: &RunFacts<'_>) -> Color {
+    let st = &c.cx.styles.timeline;
+    if kind == Kind::Group {
+        return faded(c.cx.ink(st.chevron_mark), st.ended_opacity);
+    }
+    let base = ink_of(first.paint, c.cx);
+    let tone = it.facts.last().and_then(|f| f.tone).unwrap_or(if it.open { Tone::Full } else { Tone::Light });
+    match tone {
+        Tone::Full => base,
+        Tone::Light => faded(base, st.ended_opacity),
+        Tone::Lighter => faded(base, st.lighter_opacity),
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "one item is placed from the lane's geometry, its scale and its cached labels together")]
 fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'_>, it: &Item<'_>, (place, art): (Place, bool), caches: &[RunCache], out: &mut Vec<Mark>) {
     let cx = c.cx;
@@ -1220,8 +1284,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let first = it.facts.first().expect("an item holds a run");
     let last = it.facts.last().expect("an item holds a run");
     let subject: Arc<str> = Arc::from(lane.key.as_str());
-    let base = ink_of(first.paint, cx);
-    let ink = if it.open { base } else { faded(base, st.ended_opacity) };
+    let ink = tone_ink(c, lane.kind, it, first);
     let x0 = c.data(it.start);
     let end_now = if it.open { m_end(c) } else { it.end };
     let end_then = if it.open { next_end(c, first) } else { end_now };
@@ -1233,10 +1296,9 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let run = |f: &RunFacts<'_>| Mark::Own(Some(TimelineTarget::Run(lane.key.clone(), f.key.clone())));
     let band = match it.shape {
         Shape::Event => {
-            let x = x0 + f32::midpoint(0.0, 1.0);
             let band = (mid - f32::midpoint(0.0, st.event_size), mid + f32::midpoint(0.0, st.event_size));
             out.push(run(first));
-            out.push(Mark::Line { ends: Tween::from((Point::new(x, mid), Point::new(x, mid))), width: st.event_size, ink });
+            out.push(Mark::Area { target: TimelineTarget::Run(lane.key.clone(), first.key.clone()), rect: Rect::new(hx0, band.0, hx1, band.1) });
             if in_gap {
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(hx0, band.0, hx1, band.1)), radius: 0.0 });
             }
@@ -1386,15 +1448,15 @@ fn axis_marks(c: &Context<'_, '_>, step: i32, chip: Option<Rect>) -> Vec<Mark> {
     }
     let geo = c.geo;
     let mut out = Vec::new();
-    let all: Vec<Tick> = ticks(c.window, step, geo.plot, cx);
+    let all: Vec<Tick> = ticks(c.window, step, geo.plot, geo.compact, cx);
     let hair = cx.hairline();
+    let minor = faded(cx.ink(st.tick_grid), st.minor_grid_opacity);
     let rule = (c.data(c.window.start), c.data(c.window.end));
     out.push(Mark::Line { ends: Tween::from((Point::new(rule.0, geo.axis.y0), Point::new(rule.1, geo.axis.y0))), width: hair, ink: cx.ink(st.tick_grid) });
     for t in &all {
         let x = c.data(t.hour);
-        if t.year || t.labelled {
-            out.push(Mark::Line { ends: Tween::from((Point::new(x, geo.top), Point::new(x, geo.axis.y0))), width: hair, ink: cx.ink(st.tick_grid) });
-        }
+        let grid = if t.year { cx.ink(st.tick_grid) } else { minor };
+        out.push(Mark::Line { ends: Tween::from((Point::new(x, geo.top), Point::new(x, geo.axis.y0))), width: hair, ink: grid });
         if t.labelled {
             let ink = cx.ink(if t.year { st.year_ink } else { st.tick_ink });
             let text = cx.shape(&t.text, st.tick_font, None);
@@ -1461,7 +1523,8 @@ fn date_chip(c: &Context<'_, '_>) -> Option<(ShapedText, Rect)> {
     if c.scale.is_none() || x < geo.plot.0 || x > geo.plot.1 {
         return None;
     }
-    let text = cx.shape(&widget_core::date::format_day(c.model.hour), st.date_chip_font, None);
+    let day = game_base::calendar::game_date(c.model.hour).map_or_else(|| widget_core::date::format_day(c.model.hour), |d| widget_core::date::day_tick(d, !geo.compact));
+    let text = cx.shape(&day, st.date_chip_font, None);
     let w = (text.width + st.date_chip_pad + st.date_chip_pad).ceil();
     let x0 = (x - f32::midpoint(w, 0.0)).round().min(geo.plot.1 - w).max(geo.plot.0);
     let y0 = (geo.axis.centre().y - f32::midpoint(st.date_chip_height, 0.0)).round();

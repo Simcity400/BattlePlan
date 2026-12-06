@@ -1,4 +1,6 @@
-use crate::model::{Scope, TimelineModel};
+use game_base::calendar::{first_hour_of_month, game_date};
+
+use crate::model::{Scope, TimelineModel, start_of};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
@@ -18,8 +20,21 @@ pub struct Zoom {
     pub end: Option<i32>,
 }
 
+const QUARTER_MONTHS: u8 = 3;
+
+fn quarter_of(hour: i32) -> Option<i32> {
+    let date = game_date(hour)?;
+    first_hour_of_month(date.year, date.month - (date.month - 1) % QUARTER_MONTHS)
+}
+
+pub fn first_shown(m: &TimelineModel) -> i32 {
+    let first = m.spec.0.first;
+    let bar = m.runs.rows().next().and_then(start_of).and_then(|h| i32::try_from(h).ok());
+    bar.and_then(quarter_of).map_or(first, |q| q.max(first))
+}
+
 pub fn full(m: &TimelineModel) -> Span {
-    let start = m.spec.0.first;
+    let start = first_shown(m);
     Span { start, end: m.hour.saturating_add(1).max(start.saturating_add(1)) }
 }
 
