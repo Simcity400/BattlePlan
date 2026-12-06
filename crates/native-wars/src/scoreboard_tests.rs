@@ -13,7 +13,7 @@ use widget_core::model::{Cell, RowKey};
 use widget_core::{Fixed, Value};
 use widget_table::TableCell;
 
-use crate::casualties_tests::{COUNT, CUTS, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, not_recorded, taken, totals};
+use crate::casualties_tests::{COUNT, CUTS, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, lifetimes, not_recorded, taken, totals};
 
 const SHIPS_MISSING: std::ops::Range<u32> = 90..96;
 
@@ -62,6 +62,7 @@ fn campaign(variant: Variant) -> Campaign {
         let factories: Vec<CountryFactoriesRow> = (0..COUNT).map(|slot| CountryFactoriesRow { country: id(variant, slot, h), military_total_raw: built(slot) * 100_000 + 99_999, ..Default::default() }).collect();
         snapshot(synthetic, TableId::CountryFactories, &factories);
         snapshot(synthetic, TableId::CasualtyTotals, &totals(variant, h));
+        snapshot(synthetic, TableId::CasualtyLifetimes, &lifetimes(variant, h));
         let countries: Vec<CountryRow> = (0..COUNT)
             .map(|slot| CountryRow { id: id(variant, slot, h), canonical_slot: slot, political_power_raw: (slot != 4).then(|| power(slot)), command_power_raw: 2 * power(slot), ..Default::default() })
             .collect();

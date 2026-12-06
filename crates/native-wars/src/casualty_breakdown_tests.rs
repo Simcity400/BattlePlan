@@ -353,8 +353,8 @@ fn casualty_breakdown_attributes_wars_ended_relations_ungrouped_and_departed_ide
 
     let partial_72 = run(72, "Z00", "ring").unwrap();
     assert!(
-        matches!(partial_72.spec.0.whole, Value::Partial { value, bound: Bound::Partial, .. } if value == Fixed::from(720)),
-        "partial CasualtyTotals marks witnessed casualties partial: {:?}",
+        matches!(partial_72.spec.0.whole, Value::Partial { value, bound: Bound::Partial, .. } if value == Fixed::from(720 + 40 + 149)),
+        "partial CasualtyTotals marks witnessed casualties partial, and the relations seen before the gap stay counted, the one live into it at its last count: {:?}",
         partial_72.spec.0.whole
     );
 
@@ -381,7 +381,7 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
     bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "18816 bytes aace9c9a131f2c000b4dd21a059cea2ecfb2c3abc96a3b09b726722b015089a6");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "36378 bytes d0d6832765d31ff293199c8c555b38d8aa13ed4bf2e4d268d0c4dfae13dddfc7");
 }
 
 #[test]

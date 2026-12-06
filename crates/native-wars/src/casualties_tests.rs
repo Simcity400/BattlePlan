@@ -12,7 +12,7 @@ use widget_core::{Bound, Fixed, Value};
 use widget_heat::Entry;
 
 use crate::casualty_pairs::{self, NOT_AT_WAR};
-use crate::casualty_totals::{self, NOT_SUMMED, PARTIAL, UNKNOWN_NOT_RECORDED};
+use crate::casualty_totals::{self, PARTIAL, UNKNOWN_NOT_RECORDED};
 
 #[derive(Clone, Copy)]
 pub struct Variant {
@@ -51,12 +51,37 @@ pub fn twin_factor(at: u32) -> i64 {
     i64::from(at) + 2
 }
 
+fn recorded_hour(h: u32) -> bool {
+    !(45..50).contains(&h) && !MISSING.contains(&h)
+}
+
+pub fn sums(variant: Variant, h: u32) -> BTreeMap<(u32, u32), (i64, i64)> {
+    let mut last = BTreeMap::new();
+    for at in (0..=h).filter(|&at| recorded_hour(at)) {
+        for row in lifetimes(variant, at) {
+            last.insert((row.slot_a, row.id_a, row.slot_b, row.id_b, row.start_hour), (row.taken_a, row.taken_b));
+        }
+    }
+    let mut out: BTreeMap<(u32, u32), (i64, i64)> = BTreeMap::new();
+    for ((slot_a, id_a, slot_b, id_b, _), (taken_a, taken_b)) in last {
+        let a = out.entry((slot_a, id_a)).or_default();
+        *a = (a.0 + taken_b, a.1 + taken_a);
+        let b = out.entry((slot_b, id_b)).or_default();
+        *b = (b.0 + taken_a, b.1 + taken_b);
+    }
+    out
+}
+
+fn summed(identity: (u32, u32), h: u32) -> (i64, i64) {
+    sums(ORDINARY, h).get(&identity).copied().unwrap_or_else(|| panic!("{identity:?} has no war relation by hour {h}"))
+}
+
 pub fn taken(slot: u32, h: u32) -> i64 {
-    500 * i64::from(slot + 1) + 2 * i64::from(h)
+    summed((slot, id(ORDINARY, slot, h)), h).1
 }
 
 pub fn dealt(slot: u32, h: u32) -> i64 {
-    1000 * i64::from(slot + 1) + i64::from(h)
+    summed((slot, id(ORDINARY, slot, h)), h).0
 }
 
 pub fn partial(slot: u32, h: u32) -> bool {
@@ -64,24 +89,17 @@ pub fn partial(slot: u32, h: u32) -> bool {
 }
 
 pub fn totals(variant: Variant, h: u32) -> Vec<CasualtyTotalRow> {
-    let mut rows: Vec<CasualtyTotalRow> = (0..COUNT - 1)
-        .map(|slot| CasualtyTotalRow {
+    sums(variant, h)
+        .into_iter()
+        .map(|((slot, id), (dealt, taken))| CasualtyTotalRow {
             slot,
-            id: id(variant, slot, h),
-            dealt: if slot == 6 && (90..96).contains(&h) { Recorded::NotRecorded } else { Recorded::Value(dealt(slot, h)) },
-            taken: Recorded::Value(taken(slot, h)),
+            id,
+            dealt: Recorded::Value(dealt),
+            taken: Recorded::Value(taken),
             unknown: if slot == 1 && (20..26).contains(&h) { Recorded::NotRecorded } else { Recorded::Value(i64::from(slot) * 10) },
             partial: u8::from(partial(slot, h)),
         })
-        .collect();
-    if h >= 60 {
-        rows.push(CasualtyTotalRow { slot: 3, id: old_three(variant), dealt: Recorded::Value(1), taken: Recorded::Value(1), unknown: Recorded::Value(1), partial: 0 });
-    }
-    for at in 0..variant.twins {
-        let value = Recorded::Value(twin_factor(at) * 1000);
-        rows.push(CasualtyTotalRow { slot: 3, id: twin(variant, at), dealt: value, taken: value, unknown: Recorded::Value(0), partial: 0 });
-    }
-    rows
+        .collect()
 }
 
 fn life(a: (u32, u32), b: (u32, u32), start: i32, taken_a: i64, taken_b: i64) -> CasualtyLifetimeRow {
@@ -206,15 +224,16 @@ fn casualty_totals_show_each_countrys_current_and_departed_identities_hour_by_ho
     assert!(ten.table.position(&RowKey::from(key(7).as_str())).is_none(), "a country with no casualty total is absent, never zero");
     assert_eq!(not_recorded(cell(at(22), &key(1), "unknown")).as_deref(), Some(UNKNOWN_NOT_RECORDED));
     assert_eq!(cell(at(22), &key(1), "taken"), Some(&known(taken(1, 22))), "an unrecorded unknown share leaves the known totals");
-    assert_eq!(cell(at(65), &key(3), "taken"), Some(&known(taken(3, 65))), "live holder keeps its own totals under TAG#slot");
-    assert_eq!(cell(at(65), &key(3), "last-hour"), Some(&Cell::Empty));
-    assert_eq!(cell(at(65), "W03#3@59", "taken"), Some(&known(1)), "departed holder keeps its own totals under TAG#slot@last");
+    assert_eq!(cell(at(55), &key(0), "taken"), Some(&known(taken(0, 55))), "a relation that ended before the gap stays counted after it");
+    assert!(at(65).table.position(&RowKey::from(key(3).as_str())).is_none(), "the slot's new holder has no war relation yet, so no total");
+    assert_eq!(cell(at(75), &key(3), "taken"), Some(&known(taken(3, 75))), "live holder keeps its own totals under TAG#slot");
+    assert_eq!(cell(at(75), &key(3), "last-hour"), Some(&Cell::Empty));
+    assert_eq!(cell(at(65), "W03#3@59", "taken"), Some(&known(summed((3, old_three(ORDINARY)), 65).1)), "departed holder keeps its own totals under TAG#slot@last");
     assert_eq!(cell(at(65), "W03#3@59", "last-hour"), Some(&known(59)), "departed holder carries its last witnessed hour");
     assert_eq!(at_least(cell(at(85), &key(5), "taken")), Some((Fixed::from(taken(5, 85)), PARTIAL.to_owned())), "history lost in a gap makes the totals lower bounds");
     assert_eq!(at_least(cell(at(85), &key(5), "total")).map(|(v, _)| v), Some(Fixed::from(taken(5, 85) + dealt(5, 85))));
-    assert_eq!(cell(at(85), &key(5), "unknown"), Some(&known(50)), "the unknown share is not a sum over relations, so it stays exact");
-    assert_eq!(not_recorded(cell(at(92), &key(6), "dealt")).as_deref(), Some(NOT_SUMMED));
-    assert_eq!(not_recorded(cell(at(92), &key(6), "total")).as_deref(), Some(NOT_SUMMED), "a total over a missing part is missing");
+    assert_eq!(at_least(cell(at(85), &key(5), "unknown")), Some((Fixed::from(50), casualty_totals::UNKNOWN_ACROSS.to_owned())), "the unknown share is not a sum over relations, so across the gap it is a lower bound");
+    assert!(at(92).table.position(&RowKey::from(key(6).as_str())).is_none(), "a country with no war relation is absent, never zero");
     assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Casualties are not known at this hour")), "got {:?}", at(101).missing);
     assert!(hours.get(&47).is_none_or(|state| state.missing.is_some()), "the gap shows nothing");
     assert_eq!(cell(at(104), &key(0), "taken"), Some(&known(taken(0, 104))), "the hour after a refusal is whole again");
@@ -227,7 +246,58 @@ fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
     bake::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
-    pinned(registration, 1, "32453 bytes 11686d3ab3e0ac2d84d350aac2229003a6dfe3c960d930c8fe42fa219723ce9e");
+    pinned(registration, 2, "32170 bytes 0be74a1f8882bad1c97713274d5df1bcf68511884654667a171780fa60085934");
+}
+
+const LOAD: u32 = 40;
+
+fn ended(h: u32) -> i64 {
+    i64::from(h.clamp(5, 20)) * i64::from(h >= 5)
+}
+
+fn loaded_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, h| {
+        let (holders, tags, links) = country_rows(ORDINARY, h);
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(synthetic, TableId::TagNames, &tags);
+        snapshot(synthetic, TableId::CountryLinks, &links);
+        let at = |slot: u32| (slot, id(ORDINARY, slot, h));
+        let n = i64::from(h);
+        let total = |slot: u32, dealt: i64, taken: i64| CasualtyTotalRow { slot, id: id(ORDINARY, slot, h), dealt: Recorded::Value(dealt), taken: Recorded::Value(taken), unknown: Recorded::Value(0), partial: 0 };
+        let mut lives = vec![life(at(0), at(1), 0, 10 * n, 20 * n)];
+        let mut totals = vec![total(0, 20 * n, 10 * n), total(1, 10 * n, 20 * n)];
+        if h < LOAD {
+            if h >= 5 && h <= 20 {
+                lives.push(life(at(0), at(2), 5, 3 * n, 4 * n));
+            }
+            if h >= 5 {
+                let m = ended(h);
+                totals = vec![total(0, 20 * n + 4 * m, 10 * n + 3 * m), total(1, 10 * n, 20 * n), total(2, 3 * m, 4 * m)];
+            }
+        }
+        snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
+        snapshot(synthetic, TableId::CasualtyTotals, &totals);
+    });
+    let last = 79;
+    Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 39), (0, 40, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn casualty_totals_carry_across_a_load_with_a_war_that_ended_before_it() {
+    let registration = Registration::Chain(&casualty_totals::DATASET);
+    let hours = bake::testing::states(&loaded_campaign(), registration, &defaults(registration));
+    let before = &hours[&39];
+    assert_eq!(cell(before, &key(0), "dealt"), Some(&known(20 * 39 + 4 * 20)), "before the load the ended war is counted");
+    assert_eq!(cell(before, &key(2), "taken"), Some(&known(4 * 20)));
+    let after = &hours[&60];
+    assert_eq!(cell(after, &key(0), "dealt"), Some(&known(20 * 60 + 4 * 20)), "after the load the live war runs on from its start and the war that ended before the load stays counted");
+    assert_eq!(cell(after, &key(0), "taken"), Some(&known(10 * 60 + 3 * 20)));
+    assert_eq!(cell(after, &key(1), "dealt"), Some(&known(10 * 60)), "a war live across the load is counted once");
+    assert_eq!(cell(after, &key(2), "dealt"), Some(&known(3 * 20)), "a country whose only war ended before the load keeps its totals");
+    assert_eq!(cell(after, &key(2), "taken"), Some(&known(4 * 20)));
+    assert_eq!(cell(after, &key(2), "unknown"), Some(&known(0)), "with no relation after the load its unknown share is the one it had");
+    assert_eq!(at_least(cell(after, &key(0), "unknown")), Some((Fixed::from(0), casualty_totals::UNKNOWN_ACROSS.to_owned())), "the unknown share is counted again by each session, so across a load it is a lower bound");
+    bake::carried::check_dataset(&loaded_campaign(), registration, &defaults(registration), &[20, 50]).unwrap();
 }
 
 #[test]
@@ -244,7 +314,7 @@ fn casualty_pairs_sum_each_direction_and_keep_departed_identities_hour_by_hour()
     assert!(ten.table.position(&RowKey::from("7>0")).is_none(), "no pair without a war relation");
     assert_eq!(cell(at(40), "0>2", "dealt"), Some(&known(120)), "an ended relation keeps its last count until the stretch ends");
     assert_eq!(cell(at(40), "2>0", "dealt"), Some(&known(90)));
-    assert!(at(55).table.position(&RowKey::from("0>2")).is_none(), "a relation that ended before the stretch is not counted");
+    assert_eq!(cell(at(55), "0>2", "dealt"), Some(&known(120)), "a relation that ended before the gap stays counted after it");
     assert_eq!(cell(at(55), "0>1", "dealt"), Some(&known(1100)), "a living relation's counter runs from the war's start");
     assert_eq!(cell(at(65), "2>3", "dealt"), Some(&known(130)), "departed holder keeps its own pair under its departed entity");
     assert_eq!(cell(at(65), "W03#3@59", "last-hour"), Some(&known(59)), "departed holder has its own owner row dated to hour 59");
@@ -266,7 +336,7 @@ fn casualty_pairs_are_a_running_total_a_function_of_the_recording_and_pinned() {
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
     bake::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
-    pinned(registration, 1, "25190 bytes 5d9c7474e8a1c4776f74a8376ea7343ecc40b27eeb3e0c44157e94965abd653b");
+    pinned(registration, 2, "24490 bytes 30cf0110c2265f604ee461e21b2207d1aa50c5965456c4e439203f02aa19154b");
 }
 
 #[test]
@@ -281,7 +351,7 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_numbered_in_identit
         let row = |ordinal: u32| format!("{}#3.{ordinal}", tag(3));
         assert_eq!(cell(totals, &row(0), "taken"), Some(&known(taken(3, u32::try_from(h).unwrap()))), "hour {h}: the slot's lowest identity is its first");
         for j in 0..TWINS {
-            assert_eq!(cell(totals, &row(j + 1), "taken"), Some(&known(twin_factor(j) * 1000)), "hour {h}: twin {j} is numbered by its identity");
+            assert_eq!(cell(totals, &row(j + 1), "taken"), Some(&known(twin_factor(j) * i64::from(h))), "hour {h}: twin {j} is numbered by its identity");
             assert_eq!(cell(pairs, &format!("3.{}>{}", j + 1, j % 2), "dealt"), Some(&known(i64::from(h))), "hour {h}: twin {j}'s pair is numbered by its identity");
             assert_eq!(cell(pairs, &format!("{}>3.{}", j % 2, j + 1), "dealt"), Some(&known(twin_factor(j) * i64::from(h))), "hour {h}: twin {j}'s pair is numbered by its identity");
         }
@@ -321,18 +391,15 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     assert_eq!(keys(&model.rows), expected, "the countries that dealt the most casualties first, as the footer says");
     assert_eq!((model.spec.0.order, model.spec.0.foot.as_deref(), model.spec.0.ratio), (Some(widget_bars::Head::Right), Some("Top 3 By Casualties Dealt"), Some((widget_bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
     let (left, right) = (model.rows.column(widget_bars::col::LEFT).unwrap(), model.rows.column(widget_bars::col::RIGHT).unwrap());
-    assert_eq!(model.rows.cell(0, left).value().and_then(Value::measured), Some(Fixed::from(taken(6, 10))), "casualties taken on the left");
-    assert_eq!(model.rows.cell(0, right).value().and_then(Value::measured), Some(Fixed::from(dealt(6, 10))), "casualties dealt on the right");
+    assert_eq!(model.rows.cell(0, left).value().and_then(Value::measured), Some(Fixed::from(taken(0, 10))), "casualties taken on the left");
+    assert_eq!(model.rows.cell(0, right).value().and_then(Value::measured), Some(Fixed::from(dealt(0, 10))), "casualties dealt on the right");
 
     let with_unknown = crate::casualties::BUTTERFLY
         .options([("includeUnknown".to_owned(), OptionValue::Toggle(true)), ("top".to_owned(), OptionValue::Count(Some(10)))])
         .unwrap();
     let model_u = butterfly(&with_unknown, state, &dataset::rows::population(state), &empty_beside, 10).unwrap();
-    assert_eq!(
-        model_u.rows.cell(0, left).value().and_then(Value::measured),
-        Some(Fixed::from(taken(6, 10) + 60)),
-        "including unknown attackers adds slot 6's unknown share (60) to casualties taken"
-    );
+    let four = model_u.rows.position(&RowKey::from(key(4).as_str())).unwrap();
+    assert_eq!(model_u.rows.cell(four, left).value().and_then(Value::measured), Some(Fixed::from(taken(4, 10) + 40)), "including unknown attackers adds slot 4's unknown share (40) to casualties taken");
 
     let race_unknown = crate::casualties::RACE
         .options([("includeUnknown".to_owned(), OptionValue::Toggle(true)), ("top".to_owned(), OptionValue::Count(Some(10)))])
@@ -346,13 +413,13 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
         "when unknown is unrecorded and includeUnknown is on, taken becomes not recorded"
     );
 
-    let state_65 = &totals[&65];
-    let all_65 = crate::casualties::BUTTERFLY.options([("top".to_owned(), OptionValue::Count(Some(20)))]).unwrap();
-    let model_65 = butterfly(&all_65, state_65, &dataset::rows::population(state_65), &empty_beside, 65).unwrap();
-    assert!(model_65.rows.position(&RowKey::from("W03#3")).is_some(), "live W03 is shown");
-    assert!(model_65.rows.position(&RowKey::from("W03#3@59")).is_some(), "departed W03 is shown");
-    assert_ne!(bar_name(&model_65, "W03#3"), bar_name(&model_65, "W03#3@59"), "live and departed W03 are disambiguated");
-    assert!(bar_name(&model_65, "W03#3@59").contains("(to "), "departed W03 carries its departure date: {}", bar_name(&model_65, "W03#3@59"));
+    let state_75 = &totals[&75];
+    let all_75 = crate::casualties::BUTTERFLY.options([("top".to_owned(), OptionValue::Count(Some(20)))]).unwrap();
+    let model_75 = butterfly(&all_75, state_75, &dataset::rows::population(state_75), &empty_beside, 75).unwrap();
+    assert!(model_75.rows.position(&RowKey::from("W03#3")).is_some(), "live W03 is shown");
+    assert!(model_75.rows.position(&RowKey::from("W03#3@59")).is_some(), "departed W03 is shown");
+    assert_ne!(bar_name(&model_75, "W03#3"), bar_name(&model_75, "W03#3@59"), "live and departed W03 are disambiguated");
+    assert!(bar_name(&model_75, "W03#3@59").contains("(to "), "departed W03 carries its departure date: {}", bar_name(&model_75, "W03#3@59"));
 
     let mut custom_table = widget_core::model::Table::new(casualty_totals::table_columns());
     let text = |s: &str| Cell::Text(widget_core::TextValue::from_option(Some(s), dataset::rows::reason("n")));
@@ -503,7 +570,7 @@ fn by_opponent_shows_live_and_departed_opponents() {
 
     let state_75 = &pairs[&75];
     let w02_opponents = project(&chosen(2), state_75, &dataset::rows::population(state_75), &empty_beside, 75).unwrap();
-    assert_eq!(keys(&w02_opponents.rows), ["W03#3@59"], "W02 sees its departed opponent W03#3@59");
+    assert_eq!(keys(&w02_opponents.rows), ["W03#3@59", "W00#0"], "W02 sees its departed opponent W03#3@59, and W00, whose war with it ended before the gap");
     let w03_opponents = project(&chosen(3), state_75, &dataset::rows::population(state_75), &empty_beside, 75).unwrap();
     assert_eq!(keys(&w03_opponents.rows), [key(1)], "live W03 sees only its own opponent W01, not the former holder's W02");
 
