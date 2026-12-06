@@ -274,7 +274,6 @@
     "replay-tables-wars": {"build": 15.3, "test": 0.0},
     "replay-tables-weather": {"build": 7.1, "test": 0.0},
     "replay-tables-world": {"build": 10.3, "test": 0.0},
-    "replay-tools": {"build": 0.2, "test": 24.2},
     "shader-pipeline": {"build": 22.6, "test": 39.2},
     "synthetic-game": {"build": 1.4, "test": 0.5},
     "test-unify": {"build": 0.4, "test": 0.0},

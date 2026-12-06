@@ -20,7 +20,7 @@ NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
 DEPTH = {"app-shell": 38, "viewer": 37, "viewer-foundation": 25, "views": 17, "dataset": 16, "native-*": 18}
 NATIVE_TEST_CLOSURE = {"native-*": 129, "native-air": 129, "native-players": 160}
-VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4, "replay-tools": 1}
+VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
 
 

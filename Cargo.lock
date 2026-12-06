@@ -8705,7 +8705,6 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-identity",
- "serde_json",
  "test-unify",
 ]
 
@@ -12363,20 +12362,6 @@ dependencies = [
  "replay-rows",
  "replay-rows-world",
  "replay-tables-world",
- "test-unify",
-]
-
-[[package]]
-name = "replay-tools"
-version = "0.1.0"
-dependencies = [
- "engine-allocation",
- "replay-columnar",
- "replay-data",
- "replay-frame",
- "replay-identity",
- "replay-recording",
- "serde_json",
  "test-unify",
 ]
 
