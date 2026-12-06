@@ -591,20 +591,30 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let rows = widget_table::sorted_keys(&table_model, &TableState::default());
     assert_eq!(&rows[..2], [RowKey::new("KQA#0/t#42"), RowKey::new("KQA#0/t#41")], "types read in name order, as the old table did");
     let keys: Vec<&str> = table_model.columns().iter().map(|c| &*c.key).filter(|key| !key.is_empty()).collect();
-    assert_eq!(keys, ["item", "net", "sum"], "Short or over, then Produced − Need = Balance; Stored is a hover fact");
+    assert_eq!(keys, ["item", "produced", "need", "balance"], "three game figures in their own labelled columns; Stored is a hover fact");
     let at = |model: &TableModel, key: &str| model.columns().iter().position(|c| &*c.key == key).unwrap();
-    assert_eq!(table_model.look(at(&table_model, "sum")).kind, widget_table::Kind::Stock(widget_table::StockForm::Sum));
-    let hideable: Vec<&str> = table_model.columns().iter().enumerate().filter(|&(c, col)| !col.key.is_empty() && table_model.look(c).hideable).map(|(_, col)| &*col.key).collect();
-    assert_eq!(hideable, ["net"], "a narrow table gives up Short or Over first and keeps the names and the balance");
+    let labels: Vec<&str> = ["produced", "need", "balance"].iter().map(|key| &*table_model.columns()[at(&table_model, key)].label).collect();
+    assert_eq!(labels, ["Produced / Day", "Need / Day", "Balance / Day"]);
+    let kinds: Vec<widget_table::Kind> = ["produced", "need", "balance"].iter().map(|key| table_model.look(at(&table_model, key)).kind).collect();
+    assert_eq!(kinds, [widget_table::Kind::Figure, widget_table::Kind::Figure, widget_table::Kind::TwoWay], "the balance is the game's own signed figure, drawn either side of zero");
+    let (produced, balance) = (table_model.look(at(&table_model, "produced")), table_model.look(at(&table_model, "balance")));
+    assert!(produced.hideable && !balance.hideable && produced.priority > balance.priority, "a narrow table gives up production and need first and keeps the names and the balance");
+    let figure = |row: &str, key: &str| {
+        let row = table_model.rows().position(&RowKey::new(row)).unwrap();
+        match table_model.rows().cell(row, at(&table_model, key)) {
+            widget_table::TableCell::Figure(figure) => figure.value.clone(),
+            other => panic!("{key} is a figure cell, not {other:?}"),
+        }
+    };
+    assert_eq!(
+        (figure("KQA#0/t#41", "produced"), figure("KQA#0/t#41", "need"), figure("KQA#0/t#41", "balance")),
+        (Value::known(Fixed::new(250_000, 5).unwrap()), Value::known(Fixed::new(370_000, 5).unwrap()), Value::known(Fixed::new(-120_000, 5).unwrap()))
+    );
+    assert_eq!(figure("KQA#0/t#42", "balance"), Value::known(Fixed::new(80_000, 5).unwrap()), "a recorded balance shows whatever the need");
     let carbines = table_model.rows().position(&RowKey::new("KQA#0/t#41")).unwrap();
-    let widget_table::TableCell::Stock(stock) = table_model.rows().cell(carbines, at(&table_model, "net")) else { panic!("Short or over is a stock cell") };
-    assert_eq!((&stock.produced, &stock.need, &stock.balance), (&Value::known(Fixed::new(250_000, 5).unwrap()), &Value::known(Fixed::new(370_000, 5).unwrap()), &Value::known(Fixed::new(-120_000, 5).unwrap())));
-    assert_eq!(stock.share, Fixed::from_ratio(-120_000, 370_000), "short or over is the balance as a share of the need");
     let stored = &table_model.rows().info(carbines).tips;
     assert_eq!(stored.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Stored", &widget_table::TipFigure::Value(Value::known(Fixed::new(75_000_000, 5).unwrap()), widget_core::Format::Integer))]);
-    let parts = bars.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("layout".to_owned(), OptionValue::Choice(Arc::from("parts")))]).unwrap();
-    let laid: Valid<TableModel> = f(&parts, h0, &Population::default(), &Beside::NONE, BASE_HOUR).unwrap();
-    assert_eq!(laid.look(at(&laid, "sum")).kind, widget_table::Kind::Stock(widget_table::StockForm::Balance), "Balance and its parts is the other layout");
+    assert!(bars.options.iter().all(|option| option.name != "layout"), "one honest layout, so no layout choice");
 
     let mut src = series_source(0, 3, |h, out| {
         out.set(part_key(0, 41), Reading::Value(75_000_000 + i64::from(h) * 1_000_000));

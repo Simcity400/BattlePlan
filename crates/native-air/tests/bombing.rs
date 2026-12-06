@@ -93,6 +93,7 @@ fn synthetic_bombing_campaign() -> Campaign {
             &[
                 LexicalTokenRow { token: 9, literal: b"zq_airstrip".to_vec() },
                 LexicalTokenRow { token: 10, literal: b"zq_roadway".to_vec() },
+                LexicalTokenRow { token: 12, literal: b"zq_airstrip".to_vec() },
             ],
         );
         snapshot(
@@ -118,6 +119,10 @@ fn synthetic_bombing_campaign() -> Campaign {
             }
             if hour == 4 {
                 rows.push(event(6, 4, None, KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 10_000_000));
+            }
+            if hour == 5 {
+                rows.push(event(7, 5, Some(MNN_ID), KRR_ID, 42, 9, BuildingBombingDamageCause::AirMission, 2_000_000));
+                rows.push(event(8, 5, Some(MNN_ID), KRR_ID, 42, 12, BuildingBombingDamageCause::AirMission, 3_000_000));
             }
             snapshot(synthetic, TableId::BuildingBombingDamage, &rows);
         }
@@ -194,6 +199,22 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
 
     assert!(taken[&8].missing.is_some());
     assert_eq!(cell(&taken[&9], "QRR#0", parts::VALUE), &Cell::Value(Value::Zero));
+}
+
+#[test]
+fn two_building_ids_spelled_alike_are_one_building_row() {
+    let campaign = synthetic_bombing_campaign();
+    let taken = states(&campaign, Registration::Chain(&bombing::DATASET), &BOMBING.instance(BOMBING.defaults()));
+    let measured = |state: &State, key: &str| match cell(state, key, parts::VALUE) {
+        Cell::Value(value) => value.measured().unwrap_or_else(|| panic!("{key} holds no figure")),
+        other => panic!("{key} holds {other:?}"),
+    };
+    let t5 = &taken[&5];
+    assert_eq!(t5.missing, None, "the fold does not stop on two building ids with one spelling");
+    let airstrips = t5.table.rows().iter().filter(|row| row.key.as_str().ends_with("/building:zq_airstrip")).count();
+    assert_eq!(airstrips, 1, "the two ids are one building row");
+    let grown = measured(t5, "QRR#0/building:zq_airstrip").checked_sub(measured(&taken[&4], "KRR#0/building:zq_airstrip")).unwrap();
+    assert_eq!(grown, Fixed::new(5_000_000, 7).unwrap(), "both ids' damage sums on the one row");
 }
 
 #[test]

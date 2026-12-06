@@ -844,22 +844,6 @@ fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
 }
 
 #[test]
-fn a_narrow_stock_sum_shortens_its_numbers_and_never_cuts_them() {
-    let kit = Kit::new();
-    let mut t = TableBuilder::new(1);
-    let name = t.who("item", "Equipment").pinned().id();
-    let sum = t.stock("sum", "Produced \u{2212} Need = Balance", Format::Integer, StockForm::Sum).keep().id();
-    t.sort(name, Direction::Ascending);
-    t.row("tank").who(name, Who::named("Heavy Tank")).stock(sum, Stock { produced: known(142_000), need: known(0), balance: known(4_980_000), share: None, ai: false });
-    let m = t.build().unwrap().into_model();
-    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
-    let row = d.layout.placed(&RowKey::from("tank")).unwrap();
-    let drawn: Vec<String> = marks_of(row, sum.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
-    assert!(drawn.iter().all(|text| !text.contains('\u{2026}')), "no operand is cut with an ellipsis: {drawn:?}");
-    assert!(drawn.iter().any(|text| text.ends_with('M') || text.ends_with('K')), "a balance too wide for its slot takes a shorter form: {drawn:?}");
-}
-
-#[test]
 fn every_cell_kind_draws_and_speaks() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
@@ -873,15 +857,11 @@ fn every_cell_kind_draws_and_speaks() {
     let flags = t.flags("flags", "Flags").id();
     let icons = t.icons("icons", "Traits").id();
     let win = t.win_rate("win", "Won–lost").id();
-    let net = t.stock("net", "Net", Format::Integer, StockForm::Net).id();
-    let sum = t.stock("sum", "Sum", Format::Integer, StockForm::Sum).id();
-    let bal = t.stock("bal", "Balance", Format::Integer, StockForm::Balance).id();
     let status = t.status("status", "Status").id();
     let pair = t.pair("pair", "Battles", Format::Integer, ("Won", "Lost")).id();
     let mark = t.mark("mark", "").id();
     let act = t.action("act", "").id();
     t.scroll_when_narrow().sort(track, Direction::Descending);
-    let stock = Stock { produced: known(10), need: known(14), balance: known(-4), share: Fixed::new(-3, 1).ok(), ai: false };
     t.row("r")
         .who(who, Who::named("Arvenia"))
         .figure(out_of, Figure::of(known(3)).out_of(known(20)))
@@ -893,9 +873,6 @@ fn every_cell_kind_draws_and_speaks() {
         .flags(flags, vec![Who::named("A").art(Art::new("flag:A", "A")), Who::named("B")])
         .icons(icons, vec![Icon { art: Art::new("icon:t", "T"), name: Text::new("Brave").unwrap(), count: Some(2) }])
         .win_rate(win, known(5), known(2))
-        .stock(net, stock.clone())
-        .stock(sum, stock.clone())
-        .stock(bal, stock)
         .status(status, Status { word: TextValue::Known(Text::new("Running").unwrap()), mark: StatusMark::Dot, tone: Tone::Positive })
         .pair(pair, known(3), known(1), vec![Segment { share: Fixed::new(75, 2).unwrap(), paint: Paint::Series(1), hatched: false }, Segment { share: Fixed::new(25, 2).unwrap(), paint: Paint::Series(2), hatched: false }])
         .mark(mark, MarkCell::Glyph(Glyph::Helmet))
@@ -906,12 +883,11 @@ fn every_cell_kind_draws_and_speaks() {
     let spoken: Vec<(usize, String)> = p.cells().map(|c| (c.column, c.spoken.clone())).collect();
     assert_eq!(p.cells().count(), m.columns().len() - 1, "{spoken:?}");
     let s = |c: usize| p.cells().find(|x| x.column == c).unwrap().printed.clone();
-    assert_eq!(s(out_of.index()), "3 / 20");
+    assert_eq!(s(out_of.index()), "3/20");
     assert_eq!(s(two.index()), "\u{2212}7");
     assert_eq!(s(shade.index()), "+3");
     assert_eq!(s(win.index()), "5\u{2013}2");
     assert_eq!(s(pair.index()), "Won 3, Lost 1");
-    assert_eq!(s(sum.index()), "10 \u{2212} 14 = \u{2212}4");
     let narrow = draw(&kit, &m, None, &TableState::default(), body(600.0, 200.0));
     assert!(narrow.layout.max_scroll_x > 0.0, "scroll mode keeps every column");
     assert!(narrow.layout.fit.hidden.is_empty());
@@ -1431,25 +1407,17 @@ fn compound_cells_keep_the_state_of_every_figure() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
-    let net = t.stock("net", "Net", Format::Integer, StockForm::Net).id();
-    let sum = t.stock("sum", "Sum", Format::Integer, StockForm::Sum).id();
     let pair = t.pair("pair", "Battles", Format::Integer, ("Won", "Lost")).id();
     t.scroll_when_narrow();
-    let unread = Stock { produced: known(10), need: known(14), balance: Value::NotRecorded(reason("Balance unread")), share: None, ai: false };
-    let partial = Stock { produced: known(10), need: known(14), balance: Value::partial(Fixed::integer(-4), reason("Trade unread"), Bound::Partial), share: None, ai: false };
     t.row("r")
         .who(who, Who::named("Arvenia"))
-        .stock(net, unread)
-        .stock(sum, partial)
         .pair(pair, Value::partial(Fixed::integer(3), reason("2 days unread"), Bound::AtLeast), known(1), Vec::new());
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 200.0));
     let reading = TableFamily::drawn(&m, &d.layout);
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "r" && x.fact == fact).map(|x| x.shown);
-    assert_eq!(shown("net balance"), Some(widget_core::Shown::Missing), "an unrecorded balance is shown as missing");
-    assert_eq!(shown("sum balance"), Some(widget_core::Shown::Exact), "a partial balance in a sum is a plain number");
     assert_eq!(shown("pair a"), Some(widget_core::Shown::Exact), "a lower-bound operand in a pair is a plain number");
-    let _ = (net, sum, pair);
+    let _ = pair;
 }
 
 #[test]

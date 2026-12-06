@@ -487,21 +487,30 @@ impl Bombing {
         };
 
         let partial = self.partial_reason(slot);
-        let buildings: Vec<(u32, i128, Vec<(u32, i128)>)> = self
-            .damage
-            .get(&slot)
-            .map(|damage| {
-                damage
-                    .by_building
-                    .iter()
-                    .filter_map(|(&building, by_state)| {
-                        let states: Vec<(u32, i128)> = by_state.iter().filter(|&(_, &amt)| amt != 0).map(|(&s, &a)| (s, a)).collect();
-                        let sum: i128 = states.iter().map(|&(_, a)| a).fold(0, i128::saturating_add);
-                        (sum != 0).then_some((building, sum, states))
-                    })
-                    .collect()
+        let mut spelled: Vec<(u32, BTreeMap<u32, i128>)> = Vec::new();
+        for (&building, by_state) in self.damage.get(&slot).map(|damage| &damage.by_building).into_iter().flatten() {
+            let token = self.tokens.get(&building);
+            let same = spelled.iter().position(|(held, _)| token.is_some() && self.tokens.get(held) == token);
+            let states = match same {
+                Some(at) => &mut spelled[at].1,
+                None => {
+                    spelled.push((building, BTreeMap::new()));
+                    &mut spelled.last_mut().expect("just pushed").1
+                }
+            };
+            for (&state, &amount) in by_state {
+                let held = states.entry(state).or_default();
+                *held = held.saturating_add(amount);
+            }
+        }
+        let buildings: Vec<(u32, i128, Vec<(u32, i128)>)> = spelled
+            .into_iter()
+            .filter_map(|(building, by_state)| {
+                let states: Vec<(u32, i128)> = by_state.into_iter().filter(|&(_, amount)| amount != 0).collect();
+                let sum: i128 = states.iter().map(|&(_, a)| a).fold(0, i128::saturating_add);
+                (sum != 0).then_some((building, sum, states))
             })
-            .unwrap_or_default();
+            .collect();
 
         let total = self.damage.get(&slot).map_or(0, CountryDamage::total);
         let (whole_value, whole_comp) = if buildings.is_empty() {

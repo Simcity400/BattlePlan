@@ -342,6 +342,51 @@ fn construction_splits_new_buildings_and_repairs_by_building_type() {
     assert!(matches!(name(bare_h2, "KRR#0/new/railway"), TextValue::Partial { text, reason, .. } if text.as_str() == "Railways" && reason.as_str().contains("definitions")));
 }
 
+fn loaded_campaign(missed: bool) -> Campaign {
+    let first_run_last = if missed { 4 } else { 5 };
+    let recording = dataset::testing::recording_runs(&[(0, 6), (6, 4)], |s, run, ordinal| {
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
+        let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
+        snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_rifle_kit"), literal(11, "zq_plant_civil")]);
+        snapshot(s, TableId::VariantDefinitions, &[variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel")]);
+        let step = if run == 0 { 100_000 } else { 10_000 };
+        let spent = step * (i64::from(ordinal) + 1);
+        snapshot(s, TableId::ProductionTotals, &[line(KRR, RIFLE, OutputPurpose::New, Recorded::Value(spent))]);
+        let country = ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(spent), spent_without_refits: Recorded::Value(spent), ..Default::default() };
+        snapshot(s, TableId::ProductionCountryTotals, &[country]);
+        snapshot(s, TableId::ProductionCoverage, &[coverage(ProductionCoverageRow::LINES, None), coverage(ProductionCoverageRow::ROCKET, None)]);
+        snapshot(s, TableId::ConstructionSpend, &[spend(0, false, false, 11, Some(spent), 0)]);
+    });
+    Campaign {
+        recording,
+        stretches: vec![(0, 0, first_run_last), (1, 6, 9)],
+        span: Span::new(0, 9).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(BuildingDefs))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn spending_and_construction_carry_their_totals_across_a_load() {
+    let carried = loaded_campaign(false);
+    let military = scope(&carried, "military");
+    assert_eq!(value(&military[&5], "KRR#0/land/t7/v1001"), &ic(600_000), "before the load the run's own total");
+    assert_eq!(value(&military[&9], "KRR#0/land/t7/v1001"), &ic(640_000), "after the load the recorder counts again from zero, and the branch's total so far is carried on");
+    assert_eq!(value(&military[&9], "KRR#0"), &ic(640_000));
+    let built = states(&carried, &construction::DATASET, &[]);
+    assert_eq!(value(&built[&5], "KRR#0/new/b11"), &ic(600_000));
+    assert_eq!(value(&built[&9], "KRR#0/new/b11"), &ic(640_000), "construction carries the same way");
+
+    let missed = loaded_campaign(true);
+    let whole = value(&scope(&missed, "military")[&9], "KRR#0").clone();
+    assert!(matches!(&whole, Value::Partial { value, bound: Bound::AtLeast, .. } if *value == Fixed::from_i64(540_000, 5).unwrap()) && says(&whole, spending::MISSED_AT_LOAD), "hours missed at the load make the carried total a lower bound: {whole:?}");
+    let built = value(&states(&missed, &construction::DATASET, &[])[&9], "KRR#0").clone();
+    assert!(matches!(&built, Value::Partial { bound: Bound::AtLeast, .. }) && says(&built, spending::MISSED_AT_LOAD), "{built:?}");
+}
+
 fn options(view: &'static View, pairs: &[(&str, OptionValue)]) -> views::Options {
     view.options(pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone()))).unwrap()
 }

@@ -539,6 +539,10 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
             let charted = charted_over_time(&dataset.registration);
             let own = match charted {
                 true => dataset_fixtures::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
+                false if branch => {
+                    let joins: Vec<i32> = recorded.stretches.iter().skip(1).map(|held| held.first).collect();
+                    dataset_fixtures::shapes::fold_joined(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last, &joins)
+                }
                 false => dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
             };
             let form = if charted { format!("{name}{}", crate::SERIES) } else { name.to_owned() };
@@ -1265,15 +1269,15 @@ fn charted_over_time(registration: &Registration) -> bool {
 #[test]
 fn every_form_is_declared_once_and_every_live_one_is_registered() {
     let names: Vec<&str> = crate::decl::DECLS.iter().map(|decl| decl.name).collect();
-    assert_eq!(names.len(), 53);
+    assert_eq!(names.len(), 55);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
-    assert_eq!(unique.len(), 53);
+    assert_eq!(unique.len(), 55);
     for decl in crate::decl::DECLS {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
-    assert_eq!(fold_shapes_names().len(), 51);
+    assert_eq!(fold_shapes_names().len(), 54);
     for (name, _, _) in dataset_fixtures::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }
