@@ -97,13 +97,13 @@ pub fn jumped(from: Option<i32>, to: Option<i32>, hours: u32) -> bool {
     matches!((from, to), (Some(a), Some(b)) if a.abs_diff(b) > hours)
 }
 
-fn in_front(rows: &[(f32, f32, f32)]) -> Vec<bool> {
+fn in_front(rows: &[(f32, f32, f32)], overlap: f32) -> Vec<bool> {
     let mut by_top: Vec<usize> = (0..rows.len()).collect();
     by_top.sort_by(|&a, &b| rows[a].0.total_cmp(&rows[b].0));
     let mut front = vec![false; rows.len()];
     for (k, &i) in by_top.iter().enumerate() {
         let (_, bottom, place) = rows[i];
-        for &j in by_top[k + 1..].iter().take_while(|&&j| rows[j].0 < bottom - 0.5) {
+        for &j in by_top[k + 1..].iter().take_while(|&&j| rows[j].0 < bottom - overlap) {
             let ahead = if place < rows[j].2 { i } else { j };
             front[ahead] = true;
         }
@@ -459,7 +459,7 @@ impl Pose {
             next.insert(r.row, Placing { place: r.place, cue: cued, leave: r.leave, offset, follower, slots });
         }
         let spans: Vec<(f32, f32, f32)> = lifts.iter().map(|&(.., span)| span).collect();
-        for ((plate, at, _), front) in lifts.into_iter().zip(in_front(&spans)) {
+        for ((plate, at, _), front) in lifts.into_iter().zip(in_front(&spans, cue.lift_overlap)) {
             if front {
                 scene.set_transform(plate, Transform { scale: Point::new(1.0, 1.0), ..at });
                 moved = true;

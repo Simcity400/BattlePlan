@@ -1113,7 +1113,7 @@ impl HeadRow<'_, '_> {
         if short { st.swatch_short } else { st.swatch }.min(self.rect.height())
     }
 
-    fn fitting<'l>(&self, head: Option<Head>, labels: [&'l str; 2], span: (f32, f32), short: bool) -> Option<&'l str> {
+    fn fitting<'l>(&self, head: Option<Head>, labels: impl IntoIterator<Item = &'l str>, span: (f32, f32), short: bool) -> Option<&'l str> {
         let (cx, st) = (self.cx, &self.cx.styles.bars);
         let fixed = self.arrow(head).map_or(0.0, |_| cx.styles.table.sort_arrow_width) + self.swatch(short) + st.swatch_gap;
         let room = (span.1 - span.0 - fixed).max(0.0);

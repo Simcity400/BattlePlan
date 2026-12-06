@@ -1342,7 +1342,7 @@
  },
  "followers": {
   "rank-follower": ["intervalCount", "minMs", "maxMs"],
-  "rank-cue": ["showMs", "fadeMs", "jumpMs", "jumpHourCount"],
+  "rank-cue": ["showMs", "fadeMs", "jumpMs", "jumpHourCount", "liftOverlap"],
   "axis-follower": ["growRatio", "shrinkRatio", "shrinkDelayMs"],
   "bar-follower": ["settleMs"]
  },
