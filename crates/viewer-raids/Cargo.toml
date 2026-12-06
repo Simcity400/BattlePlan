@@ -75,18 +75,17 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
+content-reader-abilities = { workspace = true, features = ["test-support"] }
+content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
+content-reader-state-categories = { workspace = true, features = ["test-support"] }
 dashboard-effects = { workspace = true, features = ["test-support"] }
-dataset = { workspace = true, features = ["test-support"] }
-engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 map-content = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
@@ -98,18 +97,17 @@ unify-windows = { workspace = true }
 viewer-raids = { path = ".", features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
+content-reader-abilities = { workspace = true, features = ["test-support"] }
+content-reader-focus = { workspace = true, features = ["test-support"] }
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-sound = { workspace = true, features = ["test-support"] }
+content-reader-state-categories = { workspace = true, features = ["test-support"] }
 dashboard-effects = { workspace = true, features = ["test-support"] }
-dataset = { workspace = true, features = ["test-support"] }
-engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 map-content = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }

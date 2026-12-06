@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dataset::commands::{Commands, Placement, Placements};
-use replay::campaign::commands::Index;
+use replay_capture_spool::commands::Index;
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;

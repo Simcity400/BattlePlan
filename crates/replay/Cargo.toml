@@ -17,7 +17,6 @@ test-support = ["recording", "replay-journal/test-support", "replay-frame/test-s
 
 [dependencies]
 branch-links.workspace = true
-blake3.workspace = true
 engine-allocation.workspace = true
 recorder-derive-framework = { workspace = true, optional = true }
 recorder-forms = { workspace = true, optional = true }
@@ -30,10 +29,7 @@ replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 replay-journal = { workspace = true, optional = true }
-replay-lanes.workspace = true
 replay-recording.workspace = true
-replay-settings.workspace = true
-platform.workspace = true
 
 serde_json.workspace = true
 
@@ -41,7 +37,6 @@ serde_json.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-dataset.workspace = true
 recorder-derive.workspace = true
 recorder-derive-framework.workspace = true
 recorder-derive-world.workspace = true
@@ -77,7 +72,7 @@ dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
+recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
@@ -105,7 +100,7 @@ dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
+recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }

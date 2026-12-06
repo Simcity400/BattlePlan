@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn a_recording_read_through_its_file_reports_as_one_held_whole() {
-        let held = ::replay::campaign::fixtures::written(recorder_derive::writers(), crate::test_support::ALLOCATION_CAMPAIGN.to_vec(), &[records()]).unwrap();
+        let held = crate::test_support::written(records());
         let path = std::env::temp_dir().join(format!(
             "hoi4-metrics-file-{}-{}.battleplan",
             std::process::id(),
@@ -272,7 +272,7 @@ mod tests {
         let mut duplicate = replay(records());
         duplicate.index.insert(1, duplicate.index[0]);
         assert!(report(&duplicate, 9, 2, 4).is_err());
-        let written = ::replay::campaign::fixtures::written(recorder_derive::writers(), crate::test_support::ALLOCATION_CAMPAIGN.to_vec(), &[records()]).unwrap();
+        let written = crate::test_support::written(records());
         let mut bytes = written.bytes().to_vec();
         bytes[recording_format::header::MAGIC.len()..recording_format::header::HEADER_BYTES].copy_from_slice(&(recording_format::header::FORMAT + 1).to_le_bytes());
         assert!(Recording::from_bytes(bytes, crate::test_support::ALLOCATION_CAMPAIGN.to_vec()).is_err());

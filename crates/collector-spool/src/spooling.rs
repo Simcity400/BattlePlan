@@ -5356,7 +5356,7 @@ mod tests {
             assert_eq!(resumed.current_branch(), Some(command_branch));
             drop((prepared, resumed, lease));
             for path in [row_path] {
-                let recording = replay::campaign::commands::open_path(&path).unwrap();
+                let recording = replay::campaign::recorded::Recorded::open_path(&path).unwrap();
                 let commands: Vec<_> = recording
                     .controls
                     .iter()
@@ -5428,7 +5428,7 @@ mod tests {
         let row_path = directory.join("reactivated.battleplan");
         replay.write_atomic(&row_path).unwrap();
         for path in [row_path] {
-            let recording = replay::campaign::commands::open_path(&path).unwrap();
+            let recording = replay::campaign::recorded::Recorded::open_path(&path).unwrap();
             assert_eq!(recording.branches.len(), 1);
             let packets: Vec<_> = recording
                 .controls
@@ -5567,7 +5567,7 @@ mod tests {
         let replay = replay::campaign::fixtures::written_recovered(recorder_derive::writers(), ID.to_vec(), &segments).unwrap();
         let row_path = directory.join("submit-retry.battleplan");
         replay.write_atomic(&row_path).unwrap();
-        let recording = replay::campaign::commands::open_path(&row_path).unwrap();
+        let recording = replay::campaign::recorded::Recorded::open_path(&row_path).unwrap();
         let ordinals: Vec<_> = recording
             .controls
             .iter()
