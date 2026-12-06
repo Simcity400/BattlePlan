@@ -23,8 +23,9 @@ pub const OPENING_DETAIL: &str = "The map appears here as soon as it’s ready."
 pub const TRY_AGAIN: &str = "Try Again";
 pub const DISMISS: &str = "Dismiss";
 pub const NOTICES_MORE: &str = "more notices";
-pub const NO_LIBRARY: &str = "No recordings folder is chosen. Choose the folder your recordings are saved in.";
+pub const NO_LIBRARY: &str = "No recordings folder yet.";
 pub const CHOOSE_LIBRARY: &str = "Choose Recordings Folder";
+pub const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PREPARING: &str = "Preparing this campaign’s data in the background";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
@@ -1227,7 +1228,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str) -> Vec<cr
     }
     let library = app.library();
     let (entries, problem, folder) = match library.state() {
-        Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_LIBRARY, Enter::PickFolder)))), None),
+        Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_FOLDER, Enter::PickFolder)))), None),
         Listing::Reading { entries, folder, .. } if entries.is_empty() => (&[][..], Some((SCANNING.to_owned(), None)), Some(folder)),
         Listing::Reading { entries, folder, .. } | Listing::Listed { entries, folder } => (entries.as_slice(), None, Some(folder)),
         Listing::Failed { entries, why, folder } => (entries.as_slice(), Some((why.clone(), Some((TRY_AGAIN, Enter::Retry)))), Some(folder)),
