@@ -146,7 +146,7 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     ctx.data_mut(|data| data.insert_temp(laid_id(surface.id), Arc::clone(&laid)));
     let scrim = surface.scrim.then(|| super::from_egui(viewport));
     fill(ctx, slot, Sheet { id: surface.id, origin: (origin.x, origin.y), laid: Arc::clone(&laid), opacity, radius: surface.radius, scrim });
-    kit_ui::record_active_popover(ctx, surface.id, true);
+    kit_ui::record_active(ctx, surface.id, Some(if surface.scrim { kit_ui::Overlay::Modal } else { kit_ui::Overlay::Popover }));
     Hosted { inner, rect, scope, layer, laid, origin }
 }
 
