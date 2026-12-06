@@ -248,8 +248,13 @@ fn an_idea_is_named_for_its_country() {
         cosmetic_tag: "",
         civil_war: Err("hour 1 country civil wars is unavailable"),
     };
+    assert_eq!(
+        content.idea_name("MOD_spirit", country("D01", Some(dynamic))),
+        key("MOD_spirit"),
+        "a dynamic country's name is decided when it is the same whether or not the country is in civil war"
+    );
     let refused = content
-        .idea_name("MOD_spirit", country("D01", Some(dynamic)))
+        .idea_name("MOD_spirit", country("GER", Some(dynamic)))
         .unwrap_err();
     assert!(
         refused.contains("whether it is in civil war")

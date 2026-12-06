@@ -70,20 +70,20 @@ fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, St
     widget_bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(|refusal| refusal.to_string())
 }
 
-fn butterfly(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    linked(state, paired_bars::project(&pair_spec(options), options, state, population, hour)?)
+fn butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    linked(state, paired_bars::project(&pair_spec(options), options, state, population, beside, hour)?)
 }
 
 fn breakdown_bind(options: &Options) -> Bind {
     Bind { unit: Some(Arc::from("Aircraft")), ..countries(Bind::stacked(TAKEN_COL.key, CAUSE_PREFIX), options) }
 }
 
-fn breakdown(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn breakdown(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
     let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let model = widget_bars::project_population(&breakdown_bind(options), &state.table, &population, hour).map_err(|e| e.to_string())?;
+    let model = widget_bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string())?;
     linked(state, model)
 }
 

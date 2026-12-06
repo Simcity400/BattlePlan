@@ -55,7 +55,7 @@ pub const DECLS: &[Decl] = &[
     walked("players.apm", Shape::Total, Carry::Local, NOT_LIVE_APM),
     walked("players.clock", Shape::Total, Carry::Local, NOT_LIVE_CLOCK),
     decl("politics.focus", Shape::Points, Carry::Local, &[]),
-    decl("politics.idea-names", Shape::Log, Carry::Local, &["category", "slot", "description"]),
+    decl("politics.idea-names", Shape::Log, Carry::Union, &["category", "slot", "description"]),
     decl("politics.active-ideas", Shape::Spans, Carry::Local, &["category", "slot", "description"]),
     decl("politics.power-spending", Shape::Total, Carry::Local, &[]),
     decl("production.losses", Shape::Total, Carry::Local, &[]),

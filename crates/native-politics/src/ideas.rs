@@ -82,7 +82,7 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static NAMES: Descriptor = Descriptor {
     name: "politics.idea-names",
-    version: 4,
+    version: 5,
     title: "Idea names",
     shape: Shape::Table,
     key: "#<idea> for the canonical entry, plus <TAG>/<idea> or <TAG>/<idea>@<character> where the holding country's look, art or advisor character differs from the canonical row",
@@ -99,14 +99,14 @@ pub static NAMES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "Rows only gather within a stretch, so an hour whose ideas are not complete adds none and keeps every name read before it; an idea held only in an earlier stretch is not named; two tokens sharing one key are both not recorded naming why",
+    missing: "Rows gather along the whole line, across gaps and loads, so an hour whose ideas are not complete adds none and keeps every name read before it; two tokens sharing one key are both not recorded naming why",
 };
 
 pub static NAMES_DATASET: Dataset = Dataset {
     descriptor: &NAMES,
     inputs: &TABLE_INPUTS,
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::HourBefore,
     series: false,
     open: |_, facts| fold::lent(IdeaTable::new(Mode::Names, facts), facts, NAMES_DATASET.inputs),
 };
@@ -1150,15 +1150,17 @@ impl IdeaTable {
 
     fn reset(&mut self) {
         let mode = self.mode;
-        self.shown_names.clear();
+        if mode == Mode::Held {
+            self.tokens.clear();
+            self.shared.clear();
+            self.overrides.clear();
+            self.keyed.retain(|_| false);
+        }
         self.shown_held.clear();
         self.shown_held.refuse(None);
         self.book.forget();
         self.aux_ready = [false; 3];
-        self.tokens.clear();
-        self.shared.clear();
         self.newly_shared.clear();
-        self.overrides.clear();
         self.written.clear();
         self.tagged.clear();
         self.by_tag.clear();
@@ -1173,7 +1175,6 @@ impl IdeaTable {
         self.members.clear();
         self.unplaced.clear();
         self.records = Records { reset: true, dirty: BTreeSet::new() };
-        self.keyed.retain(|_| false);
         self.mode = mode;
     }
 

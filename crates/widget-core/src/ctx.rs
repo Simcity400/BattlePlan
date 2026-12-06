@@ -52,27 +52,11 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn fit_label(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
-        self.fit_label_or(text, None, role, max_width)
-    }
-
-    pub fn fit_label_or(&self, text: &str, alt: Option<&str>, role: TypeRole, max_width: f32) -> ShapedText {
         let style = self.ty(role);
         if text.is_empty() || max_width <= 0.0 {
             return self.text.shape("", &style, Some(0.0));
         }
-        if let Some(tag) = alt.filter(|t| !t.is_empty())
-            && self.text.width(text, &style) > max_width
-        {
-            return self.text.shape(tag, &style, Some(max_width));
-        }
         self.text.shape(text, &style, Some(max_width))
-    }
-
-    pub fn fit_group_label(&self, text: &str, alt: Option<&str>, use_alt: bool, role: TypeRole, max_width: f32) -> ShapedText {
-        if use_alt && let Some(tag) = alt.filter(|t| !t.is_empty()) {
-            return self.fit_label(tag, role, max_width);
-        }
-        self.fit_label_or(text, alt, role, max_width)
     }
 
     pub fn wrap_clamped(&self, text: &str, role: TypeRole, max_width: f32, max_lines: usize) -> Vec<ShapedText> {

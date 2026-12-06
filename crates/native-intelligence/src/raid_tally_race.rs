@@ -55,7 +55,7 @@ fn readout(launched: &Value, succeeded: &Value) -> Cell {
     }
 }
 
-fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -88,7 +88,7 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
     let both = !matches!(shown, "launched" | "succeeded");
     let bind = Bind { ranks: true, readout: both.then(|| Arc::from(READOUT)), ..views::common::countries(measure, options) };
     let pop = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())
+    widget_bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {

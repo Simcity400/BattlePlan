@@ -127,7 +127,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         return Err(why.to_string());
     }
     let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&race_bind(options), &with_classes(&state.table, beside), &population, hour).map_err(|e| e.to_string())
+    widget_bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(|e| e.to_string())
 }
 
 const RACE_PARAMS: &[(&str, Param)] = &[PARAMS[0], PARAMS[1], (crate::navy_classes::GROUPING_PARAM.name, Param::Option(crate::navy_classes::GROUPING.name))];

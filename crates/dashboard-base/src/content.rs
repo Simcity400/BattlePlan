@@ -247,7 +247,7 @@ impl recording_facts::definitions::Holder for RecordedDefinitions {
 
     fn politics(&self) -> Result<recording_facts::definitions::Politics<'_>, String> {
         let politics = RecordedDefinitions::politics(self)?;
-        Ok(recording_facts::definitions::Politics { ideas: &politics.ideas, characters: &politics.characters })
+        Ok(recording_facts::definitions::Politics { ideas: &politics.ideas, characters: &politics.characters, names: &politics.names })
     }
 
     fn events(&self) -> Result<&content_reader_events::events::LazyEvents, String> {
@@ -1040,6 +1040,9 @@ mod tests {
         assert_eq!(defs.idea_name(query("zz_charter_idea", "ZZB")).unwrap(), Some(dataset::definitions::IdeaName::Key("zz_charter_idea".to_owned())));
         assert_eq!(defs.idea_name(query("zz_unnamed_counsel", "KQA")).unwrap(), Some(dataset::definitions::IdeaName::Generated("Tarin Vex".to_owned())));
         assert_eq!(defs.idea_name(query("zz_absent", "KQA")).unwrap(), None);
+        for (token, tag) in [("zz_charter_idea", "KQA"), ("zz_charter_idea", "ZZB"), ("zz_unnamed_counsel", "KQA"), ("zz_absent", "KQA")] {
+            same!(defs, new, idea_name(query(token, tag)));
+        }
 
         assert_eq!(defs.leader_trait_name_key("zz_keen_eye", "KQA").unwrap().as_deref(), Some("KQA_zz_keen_eye"));
         assert_eq!(defs.leader_trait_name_key("zz_keen_eye", "ZZB").unwrap().as_deref(), Some("zz_keen_eye"));
@@ -1711,9 +1714,7 @@ mod tests {
         for token in ["zz_optic_relay", "zz_prism_tech", "zz_unknown_tech"] {
             let (old, pack) = (defs.technology_details(token, None).unwrap(), new.technology_details(token, None).unwrap());
             assert_eq!(pack.as_ref().map(|t| &t.icon), old.as_ref().map(|t| &t.icon), "{token}: the pack places the technology's icon as today");
-            if let Some(pack) = &pack {
-                assert_eq!(pack.name_key, Err(recording_facts::definitions::NO_TECHNOLOGY_NAMES.to_owned()), "{token}: a technology's name is refused by name");
-            }
+            assert_eq!(pack.as_ref().map(|t| &t.name_key), old.as_ref().map(|t| &t.name_key), "{token}: the pack names the technology as today");
         }
         assert_eq!(new.technology_details("zz_optic_relay", None).unwrap().unwrap().folder, relay.folder, "a folder with no availability trigger is decided from the pack as today");
         assert_eq!(new.technology_details("zz_prism_tech", None).unwrap().unwrap().folder, Err(recording_facts::definitions::FOLDER_BY_TRIGGER.to_owned()), "a technology placed first in a folder with a trigger is not recorded, by name");
