@@ -238,7 +238,8 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         compare_rows((&a.rank, &name_a, &a.key), (&b.rank, &name_b, &b.key), Direction::Descending)
     });
 
-    if chosen.is_empty() && options.count(TOP.name).is_some() && !ranks_zero(Direction::Descending, selected.iter().map(|e| &e.rank)) {
+    let any_ranked = selected.iter().any(|e| !e.rank.is_zero());
+    if chosen.is_empty() && options.count(TOP.name).is_some() && any_ranked && !ranks_zero(Direction::Descending, selected.iter().map(|e| &e.rank)) {
         selected.retain(|e| followed_key.as_ref() == Some(&e.key) || !e.rank.is_zero());
     }
 

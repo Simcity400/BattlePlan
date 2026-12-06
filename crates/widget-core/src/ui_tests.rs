@@ -1020,10 +1020,20 @@ fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
     pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
     let y = |scene: &Scene, name: &'static str| scene.transform(row(name)).unwrap().translate.y;
     let (mut run, mut longest, mut apart) = (0, 0, 0);
+    let (mut last, mut heading) = (y(&scene, "a"), 0.0_f32);
     for frame in 0..240 {
         let (b, p) = rows(frame % 2 == 1);
         scene.reconcile(b, Fades::NONE);
         pose.apply(&p, &tick, &k.tokens, &mut scene);
+        let now = y(&scene, "a");
+        let step = now - last;
+        if step.abs() > 1e-3 {
+            if heading != 0.0 && step.signum() != heading {
+                assert!(last.abs() < 1.0 || (last - 20.0).abs() < 1.0, "a row finishes its pass before it turns back, never meeting the other halfway and returning: turned at {last}");
+            }
+            heading = step.signum();
+        }
+        last = now;
         let gap = (y(&scene, "a") - y(&scene, "b")).abs();
         run = if gap < 10.0 { run + 1 } else { 0 };
         longest = longest.max(run);
