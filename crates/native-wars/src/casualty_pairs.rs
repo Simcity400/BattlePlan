@@ -2,14 +2,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
-use dataset::handover::{self, Kept, Scalars, StateKey};
+use dataset::handover::{self, Scalars, StateKey};
 use dataset::rows::{Population, count, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
-use game_model::casualties::{Counter, Identity, Lifetime, fold_pairs};
+use game_model::casualties::{Identity, fold_pairs};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Format, Value};
 
+use crate::casualty_lives::BranchLives;
 use crate::casualty_totals::{self, IdentityBook, LAST_HOUR, Totals, casualties, one_record, put_why, why_of};
 
 pub const FROM: ColumnSpec = ColumnSpec::new(views::pairs::FROM, CellKind::Value, "The deterministic entity id of the country identity that dealt the casualties (ordinal << 32 | slot)").label("Dealt By");
@@ -17,7 +18,7 @@ pub const TO: ColumnSpec = ColumnSpec::new(views::pairs::TO, CellKind::Value, "T
 pub const DEALT: ColumnSpec = ColumnSpec::new(
     "dealt",
     CellKind::Value,
-    "On a pair row, the personnel casualties the first country dealt to the second, summed over every war relation between them since the stretch began, an ended one at its last recorded count; on a country's own row, not applicable: the two were not at war in this stretch",
+    "On a pair row, the personnel casualties the first country dealt to the second, summed over every war relation between them since the branch began, across loads, an ended one at its last recorded count; on a country's own row, not applicable: the two were not at war on this branch",
 )
 .label("Casualties Dealt")
 .unit("Casualties");
@@ -25,7 +26,7 @@ pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "On an own
 
 pub static CASUALTY_PAIRS: Descriptor = Descriptor {
     name: "wars.casualty-pairs",
-    version: 1,
+    version: 2,
     title: "Casualties between countries",
     shape: Shape::Table,
     key: "On an owner row, TAG#slot (while live) or TAG#slot@last (when departed), carrying its identity cells and entity id in from; on a pair row, from>to for the casualties one witnessed identity dealt another (including departed identities)",
@@ -33,7 +34,7 @@ pub static CASUALTY_PAIRS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; a pair either of whose countries' war history fell partly in a recording gap is an at-least lower bound; an unrecorded lifetime counter leaves that pair not recorded; departed identities keep their pairs under their last witnessed tag, identity and hour; a relation with an identity the branch never saw holding a slot is not shown, because no tag names it; a running total from the start of the stretch, so a relation that ended before the stretch began is not counted",
+    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; a pair either of whose countries' war history fell partly in a recording gap is an at-least lower bound; an unrecorded lifetime counter leaves that pair not recorded; departed identities keep their pairs under their last witnessed tag, identity and hour; a relation with an identity the branch never saw holding a slot is not shown, because no tag names it; a running total from the start of the branch, so a relation that ended before a load stays counted after it, and one live when the recording went dark and not seen again makes its countries' pairs at-least lower bounds",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -50,7 +51,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(CasualtyPairs::new(facts), facts, DATASET.inputs),
 };
 
-pub const NOT_AT_WAR: &str = "Not at war: these countries dealt each other no casualties in this stretch";
+pub const NOT_AT_WAR: &str = "Not at war";
 pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -89,19 +90,8 @@ impl StateKey for RowId {
 }
 
 const FIELDS_PART: u8 = handover::OWN;
-const LIVES_PART: u8 = handover::OWN + 1;
 const BOOK_PART: u8 = handover::OWN + 2;
-
-fn put_life(taken: &Option<(i64, i64)>, w: &mut Writer) {
-    w.opt(taken, |w, &(a, b)| {
-        w.i64(a);
-        w.i64(b);
-    });
-}
-
-fn life_of(r: &mut Reader<'_>) -> Result<Option<(i64, i64)>, CodecError> {
-    r.opt(|r| Ok((r.i64()?, r.i64()?)))
-}
+const LIVES_PART: u8 = handover::OWN + 7;
 
 fn end_tag(slot: u32, ordinal: u32) -> String {
     if ordinal == 0 { slot.to_string() } else { format!("{slot}.{ordinal}") }
@@ -125,8 +115,7 @@ pub struct CasualtyPairs {
     shown: Shown<RowId>,
     identities: Arc<Identities>,
     book: IdentityBook,
-    columns: [usize; 2],
-    lives: Kept<u128, Option<(i64, i64)>>,
+    lives: BranchLives,
     totals: Totals,
     ids: BTreeSet<RowId>,
     refused: Option<String>,
@@ -140,8 +129,7 @@ impl CasualtyPairs {
             shown: Shown::new(table_columns()),
             identities: Arc::clone(&facts.identities),
             book: IdentityBook::new(),
-            columns: [fold::column(TableId::CasualtyLifetimes, "taken_a"), fold::column(TableId::CasualtyLifetimes, "taken_b")],
-            lives: Kept::new(),
+            lives: BranchLives::new(),
             totals: Totals::default(),
             ids: BTreeSet::new(),
             refused: None,
@@ -155,13 +143,13 @@ impl CasualtyPairs {
     }
 
     fn reset_stretch(&mut self) {
-        self.lives.clear();
         self.book.close_open();
         self.totals.clear();
         self.seen = u64::MAX;
     }
 
     fn refuse(&mut self, why: String) {
+        self.lives.dark();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -172,36 +160,9 @@ impl CasualtyPairs {
         self.refused = Some(why);
     }
 
-    fn counters(&self, input: &fold::In<'_>, slot: u32) -> Option<(i64, i64)> {
-        Some((input.number(self.columns[0], slot)?, input.number(self.columns[1], slot)?))
-    }
-
-    fn update_lives(&mut self, input: &fold::In<'_>, reload: bool) -> bool {
-        if !reload && input.quiet() {
-            return false;
-        }
-        let listed = if reload { input.rows() } else { input.touched() };
-        let mut changed = reload;
-        for (slot, key) in listed {
-            let counters = self.counters(input, slot);
-            if self.lives.get(&key) != Some(&counters) {
-                self.lives.insert(key, counters);
-                changed = true;
-            }
-        }
-        changed | !input.deleted().is_empty()
-    }
-
     fn rebuild(&mut self, holders: &Holders, hour: i32) {
-        let counters: Vec<Counter> = self
-            .lives
-            .iter()
-            .map(|(&key, &taken)| {
-                let life = Lifetime::of(key);
-                Counter { a: life.a, b: life.b, taken }
-            })
-            .collect();
-        let pairs = fold_pairs(&counters, |id| self.book.get(id).is_some(), |id| self.totals.partial(id));
+        let counters = self.lives.counters();
+        let pairs = fold_pairs(&counters, |id| self.book.get(id).is_some(), |id| self.lives.partial(id));
 
         let mut owners: BTreeSet<Identity> = self.book.live_ids().collect();
         for &(from, to) in pairs.keys() {
@@ -277,8 +238,11 @@ impl Fold for CasualtyPairs {
             return;
         }
         let mut changed = !book_dirty.is_empty();
-        changed |= self.update_lives(&lives, lives.whole || lives.moved || recovering);
-        changed |= !self.totals.update(&totals, totals.whole || totals.moved || recovering).is_empty();
+        changed |= !self.lives.update(&lives, lives.whole || lives.moved || recovering).is_empty();
+        let reload = totals.whole || totals.moved || recovering;
+        let touched = self.totals.update(&totals, reload);
+        let checked: Vec<Identity> = if reload { self.totals.identities().collect() } else { touched.iter().copied().collect() };
+        changed |= !touched.is_empty() | !self.lives.flag(&self.totals, checked).is_empty();
         changed |= held.whole() || held.renamed() || holding.version() != self.seen;
         self.seen = holding.version();
         if recovering {
@@ -326,17 +290,18 @@ impl Fold for CasualtyPairs {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out, put_life) && self.book.export(BOOK_PART, out)
+        self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out) && self.book.export(BOOK_PART, out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART];
+        let mut parts = vec![handover::SHOWN, FIELDS_PART];
         parts.extend(IdentityBook::parts(BOOK_PART));
+        parts.extend(BranchLives::parts(LIVES_PART));
         handover::claimed(records, &parts)?;
         self.refused = one_record(records, FIELDS_PART, "casualty pairs' fields", why_of)?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
-        self.lives.import(LIVES_PART, records, life_of)?;
+        self.lives.import(LIVES_PART, records)?;
         self.book.import(BOOK_PART, records)?;
         self.ids = self.shown.ids().collect();
         Ok(())
@@ -345,7 +310,7 @@ impl Fold for CasualtyPairs {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
-        let lives = self.lives.changed(LIVES_PART, out, put_life);
+        let lives = self.lives.changed(LIVES_PART, out);
         let book = self.book.changed(BOOK_PART, out);
         scalars && shown && lives && book
     }

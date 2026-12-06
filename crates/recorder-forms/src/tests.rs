@@ -804,6 +804,24 @@ fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_t
     assert!(never.is_empty(), "in no generated case did these carried folds hold anything at the first hour of a seeded run, so their seeding was compared on empty state only: {never:?}");
 }
 
+#[test]
+fn a_form_written_before_its_fold_carried_across_a_load_says_it_counts_from_the_load() {
+    let (case, plan) = cases(plans().prop_filter("a load needs a second run", |plan| plan.runs.len() > 1)).next().expect("a case with a load");
+    let recorded = record(&plan, &covering(case), None, Some(true));
+    let reader = opened(&recorded);
+    let tip = recorded.stretches.last().expect("a run").run;
+    let line = reader.line(u64::from(tip.0), &recording::Choices::default()).expect("the line to the last run");
+    for name in crate::decl::CARRIED_FROM.iter().map(|(name, _)| *name) {
+        let written = registration(name).expect("a registered dataset").descriptor().version;
+        for stretch in &recorded.stretches {
+            let loaded = stretch.run != recorded.stretches[0].run;
+            assert_eq!(crate::back::restarted(&reader, &line, stretch.last, name, written), None, "{name} in run {}: this recorder's fold carries across a load", stretch.run.0);
+            let older = crate::back::restarted(&reader, &line, stretch.last, name, written + 1);
+            assert_eq!(older.as_deref(), loaded.then_some(crate::decl::RESTARTED), "{name} in run {}: a form older than the fold that carries says so after a load, and only there", stretch.run.0);
+        }
+    }
+}
+
 fn opened(recorded: &Recorded) -> recording::Reader {
     recording::Reader::open_with(Arc::new(recorded.bytes.clone()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording")
 }
