@@ -95,7 +95,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::VariantStats, columns: &[COST], keyed: true },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: true,
     open: |instance, facts| fold::lent(Army::new(facts, instance.params.get(COUNT.name) == Some("host"), Split::of(instance.params.get(PARTS.name).unwrap_or(PARTS.default))), facts, DATASET.inputs),
 };

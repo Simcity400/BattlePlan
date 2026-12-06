@@ -94,7 +94,7 @@ pub static DATASET: Dataset = Dataset {
         LEXICON,
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Doctrine::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };

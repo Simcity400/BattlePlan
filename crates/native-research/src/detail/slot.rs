@@ -179,7 +179,7 @@ pub static QUERY: Dataset = Dataset {
         LEXICON,
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(SlotDetails::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
 };

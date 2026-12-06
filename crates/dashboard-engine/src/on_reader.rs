@@ -93,7 +93,7 @@ pub(crate) fn way(registration: Registration) -> Result<Way, Refusal> {
         },
         Route::Rows => {
             let served = match registration {
-                Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
+                Registration::Chain(dataset) => matches!(dataset.seed, Seed::Hour | Seed::HourBefore),
                 Registration::Stream(dataset) => dataset.seed == Seed::HourBefore && dataset.kind == Kind::Series,
             };
             if !served {
@@ -378,7 +378,7 @@ impl OnReader {
                     self.put_kept(plan.kept());
                     Err(refusal)
                 }
-                Err(said) => Err(back::refused(UNREADABLE, format!("the hour before {hour} could not be read: its reader stopped: {said}"))),
+                Err(said) => Err(before_stopped(hour, &said)),
             }
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
@@ -535,14 +535,19 @@ impl OnReader {
         let asked_row = vec![Asked { registration: row.0, instance: row.1.clone(), kept: None }];
         let mut plan = Rows::plan(&mut pre, &mut batch, asked_row, &self.facts, run, before, reading);
         let mut work = Work::default();
-        let made = guarded(|| {
-            if plan.has_seeds() {
-                let mut seeds = pre.run(deadline);
-                plan.seed(&mut seeds, &self.reader, &self.facts, &mut work).map_err(refusal)?;
-            }
-            let mut answers = batch.run(deadline);
-            plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work).map_err(|(refused_here, _)| refusal(refused_here))
-        });
+        let seeded = if plan.has_seeds() {
+            let mut seeds = pre.run(deadline);
+            guarded(|| plan.seed(&mut seeds, &self.reader, &self.facts, &mut work).map_err(refusal)).unwrap_or_else(|said| Err(refusal(before_stopped(hour, &said))))
+        } else {
+            Ok(())
+        };
+        let made = match seeded {
+            Ok(()) => guarded(|| {
+                let mut answers = batch.run(deadline);
+                plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work).map_err(|(refused_here, _)| refusal(refused_here))
+            }),
+            Err(refused_here) => Ok(Err(refused_here)),
+        };
         self.counted(2, 1 + u64::from(before.is_some()), work.hours_fed);
         match made {
             Ok(Ok(followed)) => {
@@ -566,6 +571,10 @@ fn shown(made: Assembled, instance: &Instance, hour: i32) -> Result<(Arc<State>,
 
 fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|payload| payload.downcast_ref::<&str>().map(|said| (*said).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default())
+}
+
+fn before_stopped(hour: i32, said: &str) -> recording::Refusal {
+    back::refused(UNREADABLE, format!("the hour before {hour} could not be read: its reader stopped: {said}"))
 }
 
 fn stopped(instance: &Instance, hour: i32, said: &str) -> Refusal {

@@ -72,6 +72,7 @@ pub(crate) fn feed_many(campaign: &Campaign, fed: &[Fed<'_>], stretches: &[(u32,
         };
         let start = match registration.seed() {
             Seed::BranchStart => stretches.first().map_or(first, |&(_, start, _)| start.min(first)),
+            Seed::Hour => first,
             seed => stretches.iter().find(|&&(_, a, b)| (a..=b).contains(&first)).map_or(first, |&(_, a, _)| {
                 if seed == Seed::RunStart { a } else { first.saturating_sub(1).max(a) }
             }),

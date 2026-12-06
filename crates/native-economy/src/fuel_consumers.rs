@@ -43,7 +43,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &FUEL_CONSUMERS,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(FuelConsumers::new(facts), facts, DATASET.inputs),
 };

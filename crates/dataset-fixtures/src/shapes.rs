@@ -709,7 +709,7 @@ pub fn cuts() -> impl Strategy<Value = (Vec<(u16, u8)>, i32)> {
 }
 
 pub fn property(campaign: &Campaign, registration: Registration, instance: &Instance, cases: u32) -> Result<Proof, String> {
-    if registration.seed() == dataset::Seed::HourBefore {
+    if matches!(registration.seed(), dataset::Seed::Hour | dataset::Seed::HourBefore) {
         return Ok(Proof::default());
     }
     let mut proof = check(campaign, registration, instance, &[], 720)?;
