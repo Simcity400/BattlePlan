@@ -38,6 +38,40 @@ pub fn bundled_fonts() -> &'static [BundledFont] {
     &BUNDLED
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ThemeFace {
+    pub family: &'static str,
+    pub bytes: &'static [u8],
+}
+
+const fn face(family: &'static str, bytes: &'static [u8]) -> ThemeFace {
+    ThemeFace { family, bytes }
+}
+
+static THEME_FACES: [ThemeFace; 10] = [
+    face("Fraunces", include_bytes!("../fonts/theme/Fraunces.ttf")),
+    face("Source Serif 4", include_bytes!("../fonts/theme/SourceSerif4.ttf")),
+    face("IBM Plex Mono", include_bytes!("../fonts/theme/IBMPlexMono-Regular.ttf")),
+    face("IBM Plex Mono", include_bytes!("../fonts/theme/IBMPlexMono-SemiBold.ttf")),
+    face("IBM Plex Sans Condensed", include_bytes!("../fonts/theme/IBMPlexSansCondensed-Regular.ttf")),
+    face("IBM Plex Sans Condensed", include_bytes!("../fonts/theme/IBMPlexSansCondensed-SemiBold.ttf")),
+    face("Space Grotesk", include_bytes!("../fonts/theme/SpaceGrotesk.ttf")),
+    face("Space Mono", include_bytes!("../fonts/theme/SpaceMono-Regular.ttf")),
+    face("Space Mono", include_bytes!("../fonts/theme/SpaceMono-Bold.ttf")),
+    face("Manrope", include_bytes!("../fonts/theme/Manrope.ttf")),
+];
+
+pub fn theme_faces() -> &'static [ThemeFace] {
+    &THEME_FACES
+}
+
+fn with_theme_faces(db: &mut fontdb::Database) {
+    for face in &THEME_FACES {
+        let data: FontData = Arc::new(face.bytes);
+        db.load_font_source(fontdb::Source::Binary(data));
+    }
+}
+
 fn sfnt_checksum(data: &[u8]) -> u32 {
     let mut sum = 0u32;
     let mut chunks = data.chunks_exact(4);
@@ -260,12 +294,19 @@ impl Catalogue {
         Arc::clone(SYSTEM.get_or_init(|| {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
+            with_theme_faces(&mut db);
             Arc::new(Catalogue::over(db))
         }))
     }
 
     pub fn system_ready() -> Option<Arc<Catalogue>> {
         SYSTEM.get().cloned()
+    }
+
+    pub fn bundled() -> Catalogue {
+        let mut db = fontdb::Database::new();
+        with_theme_faces(&mut db);
+        Catalogue::over(db)
     }
 
     pub fn named<'a>(fonts: impl IntoIterator<Item = (&'a str, FontData)>) -> Catalogue {
@@ -394,7 +435,10 @@ impl Fonts {
     fn catalogue(&mut self) -> Option<Arc<Catalogue>> {
         if self.catalogue.is_none() {
             self.catalogue = match &self.source {
-                Source::Bundled => None,
+                Source::Bundled => {
+                    static BUNDLED_CATALOGUE: OnceLock<Arc<Catalogue>> = OnceLock::new();
+                    Some(Arc::clone(BUNDLED_CATALOGUE.get_or_init(|| Arc::new(Catalogue::bundled()))))
+                }
                 Source::System => Some(Catalogue::system()),
                 Source::Given(given) => Some(Arc::clone(given)),
             };
