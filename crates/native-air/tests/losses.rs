@@ -9,7 +9,7 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_air::losses::{self, ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSSES, OVERFLOW_WHY, TAKEN_COL, TAKEN_PART, UNATTRIBUTED};
 use native_air::losses_view;
-use replay_data::rows::{AirLossTotalRow, Recorded, TableId, TagNameRow};
+use replay_data::rows::{AirLossEventRow, AirLossTotalRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::series::{HOLDERS, part_key};
 use views::{Beside, Family, OptionValue, Program, Side, Window};
@@ -446,33 +446,52 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
     assert!(butterfly_fn(&taken_opts, h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air loss totals"));
 }
 
-fn loaded_losses(missed: bool) -> Campaign {
-    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, _, ordinal| {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Load {
+    Whole,
+    Missed,
+    PartialFirstHour,
+}
+
+fn loaded_losses(load: Load) -> Campaign {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
         snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
         let lost = (i64::from(ordinal) + 1) * 100_000;
         snapshot(synthetic, TableId::AirLossTotals, &[loss_row(0, KRR_ID, 7, 1, 0, 0, lost, 0)]);
+        if load == Load::PartialFirstHour && run == 1 && ordinal == 0 {
+            synthetic.unavailable_unwritten(&[TableId::AirLossEvents], b"event ledger first/branch/recovery interval is partial").unwrap();
+        } else {
+            snapshot::<AirLossEventRow>(synthetic, TableId::AirLossEvents, &[]);
+        }
     });
-    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+    let last = if load == Load::Missed { 3 } else { 4 };
+    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, last), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
 }
 
 #[test]
 fn air_losses_carry_across_a_load() {
     let instance = LOSSES.instance(LOSSES.defaults());
-    let carried = states(&loaded_losses(false), Registration::Chain(&losses::DATASET), &instance);
+    let carried = states(&loaded_losses(Load::Whole), Registration::Chain(&losses::DATASET), &instance);
     let taken = |state: &State| cell(state, "KRR#0", TAKEN_COL.key).clone();
     assert_eq!([4, 9].map(|hour| taken(&carried[&hour])), [Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap()))], "the recorder counts air losses again from zero after a load, and the branch's losses so far are carried on");
     assert_eq!(cell(&carried[&9], "KRR#0", &format!("{CAUSE_PREFIX}1")), &Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())), "and so is each cause");
-    let lines = series(&loaded_losses(false), Registration::Chain(&losses::DATASET), &instance);
+    let lines = series(&loaded_losses(Load::Whole), Registration::Chain(&losses::DATASET), &instance);
     assert_eq!(lines.at(9, part_key(0, TAKEN_PART)), Held::Value(1_000_000), "the line goes on from the carried total");
 
-    let missed = states(&loaded_losses(true), Registration::Chain(&losses::DATASET), &instance);
+    let missed = states(&loaded_losses(Load::Missed), Registration::Chain(&losses::DATASET), &instance);
     assert_eq!(taken(&missed[&9]), Cell::Value(Value::partial(Fixed::new(900_000, 5).unwrap(), dataset::rows::reason(losses::MISSED_AT_LOAD), Bound::AtLeast)), "hours missed at the load make the carried losses a lower bound");
+
+    let partial = loaded_losses(Load::PartialFirstHour);
+    let read = states(&partial, Registration::Chain(&losses::DATASET), &instance);
+    assert_eq!(taken(&read[&4]), Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), "before the load every event was read");
+    assert_eq!(taken(&read[&9]), Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(losses::MISSED_AT_LOAD), Bound::AtLeast)), "the events of a partial interval after a load are not all recorded, so the losses from it on are a lower bound");
+    assert_eq!(series(&partial, Registration::Chain(&losses::DATASET), &instance).at(9, part_key(0, TAKEN_PART)), Held::AtLeast(1_000_000, Arc::from(losses::MISSED_AT_LOAD)), "and so is the line");
 }
 
 #[test]
 fn air_losses_handed_over_at_a_load_go_on_from_the_bank() {
-    let campaign = loaded_losses(false);
+    let campaign = loaded_losses(Load::Whole);
     let instance = LOSSES.instance(LOSSES.defaults());
     let reg = &losses::DATASET;
     let mut fold = (reg.open)(&instance, &campaign.facts);

@@ -62,7 +62,7 @@ pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], de
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 3,
+    version: 4,
     title: "Air kills & losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded air losses at the hour; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
@@ -70,7 +70,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[REGIONS_PARAM, CAUSES_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, the hours a load missed, or an hour AirLossEvents is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -81,6 +81,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::AirLossTotals, columns: &FIELDS, keyed: false },
+        Input { table: TableId::AirLossEvents, columns: &[], keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -122,7 +123,7 @@ impl Filter {
 }
 
 pub const ABSENT: &str = "AirLossTotals holds no air losses for this country at this hour";
-pub const MISSED_AT_LOAD: &str = "Air losses in hours the recording missed at a load are not counted";
+pub const MISSED_AT_LOAD: &str = "Air losses in hours the recording missed or read only in part are not counted";
 pub const UNATTRIBUTED: &str = "Some events since the totals' start have no recorded country; this country's share of them is not known";
 pub const OVERFLOW_WHY: &str = "Air loss total overflowed or was not recorded at this hour";
 const UNPLACED_WHY: &str = "Some air loss totals could not be placed on a country because who holds a tag is not known at this hour";
@@ -297,6 +298,7 @@ pub struct AirLosses {
     unattributed_flags: (bool, bool),
     stale: bool,
     refused: bool,
+    events_read: bool,
     series: SeriesOut,
     filter: Filter,
 }
@@ -328,6 +330,7 @@ impl AirLosses {
             unattributed_flags: (false, false),
             stale: true,
             refused: false,
+            events_read: false,
             series: SeriesOut::new(ABSENT),
             filter,
         }
@@ -369,6 +372,7 @@ impl AirLosses {
             w.u64(self.seen_holders);
             w.bool(self.unattributed_flags.0);
             w.bool(self.unattributed_flags.1);
+            w.bool(self.events_read);
         })
     }
 
@@ -539,6 +543,7 @@ impl Fold for AirLosses {
         let holding = held.holding();
         let holders_in = at.input(0);
         let table = at.input(2);
+        let events = at.input(3);
 
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
@@ -546,6 +551,11 @@ impl Fold for AirLosses {
         self.seen_holders = holding.version();
 
         let mut all = table.whole || table.moved || held.renamed() || held.whole();
+        if events.complete() {
+            self.events_read = true;
+        } else if self.events_read {
+            all |= self.bank.miss();
+        }
         if !table.complete() {
             self.raw_rows.clear();
             self.by_holder.clear();
@@ -661,9 +671,12 @@ impl Fold for AirLosses {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        let (bank, banked) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked));
+        let (mut bank, banked, events_read) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked), self.events_read);
+        if events_read {
+            bank.miss();
+        }
         *self = AirLosses::filtered(self.filter.clone());
-        (self.bank, self.banked) = (bank, banked);
+        (self.bank, self.banked, self.events_read) = (bank, banked, events_read);
         shown.clear();
         shown.reset(build_columns(&self.causes));
         shown.populate(Population::default());
@@ -701,7 +714,8 @@ impl Fold for AirLosses {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the air losses' loose fields are not one record".to_owned());
         };
-        (self.stale, self.refused, self.seen_holders, self.unattributed_flags) = handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?))))?;
+        (self.stale, self.refused, self.seen_holders, self.unattributed_flags, self.events_read) =
+            handover::read("air losses' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?), r.bool()?)))?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.series.import(handover::SERIES, records)?;

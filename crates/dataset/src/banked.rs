@@ -83,6 +83,14 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         self.flags.remove(&STALE);
     }
 
+    pub fn miss(&mut self) -> bool {
+        if self.missed() {
+            return false;
+        }
+        self.flags.insert(MISSED, ());
+        true
+    }
+
     pub fn joined(&mut self, missed: bool) {
         let held: Vec<(K, [i64; N])> = self.held.iter().map(|(&key, &counts)| (key, counts)).collect();
         for (key, counts) in held {

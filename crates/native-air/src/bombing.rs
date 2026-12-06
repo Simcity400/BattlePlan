@@ -32,7 +32,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);
 
 pub static BOMBING: Descriptor = Descriptor {
     name: "air.bombing",
-    version: 3,
+    version: 4,
     title: "Bombing damage breakdown",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began",
@@ -40,7 +40,7 @@ pub static BOMBING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[DIRECTION],
-    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become partial with their named reason (or not recorded when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
+    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become at-least lower bounds with their named reason (at least zero when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
 };
 
 const BOMBING_FIELDS: [&str; 6] = ["attacker", "victim", "state", "building_type", "cause", "amount_raw"];
@@ -68,7 +68,7 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
-pub const GAP_BEFORE: &str = "Bombing damage or country links had an unread gap before this hour";
+pub const MISSED_HOURS: &str = "Bombing in hours the recording missed or read only in part is not counted";
 pub const UNSUPPORTED_CAUSE: &str = "Some of this country's building damage has an unsupported cause; whether it was aircraft bombing is not known";
 pub const UNATTRIBUTED_TAKEN: &str = "Some bombing damage had no resolved victim";
 pub const UNATTRIBUTED_DEALT: &str = "Some bombing damage had no recorded attacker";
@@ -100,7 +100,7 @@ fn partial_text(value: &str, why: &str) -> TextValue {
 fn fixed7(raw: i128, partial: Option<&str>) -> Value {
     match Fixed::new(raw, 7) {
         Ok(fixed) => match partial {
-            Some(why) => Value::partial(fixed, reason(why), Bound::Partial),
+            Some(why) => Value::partial(fixed, reason(why), Bound::AtLeast),
             None => Value::known(fixed),
         },
         Err(_) => Value::NotRecorded(reason(DAMAGE_OUT_OF_RANGE)),
@@ -419,7 +419,7 @@ impl Bombing {
     fn partial_reason(&self, slot: u32) -> Option<String> {
         let mut reasons: Vec<&'static str> = Vec::new();
         if self.had_gap_before {
-            reasons.push(GAP_BEFORE);
+            reasons.push(MISSED_HOURS);
         }
         if self.unsupported_all || self.unsupported_slots.contains_key(&slot) {
             reasons.push(UNSUPPORTED_CAUSE);
@@ -498,7 +498,7 @@ impl Bombing {
         let total = self.damage.get(&slot).map_or(0, CountryDamage::total);
         let (whole_value, whole_comp) = if buildings.is_empty() {
             match partial.as_deref() {
-                Some(why) => (Value::NotRecorded(reason(why)), Some(known_text(why))),
+                Some(why) => (fixed7(0, Some(why)), Some(known_text(why))),
                 None => (Value::Zero, None),
             }
         } else {

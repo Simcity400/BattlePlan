@@ -7,6 +7,8 @@ use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, TableId};
+
+use crate::bombing::MISSED_HOURS;
 use widget_core::model::{Cell, CodecError, Column, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Value};
 
@@ -39,7 +41,7 @@ pub const TOTAL_COL: ColumnSpec = ColumnSpec::new(
 
 pub static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
-    version: 2,
+    version: 3,
     title: "Bombing damage totals by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded aircraft bombing totals at the hour",
@@ -47,7 +49,7 @@ pub static BOMBING_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; countries with no aircraft bombing totals are absent, never zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's, at least when the join missed hours",
+    missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; countries with no aircraft bombing totals are absent, never zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, the hours a load missed, or an hour BuildingBombingDamage is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound",
 };
 
 const FIELDS: [&str; 2] = ["dealt", "taken"];
@@ -58,6 +60,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::BombingTotals, columns: &FIELDS, keyed: false },
+        Input { table: TableId::BuildingBombingDamage, columns: &[], keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::BranchStart,
@@ -66,7 +69,6 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const ABSENT: &str = "BombingTotals holds no aircraft bombing damage for this country at this hour";
-pub const MISSED_AT_LOAD: &str = "Bombing in hours the recording missed at a load is not counted";
 
 const SCALARS: u8 = handover::OWN;
 const RAW: u8 = handover::OWN + 1;
@@ -239,6 +241,7 @@ pub struct BombingTotals {
     global_flags: (bool, bool, bool),
     stale: bool,
     refused: bool,
+    events_read: bool,
 }
 
 impl Default for BombingTotals {
@@ -261,6 +264,7 @@ impl BombingTotals {
             global_flags: (false, false, false),
             stale: true,
             refused: false,
+            events_read: false,
         }
     }
 
@@ -289,6 +293,7 @@ impl BombingTotals {
             w.bool(self.global_flags.0);
             w.bool(self.global_flags.1);
             w.bool(self.global_flags.2);
+            w.bool(self.events_read);
         })
     }
 
@@ -354,7 +359,7 @@ impl BombingTotals {
             return;
         };
         let unsupported = global.2 || totals.unsupported_rows > 0;
-        let missed = self.bank.missed().then_some(MISSED_AT_LOAD);
+        let missed = self.bank.missed().then_some(MISSED_HOURS);
         let taken_why = join_all(&[global.0.then_some(UNATTRIBUTED_TAKEN), unsupported.then_some(UNSUPPORTED_CAUSE), missed]);
         let dealt_why = join_all(&[global.1.then_some(UNATTRIBUTED_DEALT), unsupported.then_some(UNSUPPORTED_CAUSE), missed]);
         let total_unattr = match (global.0, global.1) {
@@ -411,6 +416,7 @@ impl Fold for BombingTotals {
         let holding = held.holding();
         let holders_in = at.input(0);
         let table = at.input(2);
+        let events = at.input(3);
 
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
@@ -418,6 +424,11 @@ impl Fold for BombingTotals {
         self.seen_holders = holding.version();
 
         let mut all = table.whole || table.moved || held.renamed() || held.whole();
+        if events.complete() {
+            self.events_read = true;
+        } else if self.events_read {
+            all |= self.bank.miss();
+        }
         if !table.complete() {
             self.raw_rows.clear();
             self.by_holder.clear();
@@ -503,9 +514,12 @@ impl Fold for BombingTotals {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        let (bank, banked) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked));
+        let (mut bank, banked, events_read) = (std::mem::take(&mut self.bank), std::mem::take(&mut self.banked), self.events_read);
+        if events_read {
+            bank.miss();
+        }
         *self = BombingTotals::new();
-        (self.bank, self.banked) = (bank, banked);
+        (self.bank, self.banked, self.events_read) = (bank, banked, events_read);
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
@@ -542,7 +556,8 @@ impl Fold for BombingTotals {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the bombing totals' loose fields are not one record".to_owned());
         };
-        (self.stale, self.refused, self.seen_holders, self.global_flags) = handover::read("bombing totals' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?, r.bool()?))))?;
+        (self.stale, self.refused, self.seen_holders, self.global_flags, self.events_read) =
+            handover::read("bombing totals' fields", bytes, |r| Ok((r.bool()?, r.bool()?, r.u64()?, (r.bool()?, r.bool()?, r.bool()?), r.bool()?)))?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.bank.import(BANK, records)?;
