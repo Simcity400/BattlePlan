@@ -90,7 +90,6 @@ content-reader-layers = { workspace = true, features = ["test-support"] }
 content-reader-script = { workspace = true, features = ["test-support"] }
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
-replay-tools.workspace = true
 replay = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
 engine-heap.workspace = true
@@ -134,7 +133,6 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
@@ -160,7 +158,6 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }

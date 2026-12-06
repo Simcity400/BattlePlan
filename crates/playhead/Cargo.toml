@@ -22,10 +22,6 @@ replay-data.workspace = true
 serde_json = { workspace = true, optional = true }
 
 [[bin]]
-name = "playhead-bench"
-required-features = ["bench"]
-
-[[bin]]
 name = "log-lane-bench"
 required-features = ["bench"]
 

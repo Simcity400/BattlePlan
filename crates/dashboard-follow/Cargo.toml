@@ -23,10 +23,6 @@ rmp-serde.workspace = true
 serde_json.workspace = true
 
 [[bin]]
-name = "follow-bench"
-required-features = ["bench"]
-
-[[bin]]
 name = "follow-log-bench"
 required-features = ["bench"]
 
@@ -72,7 +68,6 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
@@ -105,7 +100,6 @@ replay = { workspace = true, features = ["default", "recorded", "recording", "te
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
