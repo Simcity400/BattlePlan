@@ -3286,7 +3286,10 @@ fn damaged_image_data_and_missing_restored_backdrops_are_reported() {
 
     let run = Run::new("restored-backdrop");
     let mut restored = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
-    restored["appearance"]["backdrop"]["kind"] = json!({ "Image": "gone.png" });
+    let mut pictured = named_theme("theme-pictured");
+    pictured["style"]["backdrop"] = json!({ "Image": "gone.png" });
+    restored["themes"] = json!([pictured]);
+    restored["appearance"]["theme"] = json!("theme-pictured");
     run.play(script([vec![frames(1), app(json!({ "Settings": restored })), frames(1), json!("settle"), frames(1)]]), &[]);
     let start_again = run.play(script([vec![frames(2), json!("settle"), frames(2)]]), &[]);
     assert!(notices(&start_again).iter().any(|text| text.contains("gone.png")), "a restored backdrop whose image is gone is reported at start: {:?}", notices(&start_again));
