@@ -1126,8 +1126,7 @@ fn run_point(c: &Context<'_, '_>, line: &Line, it: &Item<'_>) -> Option<RunPoint
     let first = it.facts.first()?;
     let mid = f32::midpoint(0.0, line.height);
     let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
-    let panel = cx.ink(scene_style::ColourRole::GlassPanelFlat);
-    let fill = Color::rgba(panel.r(), panel.g(), panel.b(), u8::MAX);
+    let fill: Color = cx.tokens.colour(scene_style::ColourRole::GlassPanel).over(cx.tokens.colour(scene_style::ColourRole::SurfaceCanvas)).into();
     let marks = vec![Mark::Diamond { centre: Point::new(0.0, mid), half, fill, edge: cx.ink(st.sub_ink), stroke: st.mark_stroke }];
     Some(RunPoint { key: Key::of(("timeline", "run point", first.key.as_str())), at: c.data(it.start) + f32::midpoint(0.0, 1.0), marks, stamp: Stamp::fresh() })
 }
@@ -1180,7 +1179,7 @@ fn place_of(c: &Context<'_, '_>, scale: Scale, step: i32, kind: Kind, items: &[I
     let st = &c.cx.styles.timeline;
     let it = &items[k];
     let Some((text, _)) = label_of(it, caches) else { return Place::Hidden };
-    if it.shape == Shape::Event || c.geo.compact {
+    if it.shape == Shape::Event || kind == Kind::Group || c.geo.compact {
         return Place::Hidden;
     }
     let end_now = if it.open { m_end(c) } else { it.end };
