@@ -350,6 +350,7 @@ proptest! {
 
 fn legend_of(keys: &[String]) -> TimeChartModel {
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
+    b.legend(true);
     for (i, k) in keys.iter().enumerate() {
         b.line(k, who(&format!("A country with a long name, number {k}"), (i % 20) as u8)).reading(H1936, known(10));
     }
