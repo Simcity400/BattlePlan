@@ -2711,10 +2711,15 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
     assert_eq!(tip.hour, Some(at), "the values are dated at the hovered hour");
     assert_eq!(d.layout.hover.as_ref().and_then(|h| h.nearest.as_ref()).map(RowKey::as_str), Some("GER"), "the exact values place the pointer's nearest line");
 
-    let moved = ChartState { hover: Some(at + 1), ..arrived.clone() };
+    let moved = ChartState { hover: Some(at + 1), ..arrived };
     assert_eq!(moved.wanted(&m), Some(at + 1), "moving on asks for the new hour");
     let d = draw(&kit, &m, None, &moved, 800.0, 320.0);
-    assert_eq!(value(&crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at + 1)).unwrap(), "German Reich"), Some(TipValue::Figure("184 – 199".into())), "another hour's values are never shown for it");
+    let held = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at + 1)).unwrap();
+    assert_eq!((value(&held, "German Reich"), held.hour, held.note.as_deref()), (Some(TipValue::Figure("191".into())), Some(at), None), "while the new hour is read the last exact tooltip holds, dated at its own hour, never dashes or ranges: {held:?}");
+    let next = read_at(at + 1, &[("GER", "German Reich", crate::Role::Primary, 192), ("GER~0", "Military", crate::Role::Part, 66), ("ITA", "Italy", crate::Role::Primary, 75)]);
+    let d = draw(&kit, &m, None, &moved.read(at + 1, Ok(next)), 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at + 1)).unwrap();
+    assert_eq!((value(&tip, "German Reich"), tip.hour), (Some(TipValue::Figure("192".into())), Some(at + 1)), "and gives way to the new hour's values once they arrive");
 
     let unread = hovered.read(at, Err(reason("The collector was not attached at this hour.")));
     let d = draw(&kit, &m, None, &unread, 800.0, 320.0);
@@ -2723,6 +2728,26 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
 
     let exact = ChartState { hover: Some(H1936 + 127), ..ChartState::default() };
     assert_eq!(exact.wanted(&parted(false)), None, "a chart that holds every hour asks for nothing");
+}
+
+#[test]
+fn a_stacked_hover_waiting_for_its_hour_says_so_instead_of_dashes_and_stray_dates() {
+    use widget_core::model::series::{Exact, Summary, flag};
+    let held = Summary { first: 20.0, last: 20.0, min: 20.0, max: 20.0, flags: flag::VALUE | flag::EXACT, ..Summary::EMPTY };
+    let unread = Summary { flags: flag::MISSING, ..Summary::EMPTY };
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 127, "Line Battalions", Format::Integer);
+    b.line("inf", who("Infantry Battalions", 0)).window(6, H1936, vec![held, held], Some(Exact::new(0, vec![(20, 20), (20, 20)])), None);
+    b.line("mob", who("Mobile Battalions", 1)).window(6, H1936, vec![unread, unread], None, None);
+    let m = b.build().unwrap().into_model();
+    let at = H1936 + 20;
+    let kit = Kit::new();
+    let hovered = ChartState { hover: Some(at), ..ChartState::default() };
+    assert_eq!(hovered.wanted(&m), Some(at), "the summarised column asks for its exact hour");
+    let d = draw(&kit, &m, None, &hovered, 800.0, 320.0);
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
+    let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
+    assert!(matches!(row("Mobile Battalions").value, TipValue::Pending(_)) && row("Mobile Battalions").hour.is_none(), "a layer this column cannot sum waits for the hour, with no date of its own: {tip:?}");
+    assert!(matches!(row(crate::family::TOTAL).value, TipValue::Pending(_)), "and so does the total: {tip:?}");
 }
 
 #[test]
