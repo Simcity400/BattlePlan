@@ -751,6 +751,8 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     assert!(shown.windows(2).all(|w| model.rows().info(at(w[0].as_str()).unwrap()).hour >= model.rows().info(at(w[1].as_str()).unwrap()).hour), "newest first: {shown:?}");
     assert_eq!(model.spec().end_note.as_deref(), Some(format!("{} Events", tops.len()).as_str()));
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
+    let (when, event, flags) = (model.look(model.column("when").unwrap()), model.look(model.column("event").unwrap()), model.look(model.column("who").unwrap()));
+    assert!(!when.hideable && !event.hideable && flags.hideable, "a compact feed keeps each event's name beside its date and gives up the flags first");
 
     let quiet = DEFAULT.options([("warAndPeace".to_owned(), OptionValue::Toggle(false)), ("worldNews".to_owned(), OptionValue::Toggle(false))]).unwrap();
     let quiet = (*feed_table(&quiet, &page, &beside, 6).unwrap()).clone();

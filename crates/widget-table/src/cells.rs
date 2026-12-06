@@ -185,12 +185,12 @@ impl CellCx<'_, '_> {
         self.whole_figure(right, f, value, role, ink, room)
     }
 
-    fn operand(&mut self, field: Field, f: &Formatted, right: f32, room: f32, ink: Color) -> f32 {
+    fn operand(&mut self, field: Field, f: &Formatted, value: Option<&Value>, right: f32, room: f32, ink: Color) -> f32 {
         if f.look.is_missing() {
             return self.missing(field, f, true, right - room, right);
         }
         let role = self.figure_font();
-        self.figure_in(field, f, right, room, role, ink)
+        self.value_in(field, f, value, right, room, role, ink)
     }
 
     fn tone(&self, tone: Tone) -> Color {
@@ -658,7 +658,7 @@ fn stock(cc: &mut CellCx<'_, '_>, form: StockForm, operands: &[Item<'_>], ai: bo
             for (k, o) in operands.iter().enumerate() {
                 let r = left + slot * (k as f32 + 1.0) - st.operator_slot;
                 let ink = if short(o) { cc.ink(st.negative_ink) } else { cc.primary() };
-                cc.operand(o.field, o.text(), r, slot - st.operator_slot, ink);
+                cc.operand(o.field, o.text(), o.value(), r, slot - st.operator_slot, ink);
                 printed.push(o.text().drawn.clone());
                 let op = match k {
                     0 => Some("\u{2212}"),
@@ -702,7 +702,7 @@ fn pair(cc: &mut CellCx<'_, '_>, a: &Item<'_>, b: &Item<'_>, (la, lb): (&str, &s
     let gap = f32::midpoint(st.bar_gap, 0.0);
     for (i, l, r) in [(a, left, mid - gap), (b, mid + gap, right)] {
         let ink = cc.primary();
-        cc.operand(i.field, i.text(), r, r - l, ink);
+        cc.operand(i.field, i.text(), i.value(), r, r - l, ink);
     }
     if !split.is_empty() {
         let y = (cc.height - st.pair_bar_gap - st.pair_bar_height).round();
