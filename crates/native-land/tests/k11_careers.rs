@@ -416,7 +416,7 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     let states = bake::testing::states(&camp, reg, &inst);
 
     assert_eq!(top_commander_of("K00", &states[&20]), Ok(Followed::Row(handle(1).to_string())), "Varo Quill outranks Tarn Vale and admiral Ossa Brine");
-    assert_eq!(top_commander_of("K01", &states[&20]), Ok(Followed::Absent("K01 has no serving army commander at this hour.".to_owned())), "no serving commander is a known absence, not an unread fact");
+    assert_eq!(top_commander_of("K01", &states[&20]), Ok(Followed::Absent(native_land::leader_choices::NO_COMMANDER.to_owned())), "no serving commander is a known absence, not an unread fact");
     assert_eq!(top_commander_of("K01", &states[&55]), Ok(Followed::Row(handle(4).to_string())), "Mirel Kest serves K01 after hour 50");
 
     let two = handle(2).to_string();
