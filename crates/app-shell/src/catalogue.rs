@@ -152,7 +152,6 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "diplomatic-relations",
             "volunteers",
             "diplomatic-pacts",
-            "territory-breakdown",
             "faction-strength",
         ],
     ),
@@ -162,7 +161,6 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "factories",
             "equipment-produced",
             "production-lines",
-            "production-spending",
             "equipment-stockpile",
             "equipment-designs",
             "resource-balance",
@@ -218,12 +216,15 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("army-size", &["race", "lines", "mix", "breakdown"]),
     ("autonomy", &["meters", "lines"]),
     ("casualties", &["butterfly", "race"]),
+    ("bombing-damage-breakdown", &["parts", "ring", "mosaic"]),
     ("casualties-between", &["matrix", "opponents"]),
-    ("construction-spending", &["parts", "default", "mosaic"]),
+    ("casualties-breakdown", &["parts", "ring", "mosaic"]),
+    ("construction-spending", &["parts", "ring", "mosaic"]),
     ("decryption", &["ciphers", "matrix"]),
     ("division-equipment", &["equipment", "template"]),
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
     ("eapm", &["graph", "table"]),
+    ("equipment-losses", &["parts", "ring", "mosaic"]),
     ("equipment-produced", &["race", "lines"]),
     ("equipment-stockpile", &["bars", "time"]),
     ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
@@ -240,8 +241,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("nuclear-arsenal", &["race", "lines", "mix"]),
     ("occupation-reserve-manpower", &["main", "breakdown"]),
     ("occupation-trend", &["race", "lines", "mix"]),
-    ("political-power-spending-breakdown", &["parts", "default", "mosaic"]),
-    ("production-spending", &["parts", "default", "mosaic"]),
+    ("political-power-spending-breakdown", &["parts", "ring", "mosaic"]),
     ("raid-tally", &["race", "lines"]),
     ("resource-balance", &["bars", "time"]),
     ("special-projects", &["live", "history"]),
@@ -305,12 +305,10 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("diplomatic-relations", Icon::Handshake),
     ("volunteers", Icon::Flows),
     ("diplomatic-pacts", Icon::Link),
-    ("territory-breakdown", Icon::Sunburst),
     ("faction-strength", Icon::Shield),
     ("factories", Icon::Factory),
     ("equipment-produced", Icon::Layers),
     ("production-lines", Icon::Grid),
-    ("production-spending", Icon::Sunburst),
     ("equipment-stockpile", Icon::Grid),
     ("equipment-designs", Icon::Layers),
     ("resource-balance", Icon::Layers),
@@ -526,7 +524,7 @@ const RANGED: &[&str] = &[
     "diplomatic-pacts", "division-log", "dockyard-spending", "equipment-produced", "equipment-stockpile", "espionage-log", "event-choices", "event-feed",
     "experience", "faction-strength", "faction-upgrades", "factions", "factories", "fuel-branches", "fuel", "game-score", "idea-timeline", "land-battles",
     "lend-lease-balance", "market-ledger", "military-factory-spending", "naval-battles", "naval-losses", "naval-supremacy", "navy-size", "nuclear-arsenal",
-    "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "production-spending", "raid-log", "raid-tally", "resource-balance",
+    "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "raid-log", "raid-tally", "resource-balance",
     "ruling-party", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
     "weather-by-region", "world-tension",
 ];
@@ -553,7 +551,7 @@ fn spans_time(program: views::Program) -> bool {
 }
 
 pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
-    if view.ranked() {
+    if view.ranked() || view.family == views::Family::Breakdown {
         return vec![TimeKind::Follow, TimeKind::Pin];
     }
     let kind = old_kind(view);

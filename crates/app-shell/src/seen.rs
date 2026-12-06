@@ -145,14 +145,15 @@ impl Seen {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Settings, .. } => Some(*placement),
             _ => None,
         };
-        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some()) || self.spots.len() != widgets.len() {
+        if self.rebuilt > 0 || moved || open.is_some() || self.spots.iter().any(|spot| spot.table.is_some() || spot.drilled.is_some()) || self.spots.len() != widgets.len() {
             self.spots = widgets
                 .iter()
                 .enumerate()
                 .filter_map(|(at, widget)| {
                     let held = self.widgets.get(&widget.placement)?;
                     let table = (open == Some(widget.placement)).then(|| dashboard.table_menu(at)).flatten();
-                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table })
+                    let drilled = (open == Some(widget.placement)).then(|| dashboard.drilled(at)).flatten();
+                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled })
                 })
                 .collect();
         }

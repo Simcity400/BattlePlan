@@ -12,7 +12,8 @@ use game_model::war_overview::World;
 use replay_data::rows::TableId;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Program, Read, Side, View};
-use widget_breakdown::{BreakdownBuilder, BreakdownModel, Form, Tint, Who};
+use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
+use widget_breakdown::{BreakdownModel, Detail, Form, Pair, Who};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Table, Valid, Writer};
 use widget_core::{Art, Bound, Fixed, Format, Text, TextValue, Value};
@@ -1027,20 +1028,20 @@ impl Fold for CasualtyBreakdownFold {
     }
 }
 
-pub const FORM: OptionSpec = OptionSpec {
-    name: "form",
-    label: "Layout",
-    kind: OptionKind::Choice { choices: &[("ring", "Ring"), ("parts", "Parts"), ("mosaic", "Mosaic")], default: "ring" },
+pub const MEASURE: OptionSpec = OptionSpec {
+    name: "measure",
+    label: views::MEASURE,
+    kind: OptionKind::Choice { choices: &[("taken", "Casualties Taken"), ("dealt", "Casualties Dealt")], default: "taken" },
 };
 
-pub const NAMES_IN_RING: OptionSpec = OptionSpec {
-    name: "namesInRing",
-    label: "Names In Ring",
-    kind: OptionKind::Toggle { default: true },
-};
+pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By", kind: OptionKind::Choice { choices: &[("war", "War"), ("enemy", "Enemy")], default: "war" } };
 
-const VIEW_OPTIONS: &[OptionSpec] = &[COUNTRY, FORM, NAMES_IN_RING];
-const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }];
+const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }];
+
+pub const TITLE: &str = "Casualties Breakdown";
+pub const CASUALTIES: &str = "Casualties";
+pub const TAKEN_FROM: &str = "Taken From";
+pub const DEALT_TO: &str = "Dealt To";
 
 fn cell_text<'t>(t: &'t Table, row: usize, col: usize) -> Option<&'t str> {
     t.cell(row, col).text().and_then(TextValue::text).map(|s| s.as_str())
@@ -1187,42 +1188,69 @@ fn enemies_name(children: &[ChildEntry]) -> TextValue {
 
 pub(crate) const NO_CASUALTIES: &str = "No war casualties by this date.";
 
-fn project_breakdown(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    if let Some(why) = &state.missing {
-        return Err(why.to_string());
+pub fn war_year(key: &str) -> Option<String> {
+    let id = key.strip_prefix(OWN_PREFIX).unwrap_or(key);
+    let hour = id.split_once('.')?.0.parse::<i32>().ok()?;
+    widget_core::date::date_parts(hour).map(|d| d.year)
+}
+
+fn named_text(t: &TextValue, fallback: &str) -> String {
+    t.text().map_or_else(|| fallback.to_owned(), |s| s.as_str().to_owned())
+}
+
+fn titled(name: &str) -> String {
+    format!("{name} {CASUALTIES}")
+}
+
+struct Pairs {
+    read: Option<crate::casualties_between::ReadPairs>,
+    me: Option<u64>,
+}
+
+impl Pairs {
+    fn of(beside: &Beside<'_>, tag: &str) -> Pairs {
+        let read = match beside.of(&crate::casualty_pairs::CASUALTY_PAIRS) {
+            Some(Side::Read(state)) => crate::casualties_between::read_pairs(state).ok(),
+            _ => None,
+        };
+        let me = read.as_ref().and_then(|r| crate::casualties_between::resolve_subject(&r.owners, tag).ok());
+        Pairs { read, me }
     }
-    let tag = options.country(COUNTRY.name).ok_or(CHOOSE)?;
+
+    fn entity(&self, key: &str) -> Option<u64> {
+        let r = self.read.as_ref()?;
+        r.owners.values().find(|o| o.key.as_str() == key).or_else(|| r.owners.values().find(|o| matches_owner_key(o.key.as_str(), key))).map(|o| o.entity)
+    }
+
+    fn value(&self, from: u64, to: u64) -> Value {
+        self.read.as_ref().and_then(|r| r.pairs.get(&(from, to)).cloned()).unwrap_or(Value::Zero)
+    }
+
+    fn detail(&self, enemy: u64) -> Option<Detail> {
+        let me = self.me?;
+        Some(Detail::Pair(Pair { left: TAKEN_FROM.into(), right: DEALT_TO.into(), taken: self.value(enemy, me), dealt: self.value(me, enemy) }))
+    }
+}
+
+fn by_war(tag: &str, state: &State, beside: &Beside<'_>, pairs: &Pairs) -> Result<Parts, String> {
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| format!("wars.casualty-breakdown holds no {key} column"));
     let (owner_col, part_col, parent_col, name_col, value_col, comp_col) = (col(OWNER.key)?, col(PART.key)?, col(PARENT.key)?, col(NAME.key)?, col(VALUE)?, col(COMPOSITION.key)?);
     let (paint_col, art_col, last_col) = (t.column(PAINT.key), t.column(ART.key), t.column(LAST_HOUR.key));
-
-    let form = match options.choice(FORM.name) {
-        "parts" => Form::Parts,
-        "mosaic" => Form::Mosaic,
-        _ => Form::Ring,
-    };
-    let names_in_ring = options.toggle(NAMES_IN_RING.name);
-
     let Some((owner_key, whole_row)) = resolve_owner(t, owner_col, part_col, last_col, tag)? else {
         if let Some(status_row) = (0..t.len()).find(|&r| cell_text(t, r, owner_col) == Some(STATUS_OWNER) && cell_text(t, r, part_col).is_none()) {
             let whole = t.cell(status_row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
-            let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-            b.unit("Casualties").names_in_ring(names_in_ring).whole(whole);
-            if let Some(note) = cell_text(t, status_row, comp_col) {
-                b.unsplit(note);
-            }
-            return b.build().map_err(|e| e.to_string());
+            let mut out = Parts::new(Format::Integer, whole);
+            out.unsplit = cell_text(t, status_row, comp_col).map(str::to_owned);
+            return Ok(out);
         }
-        let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-        b.unit("Casualties").names_in_ring(names_in_ring).empty(NO_CASUALTIES);
-        return b.build().map_err(|e| e.to_string());
+        let mut out = Parts::new(Format::Integer, Value::Zero);
+        out.empty = Some(NO_CASUALTIES.to_owned());
+        return Ok(out);
     };
-
     let war_labels = read_war_labels(beside);
     let whole = t.cell(whole_row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
     let unsplit = cell_text(t, whole_row, comp_col).map(str::to_owned);
-
     let mut war_rows: Vec<(String, usize)> = Vec::new();
     let mut children_by_war: HashMap<String, Vec<ChildEntry>> = HashMap::new();
     for row in 0..t.len() {
@@ -1243,8 +1271,7 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
             }
         }
     }
-
-    let mut parts: Vec<WarPart> = Vec::with_capacity(war_rows.len());
+    let mut wars: Vec<WarPart> = Vec::with_capacity(war_rows.len());
     for (war_key, row) in war_rows {
         let neutral = war_key.starts_with('~');
         let mut children = children_by_war.remove(&war_key).unwrap_or_default();
@@ -1261,41 +1288,24 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
         };
         let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
         let note = cell_text(t, row, comp_col).map(str::to_owned);
-        parts.push(WarPart { key: war_key, neutral, name, value, note, children });
+        wars.push(WarPart { key: war_key, neutral, name, value, note, children });
     }
-
-    parts.sort_by(|a, b| a.neutral.cmp(&b.neutral).then_with(|| sort_key(&a.value).cmp(&sort_key(&b.value))).then_with(|| a.key.cmp(&b.key)));
-
-    let mut b = BreakdownBuilder::new(hour, form, "Lost", Format::Integer);
-    b.unit("Casualties").names_in_ring(names_in_ring).whole(whole);
-    if let Some(why) = unsplit.as_deref() {
-        b.unsplit(why);
-    }
-    let mut colour_index = 0usize;
-    for war in parts {
-        let tint = if war.neutral {
-            Tint::Neutral
-        } else {
-            let tint = u8::try_from(colour_index).map_or(Tint::Neutral, Tint::Of);
-            colour_index += 1;
-            tint
-        };
-        let war_who = Who::unpainted(war.name);
-        let row = b.part(&war.key, war_who, war.value);
-        if let Some(note) = war.note.as_deref() {
-            row.note(note);
+    wars.sort_by(|a, b| a.neutral.cmp(&b.neutral).then_with(|| sort_key(&a.value).cmp(&sort_key(&b.value))).then_with(|| a.key.cmp(&b.key)));
+    let mut out = Parts::new(Format::Integer, whole);
+    out.unsplit = unsplit;
+    for war in wars {
+        let war_name = named_text(&war.name, &war.key);
+        let mut part = Part::new(war.key.clone(), Who::unpainted(war.name.clone()), war.value).title(titled(&war_name));
+        part.note = war.note;
+        if !war.neutral {
+            part.qualify = [war_year(&war.key), war.children.first().map(|c| named_text(&c.name, &c.key))].into_iter().flatten().collect();
         }
-        let base_labels: Vec<String> = war.children.iter().map(|c| c.name.text().map_or_else(|| c.key.clone(), |t| t.as_str().to_owned())).collect();
+        let base_labels: Vec<String> = war.children.iter().map(|c| named_text(&c.name, &c.key)).collect();
         let dates: Vec<Option<String>> = war.children.iter().map(|c| c.last_hour.map(format_day)).collect();
-        let entries: Vec<LabelEntry<'_>> = war
-            .children
-            .iter()
-            .enumerate()
-            .map(|(i, c)| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: c.key.as_str() })
-            .collect();
+        let entries: Vec<LabelEntry<'_>> = war.children.iter().enumerate().map(|(i, c)| LabelEntry { label: base_labels[i].as_str(), departed_date: dates[i].as_deref(), fallback_suffix: c.key.as_str() }).collect();
         let labels = disambiguate_labels(&entries);
         for (child, label) in war.children.into_iter().zip(labels) {
-            let name = with_label(&child.name, label);
+            let name = with_label(&child.name, label.clone());
             let who = match child.paint {
                 Some(Paint::Role(_)) | None => Who::unpainted(name),
                 Some(paint) => Who::new(name, paint),
@@ -1304,24 +1314,100 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
                 Some(art) => who.art(art),
                 None => who,
             };
-            let crow = b.child(&war.key, &child.key, who, tint, child.value);
-            if let Some(note) = child.note.as_deref() {
-                crow.note(note);
+            if let Some(d) = pairs.entity(&child.key).and_then(|e| pairs.detail(e)) {
+                out.details.push((Some(widget_breakdown::child_key(&war.key, &child.key)), d));
             }
+            let mut enemy = Part::new(child.key, who, child.value).title(titled(&label));
+            enemy.note = child.note;
+            part.children.push(enemy);
         }
+        out.parts.push(part);
     }
-    b.build().map_err(|e| e.to_string())
+    Ok(out)
 }
 
-pub static DEFAULT: View = View {
+fn by_enemy(tag: &str, dealt: bool, whole: Option<Value>, pairs: &Pairs) -> Result<Parts, String> {
+    let read = pairs.read.as_ref().ok_or_else(|| "The recording holds no casualties between countries at this hour.".to_owned())?;
+    let me = pairs.me.ok_or_else(|| format!("No country holds {tag} at this hour"))?;
+    let mut parts = Vec::new();
+    for (&(from, to), value) in &read.pairs {
+        let enemy = match (dealt, from == me, to == me) {
+            (true, true, _) => to,
+            (false, _, true) => from,
+            _ => continue,
+        };
+        let Some(owner) = read.owners.get(&enemy) else { continue };
+        let name = named_text(&owner.name, &owner.tag);
+        let who = match owner.paint {
+            Some(Paint::Role(_)) | None => Who::unpainted(owner.name.clone()),
+            Some(p) => Who::new(owner.name.clone(), p),
+        };
+        let who = match &owner.art {
+            Some(a) => who.art(a.clone()),
+            None => who,
+        };
+        parts.push((owner.key.as_str().to_owned(), Part::new(owner.key.as_str(), who, value.clone()).title(titled(&name)), enemy));
+    }
+    let values: Vec<&Value> = parts.iter().map(|(_, p, _)| &p.value).collect();
+    let total = Value::sum(values).unwrap_or_else(|_| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
+    let mut out = Parts::new(Format::Integer, whole.unwrap_or(total));
+    for (key, part, enemy) in parts {
+        if let Some(d) = pairs.detail(enemy) {
+            out.details.push((Some(key), d));
+        }
+        out.parts.push(part);
+    }
+    if out.parts.is_empty() && out.whole.measured().is_some_and(|f| f.is_zero()) {
+        out.empty = Some(NO_CASUALTIES.to_owned());
+    }
+    Ok(out)
+}
+
+pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let tag = options.country(COUNTRY.name).ok_or(CHOOSE)?;
+    let dealt = options.choice(MEASURE.name) == "dealt";
+    let by_enemy_split = dealt || options.choice(SPLIT_BY.name) == "enemy";
+    let pairs = Pairs::of(beside, tag);
+    let parts = if by_enemy_split {
+        let whole = (!dealt).then(|| by_war(tag, state, beside, &pairs).ok().map(|p| p.whole)).flatten().filter(|w| w.measured().is_some());
+        by_enemy(tag, dealt, whole, &pairs)?
+    } else {
+        by_war(tag, state, beside, &pairs)?
+    };
+    let look = if dealt { Look::country(TITLE, "Dealt", CHOOSE, CHOOSE).noun(CASUALTIES) } else { Look::country(TITLE, "Taken", CHOOSE, CHOOSE).noun(CASUALTIES) };
+    let basis = format!("{tag}:{}", options.choice(MEASURE.name));
+    let hierarchy = if by_enemy_split { "enemy" } else { "war" };
+    breakdown::build(&look, &Setup { form, basis: &basis, hierarchy }, options, parts, hour)
+}
+
+fn parts_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    casualties(Form::Parts, options, state, beside, hour)
+}
+
+fn ring_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    casualties(Form::Ring, options, state, beside, hour)
+}
+
+fn mosaic_form(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    casualties(Form::Mosaic, options, state, beside, hour)
+}
+
+const BASE: View = View {
     kind: "casualties-breakdown",
-    view: "default",
-    title: "Casualties Breakdown",
+    view: "parts",
+    title: TITLE,
     group: "Army",
-    label: "Ring",
+    label: "Parts",
     family: Family::Breakdown,
     reads: VIEW_READS,
-    options: VIEW_OPTIONS,
+    options: &[COUNTRY, MEASURE, SPLIT_BY, LABELS_ON_BAR],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Breakdown(project_breakdown),
+    program: Program::Breakdown(parts_form),
 };
+
+pub static PARTS: View = BASE;
+pub static RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, MEASURE, SPLIT_BY, LABELS_ON_RING], program: Program::Breakdown(ring_form), ..BASE };
+pub static MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, MEASURE, SPLIT_BY], program: Program::Breakdown(mosaic_form), ..BASE };

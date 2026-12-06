@@ -337,6 +337,13 @@ impl Options {
         matches!(self.get(name), Some(OptionValue::Toggle(true)))
     }
 
+    pub fn toggle_or(&self, name: &str, absent: bool) -> bool {
+        match self.get(name) {
+            Some(OptionValue::Toggle(on)) => *on,
+            _ => absent,
+        }
+    }
+
     pub fn count(&self, name: &str) -> Option<u32> {
         match self.get(name) {
             Some(OptionValue::Count(n)) => *n,

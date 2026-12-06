@@ -260,6 +260,7 @@ pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
         busy: false,
         window: None,
         back: None,
+        exported: None,
     }
 }
 
