@@ -109,6 +109,10 @@ fn opened(recording: &str) -> Vec<Value> {
     vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(1), json!("settle"), frames(1)]
 }
 
+fn past_first_run() -> Vec<Value> {
+    vec![frames(1), app(json!({ "Go": "Map" })), frames(1)]
+}
+
 fn script(parts: impl IntoIterator<Item = Vec<Value>>) -> Value {
     Value::Array(parts.into_iter().flatten().collect())
 }
@@ -139,6 +143,8 @@ fn config(run: &Run) -> PathBuf {
     std::fs::create_dir_all(&config).unwrap();
     config
 }
+
+const LIGHT: &str = "Colour Scheme: Light";
 
 fn light() -> Value {
     let mut settings = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
@@ -491,13 +497,16 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
     synthetic(&folder.join("first.battleplan"));
     let typed = folder.to_string_lossy().into_owned();
     let steps = script([
-        vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("folders.json") })],
+        vec![frames(1), json!({ "snapshot": run.path("first.json") }), json!({ "press": app_shell::settings_page::CLOSE_SETTINGS }), frames(2), json!({ "snapshot": run.path("closed.json") })],
+        vec![json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("folders.json") })],
         vec![json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)],
-        vec![json!({ "press": "Appearance" }), frames(2), json!({ "press": "Light" }), frames(2), json!("settle"), frames(1)],
+        vec![json!({ "press": "Appearance" }), frames(2), json!({ "press": LIGHT }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
+    assert_eq!(run.snapshot("first.json")["app"]["location"], json!({ "Settings": "Folders" }), "a first run opens on the folders");
+    assert_eq!(run.snapshot("closed.json")["app"]["location"], "Map", "Close Settings leaves the first run");
     let folders = run.snapshot("folders.json");
-    assert_eq!(folders["app"]["location"], json!({ "Settings": "Folders" }));
+    assert_eq!(folders["app"]["location"], json!({ "Settings": "Folders" }), "the sidebar's Settings opens Settings again");
     for field in ["Game Folder", "Paradox User Folder", "Recordings Folder", app_shell::settings_page::CHOOSE] {
         assert!(find(&folders, field).is_some(), "the folders page offers {field}");
     }
@@ -514,7 +523,7 @@ fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_l
 #[test]
 fn a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine() {
     let run = Run::new("relative");
-    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": "recordings" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2)]]);
+    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": "recordings" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2)]]);
     let end = run.play(steps, &[]);
     assert_eq!(end["app"]["settings"]["folders"]["recordings"], Value::Null, "nothing was kept: {:#}", end["app"]["settings"]["folders"]);
     assert!(notices(&end).iter().any(|text| text.contains("recordings")), "the refusal names the path: {:#}", end["app"]["notices"]);
@@ -1310,12 +1319,12 @@ fn script_end_persists_the_last_settings_change() {
     let mut first = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     first["appearance"]["scheme"] = json!("Light");
     let mut last = first.clone();
-    last["appearance"]["contrast"] = json!(80.0);
+    last["appearance"]["motion"] = json!("Reduced");
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": first })), app(json!({ "Settings": last }))]]), &[]);
     let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
-    assert_eq!(written["document"]["appearance"]["contrast"], 80.0, "the last change reached the disk");
+    assert_eq!(written["document"]["appearance"]["motion"], "Reduced", "the last change reached the disk");
     assert_eq!(written["document"]["appearance"]["scheme"], end["app"]["settings"]["appearance"]["scheme"], "the file equals the app's settings");
-    assert_eq!(end["app"]["settings"]["appearance"]["contrast"], 80.0);
+    assert_eq!(end["app"]["settings"]["appearance"]["motion"], "Reduced");
     assert_eq!(end["app"]["awaiting"], json!([]), "nothing is awaited at the end");
 }
 
@@ -1530,7 +1539,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
 #[test]
 fn a_run_whose_last_turns_have_no_surface_ends_cleanly() {
     let run = Run::new("undrawn-end");
-    let out = run.attempt(script([vec![frames(2), json!({ "draw": false }), json!({ "press": "Settings" }), frames(3)]]), &run.dir.join("end.json"), &[]);
+    let out = run.attempt(script([past_first_run(), vec![frames(1), json!({ "draw": false }), json!({ "press": "Settings" }), frames(3)]]), &run.dir.join("end.json"), &[]);
     assert!(out.status.success(), "a shell that ends after turns it could not draw still exits cleanly: {}", String::from_utf8_lossy(&out.stderr));
     assert!(run.snapshot("end.json")["app"]["location"].to_string().contains("Settings"), "and the undrawn turns still took the press");
 }
@@ -1619,12 +1628,12 @@ fn dashboard_delivery_while_in_settings_returns_to_idle() {
     let (first, _) = extent(&run.play(script([opened(&recording)]), &[]));
     let steps = script([opened(&recording), vec![
         app(json!({ "Playback": { "Seek": first + 30 } })), frames(1),
-        app(json!({ "Go": { "Settings": "Folders" } })), frames(1), json!("settle"), frames(5),
+        app(json!({ "Go": { "Settings": "Folders" } })), frames(1), json!("settle"), frames(60),
         json!({ "snapshot": run.path("settled.json") }), frames(30),
     ]]);
     let end = run.play(steps, &[]);
     let settled = run.snapshot("settled.json");
-    assert_eq!(end["frames"]["drawn"], settled["frames"]["drawn"], "the settings page settles: {:#}", end["frames"]);
+    assert_eq!(end["frames"]["drawn"], settled["frames"]["drawn"], "the settings page settles once the seek's motion on the dashboard behind it ends: {:#}", end["frames"]);
 }
 
 struct Lcg(u64);
@@ -1805,7 +1814,7 @@ fn settings_presses_during_edit_mode_reach_the_settings_page() {
     let probe = run.play(script([opened(&recording)]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
     let cancel = vec![json!({ "down-on": format!("{MOVE} “{title}”") }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "key": { "name": "Escape" } }), frames(1), json!("up-here"), frames(2)];
-    let steps = script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)], cancel, vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "press": "Light" }), frames(2)]]);
+    let steps = script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)], cancel, vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "press": LIGHT }), frames(2)]]);
     let end = run.play(steps, &[]);
     assert_eq!(end["app"]["location"], json!({ "Settings": "Appearance" }), "{:?}", notices(&end));
     assert_eq!(end["app"]["settings"]["appearance"]["scheme"], "Light");
@@ -2334,7 +2343,7 @@ fn opening_a_recording_leaves_a_protected_cache_tree_untouched() {
 fn a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable() {
     let run = Run::new("typed-folder");
     let typed = run.dir.to_string_lossy().into_owned();
-    let steps = script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(1), json!({ "text": typed }), frames(1), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     assert!(end["documents"]["settings"]["folders"]["recordings"].is_null(), "a typed folder that holds the data folder is not saved: {:#}", end["documents"]["settings"]);
     assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
@@ -2361,7 +2370,7 @@ fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     let run = Run::new("blocked-folder");
     let mut chosen = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     chosen["folders"]["user"] = json!(run.dir.join("elsewhere").to_string_lossy());
-    let steps = script([vec![frames(1), json!("hold-pool"), app(json!({ "Settings": chosen })), frames(2), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)]]);
+    let steps = script([past_first_run(), vec![json!("hold-pool"), app(json!({ "Settings": chosen })), frames(2), json!({ "press": "Settings" }), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     let held = run.snapshot("held.json");
     assert_eq!(held["app"]["location"], json!({ "Settings": "Folders" }), "the press after the folder change was taken while its check was held");
@@ -3422,7 +3431,7 @@ fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
     let recording = run.recording("campaign");
     fixture::install(&run);
     let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
-    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
     assert_eq!(focused(&end).as_deref(), Some("Recordings Folder"), "the slash stays in the folder field: {:#}", end["app"]["input"]);
     let probe = run.play(script([opened(&recording)]), &[]);
     let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
@@ -3434,9 +3443,9 @@ fn typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus() {
 fn shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus() {
     let run = Run::new("caret-click");
     let focused = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
-    let end = run.play(script([vec![frames(1), json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "press": "Recordings Folder" }), frames(2), json!({ "text": "/" }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
     assert_eq!(focused(&end).as_deref(), Some("Recordings Folder"), "a caret click inside the focused field keeps the slash in it: {:#}", end["app"]["input"]);
-    let end = run.play(script([vec![frames(1), json!({ "key": { "name": "Tab" } }), frames(2), json!({ "snapshot": run.path("button.json") }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
+    let end = run.play(script([past_first_run(), vec![json!({ "key": { "name": "Tab" } }), frames(2), json!({ "snapshot": run.path("button.json") }), json!({ "key": { "name": "Slash" } }), frames(2)]]), &[]);
     let button = run.snapshot("button.json");
     let on = button["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["role"].as_str().unwrap_or("").to_owned());
     assert_eq!(on.as_deref(), Some("Button"), "the keyboard focus is on a button: {:#}", button["accessibility"]);
@@ -4079,7 +4088,7 @@ fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples(
             json!({ "press": "Settings" }), frames(2),
             json!({ "press": about }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("shown.json") }),
-            json!({ "press": COPY }), frames(2),
+            json!({ "a11y-click": COPY }), frames(2),
         ],
     ]);
     let end = run.play(steps, &[]);
