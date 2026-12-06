@@ -123,6 +123,24 @@ pub const CHAIN_SERIES: &[Decl] = &[
     decl("world.weather-modifiers", Shape::Series, Carry::Local, &[]),
 ];
 
+pub const CARRIED_FROM: &[(&str, u32)] = &[("wars.casualty-totals", 2), ("wars.casualty-pairs", 2), ("wars.casualty-breakdown", 2)];
+
+pub const VERSION: &str = "#v";
+
+pub const RESTARTED: &str = "Counts only since the last load";
+
+pub fn carried_from(name: &str) -> Option<u32> {
+    CARRIED_FROM.iter().find(|(held, _)| *held == name).map(|&(_, version)| version)
+}
+
+pub fn version_form(name: &str, version: u32) -> String {
+    format!("{name}{VERSION}{version}")
+}
+
+pub fn version_of(title: &str, name: &str) -> Option<u32> {
+    title.strip_prefix(name)?.strip_prefix(VERSION)?.parse().ok()
+}
+
 pub fn decl_of(name: &str) -> Option<&'static Decl> {
     DECLS.iter().find(|decl| decl.name == name)
 }
