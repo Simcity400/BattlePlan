@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
@@ -6,14 +6,15 @@ use dataset::parts::{self, Row, VALUE};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::{TableId, TerritoryTotalRow};
-use views::breakdown::{self, Look, Part};
+use views::breakdown::{self, LABELS_ON_BAR, Look, Part, Setup};
 use views::common::COUNTRIES;
-use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
+use views::{Beside, Family, OptionSpec, Options, Param, Program, Read, Side, View};
 use widget_breakdown::{BreakdownModel, Form, Who};
 use widget_core::model::{Cell, Column, Valid};
 use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::territory::{ALL_TOTAL_COLUMNS, MEASURE, MEASURE_PARAM, MeasureInfo, RULE, RULE_PARAM, info};
+use crate::territory_breakdown::TERRITORY_REGIONS;
 
 pub const WORLD: &str = "world";
 pub const UNHELD: &str = "unheld";
@@ -234,56 +235,55 @@ impl Fold for TerritoryShare {
     }
 }
 
-const UNHELD_NAME: &str = "Held by no country";
-const REST_NAME: &str = "Rest of the world";
-const SHARE_TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: Some(10) } };
-
-pub const fn period(measure: &str, rule: &str) -> &'static str {
-    let occupied = matches!(rule.as_bytes(), b"occupied");
-    match (measure.as_bytes(), occupied) {
-        (b"provinces", false) => "Share of world provinces",
-        (b"provinces", true) => "Share of all occupied provinces",
-        (b"victoryPoints", false) => "Share of world victory points",
-        (b"victoryPoints", true) => "Share of all occupied victory points",
-        (b"area", false) => "Share of world map cells",
-        (b"area", true) => "Share of all occupied map cells",
-        (_, false) => "Share of world states",
-        (_, true) => "Share of all occupied states",
-    }
-}
-const SHARE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, SHARE_TOP, COUNTRIES];
+const UNHELD_NAME: &str = "Held By No Country";
+const REST_NAME: &str = "Rest Of The World";
+const SHARE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, views::common::TOP, COUNTRIES, LABELS_ON_BAR];
+pub const TITLE: &str = "Territory";
+pub const TERRITORY: &str = "Territory";
 
 fn matches_chosen(part_key: &str, chosen: &[Arc<str>]) -> bool {
     chosen.iter().any(|want| part_key == &**want || part_key.split_once('#').is_some_and(|(tag, _)| tag == &**want))
 }
 
 fn neutral_part(key: &str, label: &str, value: Fixed) -> Part {
-    Part {
-        key: key.to_owned(),
-        who: Who::unpainted(TextValue::from_option(Some(label), reason(NO_WORLD))),
-        value: Value::known(value),
-        note: None,
-        children: Vec::new(),
-    }
+    let mut p = Part::new(key, Who::unpainted(TextValue::from_option(Some(label), reason(NO_WORLD))), Value::known(value));
+    p.rest = true;
+    p
 }
 
 pub fn share(state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    share_with(&Options::defaults(SHARE_OPTIONS), state, hour)
+    share_with(&Options::defaults(SHARE_OPTIONS), state, &Beside::NONE, hour)
 }
 
-pub fn share_with(options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+fn regions(options: &Options, beside: &Beside<'_>) -> HashMap<String, Vec<Part>> {
+    if options.choice(RULE.name) == "occupied" {
+        return HashMap::new();
+    }
+    let Some(Side::Read(state)) = beside.of(&TERRITORY_REGIONS) else { return HashMap::new() };
     let meta = info(options.choice(MEASURE.name), options.choice(RULE.name));
-    let look = Look::world(meta.verb, NO_WORLD).unit(meta.unit).period(period(options.choice(MEASURE.name), options.choice(RULE.name)));
+    let look = look_of(&meta);
+    let Ok(read) = breakdown::read(&look, &Options::defaults(&[]), state) else { return HashMap::new() };
+    read.parts.into_iter().map(|c| (c.key, c.children)).collect()
+}
+
+pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    let meta = info(options.choice(MEASURE.name), options.choice(RULE.name));
+    let look = look_of(&meta);
     let mut parts = breakdown::read(&look, &Options::defaults(&[]), state)?;
+    let mut by_region = regions(options, beside);
 
     let chosen = options.countries(COUNTRIES.name);
-    let top = chosen.is_empty().then(|| options.count(SHARE_TOP.name)).flatten();
+    let top = chosen.is_empty().then(|| options.count(views::common::TOP.name)).flatten();
     let mut known: Vec<(Fixed, usize, Part)> = Vec::new();
     let mut unread: Vec<Part> = Vec::new();
-    for (at, part) in parts.parts.into_iter().enumerate() {
+    for (at, mut part) in parts.parts.into_iter().enumerate() {
         if !chosen.is_empty() && !matches_chosen(&part.key, chosen) {
             continue;
         }
+        if let Some(name) = part.who.name.text() {
+            part.title = Some(format!("{} {TERRITORY}", name.as_str()));
+        }
+        part.children = by_region.remove(&part.key).unwrap_or_default();
         match part.value.exact() {
             Some(n) if n.is_zero() => {}
             Some(n) => known.push((n, at, part)),
@@ -323,11 +323,12 @@ pub fn share_with(options: &Options, state: &State, hour: i32) -> Result<Valid<B
         ordered.extend(unread);
     }
     parts.parts = ordered;
-    breakdown::build(&look, Form::Parts, parts, hour)
+    let basis = format!("{}:{}:{:?}:{}", options.choice(MEASURE.name), options.choice(RULE.name), top, chosen.join(","));
+    breakdown::build(&look, &Setup { form: Form::Parts, basis: &basis, hierarchy: "country" }, options, parts, hour)
 }
 
-fn project(options: &Options, state: &State, _: &views::Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    share_with(options, state, hour)
+fn project(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    share_with(options, state, beside, hour)
 }
 
 pub static SHARE: View = View {
@@ -337,8 +338,16 @@ pub static SHARE: View = View {
     group: "World",
     label: "Share",
     family: Family::Breakdown,
-    reads: &[Read { dataset: &TERRITORY_SHARE, params: &[("measure", Param::Option("measure")), ("rule", Param::Option("rule"))] }],
+    reads: &[
+        Read { dataset: &TERRITORY_SHARE, params: &[("measure", Param::Option("measure")), ("rule", Param::Option("rule"))] },
+        Read { dataset: &TERRITORY_REGIONS, params: &[("measure", Param::Option("measure")), ("rule", Param::Choice { option: "rule", map: &[("owned", "owned")], otherwise: "controlled" })] },
+    ],
     options: SHARE_OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::Breakdown(project)),
 };
+
+fn look_of(meta: &MeasureInfo) -> Look {
+    let look = Look::world(TITLE, meta.verb, NO_WORLD);
+    if meta.symbol { look.unit(meta.unit) } else { look.noun(meta.unit) }
+}

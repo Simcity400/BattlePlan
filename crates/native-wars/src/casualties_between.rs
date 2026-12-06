@@ -61,23 +61,23 @@ fn i32_cell(cell: &Cell) -> Option<i32> {
 }
 
 #[derive(Clone)]
-struct Owner {
-    entity: u64,
-    key: RowKey,
-    tag: String,
-    name: TextValue,
-    paint: Option<Paint>,
-    art: Option<Art>,
-    last_hour: Option<i32>,
+pub(crate) struct Owner {
+    pub(crate) entity: u64,
+    pub(crate) key: RowKey,
+    pub(crate) tag: String,
+    pub(crate) name: TextValue,
+    pub(crate) paint: Option<Paint>,
+    pub(crate) art: Option<Art>,
+    pub(crate) last_hour: Option<i32>,
     absent: Value,
 }
 
-struct ReadPairs {
-    owners: BTreeMap<u64, Owner>,
-    pairs: BTreeMap<(u64, u64), Value>,
+pub(crate) struct ReadPairs {
+    pub(crate) owners: BTreeMap<u64, Owner>,
+    pub(crate) pairs: BTreeMap<(u64, u64), Value>,
 }
 
-fn read_pairs(state: &State) -> Result<ReadPairs, String> {
+pub(crate) fn read_pairs(state: &State) -> Result<ReadPairs, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -375,7 +375,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     b.build().map_err(|e| e.to_string())
 }
 
-fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Result<u64, String> {
+pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Result<u64, String> {
     if let Some(owner) = owners.values().find(|o| o.key.as_str() == tag) {
         return Ok(owner.entity);
     }

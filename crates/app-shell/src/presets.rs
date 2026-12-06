@@ -21,20 +21,12 @@ const STATIC_PRESETS: &[StaticPreset] = &[
         choices: &[("measure", "territory")],
     },
     StaticPreset {
-        id: "production-spending:factories=dockyards",
-        kind: "production-spending",
-        view: "default",
-        title: "Naval Production Spending",
-        category: "Economy",
-        choices: &[("factories", "dockyards")],
-    },
-    StaticPreset {
-        id: "military-factory-spending:equipment=land",
+        id: "military-factory-spending:scope=land",
         kind: "military-factory-spending",
         view: "parts",
         title: "Land Factory Spending",
         category: "Economy",
-        choices: &[("equipment", "land")],
+        choices: &[("scope", "land")],
     },
     StaticPreset {
         id: "military-factory-spending:equipment=air,view=months",

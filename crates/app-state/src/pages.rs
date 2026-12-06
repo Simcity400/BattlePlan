@@ -67,6 +67,7 @@ pub enum PagesEvent {
     #[serde(skip)]
     Change(PlacementId, Change),
     AddBelow { source: PlacementId, view: ViewRef },
+    AddRooted { source: PlacementId, root: Vec<String>, title: String },
     #[serde(skip)]
     CommitAll,
     AddPreset(PresetId),
@@ -103,6 +104,7 @@ impl Kind for PagesEvent {
             PagesEvent::Save(_) => "save",
             PagesEvent::Change(..) => "change",
             PagesEvent::AddBelow { .. } => "add-below",
+            PagesEvent::AddRooted { .. } => "add-rooted",
             PagesEvent::CommitAll => "commit-all",
             PagesEvent::AddPreset(_) => "add-preset",
         }
@@ -413,6 +415,32 @@ impl Pages {
         }
     }
 
+    fn added_rooted(&mut self, source: PlacementId, root: Vec<String>, title: String) -> Outcome<PagesEffect> {
+        let below = |placements: &[Placement]| -> Result<Vec<Placement>, Refusal> {
+            let from = placements.iter().find(|placed| placed.id == source).ok_or_else(|| Refusal::new(NO_WIDGET))?;
+            let placement = Placement { id: layout::fresh_placement(placements), root: root.clone(), title: Some(title.clone()), ..from.clone() };
+            layout::add_below(placements.to_vec(), source, placement).ok_or_else(|| Refusal::new(NO_WIDGET))
+        };
+        if let Some((draft, _)) = self.draft_mut() {
+            return match below(draft) {
+                Err(refusal) => Outcome::Refused(refusal),
+                Ok(next) => {
+                    *draft = next;
+                    Outcome::none()
+                }
+            };
+        }
+        let mut doc = self.document().clone();
+        let layout = doc.page_mut(&doc.shown.clone()).expect("the shown page exists").layout_mut();
+        match below(&layout.placements) {
+            Err(refusal) => Outcome::Refused(refusal),
+            Ok(next) => {
+                layout.placements = next;
+                self.save(doc)
+            }
+        }
+    }
+
     fn saved_as(&mut self, how: SaveAs) -> Outcome<PagesEffect> {
         let page = self.shown().clone();
         let draft = match self.edits.get(&page) {
@@ -552,6 +580,7 @@ impl Pages {
                 | PagesEvent::ResetPages
                 | PagesEvent::Change(..)
                 | PagesEvent::AddBelow { .. }
+                | PagesEvent::AddRooted { .. }
         );
         if panel_open && structural {
             return Outcome::Ignored(Ignored::NotNow);
@@ -559,6 +588,7 @@ impl Pages {
         match (edit, event) {
             (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages)) => self.page_event(event),
             (_, PagesEvent::AddBelow { source, view }) => self.added_below(source, view),
+            (_, PagesEvent::AddRooted { source, root, title }) => self.added_rooted(source, root, title),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (Edit::Viewing, PagesEvent::Edit) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Closed }),
             (Edit::Viewing, PagesEvent::Picker) => self.set_edit(Edit::Editing { draft: saved, panel: Panel::Picker { query: String::new(), chosen: None } }),

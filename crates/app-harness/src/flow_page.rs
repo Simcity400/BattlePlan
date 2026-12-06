@@ -211,6 +211,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
         busy: false,
         window: None,
         back: None,
+        exported: None,
     }
 }
 

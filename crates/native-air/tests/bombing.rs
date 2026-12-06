@@ -222,7 +222,7 @@ fn two_building_ids_spelled_alike_are_one_building_row() {
 }
 
 #[test]
-fn bombing_view_projects_suffered_and_inflicted_rings_through_shared_breakdown() {
+fn bombing_views_project_suffered_and_inflicted_damage_in_every_view_with_a_drilled_title_per_building() {
     let campaign = synthetic_bombing_campaign();
     let reg = Registration::Chain(&bombing::DATASET);
     let taken_inst = BOMBING.instance(BOMBING.defaults());
@@ -230,40 +230,33 @@ fn bombing_view_projects_suffered_and_inflicted_rings_through_shared_breakdown()
     let taken = states(&campaign, reg, &taken_inst);
     let dealt = states(&campaign, reg, &dealt_inst);
 
-    let Program::Stamped(views::Stamped::Breakdown(project)) = bombing_view::DEFAULT.program else { panic!("expected breakdown program") };
-    let unbound = bombing_view::DEFAULT.options([]).unwrap();
+    let Program::Stamped(views::Stamped::Breakdown(project)) = bombing_view::PARTS.program else { panic!("expected breakdown program") };
+    let unbound = bombing_view::PARTS.options([]).unwrap();
     assert!(project(&unbound, &taken[&2], &taken[&2].population, &Beside::NONE, 2).is_err());
 
-    let suffered_opts = bombing_view::DEFAULT
-        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))])
-        .unwrap();
+    let suffered_opts = bombing_view::PARTS.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let suffered = project(&suffered_opts, &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
-    assert_eq!(suffered.spec.0.label.as_ref(), "Suffered");
+    assert_eq!((suffered.spec.0.label.as_ref(), suffered.spec.0.unit.as_deref(), suffered.spec.0.noun.as_deref(), suffered.spec.0.title.as_ref()), ("Suffered", None, Some("Building Levels"), "Bombing Damage Breakdown"));
     assert_eq!(suffered.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
     assert_eq!(suffered.rows.len(), 6);
+    let titles: Vec<String> = (0..suffered.rows.len())
+        .filter(|&i| suffered.rows.cell(i, suffered.rows.column(widget_breakdown::col::PARENT).unwrap()).key().is_none())
+        .filter_map(|i| suffered.rows.cell(i, suffered.rows.column(widget_breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned()))
+        .collect();
+    assert!(!titles.is_empty() && titles.iter().all(|t| t.ends_with(" Bombing Damage")), "each building drills to <Building> Bombing Damage: {titles:?}");
 
-    let inflicted_opts = bombing_view::DEFAULT
-        .options([
-            ("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN")))),
-            ("direction".to_owned(), OptionValue::Choice(Arc::from("dealt"))),
-        ])
+    let inflicted_opts = bombing_view::PARTS
+        .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN")))), ("direction".to_owned(), OptionValue::Choice(Arc::from("dealt")))])
         .unwrap();
     let inflicted = project(&inflicted_opts, &dealt[&2], &dealt[&2].population, &Beside::NONE, 2).unwrap();
     assert_eq!(inflicted.spec.0.label.as_ref(), "Inflicted");
     assert_eq!(inflicted.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
 
-    assert_eq!((suffered.spec.0.form, suffered.spec.0.names_in_ring), (widget_breakdown::Form::Ring, true), "the ring with names inside it by default");
-    for (form, chosen) in [("parts", widget_breakdown::Form::Parts), ("mosaic", widget_breakdown::Form::Mosaic)] {
-        let laid = bombing_view::DEFAULT
-            .options([
-                ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
-                ("form".to_owned(), OptionValue::Choice(Arc::from(form))),
-                ("namesInRing".to_owned(), OptionValue::Toggle(false)),
-            ])
-            .unwrap();
-        let model = project(&laid, &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
-        assert_eq!((model.spec.0.form, model.spec.0.names_in_ring), (chosen, false), "the {form} layout without names in the ring");
-        assert_eq!((model.spec.0.whole.clone(), model.rows.len()), (suffered.spec.0.whole.clone(), suffered.rows.len()), "the {form} layout draws the same parts");
+    for (view, form) in [(&bombing_view::RING, widget_breakdown::Form::Ring), (&bombing_view::MOSAIC, widget_breakdown::Form::Mosaic)] {
+        let Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected breakdown program") };
+        let model = project(&view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap(), &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
+        assert_eq!(model.spec.0.form, form);
+        assert_eq!((model.spec.0.whole.clone(), model.rows.len()), (suffered.spec.0.whole.clone(), suffered.rows.len()), "the {form:?} view draws the same parts");
     }
 }
 

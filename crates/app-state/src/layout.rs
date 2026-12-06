@@ -163,6 +163,8 @@ pub struct Placement {
     pub map: crate::map::MapToggles,
     #[serde(default, skip_serializing_if = "crate::table::TableChoices::is_empty")]
     pub table: Box<crate::table::TableChoices>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,6 +409,7 @@ impl Catalogue {
             view: view.clone(),
             options: entry.options.iter().map(|option| (option.name.clone(), option.kind.default_value())).collect(),
             aside: BTreeMap::new(),
+            root: Vec::new(),
             cell: cell.unwrap_or(Cell { x: 0, y: 0, w, h: entry.size.h.max(1) }),
             title: None,
             zoom: 100,
@@ -668,9 +671,79 @@ impl PagesDocument {
     }
 }
 
+const BREAKDOWN_KINDS: &[&str] = &["casualties-breakdown", "equipment-losses", "bombing-damage-breakdown", "construction-spending", "dockyard-spending", "military-factory-spending", "political-power-spending-breakdown"];
+const FORM_CHOSEN: &[&str] = &["casualties-breakdown", "bombing-damage-breakdown"];
+const DROPPED: &[&str] = &["form", "namesInRing", "factories"];
+
+fn breakdown_view(placement: &mut Placement) {
+    let chosen = match placement.options.get("form") {
+        Some(OptionValue::Choice(form)) if FORM_CHOSEN.contains(&placement.view.kind.as_str()) => Some(form.clone()),
+        _ => None,
+    };
+    match (chosen, placement.view.view.as_str()) {
+        (Some(form), _) if matches!(form.as_str(), "ring" | "parts" | "mosaic") => placement.view.view = form,
+        (_, "default") => placement.view.view = "ring".to_owned(),
+        _ => {}
+    }
+}
+
+impl PagesDocument {
+    fn breakdowns(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            match placement.view.kind.as_str() {
+                "territory-breakdown" => {
+                    placement.view = ViewRef { kind: "territory".to_owned(), view: "share".to_owned() };
+                }
+                "production-spending" => {
+                    let dockyards = matches!(placement.options.get("factories"), Some(OptionValue::Choice(f)) if f == "dockyards");
+                    placement.view.kind = if dockyards { "dockyard-spending" } else { "military-factory-spending" }.to_owned();
+                    breakdown_view(placement);
+                    if !dockyards && placement.view.view != "months" {
+                        placement.options.insert("scope".to_owned(), OptionValue::Choice("all".to_owned()));
+                    }
+                }
+                kind if BREAKDOWN_KINDS.contains(&kind) => breakdown_view(placement),
+                _ => continue,
+            }
+            let breakdown = placement.view.view != "months";
+            if breakdown {
+                placement.time = match placement.time {
+                    TimeMode::Range { to, .. } => TimeMode::Pin(to),
+                    TimeMode::Campaign => TimeMode::Follow,
+                    kept => kept,
+                };
+            }
+            if placement.view.kind == "military-factory-spending" && breakdown
+                && let Some(OptionValue::Choice(equipment)) = placement.options.remove("equipment")
+            {
+                placement.options.insert("scope".to_owned(), OptionValue::Choice(equipment));
+            }
+            if placement.options.contains_key("refits") || matches!(placement.view.kind.as_str(), "military-factory-spending" | "dockyard-spending") && breakdown {
+                placement.options.insert("refits".to_owned(), OptionValue::Toggle(true));
+            }
+            if !breakdown {
+                placement.options.remove("refits");
+            }
+            for dropped in DROPPED {
+                placement.options.remove(*dropped);
+            }
+        }
+    }
+}
+
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
+    const OLDEST: u32 = 7;
+
+    fn upgraded(mut self, from: u32) -> Self {
+        if from < 8 {
+            self.breakdowns();
+        }
+        self
+    }
+
     fn check(&self) -> Result<(), Refusal> {
         let broken = |what: &str| Err(Refusal(format!("The pages and layouts document is inconsistent: {what}.")));
         let mut pages = BTreeSet::new();

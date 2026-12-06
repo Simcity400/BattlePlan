@@ -594,3 +594,69 @@ fn a_page_dragged_to_another_place_lands_there_and_the_others_keep_their_order()
     assert!(!pages.step(PagesEvent::MovePage(first, Shift::To(expected.len()))).applied(), "a drop past the last page is refused");
     assert_eq!(order(&pages), expected);
 }
+
+#[test]
+fn breakdown_widgets_saved_before_version_8_read_as_the_three_view_breakdowns_once() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32, options: &[(&str, OptionValue)]| Placement {
+        view: ViewRef { kind: kind.into(), view: view.into() },
+        options: options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
+    };
+    let choice = |s: &str| OptionValue::Choice(s.into());
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![
+        at("casualties-breakdown", "default", 1, &[("form", choice("mosaic")), ("namesInRing", OptionValue::Toggle(false))]),
+        at("bombing-damage-breakdown", "default", 2, &[("form", choice("parts"))]),
+        at("equipment-losses", "default", 3, &[]),
+        at("construction-spending", "parts", 4, &[]),
+        at("political-power-spending-breakdown", "mosaic", 5, &[("namesInRing", OptionValue::Toggle(true))]),
+        at("territory-breakdown", "default", 6, &[("measure", choice("provinces")), ("rule", choice("owned")), ("form", choice("ring")), ("countries", OptionValue::Countries(vec!["GER".into()]))]),
+        at("production-spending", "default", 7, &[("factories", choice("military")), ("refits", OptionValue::Toggle(false))]),
+        at("production-spending", "mosaic", 8, &[("factories", choice("dockyards"))]),
+        at("military-factory-spending", "parts", 9, &[("equipment", choice("land"))]),
+        at("military-factory-spending", "months", 10, &[("equipment", choice("air"))]),
+        at("dockyard-spending", "ring", 11, &[]),
+        at("army-size", "race", 12, &[("form", choice("kept"))]),
+    ];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":7", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let got: Vec<(String, String, Vec<(String, OptionValue)>)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.kind.clone(), p.view.view.clone(), p.options.clone().into_iter().collect())).collect();
+    let want = |kind: &str, view: &str, options: &[(&str, OptionValue)]| (kind.to_owned(), view.to_owned(), options.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect::<Vec<_>>());
+    assert_eq!(got, [
+        want("casualties-breakdown", "mosaic", &[]),
+        want("bombing-damage-breakdown", "parts", &[]),
+        want("equipment-losses", "ring", &[]),
+        want("construction-spending", "parts", &[]),
+        want("political-power-spending-breakdown", "mosaic", &[]),
+        want("territory", "share", &[("countries", OptionValue::Countries(vec!["GER".into()])), ("measure", choice("provinces")), ("rule", choice("owned"))]),
+        want("military-factory-spending", "ring", &[("refits", OptionValue::Toggle(true)), ("scope", choice("all"))]),
+        want("dockyard-spending", "mosaic", &[("refits", OptionValue::Toggle(true))]),
+        want("military-factory-spending", "parts", &[("refits", OptionValue::Toggle(true)), ("scope", choice("land"))]),
+        want("military-factory-spending", "months", &[("equipment", choice("air"))]),
+        want("dockyard-spending", "ring", &[("refits", OptionValue::Toggle(true))]),
+        want("army-size", "race", &[("form", choice("kept"))]),
+    ], "a saved Ring stays Ring, the form option becomes the view, Territory Breakdown becomes Territory's Share, Military Production Spending splits by its factories, the old Count option is on, and nothing else moves");
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
+    assert_eq!(again, read, "a document saved at version 8 is read as it is");
+    let older = serde_json::to_string(&Stored(catalogue.document())).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":6", 1);
+    assert!(serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&older).is_err(), "versions before 7 stay refused by name");
+}
+
+#[test]
+fn a_drill_added_as_a_widget_sits_below_its_source_keeps_its_root_and_reloads_with_it() {
+    use crate::document::Stored;
+    let mut pages = pages();
+    let source = pages.placements()[0].clone();
+    let root = vec!["r:land".to_owned(), "r:land\u{1f}heavy".to_owned(), "n:Heavy Tank".to_owned()];
+    assert!(matches!(pages.step(PagesEvent::AddRooted { source: source.id, root: root.clone(), title: "Heavy Tank Spending".into() }).effects()[..], [PagesEffect::Save(_)]));
+    let added = pages.placements().iter().find(|p| !p.root.is_empty()).expect("the drilled widget").clone();
+    assert_ne!(added.id, source.id);
+    assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.as_deref(), added.root.clone()), (source.view.clone(), source.options.clone(), source.time, Some("Heavy Tank Spending"), root.clone()), "same view, options and time, the drilled title, rooted at the drilled part");
+    assert!(added.cell.y >= source.cell.y + source.cell.h && added.cell.x == source.cell.x, "directly below its source");
+    assert!(pages.placements().iter().find(|p| p.id == source.id).is_some_and(|p| p.root.is_empty()), "the source stays as it was");
+    let written = serde_json::to_string(&Stored(pages.document().clone())).unwrap();
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    assert_eq!(read.shown().layout().placements.iter().find(|p| p.id == added.id).map(|p| p.root.clone()), Some(root), "the root is saved by part ids and read back as it was");
+}
