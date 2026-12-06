@@ -121,6 +121,9 @@ impl Family for Bars {
 }
 
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
+    if let BarTarget::Head(which) = target {
+        return l.heads.iter().find(|h| h.head == Some(*which) && !h.whole).map(|h| Tooltip::new(h.name.clone(), None, Vec::new(), h.rect));
+    }
     let t = &model.rows;
     let c = &l.cols;
     let key = target.row()?;

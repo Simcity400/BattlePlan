@@ -292,7 +292,7 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
 }
 
 #[test]
-fn a_narrow_butterfly_shortens_its_numbers_and_keeps_only_the_swatches_in_its_side_heads() {
+fn a_narrow_butterfly_shortens_its_numbers_and_its_side_heads_to_the_words_that_tell_them_apart() {
     let kit = Kit::new();
     let st = &kit.styles.bars;
     let mut b = BarsBuilder::butterfly(1, "Casualties Taken", "Casualties Dealt", Format::Integer);
@@ -304,8 +304,12 @@ fn a_narrow_butterfly_shortens_its_numbers_and_keeps_only_the_swatches_in_its_si
     let short = layout_of(&kit, &m, None, st.short_below - 40.0, 200.0);
     let t = texts(&short, "JAP");
     assert!(t.contains(&"2.52M".to_owned()) && t.contains(&"3.63M".to_owned()), "short numbers below the short width: {t:?}");
-    let sides: Vec<_> = short.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).collect();
-    assert!(sides.iter().all(|h| h.text.is_none() && h.swatch.is_some()), "side heads keep only their swatches");
+    let sides: Vec<_> = short.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).map(|h| (h.text.as_ref().map(glyph_string), h.swatch.is_some(), h.name.clone())).collect();
+    assert_eq!(sides, [(Some("Taken".into()), true, "Casualties Taken".into()), (Some("Dealt".into()), true, "Casualties Dealt".into())], "each side keeps its swatch and the word that tells it apart, and is named in full");
+    assert_eq!(crate::tooltip(&m, &short, &BarTarget::Head(Head::Left)).map(|t| t.title), Some("Casualties Taken".to_owned()), "a shortened head gives its full name on hover");
+    assert_eq!(crate::tooltip(&m, &wide, &BarTarget::Head(Head::Left)), None, "a head drawn whole needs no hover");
+    let tiny = layout_of(&kit, &m, None, 150.0, 200.0);
+    assert!(tiny.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).all(|h| h.text.as_ref().is_none_or(|t| ["Taken", "Dealt", "Casualties Taken", "Casualties Dealt"].contains(&glyph_string(t).as_str()))), "a head too narrow for a whole word drops the word, never cuts it");
     assert!(short.foot.as_ref().is_some_and(|f| f.left.is_some() && f.right.is_none()), "the unit leaves the footer when narrow");
 }
 
