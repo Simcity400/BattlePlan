@@ -2,18 +2,41 @@ use std::collections::HashMap;
 
 use dataset::State;
 use views::common::COUNTRIES;
-use views::{Beside, Family, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Valid};
+use views::{Beside, Family, Options, Population, Program, Read, Side, View};
+use widget_core::model::{Cell, RowKey, Table, Valid};
 use widget_core::{Direction, Format, Reason, Text, TextValue, Value};
 use widget_table::{Icon, TableBuilder, TableModel, TipLine, Who};
 
-use crate::decorated::{DECORATED, LEVEL_NAME, PARENT, TEMPLATE};
+use crate::decorated::{CASUALTIES, DECORATED, LEVEL_NAME, PARENT, TEMPLATE};
+use crate::division_choices::{DIVISION_CHOICES_DESC, KILLED};
 
 const ABSENT: &str = "The dataset holds no value here for this division at this hour.";
 const MISSING: &str = "The dataset holds no decorated divisions";
 const NO_AWARD_ART: &str = "Medal artwork was not recorded for this division";
 const UNNAMED_MEDAL: &str = "Unnamed medal";
 const AWARDED: &str = "Awarded";
+const NO_CHOICES: &str = "The divisions' service summaries, which hold their kills, were not read";
+const NOT_IN_CHOICES: &str = "The division's service summary, which holds its kills, has no row at this hour";
+
+type Kills<'a> = Result<(&'a Table, usize), Reason>;
+
+fn kills<'a>(beside: &'a Beside<'_>) -> Kills<'a> {
+    match beside.of(&DIVISION_CHOICES_DESC) {
+        Some(Side::Read(state)) => match &state.missing {
+            Some(why) => Err(reason(why)),
+            None => state.table.column(KILLED.key).map(|at| (&state.table, at)).ok_or_else(|| reason(NO_CHOICES)),
+        },
+        Some(Side::Without(why)) => Err(reason(why)),
+        None => Err(reason(NO_CHOICES)),
+    }
+}
+
+fn killed(kills: &Kills<'_>, key: &str) -> Value {
+    match kills {
+        Ok((t, at)) => t.position(&RowKey::from(key)).and_then(|row| t.cell(row, *at).value().cloned()).unwrap_or_else(|| Value::NotRecorded(reason(NOT_IN_CHOICES))),
+        Err(why) => Value::NotRecorded(why.clone()),
+    }
+}
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
@@ -29,8 +52,9 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-pub fn decorated(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn decorated(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
+    let kills = kills(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (parent, name, template_col, counter, country, flag, level_col) = (
         at(PARENT.key)?,
@@ -73,12 +97,10 @@ pub fn decorated(options: &Options, state: &State, population: &Population, hour
     let medals_id = b.figure(&medals_spec.key, &medals_spec.label, Format::Integer).absent(absent.clone()).id();
     let awards_id = b.icons("awards", "Awards").unsortable().id();
     let level_id = b.text("experience", "Experience").id();
-    let mut figures = Vec::new();
-    for key in ["enemy-killed", "casualties"] {
-        let c = at(key)?;
-        let spec = &t.columns()[c];
-        figures.push((c, b.figure(&spec.key, &spec.label, Format::Integer).absent(absent.clone()).id()));
-    }
+    let killed_id = b.figure(KILLED.key, KILLED.label, Format::Integer).absent(absent.clone()).id();
+    let casualties_col = at(CASUALTIES.key)?;
+    let casualties_spec = &t.columns()[casualties_col];
+    let casualties_id = b.figure(&casualties_spec.key, &casualties_spec.label, Format::Integer).absent(absent.clone()).id();
     b.sort(medals_id, Direction::Descending);
     if let Some(why) = withheld(population) {
         b.warn(&why);
@@ -130,9 +152,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, hour
             }
             _ => r = r.icons_missing(awards_id, reason(NO_AWARD_ART)),
         }
-        for &(c, id) in &figures {
-            r = r.value(id, t.cell(row, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())));
-        }
+        r = r.value(killed_id, killed(&kills, key)).value(casualties_id, t.cell(row, casualties_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())));
         if let Some(owner) = owner {
             r.country(&owner);
         }
@@ -141,8 +161,8 @@ pub fn decorated(options: &Options, state: &State, population: &Population, hour
     b.build().map_err(|e| e.to_string())
 }
 
-fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    decorated(options, state, population, hour)
+fn program(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    decorated(options, state, population, beside, hour)
 }
 
 pub static TABLE: View = View {
@@ -152,7 +172,7 @@ pub static TABLE: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &DECORATED, params: &[] }],
+    reads: &[Read { dataset: &DECORATED, params: &[] }, Read { dataset: &DIVISION_CHOICES_DESC, params: &[] }],
     options: &[COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(program)),

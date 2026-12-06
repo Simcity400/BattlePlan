@@ -132,6 +132,7 @@ pub const CARRIED_FROM: &[(&str, u32)] = &[
     ("wars.casualty-breakdown", 2),
     ("land.leader-choices", 2),
     ("land.leader-career", 3),
+    ("land.division-choices", 2),
 ];
 
 pub const VERSION: &str = "#v";
