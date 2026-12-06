@@ -57,12 +57,12 @@ fn air_rosters_are_sampled_through_the_reader_at_the_hour_and_a_branch_it_does_n
         assert_eq!(*at, hour);
         let Current::Frame(frame) = source.read(0, hour).expect("an hour is read") else { panic!("hour {hour} is a frame") };
         assert_eq!(sample, &roster(&frame), "the roster of hour {hour}");
-        assert_eq!(rosters.first_hour(0, hour), Some(Some(0)), "the line's one stretch opens at hour 0");
+        assert_eq!(rosters.first_hour(0, hour), Some(0), "the line's one stretch opens at hour 0");
     }
-    assert_eq!(rosters.first_hour(0, -5), Some(None), "an hour before the line has no first hour");
+    assert_eq!(rosters.first_hour(0, -5), None, "an hour before the line has no first hour");
     let unknown = 77;
     assert!(!campaign.reader.branches().branches.iter().any(|branch| branch.id == unknown));
-    assert_eq!(rosters.first_hour(unknown, 10), Some(None), "a branch the reader does not name has no first hour, and never the recording's");
+    assert_eq!(rosters.first_hour(unknown, 10), None, "a branch the reader does not name has no first hour, and never the recording's");
     let span = rosters.span(unknown, 10, &|| false).expect("a named refusal is a sample");
     assert!(matches!(&span.samples[..], [(10, Err(why))] if why.contains("no such branch")), "{:?}", span.samples.iter().map(|(hour, sample)| (*hour, sample.as_ref().err().cloned())).collect::<Vec<_>>());
     let refused = source.read(unknown, 10).expect("an unknown branch is answered");
