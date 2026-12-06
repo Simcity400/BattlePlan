@@ -188,9 +188,9 @@ fn from_file(file: File) -> Result<Theme, String> {
     let backdrop = match (s.backdrop.as_str(), s.image) {
         ("ambient", _) => Backdrop::Ambient,
         ("solid", _) => Backdrop::Solid,
-        ("clear", _) => Backdrop::Clear,
+        ("clear", _) => return Err(format!("This theme can’t be used: {}", app_state::settings::CLEAR_NOT_AVAILABLE)),
         ("image", Some(name)) => Backdrop::Image(name),
-        (other, _) => return Err(format!("{NOT_A_THEME}: its backdrop is “{other}”, and it is ambient, solid, image with an image, or clear")),
+        (other, _) => return Err(format!("{NOT_A_THEME}: its backdrop is “{other}”, and it is ambient, solid, or image with an image")),
     };
     let c = s.corners;
     let corners = Corners {
@@ -383,6 +383,9 @@ mod tests {
         assert!(edited("\"pattern\": \"none\"", "\"pattern\": \"stripes\"").contains("its pattern is “stripes”"));
         assert!(edited("\"glass\": 78", "\"glass\": 12").contains("glass runs from 40 to 100"));
         assert!(edited("\"contrast\": 75", "\"contrast\": 30").contains("can’t be used"));
+        let mut clear: serde_json::Value = serde_json::from_str(&good).unwrap();
+        clear["style"]["backdrop"] = "clear".into();
+        assert!(parse(clear.to_string().as_bytes(), "file").unwrap_err().contains(app_state::settings::CLEAR_NOT_AVAILABLE), "a clear backdrop is refused until one can be drawn");
         let grey = good.replacen("\"1\": \"", "\"1\": \"#808080\", \"2\": \"", 1);
         assert!(parse(grey.as_bytes(), "file").unwrap_err().contains("series slot 1"), "a chart colour the colour-blind gate refuses is named");
         let old = r##"{"name":"Dusk","themeInputs":{"dark":{"mode":"dark","canvas":"#101010","accent":"#ff8800","glow":"#ff8800"},"light":{"mode":"light","canvas":"#fafafa","accent":"#aa5500","glow":"#aa5500"}}}"##;
