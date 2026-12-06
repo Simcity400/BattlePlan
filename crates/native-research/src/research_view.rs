@@ -5,25 +5,26 @@ use dataset::stream::{Dark, Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
-use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
+use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_core::date::format_day;
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Darkness, Paint, Valid};
 use widget_core::value::Reason;
 use widget_core::{Fixed, Format, Text, TextValue, Value};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
 
 use crate::active_research_view::FOLDERS_OPTION;
 use crate::history::{Ending, HISTORY, HOLDER_MEMBER, Outcome, SlotReading, Spot, TECHNOLOGIES, lane_holder_slot, lane_slot_index, run_tech_id, spot, spot_holder_slot};
 use crate::pieces::pieces;
-use crate::slots::{COL_FOLDER_KEY, COL_PROGRESS, COL_SLOT, COL_STATUS, FOLDERS, SLOTS, STATUS_RESEARCHING};
+use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, COL_PROGRESS, COL_SLOT, COL_STATUS, FOLDERS, SLOTS, STATUS_RESEARCHING};
 
 pub const CHOOSE: &str = "Choose a country to see its research.";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
+pub const BY_CATEGORY: OptionSpec = OptionSpec { name: views::chart::BY_CATEGORY, label: "Colour By Category", kind: OptionKind::Toggle { default: false } };
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION, BY_CATEGORY, views::chart::WINDOW];
 const READS: &[Read] = &[
     Read { dataset: &HISTORY, params: &[] },
     HOLDERS,
@@ -100,20 +101,15 @@ fn resolve_viewer(options: &Options, beside: &Beside<'_>) -> Result<(String, Lab
     Ok((tag.to_owned(), labels, country))
 }
 
-fn with_figure(name: TextValue, figure: Option<&str>) -> TextValue {
-    let Some(fig) = figure.filter(|f| !f.trim().is_empty()) else {
-        return name;
+pub fn researching(name: &TextValue, progress: Option<&str>) -> TextValue {
+    let Some(figure) = progress.filter(|f| !f.trim().is_empty()) else {
+        return name.clone();
     };
+    let joined = |text: &Text| Text::new(format!("{} \u{b7} {figure}", text.as_str())).unwrap_or_else(|_| text.clone());
     match name {
-        TextValue::Known(text) => match Text::new(format!("{} ({fig})", text.as_str())) {
-            Ok(joined) => TextValue::Known(joined),
-            Err(_) => TextValue::Known(text),
-        },
-        TextValue::Partial { text, reason, bound } => match Text::new(format!("{} ({fig})", text.as_str())) {
-            Ok(joined) => TextValue::Partial { text: joined, reason, bound },
-            Err(_) => TextValue::Partial { text, reason, bound },
-        },
-        other => other,
+        TextValue::Known(text) => TextValue::Known(joined(text)),
+        TextValue::Partial { text, reason, bound } => TextValue::Partial { text: joined(text), reason: reason.clone(), bound: *bound },
+        other => other.clone(),
     }
 }
 
@@ -186,7 +182,12 @@ fn clip_run_to_stints(run: &Run, stints: &[(u32, i32, i32)], hour: i32) -> Vec<C
     out
 }
 
-fn tech_folders_map(beside: &Beside<'_>) -> BTreeMap<u64, String> {
+pub struct Folder {
+    pub key: String,
+    pub name: Option<TextValue>,
+}
+
+pub fn tech_folders_map(beside: &Beside<'_>) -> BTreeMap<u64, Folder> {
     let mut map = BTreeMap::new();
     let Some(Side::Read(state)) = beside.of(&TECHNOLOGIES) else {
         return map;
@@ -197,12 +198,14 @@ fn tech_folders_map(beside: &Beside<'_>) -> BTreeMap<u64, String> {
     let Some(col) = state.table.column(COL_FOLDER_KEY) else {
         return map;
     };
+    let name_col = state.table.column(COL_FOLDER_NAME);
     for row in state.table.rows() {
         let Some(id) = row.key.as_str().strip_prefix('#').and_then(|s| s.parse::<u64>().ok()) else {
             continue;
         };
         if let Some(folder) = row.cells[col].text().and_then(TextValue::text) {
-            map.insert(id, folder.as_str().to_owned());
+            let name = name_col.and_then(|c| row.cells[c].text()).cloned();
+            map.insert(id, Folder { key: folder.as_str().to_owned(), name });
         }
     }
     map
@@ -220,6 +223,8 @@ pub const OPENED: &str = "Opened";
 pub const NOT_YET_OPENED: &str = "Not yet opened";
 pub const PROGRESS: &str = "Progress";
 pub const READ: &str = "Read";
+pub const CATEGORY: &str = "Category";
+pub const NO_RESEARCH: &str = "No Research Recorded";
 pub const SAVED: &str = "Saved progress";
 const PROGRESS_UNREAD: &str = "Research progress was not recorded";
 
@@ -361,6 +366,19 @@ struct Slot {
     every: Vec<(i32, i32)>,
     open: Vec<ClippedRun>,
     reads: Vec<(i32, i32, (SlotReading, Option<i32>))>,
+    now: Option<i64>,
+}
+
+fn blank_of(first: i32, hour: i32, open: &[ClippedRun], every: &[(i32, i32)], holder: &[(i32, i32)], gaps: &[(i32, i32)]) -> Option<&'static str> {
+    let idle = open.iter().any(|stretch| !without((stretch.start, stretch.end.unwrap_or(hour)), every).is_empty());
+    let mut filled: Vec<(i32, i32)> = every.iter().chain(gaps).copied().chain(open.iter().map(|r| (r.start, r.end.unwrap_or(hour)))).collect();
+    filled.sort_unstable();
+    let outside = without((first, hour), &filled).into_iter().any(|(a, z)| a <= z);
+    match (idle, outside) {
+        (true, false) => Some(IDLE),
+        (true, true) => None,
+        (false, _) => blank_wording(first, hour, open, every, holder, gaps),
+    }
 }
 
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
@@ -426,6 +444,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let (open_slots, live_progress) = live_slots_for(beside, &tag);
     let tech_folders = tech_folders_map(beside);
+    let by_category = options.toggle(BY_CATEGORY.name);
     let mut used_folders: BTreeSet<String> = BTreeSet::new();
     for slot_index in open_slots {
         slots.entry(slot_index).or_default();
@@ -437,21 +456,28 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         }
         let slot = slots.entry(lane_slot_index(run.lane)).or_default();
         slot.every.extend(clipped.iter().map(|r| (r.start, r.end.unwrap_or(hour))));
+        if clipped.iter().any(|r| r.end.is_none()) && journal.status(run.id) == IN_PROGRESS {
+            slot.now = Some(run.id);
+        }
         let folder = tech_folders.get(&run_tech_id(run.id));
         if let Some(picks) = &chosen_folders
-            && !folder.is_some_and(|f| picks.holds(f))
+            && !folder.is_some_and(|f| picks.holds(&f.key))
         {
             continue;
         }
         if let Some(f) = folder {
-            used_folders.insert(f.clone());
+            used_folders.insert(f.key.clone());
         }
         slot.runs.extend(clipped);
     }
 
     let tech_labels = Labels::from(beside, &TECHNOLOGIES);
     let mut b = TimelineBuilder::new(hour, first);
-    if !used_folders.is_empty()
+    if let Some(hours) = views::chart::trailing(options) {
+        b.trailing(hours);
+    }
+    if by_category
+        && !used_folders.is_empty()
         && let Some(Side::Read(folder_state)) = beside.of(&FOLDERS)
         && folder_state.missing.is_none()
         && let Some(name_col) = folder_state.table.column(dataset::NAME.key)
@@ -477,21 +503,45 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
 
     for (slot_index, slot) in slots {
-        let Slot { runs: mut slot_runs, mut every, open, reads } = slot;
+        let Slot { runs: mut slot_runs, mut every, open, reads, now } = slot;
         let progress: Vec<(i32, i32, (SlotReading, Option<i32>))> = reads.iter().copied().filter(|(_, _, (r, _))| !matches!(r, SlotReading::Saved(_))).collect();
         let saved: Vec<(i32, i32, (SlotReading, Option<i32>))> = reads.iter().copied().filter(|(_, _, (r, _))| matches!(r, SlotReading::Saved(_))).collect();
         every.sort_unstable();
         let lane_key = format!("slot:{slot_index}");
-        let lane = b.lane(&lane_key, known(&format!("Slot {}", slot_index + 1)));
-        if let Some(words) = blank_wording(first, hour, &open, &every, &holder, &gap_spans) {
+        slot_runs.sort_by_key(|r| (r.start, r.id, r.key));
+        let now = now.map(|id| tech_labels.who(run_tech_id(id)));
+        let open_now = open.iter().any(|stretch| stretch.end.is_none());
+        let mut lane = b.lane(&lane_key, known(&format!("Slot {}", slot_index + 1)));
+        lane = match &now {
+            Some((name, _, art)) => {
+                let sub = lane.sub(researching(name, live_progress.get(&slot_index).map(String::as_str)));
+                match art {
+                    Some(art) => sub.sub_icon(art.clone()),
+                    None => sub,
+                }
+            }
+            None if every.is_empty() => lane.sub(known(NO_RESEARCH)),
+            None if open_now => {
+                let banked = saved.iter().rfind(|(a, z, _)| *a <= hour && hour <= *z).and_then(|(_, _, (reading, _))| match reading {
+                    SlotReading::Saved(raw) => Some(saved_days(*raw)),
+                    SlotReading::Progress(_) | SlotReading::ProgressNotRecorded => None,
+                });
+                lane.sub(known(&banked.map_or_else(|| IDLE.to_owned(), |days| format!("{IDLE} \u{b7} {days}"))))
+            }
+            None => lane.sub(known(CLOSED)),
+        };
+        if let Some(words) = blank_of(first, hour, &open, &every, &holder, &gap_spans) {
             let _ = lane.blank(known(words));
         }
-        slot_runs.sort_by_key(|r| (r.start, r.id, r.key));
-        for run in slot_runs {
-            let (name, paint, _) = tech_labels.who(run_tech_id(run.id));
+        for (shade, run) in slot_runs.into_iter().enumerate() {
+            let (label, paint, art) = tech_labels.who(run_tech_id(run.id));
             let status = journal.status(run.id);
-            let figure = (status == IN_PROGRESS && run.end.is_none()).then(|| live_progress.get(&slot_index).map(String::as_str)).flatten();
-            let label = with_figure(name, figure);
+            let folder = tech_folders.get(&run_tech_id(run.id)).and_then(|f| f.name.clone());
+            let tone = match (by_category, run.end) {
+                (true, _) | (false, None) => Tone::Full,
+                (false, Some(_)) if shade % 2 == 0 => Tone::Light,
+                (false, Some(_)) => Tone::Lighter,
+            };
             let single = run.end.is_some_and(|e| e.max(run.start) == run.start);
             let split = if status == IN_PROGRESS && !single { progress.as_slice() } else { &[] };
             for piece in pieces(run.start, run.end.map(|e| e.max(run.start)), split, hour) {
@@ -499,9 +549,16 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                 let mut entry = if single { b.event(&lane_key, &id, run.start) } else { b.run(&lane_key, &id, piece.start, piece.end) };
                 entry = entry
                     .label(label.clone())
+                    .tone(tone)
                     .since(if piece.first && run.held_before { Since::HeldBefore } else { Since::Seen })
                     .until(if piece.last && run.unseen { Until::Unseen } else { Until::Seen })
                     .fact(STATUS, known(status));
+                if let Some(art) = &art {
+                    entry = entry.icon(art.clone());
+                }
+                if let Some(folder) = &folder {
+                    entry = entry.fact(CATEGORY, folder.clone());
+                }
                 if let Some((reading, read)) = piece.reading {
                     let shown = match reading {
                         SlotReading::Progress(thousandths) => progress_text(thousandths),
@@ -518,7 +575,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                 if let Some((_, from)) = (status == COMPLETED).then(|| journal.origin(run.id)).flatten() {
                     entry = entry.fact(STARTED_IN, known(&format!("Slot {}", from + 1)));
                 }
-                if matches!(status, COMPLETED | IN_PROGRESS)
+                if by_category
+                    && matches!(status, COMPLETED | IN_PROGRESS)
                     && let Some(paint) = data_paint(paint)
                 {
                     entry.paint(paint);
@@ -526,27 +584,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             }
         }
         for stretch in &open {
-            let reach = stretch.end.unwrap_or(hour);
             if !stretch.held_before {
                 let _ = b.event(&lane_key, &format!("opened@{}", stretch.start), stretch.start).label(known(OPENED));
-            }
-            for (a, z) in without((stretch.start, reach), &every) {
-                let ongoing = stretch.end.is_none() && z == reach;
-                for piece in pieces(a, (!ongoing).then_some(z), &saved, hour) {
-                    let mut entry = b
-                        .run(&lane_key, &format!("idle@{}", piece.start), piece.start, piece.end)
-                        .label(known(IDLE))
-                        .since(if piece.first && a == stretch.start && stretch.held_before { Since::HeldBefore } else { Since::Seen })
-                        .until(if piece.last && z == reach && stretch.unseen { Until::Unseen } else { Until::Seen })
-                        .fact(STATUS, known(IDLE));
-                    if let Some((SlotReading::Saved(raw), read)) = piece.reading {
-                        entry = entry.fact(SAVED, known(&saved_days(raw)));
-                        if let Some(read) = read {
-                            entry = entry.fact(READ, known(&format_day(read)));
-                        }
-                    }
-                    let _ = entry;
-                }
             }
         }
     }
@@ -599,7 +638,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Timeline(Stepping { project, step, trailing: |_| None }),
+    program: Program::Timeline(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 #[cfg(test)]
@@ -635,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn research_timeline_follows_country_across_slot_change_adds_progress_figure_and_steps_equally() {
+    fn research_timeline_follows_country_across_slot_change_keeps_progress_out_of_names_and_steps_equally() {
         assert_eq!(DEFAULT.hosted(), Ok(()));
         let mut out = HistoryOut::new();
         let mut decoder = Decoder::default();
@@ -777,18 +816,30 @@ mod tests {
         let labels: Vec<String> = runs.iter().map(|&i| text(&model, i, R::Label.at()).unwrap()).collect();
         assert_eq!(labels.len(), 5, "{labels:?}");
         assert_eq!(labels[0], "Optic Relay");
-        assert!(labels[2].starts_with("Coil Lattice (") && labels[2].ends_with("%)"), "active run carries live progress figure: {}", labels[2]);
+        assert_eq!(labels[2], "Coil Lattice", "a run is named by its technology alone; its progress is a field of its own");
         let (relay, switched_piece, coil, guide, coil_later) = (runs[0], runs[1], runs[2], runs[3], runs[4]);
         assert_eq!((labels[1].as_str(), labels[3].as_str(), labels[4].as_str()), ("Wave Guide", "Wave Guide", labels[2].as_str()));
         let span = |i: usize| (model.runs.get(i, R::Start.at()).and_then(Cell::int), model.runs.get(i, R::End.at()).and_then(Cell::int));
         assert_eq!((span(coil), span(coil_later)), ((Some(16), Some(17)), (Some(18), None)), "a run in progress is split where its recorded progress changes");
         assert!(fact(&model, coil, PROGRESS).is_some_and(|p| p.starts_with("30") && p.ends_with('%')), "{:?}", fact(&model, coil, PROGRESS));
         assert_eq!(fact(&model, coil, READ), Some(format_day(15)), "a reading shows the date it was read, before the run it describes");
-        assert_eq!(labels[4], format!("Coil Lattice ({})", fact(&model, coil_later, PROGRESS).unwrap()), "the latest reading is the progress the label shows");
+        assert!(fact(&model, coil_later, PROGRESS).is_some_and(|p| p.ends_with('%')), "the latest reading is the run's progress fact");
+        let sub = |m: &TimelineModel, lane: &str| m.lanes.position(&RowKey::from(lane)).and_then(|i| m.lanes.rows()[i].cells[widget_timeline::L::Sub.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
+        let live = format_value(&Value::known(Fixed::from_i64(42_500, 3).unwrap()), &Format::Progress, &FormatOptions::default()).unwrap().drawn;
+        assert_eq!(sub(&model, "slot:1"), Some(format!("Coil Lattice \u{b7} {live}")), "a researching slot's second line is the technology and the slots table's own progress");
+        assert_eq!(sub(&model, "slot:0").as_deref(), Some(IDLE), "an open slot researching nothing is idle");
         assert_eq!(fact(&model, relay, PROGRESS), None, "a completed run gives no progress");
         assert_eq!(fact(&model, relay, STATUS).as_deref(), Some(COMPLETED));
         assert_eq!(fact(&model, relay, TOOK).as_deref(), Some("0 days"), "an exact start and an exact completion give the days it took");
-        assert_eq!(model.runs.get(relay, R::Paint.at()), Some(&Cell::Paint(Paint::Series(0))));
+        assert_eq!(model.runs.get(relay, R::Paint.at()), Some(&Cell::Empty), "without Colour By Category every technology takes the run colour");
+        let tone = |m: &TimelineModel, i: usize| m.runs.get(i, R::Tone.at()).and_then(|c| widget_timeline::pick(widget_timeline::TONES, c));
+        assert_eq!((tone(&model, relay), tone(&model, switched_piece), tone(&model, coil_later)), (Some(Tone::Light), Some(Tone::Lighter), Some(Tone::Full)), "finished technologies alternate shades by their place in the slot, the one in progress is full");
+        assert!(model.spec.0.legend.is_empty(), "the category legend shows only with Colour By Category");
+        let by_category = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("byCategory".to_owned(), OptionValue::Toggle(true))]).unwrap();
+        let coloured = project(&by_category, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap();
+        assert_eq!(coloured.runs.get(relay, R::Paint.at()), Some(&Cell::Paint(Paint::Series(0))), "by category a technology takes its category's colour");
+        assert_eq!(coloured.spec.0.legend.len(), 2, "with the legend of the categories drawn");
+        assert_eq!(fact(&model, relay, CATEGORY).as_deref(), Some("Optics"), "the hover names the category");
         assert_eq!(fact(&model, switched_piece, STATUS).as_deref(), Some(SWITCHED));
         assert_eq!(model.runs.get(switched_piece, R::Paint.at()), Some(&Cell::Empty), "a switched assignment keeps the fallback look");
         assert_eq!(fact(&model, coil, STATUS).as_deref(), Some(IN_PROGRESS));
@@ -808,14 +859,10 @@ mod tests {
         };
         assert_eq!(spans_of("slot:1", OPENED), [(Some(6), Some(6))], "a slot that opened while recorded is marked where it opened");
         assert_eq!(spans_of("slot:0", OPENED), [], "a slot open when its coverage began has no opening mark");
-        assert_eq!(spans_of("slot:0", IDLE), [(Some(0), Some(1)), (Some(11), Some(14)), (Some(17), None)], "a slot is idle where it is open and holds no assignment");
-        assert_eq!(spans_of("slot:1", IDLE), [(Some(6), Some(14)), (Some(15), Some(15))]);
-        assert!(on("slot:1").into_iter().filter(|&i| text(&model, i, R::Label.at()).as_deref() == Some(IDLE)).all(|i| fact(&model, i, STATUS).as_deref() == Some(IDLE)));
-        let idle_saved: Vec<(Option<String>, Option<String>)> = on("slot:1").into_iter().filter(|&i| text(&model, i, R::Label.at()).as_deref() == Some(IDLE)).map(|i| (fact(&model, i, SAVED), fact(&model, i, READ))).collect();
-        assert_eq!(idle_saved, [(Some("2.5 days saved".to_owned()), Some(format_day(5))), (None, None)], "an idle stretch gives the saved days read at or before it, with the read's date");
+        assert_eq!(spans_of("slot:0", IDLE), [], "an idle stretch is the slot's empty track, not a bar");
         let blank = |lane: &str| model.lanes.position(&RowKey::from(lane)).and_then(|i| model.lanes.rows()[i].cells[widget_timeline::L::Blank.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
-        assert_eq!(blank("slot:1").as_deref(), Some(NOT_YET_OPENED), "before it opened, the slot was not yet open");
-        assert_eq!(blank("slot:0"), None, "a slot open throughout has no blank stretch to name");
+        assert_eq!(blank("slot:0").as_deref(), Some(IDLE), "a slot open throughout answers its empty stretches as idle");
+        assert_eq!(blank("slot:1"), None, "a slot both not yet open and idle names neither for all its empty stretches");
         assert_eq!(blank("slot:2"), None, "a stretch before a slot whose opening was not seen is not named");
 
         let filtered_opts = DEFAULT
@@ -828,8 +875,7 @@ mod tests {
         let kept = tech_runs(&filtered);
         assert_eq!(kept.len(), 1);
         assert_eq!(text(&filtered, kept[0], R::Label.at()).as_deref(), Some("Optic Relay"));
-        let idle = |m: &TimelineModel| (0..m.runs.len()).filter(|&i| text(m, i, R::Label.at()).as_deref() == Some(IDLE)).count();
-        assert_eq!(idle(&filtered), idle(&model), "a folder filter hides technologies, never turns their stretches idle");
+        assert_eq!(sub(&filtered, "slot:1"), sub(&model, "slot:1"), "a folder filter hides technologies, never what a slot researches now");
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();
