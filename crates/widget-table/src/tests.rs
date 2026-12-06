@@ -768,7 +768,7 @@ fn a_one_cell_change_patches_a_few_hundred_bytes() {
     let kit = Kit::new();
     let cx = kit.cx();
     let a = big(28, 1, None);
-    let b = big(28, 1, Some((10, 175)));
+    let b = big(28, 1, Some((10, 130)));
     let state = TableState::default();
     let mut scene = Scene::new();
     let mut step = |m: &TableModel| {
@@ -781,7 +781,7 @@ fn a_one_cell_change_patches_a_few_hundred_bytes() {
     step(&a);
     assert_eq!(step(&a), 0);
     let bytes = step(&b);
-    assert!(bytes <= 2048, "one changed value patched {bytes} bytes");
+    assert!(bytes <= 512, "one changed value that moves no row patched {bytes} bytes");
 }
 
 #[test]
@@ -1108,12 +1108,12 @@ proptest! {
         let rescaled = if order::scales(&c, &[2], None)[0].max == max_before { 0 } else { n };
         let digits = |m: &TableModel| m.rows.cell(at, 2).value().and_then(Value::measured).map(|f| f.to_string().len());
         let shifted = if digits(&a) == digits(&b) { 0 } else { records * 4 };
-        let cost = |m: &TableModel, l: &TableLayout, others: &TableLayout| {
+        let cost = |m: &TableModel, l: &TableLayout, keep: &dyn Fn(&RowKey) -> bool| {
             let mut out = Out::new();
             TableFamily::marks(m, l, &state, &cx, &mut out);
             let all = out.finish().0;
             let mut rest = l.clone();
-            rest.placed.retain(|p| others.placed.iter().any(|q| q.key == p.key));
+            rest.placed.retain(|p| keep(&p.key));
             let mut out = Out::new();
             TableFamily::marks(m, &rest, &state, &cx, &mut out);
             let kept = out.finish().0;
@@ -1121,11 +1121,14 @@ proptest! {
             let rows = l.placed.len() - rest.placed.len();
             (records, records + records / 4 + 2 * marks + 2 * rows)
         };
-        let (entered_records, entered_order) = cost(&c, &laid_after, &laid_before);
-        let (_, left_order) = cost(&was, &laid_before, &laid_after);
+        let (entered_records, entered_order) = cost(&c, &laid_after, &|k| laid_before.placed.iter().any(|q| &q.key == k));
+        let (_, left_order) = cost(&was, &laid_before, &|k| laid_after.placed.iter().any(|q| &q.key == k));
         let entering = entered_records * 64 + (entered_order + left_order) * 4;
-        let bound = 1024 + moved * 320 + rescaled * 64 + shifted + entering;
-        prop_assert!(bytes <= bound, "one changed value patched {} bytes; {} rows moved, {} bars rescaled, {} bytes for rows entering and leaving the placed window", bytes, moved, rescaled, entering);
+        let passed: Vec<&RowKey> = before.iter().zip(&after).filter(|(x, y)| x != y).map(|(_, y)| y).collect();
+        let (_, passed_order) = cost(&c, &laid_after, &|k| !passed.contains(&k));
+        let repainted = passed_order * 4;
+        let bound = 1024 + moved * 320 + rescaled * 64 + shifted + entering + repainted;
+        prop_assert!(bytes <= bound, "one changed value patched {} bytes; {} rows moved, {} bars rescaled, {} bytes for rows entering and leaving the placed window, {} bytes for the paint order of rows that changed place", bytes, moved, rescaled, entering, repainted);
         prop_assert_eq!(after, sorted_keys(&b, &state));
     }
 
