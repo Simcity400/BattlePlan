@@ -34,6 +34,7 @@ pub struct Arranged {
     pub label: Arc<str>,
     pub shown: bool,
     pub locked: bool,
+    pub optional: bool,
     pub names: Option<bool>,
 }
 
@@ -48,10 +49,9 @@ impl Choices {
 
     pub fn ranks(&self, model: &TableModel) -> Ranks {
         match (self.rank, model.spec().ranks) {
-            (None, ranks) => ranks,
-            (Some(false), _) => Ranks::Off,
-            (Some(true), Ranks::Off) => Ranks::On,
-            (Some(true), ranks) => ranks,
+            (None, ranks) | (_, ranks @ Ranks::Off) => ranks,
+            (Some(true), _) => Ranks::Markers,
+            (Some(false), _) => Ranks::On,
         }
     }
 
@@ -78,7 +78,8 @@ impl Choices {
     }
 
     pub fn shown(&self, model: &TableModel, column: usize, first: bool) -> bool {
-        first || !model.look(column).hideable || self.column(&model.columns()[column].key).shown != Some(false)
+        let look = model.look(column);
+        first || !look.hideable || self.column(&model.columns()[column].key).shown.unwrap_or(!look.optional)
     }
 
     pub fn visible(&self, model: &TableModel) -> Vec<usize> {
@@ -107,7 +108,8 @@ impl Choices {
             .map(|c| {
                 let column = &model.columns()[c];
                 let locked = Some(c) == first || !model.look(c).hideable;
-                Arranged { key: column.key.clone(), label: column.label.clone(), shown: self.shown(model, c, Some(c) == first), locked, names: Self::named(model, c).then(|| self.names(model, c)) }
+                let optional = model.look(c).optional && !locked;
+                Arranged { key: column.key.clone(), label: column.label.clone(), shown: self.shown(model, c, Some(c) == first), locked, optional, names: Self::named(model, c).then(|| self.names(model, c)) }
             })
             .collect()
     }
@@ -146,8 +148,8 @@ impl Choices {
         Choices { columns: Arc::new(columns), ..self.clone() }
     }
 
-    pub fn shown_as(&self, key: &Arc<str>, shown: bool) -> Choices {
-        self.with_column(key, |c| c.shown = (!shown).then_some(false))
+    pub fn shown_as(&self, key: &Arc<str>, shown: bool, optional: bool) -> Choices {
+        self.with_column(key, |c| c.shown = (shown == optional).then_some(shown))
     }
 
     pub fn named_as(&self, key: &Arc<str>, names: bool) -> Choices {
@@ -161,6 +163,9 @@ pub struct Menu {
     pub density: Density,
     pub bars: BarsMode,
     pub rank: bool,
+    pub ranked: bool,
+    pub heads: bool,
+    pub bars_offered: bool,
     pub columns: Vec<Arranged>,
     pub widths_set: bool,
     pub order_changed: bool,
@@ -175,7 +180,10 @@ impl Menu {
             saved: state.saved(),
             density: choices.density(model),
             bars: choices.bars(model),
-            rank: choices.ranks(model) != Ranks::Off,
+            rank: choices.ranks(model) == Ranks::Markers,
+            ranked: model.spec().ranks != Ranks::Off,
+            heads: model.spec().head,
+            bars_offered: (1..model.columns().len()).any(|c| model.look(c).bars && !model.look(c).hidden),
             columns: choices.arranged(model),
             widths_set: choices.widths_set(),
             order_changed: choices.order_changed(model),
@@ -192,9 +200,20 @@ impl Menu {
     }
 
     pub fn moved(&self, key: &str, by: isize) -> Choices {
+        let Some(at) = self.columns.iter().position(|c| &*c.key == key) else { return self.choices().clone() };
+        self.placed(key, at.saturating_add_signed(by))
+    }
+
+    pub fn shown(&self, key: &Arc<str>, shown: bool) -> Choices {
+        let optional = self.columns.iter().any(|c| c.key == *key && c.optional);
+        self.choices().shown_as(key, shown, optional)
+    }
+
+    pub fn placed(&self, key: &str, to: usize) -> Choices {
         let mut keys: Vec<Arc<str>> = self.columns.iter().map(|c| c.key.clone()).collect();
         let Some(at) = keys.iter().position(|k| &**k == key) else { return self.choices().clone() };
-        let to = at.saturating_add_signed(by).min(keys.len().saturating_sub(1));
+        let floor = self.columns.iter().take_while(|c| c.locked).count().min(at);
+        let to = to.clamp(floor, keys.len().saturating_sub(1));
         let moved = keys.remove(at);
         keys.insert(to, moved);
         Choices { order: if keys == self.default_order { Arc::from([]) } else { keys.into() }, ..self.choices().clone() }

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use scene_marks::{Color, Point, Rect, ShapedText, Tween};
 use scene_style::{RadiusRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::model::Paint;
 use widget_core::{Art, Format, Formatted, Look, Shown, Value};
 
 pub use crate::facts::{date_of, name_of, text_of};
@@ -12,6 +11,8 @@ use crate::fit::Col;
 use crate::layout::{Mark, Spoken};
 use crate::model::{Kind, Mark as MarkCell, Segment, StatusMark, StockForm, TableModel, Tone};
 use crate::order;
+
+const ARROW: &str = "\u{2192}";
 
 pub fn hours_per_day() -> i32 {
     game_base::calendar::HOURS_PER_DAY
@@ -43,7 +44,6 @@ pub struct CellCx<'a, 'b> {
     pub show_date: bool,
     pub hover: bool,
     pub sorted: bool,
-    pub paint: Option<Paint>,
     pub density: scene_style::Density,
     pub cx: &'a Ctx<'b>,
     pub marks: Vec<Mark>,
@@ -102,7 +102,22 @@ impl CellCx<'_, '_> {
     }
 
     fn figure_font(&self) -> TypeRole {
-        if self.strong { TypeRole::FigureStrong } else { self.cx.styles.table.figure_font }
+        if self.strong || self.sorted { TypeRole::FigureStrong } else { self.cx.styles.table.figure_font }
+    }
+
+    fn whole_figure(&mut self, right: f32, f: &Formatted, value: Option<&Value>, role: TypeRole, ink: Color, room: f32) -> f32 {
+        let style = self.cx.ty(role);
+        let shown = if self.cx.text.width(&f.drawn, &style) <= room {
+            f.drawn.clone()
+        } else {
+            let format = &self.model.columns()[self.column].format;
+            let forms = value.and_then(Value::measured).map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
+            forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()).cloned().unwrap_or_else(|| f.drawn.clone())
+        };
+        let t = self.shape(&shown, role, None);
+        let x = right - t.width;
+        self.text_at(x, t, ink);
+        x
     }
 
     fn right_text(&mut self, right: f32, s: &str, role: TypeRole, ink: Color, room: f32) -> f32 {
@@ -163,6 +178,11 @@ impl CellCx<'_, '_> {
     fn figure_in(&mut self, field: Field, f: &Formatted, right: f32, room: f32, role: TypeRole, ink: Color) -> f32 {
         self.shown(field, facts::shown(f));
         self.right_text(right, &f.drawn, role, ink, room)
+    }
+
+    fn value_in(&mut self, field: Field, f: &Formatted, value: Option<&Value>, right: f32, room: f32, role: TypeRole, ink: Color) -> f32 {
+        self.shown(field, facts::shown(f));
+        self.whole_figure(right, f, value, role, ink, room)
     }
 
     fn operand(&mut self, field: Field, f: &Formatted, right: f32, room: f32, ink: Color) -> f32 {
@@ -288,14 +308,14 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     if let Some(of) = &f.of {
         let o = of.text();
         let x = if o.look.is_missing() { cc.missing(Field::Of, o, true, left, right_edge) } else {
-            let (role, ink) = (cc.figure_font(), cc.secondary());
+            let (role, ink) = (cc.figure_font(), cc.ink(st.tertiary_ink));
             cc.figure_in(Field::Of, o, right_edge, room, role, ink)
         };
-        let slash = cc.shape(" / ", cc.figure_font(), None);
+        let slash = cc.shape("/", cc.figure_font(), None);
         right_edge = x - slash.width;
-        let ink = cc.secondary();
+        let ink = cc.ink(st.tertiary_ink);
         cc.text_at(right_edge, slash, ink);
-        tail = format!(" / {}", o.drawn);
+        tail = format!("/{}", o.drawn);
     }
     if let Some(note) = &f.note {
         let ink = cc.secondary();
@@ -375,20 +395,14 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         && measured.is_some_and(|m| !m.is_zero())
         && let Some(n) = now
     {
-        let behind = st.behind_bar_height.get(cc.density);
-        if behind <= cc.height {
-            let later = cc.later(n, f.bar.is_some());
-            let y = (cc.mid() - f32::midpoint(behind, 0.0)).round();
-            let colour = if cc.sorted {
-                f.paint.or(cc.paint).map_or(cc.ink(st.behind_bar_band), |p| p.resolve(cc.cx.tokens)).with_alpha(st.behind_bar_opacity)
-            } else {
-                cc.ink(st.track_ground)
-            };
-            let anchor = right + f32::midpoint(st.cell_pad_x, 0.0);
-            let span = st.behind_bar_max_width.min((anchor - cc.cell_x0).max(0.0));
-            let r = |f: f32| Rect::new(anchor - span * f, y, anchor, y + behind);
-            cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius) });
-        }
+        let h = st.behind_bar_height.get(cc.density);
+        let figure_h = cc.cx.ty(cc.figure_font()).line_height;
+        let y = (cc.mid() + f32::midpoint(figure_h, 0.0)).round().min(cc.height - h);
+        let later = cc.later(n, f.bar.is_some());
+        let colour = cc.ink(st.behind_bar_band).with_alpha(st.behind_bar_opacity);
+        let span = (right - left).clamp(0.0, st.behind_bar_max_width);
+        let r = |f: f32| Rect::new(right - span * f, y, right, y + h);
+        cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: f32::midpoint(h, 0.0) });
     }
     let value = if v.look.is_missing() {
         cc.missing(Field::Value, v, cc.col.end, left, right_edge);
@@ -396,7 +410,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     } else {
         let ink = if v.look == Look::Zero && kind == Kind::Shaded { cc.ink(st.tertiary_ink) } else { cc.primary() };
         let role = cc.figure_font();
-        cc.figure_in(Field::Value, v, right_edge, room, role, ink);
+        let room = if right_edge < right { (right_edge - left).max(0.0) } else { room };
+        cc.value_in(Field::Value, v, f.value.value(), right_edge, room, role, ink);
         v.drawn.clone()
     };
     format!("{head}{value}{tail}")
@@ -411,7 +426,8 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let mut x = left;
     if let Some(w) = who {
         if let Some(a) = &w.art {
-            x += cc.art(x, st.flag_w, st.flag_h, a, Field::Art(0), &facts.art) + st.flag_gap;
+            let (aw, ah) = if cc.model.spec().media { (st.media_art_w, st.media_art_h) } else { (st.flag_w, st.flag_h) };
+            x += cc.art(x, aw, ah, a, Field::Art(0), &facts.art) + st.flag_gap;
         } else if facts.kind == Kind::Who && w.paint.is_some() {
             let s = st.status_dot;
             let colour = w.paint.map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens));
@@ -445,6 +461,19 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     cc.shown(Field::Value, facts::shown(f));
     let tag = country.filter(|_| !f.look.is_missing());
     let flag_only = tag.is_some() && !cc.col.names && who.is_some_and(|w| w.art.is_some());
+    let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
+    let sub_style = cc.cx.ty(st.sub_font);
+    let name_h = cc.cx.ty(role).line_height;
+    if let Some(sub) = sub.filter(|_| !flag_only && name_h + sub_style.line_height <= cc.height) {
+        let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
+        let name = cc.cx.fit_label(&f.drawn, role, (right - x).max(0.0));
+        cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
+        let under = cc.cx.fit_label(&sub.drawn, st.sub_font, (right - x).max(0.0));
+        let sub_ink = cc.ink(st.tertiary_ink);
+        cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });
+        cc.shown(Field::Note, facts::shown(&sub));
+        return format!("{}, {}", f.drawn, sub.drawn);
+    }
     let end = if flag_only {
         x
     } else if tag.is_some() {
@@ -502,17 +531,34 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
         let name = i.text().drawn.clone();
         cc.left_text(x, &name, st.name_font, ink, (right - x).max(0.0));
         drawn.push(i.text().exact.clone());
+    } else if l.items.len() == 1 && l.arts[0].is_none() {
+        let i = &l.items[0];
+        let t = cc.cx.fit_label(&i.text().drawn, TypeRole::Label, (right - left - st.action_pad_x - st.action_pad_x).max(0.0));
+        let h = st.action_height.min(cc.height);
+        let r = Rect::from_size(left, (cc.mid() - f32::midpoint(h, 0.0)).round(), t.width + st.action_pad_x + st.action_pad_x, h);
+        cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: cc.ink(st.control_band), radius: f32::midpoint(h, 0.0) });
+        let ink = cc.secondary();
+        cc.text_at(r.x0 + st.action_pad_x, t, ink);
+        cc.shown(i.field, i.shown());
+        drawn.push(i.text().exact.clone());
     } else {
         let step = st.flag_w + st.flags_gap;
         let n = l.items.len();
-        let fits = |k: usize| k as f32 * step - st.flags_gap <= right - left;
+        let led = cc.model.look(cc.column).led && n > 1;
+        let arrow = cc.shape(if led { ARROW } else { "" }, st.note_font, None);
+        let lead = if led { arrow.width + st.flags_gap } else { 0.0 };
+        let fits = |k: usize| k as f32 * step - st.flags_gap + if k > 1 { lead } else { 0.0 } <= right - left;
         let cx = cc.cx;
         let more = |k: usize| cx.shape(&format!("+{}", n - k), st.note_font, None).width + st.flags_gap;
         let mut shown = n;
-        while shown > 0 && !(fits(shown) && (shown == n || shown as f32 * step + more(shown) <= right - left)) {
+        while shown > 0 && !(fits(shown) && (shown == n || shown as f32 * step + lead + more(shown) <= right - left)) {
             shown -= 1;
         }
         for (k, (i, a)) in l.items.iter().zip(&l.arts).enumerate().take(shown) {
+            if led && k == 1 {
+                let ink = cc.ink(st.tertiary_ink);
+                x += cc.text_at(x, arrow.clone(), ink) + st.flags_gap;
+            }
             let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
             cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(k as u32), &facts.art);
             cc.shown(i.field, i.shown());
@@ -694,11 +740,4 @@ fn mark(cc: &mut CellCx<'_, '_>, m: &MarkCell) -> String {
     let ix = f32::midpoint(cc.cell_x0, cc.cell_x1) - f32::midpoint(inner, 0.0);
     cc.art(ix, inner, inner, &art, Field::Art(0), &[]);
     String::new()
-}
-
-pub fn row_paint(model: &TableModel, row: usize) -> Option<Paint> {
-    (1..model.columns().len()).find_map(|c| match model.rows().cell(row, c) {
-        crate::model::TableCell::Who(w) => w.paint,
-        _ => None,
-    })
 }

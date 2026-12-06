@@ -722,7 +722,7 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
 }
 
 #[test]
-fn event_feed_view_lists_events_newest_first_with_details_countries_and_counts() {
+fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_moments() {
     assert_eq!(DEFAULT.hosted(), Ok(()));
     assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title), ("event-feed", "default", "Event Feed"));
     let campaign = campaign();
@@ -732,22 +732,29 @@ fn event_feed_view_lists_events_newest_first_with_details_countries_and_counts()
     let beside = Beside::new(DEFAULT.beside(), &sides);
     let options = DEFAULT.options(std::iter::empty()).unwrap();
     let model = (*feed_table(&options, &page, &beside, 6).unwrap()).clone();
-    let war = model.rows().position(&RowKey::from("1-0")).expect("the first event's row, keyed by its birth hour and id");
-    assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its details are child rows");
-    let countries = widget_table::exact_text(&model, war, model.column("countries").unwrap());
-    assert!(countries.contains("Zarovian Union") && countries.contains("Qeland March"), "both parties named through world.countries: {countries}");
-    let decision = model.rows().position(&RowKey::from("1-1")).expect("the decision's row");
-    assert!(widget_table::exact_text(&model, decision, model.column("event").unwrap()).contains("Vossic Tidal Dam"));
-    let option = model.rows().position(&RowKey::from("3-4")).expect("the event option's row");
-    assert!(widget_table::exact_text(&model, option, model.column("event").unwrap()).contains("The Great Tide"));
-    let strike = model.rows().position(&RowKey::from("6-7")).expect("the named strike's row");
-    assert!(widget_table::exact_text(&model, strike, model.column("event").unwrap()).contains("Sun Lance"));
-    let equipment = model.rows().position(&RowKey::from("6-7/4")).expect("the strike's equipment detail");
-    assert!(widget_table::exact_text(&model, equipment, model.column("amount").unwrap()).contains("2.5"));
-    let buildings = model.rows().position(&RowKey::from("6-7/6")).expect("the strike's building levels detail");
-    assert!(widget_table::exact_text(&model, buildings, model.column("amount").unwrap()).contains("2.5"));
-    assert!(model.spec().end_note.as_deref().is_some_and(|note| note == "9 events"), "{:?}", model.spec().end_note);
+    let at = |key: &str| model.rows().position(&RowKey::from(key));
+    let who = |key: &str, column: &str| match model.rows().cell(at(key).unwrap_or_else(|| panic!("no row {key}")), model.column(column).unwrap()) {
+        widget_table::TableCell::Who(who) => (who.name.text().map(|t| t.as_str().to_owned()), who.sub.as_ref().and_then(|s| s.text()).map(|t| t.as_str().to_owned())),
+        other => panic!("{key} {column} is {other:?}"),
+    };
+    let tops: Vec<&str> = (0..model.len()).filter(|&r| model.rows().info(r).parent.is_none()).map(|r| model.rows().key(r).as_str()).collect();
+    assert!(at("1-1").is_none(), "a decision leaves the feed: {tops:?}");
+    assert!(at("3-4").is_none(), "an option is folded into its event, never a row of its own");
+    assert_eq!(who("1-0", "event"), (Some("Zarovian Union Declares War On Qeland March".to_owned()), Some("War And Peace".to_owned())));
+    let flags = widget_table::exact_text(&model, at("1-0").unwrap(), model.column("who").unwrap());
+    assert!(flags.contains("Zarovian Union") && flags.contains("Qeland March"), "attacker then defender: {flags}");
+    assert_eq!(who("3-3", "event"), (Some("The Great Tide".to_owned()), Some("News Event \u{b7} Seen By 1 Country".to_owned())), "world news once, with how many countries saw it");
+    let folded = (0..model.len()).filter(|&r| model.rows().info(r).parent.as_ref().is_some_and(|p| p.as_str() == "3-3")).map(|r| widget_table::exact_text(&model, r, model.column("event").unwrap())).collect::<Vec<_>>();
+    assert!(folded.iter().any(|d| d.contains("Evacuate the shore")), "the chosen option is a detail of its event: {folded:?}");
+    assert!(who("6-7", "event").0.is_some_and(|t| t.contains("Sun Lance")), "a nuclear strike is a war moment named by its weapon");
+    let shown = widget_table::sorted_keys(&model, &widget_table::TableState::default());
+    assert!(shown.windows(2).all(|w| model.rows().info(at(w[0].as_str()).unwrap()).hour >= model.rows().info(at(w[1].as_str()).unwrap()).hour), "newest first: {shown:?}");
+    assert_eq!(model.spec().end_note.as_deref(), Some(format!("{} Events", tops.len()).as_str()));
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
+
+    let quiet = DEFAULT.options([("warAndPeace".to_owned(), OptionValue::Toggle(false)), ("worldNews".to_owned(), OptionValue::Toggle(false))]).unwrap();
+    let quiet = (*feed_table(&quiet, &page, &beside, 6).unwrap()).clone();
+    assert!(quiet.rows().position(&RowKey::from("1-0")).is_none() && quiet.rows().position(&RowKey::from("3-3")).is_none(), "the Show switches leave out war and news");
 
     let chosen = DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("QEL#1"), Arc::from("ZAR#0")]))]).unwrap();
     assert_eq!(views::log::countries(&FEED_LOG, "country", &chosen, "countries"), Some(Filter::new(column::COUNTRY as u8, [0, 1])), "the standard several-countries filter");

@@ -324,6 +324,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let row_a = format!("KQA#0/{LINE_A}");
     assert_eq!(cell(h0, &row_a, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa pattern carbine Mk 2").unwrap())));
     assert_eq!(cell(h0, &row_a, ART.key), &Cell::Art(dataset::art::equipment(dataset::art::EquipmentIcon::Sprite("GFX_zq_carbine"), "Keqqa pattern carbine Mk 2")));
+    assert_eq!(cell(h0, &row_a, designs::EQUIPMENT.key), &Cell::Text(TextValue::Known(Text::new("Zeqq carbine").unwrap())), "a line names its design's equipment type as production.designs does");
     assert_eq!(cell(h0, &row_a, lines::ACTIVE.key), &Cell::Value(Value::known(Fixed::from(12))));
     assert_eq!(cell(h0, &row_a, lines::MAX.key), &Cell::Value(Value::known(Fixed::from(20))));
     assert_eq!(cell(h0, &row_a, lines::REQUESTED.key), &Cell::Value(Value::known(Fixed::from(15))));
@@ -364,12 +365,14 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     let detail_a = model.rows().info(pos_a).detail.as_ref().expect("production line row opens line breakdown detail");
     assert_eq!((detail_a.detail.as_ref(), detail_a.subject.as_ref()), (lines_view::DETAIL, row_a.as_str()));
     let factories = model.columns().iter().position(|c| &*c.key == lines::ACTIVE.key).unwrap();
-    assert_eq!(model.look(factories).kind, widget_table::Kind::OutOf, "factories read as assigned of the assignable maximum");
+    assert_eq!(model.look(factories).kind, widget_table::Kind::OutOf, "factories read as assigned of requested");
     assert!(model.columns().iter().all(|c| ![lines::MAX.key, lines::REQUESTED.key].contains(&&*c.key)), "the maximum and requested factories are not columns of their own");
     let at = model.rows().position(&RowKey::new(row_a)).unwrap();
+    let widget_table::TableCell::Who(design) = model.rows().cell(at, 1) else { panic!("the first column names the design") };
+    assert_eq!(design.sub, Some(TextValue::Known(Text::new("Zeqq carbine").unwrap())), "the design's name is drawn over its equipment type");
     let widget_table::TableCell::Figure(figure) = model.rows().cell(at, factories) else { panic!("factories is a figure") };
-    assert_eq!((&figure.value, &figure.of), (&Value::known(Fixed::from(12)), &Some(Value::known(Fixed::from(20)))));
-    assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Requested", &widget_table::TipFigure::Value(Value::known(Fixed::from(15)), widget_core::Format::Integer))], "requested factories are a hover fact");
+    assert_eq!((&figure.value, &figure.of), (&Value::known(Fixed::from(12)), &Some(Value::known(Fixed::from(15)))));
+    assert_eq!(figure.tips.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Max Factories", &widget_table::TipFigure::Value(Value::known(Fixed::from(20)), widget_core::Format::Integer))], "the assignable maximum is a hover fact");
 }
 
 #[test]

@@ -297,16 +297,24 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let absent = reason(TABLE_ABSENT);
     let mut b = TableBuilder::new(hour);
     let first = b.who("country", "Country").pinned().id();
+    let (sort_key, _) = score_key(options);
     let mut cols: Vec<(usize, &str, Col<kind::Figure>)> = Vec::with_capacity(COLUMNS.len());
     for &(key, label, hint) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned())?;
         let format = t.columns()[at].format.clone();
-        let id = b.figure(key, label, format).hint(hint).bars().absent(absent.clone()).id();
+        let column = b.figure(key, label, format).hint(hint).bars().absent(absent.clone());
+        let column = match key {
+            "total" => column.short("Score"),
+            "army" => column.priority(2),
+            "navy" => column.priority(3),
+            _ if key == sort_key => column,
+            _ => column.optional(),
+        };
+        let id = column.id();
         cols.push((at, key, id));
     }
-    let (sort_key, _) = score_key(options);
     let sort_col = cols.iter().find(|(_, k, _)| *k == sort_key).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned())?;
-    b.sort(sort_col, Direction::Descending);
+    b.sort(sort_col, Direction::Descending).foot_unit("Points");
     match withheld(population) {
         Some(why) => {
             b.warn(&why);

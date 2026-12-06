@@ -144,6 +144,9 @@ pub struct Look {
     pub sortable: bool,
     pub bars: bool,
     pub hidden: bool,
+    pub optional: bool,
+    pub led: bool,
+    pub short: Option<Arc<str>>,
     pub widest: Arc<[Arc<str>]>,
     pub unit: Option<Arc<str>>,
     pub hint: Option<Arc<str>>,
@@ -169,6 +172,9 @@ impl Look {
             sortable: kind.sortable(),
             bars: false,
             hidden: false,
+            optional: false,
+            led: false,
+            short: None,
             widest: Arc::from([]),
             unit: None,
             hint: None,
@@ -209,8 +215,8 @@ const RANKS: &[Ranks] = &[Ranks::Off, Ranks::On, Ranks::Markers];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BarsMode {
     Off,
-    Sorted,
     #[default]
+    Sorted,
     All,
 }
 
@@ -285,6 +291,8 @@ pub struct TableSpec {
     pub end_note: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub paged: Option<Paged>,
+    pub noun: Option<(Arc<str>, Arc<str>)>,
+    pub foot_unit: Option<Arc<str>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -301,7 +309,7 @@ impl Default for TableSpec {
             order: Order::Sorted,
             ranks: Ranks::Off,
             density: scene_style::CONTROL_DENSITY,
-            bars: BarsMode::All,
+            bars: BarsMode::Sorted,
             narrow: NarrowMode::Hide,
             media: false,
             head: true,
@@ -317,6 +325,8 @@ impl Default for TableSpec {
             end_note: None,
             title: None,
             paged: None,
+            noun: None,
+            foot_unit: None,
         }
     }
 }
@@ -432,13 +442,14 @@ pub struct Who {
     pub paint: Option<Paint>,
     pub art: Option<Art>,
     pub note: Option<Text>,
+    pub sub: Option<TextValue>,
 }
 
 pub const NO_NAME: &str = "The recording holds no name for this row.";
 
 impl Who {
     pub fn new(name: TextValue) -> Self {
-        Self { name, paint: None, art: None, note: None }
+        Self { name, paint: None, art: None, note: None, sub: None }
     }
 
     pub fn named(name: &str) -> Self {
@@ -455,6 +466,10 @@ impl Who {
 
     pub fn note(self, note: &str) -> Self {
         Self { note: Text::new(note).ok(), ..self }
+    }
+
+    pub fn sub(self, sub: TextValue) -> Self {
+        Self { sub: Some(sub), ..self }
     }
 }
 
@@ -1084,9 +1099,10 @@ impl Codec for Look {
     fn encode(&self, w: &mut Writer) {
         self.kind.encode(w);
         put_u16(w, self.priority);
-        for b in [self.pinned, self.hideable, self.sortable, self.bars, self.hidden, self.grow, self.names] {
+        for b in [self.pinned, self.hideable, self.sortable, self.bars, self.hidden, self.grow, self.names, self.optional, self.led] {
             w.bool(b);
         }
+        opt_str(w, &self.short);
         w.list(&self.widest, |w, s| w.str(s));
         opt_str(w, &self.unit);
         opt_str(w, &self.hint);
@@ -1103,7 +1119,8 @@ impl Codec for Look {
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let kind = Kind::decode(r)?;
         let priority = u16_of(r)?;
-        let (pinned, hideable, sortable, bars, hidden, grow, names) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
+        let (pinned, hideable, sortable, bars, hidden, grow, names, optional, led) = (r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?);
+        let short = read_opt_str(r)?;
         let widest = r.list(Reader::str)?.into();
         Ok(Look {
             kind,
@@ -1113,6 +1130,9 @@ impl Codec for Look {
             sortable,
             bars,
             hidden,
+            optional,
+            led,
+            short,
             grow,
             names,
             widest,
@@ -1207,6 +1227,11 @@ impl Codec for TableSpec {
             w.u64(p.newer);
             w.u64(p.older);
         });
+        w.opt(&self.noun, |w, (one, many)| {
+            w.str(one);
+            w.str(many);
+        });
+        opt_str(w, &self.foot_unit);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1232,6 +1257,8 @@ impl Codec for TableSpec {
             end_note: read_opt_str(r)?,
             title: read_opt_str(r)?,
             paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
+            noun: r.opt(|r| Ok((r.str()?, r.str()?)))?,
+            foot_unit: read_opt_str(r)?,
         })
     }
 }
@@ -1327,10 +1354,11 @@ impl Codec for Who {
         w.opt(&self.paint, |w, p| p.encode(w));
         w.opt(&self.art, |w, a| a.encode(w));
         opt_text(w, &self.note);
+        w.opt(&self.sub, |w, s| s.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Who { name: TextValue::decode(r)?, paint: r.opt(Paint::decode)?, art: r.opt(Art::decode)?, note: read_opt_text(r)? })
+        Ok(Who { name: TextValue::decode(r)?, paint: r.opt(Paint::decode)?, art: r.opt(Art::decode)?, note: read_opt_text(r)?, sub: r.opt(TextValue::decode)? })
     }
 }
 

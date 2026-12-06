@@ -1409,6 +1409,7 @@ fn view_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut PopoverS
 }
 
 pub const DATA: &str = "Data";
+pub const SHOW: &str = "Show";
 pub const CHART: &str = "Chart";
 pub const WIDGET: &str = "Widget";
 pub const PERCENT: &str = "%";
@@ -1419,7 +1420,7 @@ fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
 }
 
 fn in_chart(option: &OptionEntry) -> bool {
-    views::chart::CHART.contains(&option.name.as_str())
+    views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 
 fn setting_row<R>(ui: &mut Ui, kit: &Kit, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1458,7 +1459,16 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     }
     kit_ui::menu_separator(ui, kit);
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(option));
-    if !data.is_empty() || table.is_some() {
+    let (show, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::SHOW.contains(&option.name.as_str()));
+    if !show.is_empty() {
+        kit_ui::group(ui, kit, SHOW);
+    }
+    for option in show {
+        if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
+            acts.push(set(Change::Option(option.name.clone(), value)));
+        }
+    }
+    if !data.is_empty() {
         kit_ui::group(ui, kit, DATA);
     }
     for option in data {
@@ -1486,16 +1496,27 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             }
         }
     }
-    if let Some(menu) = table {
-        crate::table_menu::options(ui, kit, menu, acts, set);
-    }
-    if !chart.is_empty() {
-        kit_ui::menu_separator(ui, kit);
-        kit_ui::group(ui, kit, CHART);
-    }
-    for option in chart {
-        if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
-            acts.push(set(Change::Option(option.name.clone(), value)));
+    match table {
+        Some(menu) => {
+            crate::table_menu::columns(ui, kit, menu, acts, set);
+            crate::table_menu::table(ui, kit, menu, acts, set, |ui, acts| {
+                for option in &chart {
+                    if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
+                        acts.push(set(Change::Option(option.name.clone(), value)));
+                    }
+                }
+            });
+        }
+        None => {
+            if !chart.is_empty() {
+                kit_ui::menu_separator(ui, kit);
+                kit_ui::group(ui, kit, CHART);
+            }
+            for option in chart {
+                if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
+                    acts.push(set(Change::Option(option.name.clone(), value)));
+                }
+            }
         }
     }
     kit_ui::menu_separator(ui, kit);
