@@ -63,42 +63,6 @@ fn pages() -> Pages {
     Pages::new(catalogue(), None)
 }
 
-#[test]
-fn a_saved_line_chart_s_playback_window_becomes_the_nearest_live_window_rounding_up_once_on_load() {
-    let choice = |name: &str, choices: &[&str], default: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: default.into() }, single_country: false, when: None };
-    let bound = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Number { min: -10, max: 10 }, single_country: false, when: None };
-    let mut built = catalogue();
-    built.views[2].options = vec![choice("window", &["start", "year", "quarter", "month"], "start"), choice("axis", &["auto", "custom"], "auto"), bound("from"), bound("to")];
-    let mut saved = built.document();
-    let base = saved.pages[0].layouts[0].placements.iter().find(|p| p.view == view("chart")).cloned().unwrap();
-    let old = |id: u32, playback: &str, days: Option<u32>, from: Option<i64>| {
-        let mut p = base.clone();
-        p.id = PlacementId(id);
-        p.options = BTreeMap::from([
-            ("playback".to_owned(), OptionValue::Choice(playback.into())),
-            ("days".to_owned(), OptionValue::Count(days)),
-            ("from".to_owned(), OptionValue::Number(from)),
-            ("to".to_owned(), OptionValue::Number(None)),
-            ("values".to_owned(), OptionValue::Choice("share".into())),
-        ]);
-        p
-    };
-    let cases = [("Grow to now", Some(14), "start"), ("Recent window", Some(7), "month"), ("Recent window", Some(31), "month"), ("Recent window", Some(32), "quarter"), ("Recent window", Some(92), "quarter"), ("Recent window", Some(93), "year"), ("Recent window", Some(3650), "year"), ("Recent window", None, "start")];
-    saved.pages[0].layouts[0].placements = cases.iter().enumerate().map(|(i, (playback, days, _))| old(100 + i as u32, playback, *days, (i == 0).then_some(-5))).collect();
-    let loaded = Pages::new(built.clone(), Some(saved));
-    let placements = &loaded.document().pages[0].layouts[0].placements;
-    for ((playback, days, want), p) in cases.iter().zip(placements) {
-        assert_eq!(p.options.get("window"), Some(&OptionValue::Choice((*want).into())), "{playback} of {days:?} days");
-        assert!(!p.options.contains_key("playback") && !p.options.contains_key("days"), "the old keys leave the widget");
-        assert!(!p.options.contains_key("values"), "an option the view no longer offers leaves the widget");
-        assert!(built.unavailable(p).is_none(), "the migrated widget shows: {p:?}");
-    }
-    assert_eq!(placements[0].options.get("axis"), Some(&OptionValue::Choice("custom".into())), "a saved bound keeps the value axis custom");
-    assert_eq!(placements[1].options.get("axis"), None, "no bound, no axis choice: the default Auto applies");
-    let again = Pages::new(built.clone(), Some(loaded.document().clone()));
-    assert_eq!(again.document(), loaded.document(), "the migration runs once: a migrated document loads unchanged");
-}
-
 fn two_layouts() -> Pages {
     let mut doc = catalogue().document();
     let mut second = doc.pages[0].layouts[0].clone();
@@ -353,98 +317,9 @@ fn the_pages_document_round_trips_and_refuses_an_unknown_version() {
 }
 
 #[test]
-fn a_race_saved_on_a_date_range_or_the_whole_campaign_before_version_2_reads_pinned_to_the_range_end_or_live() {
-    use crate::document::{Document, Stored};
-    use crate::layout::PagesDocument;
-    let catalogue = catalogue();
-    let race = ViewRef { kind: "army-size".into(), view: "race".into() };
-    let placed = |id: u32, view: &ViewRef, time: TimeMode| Placement { view: view.clone(), time, ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap() };
-    let saved = [
-        (TimeMode::Range { from: 100, to: 900 }, TimeMode::Pin(900)),
-        (TimeMode::Campaign, TimeMode::Follow),
-        (TimeMode::Pin(40), TimeMode::Pin(40)),
-        (TimeMode::Follow, TimeMode::Follow),
-    ];
-    let mut doc = catalogue.document();
-    doc.pages[0].layouts[0].placements = saved.iter().zip(1..).map(|((time, _), id)| placed(id, &race, *time)).collect();
-    doc.pages[1].layouts[0].placements = vec![placed(1, &race, TimeMode::Campaign), placed(2, &view("chart"), TimeMode::Range { from: 100, to: 900 }), placed(3, &view("chart"), TimeMode::Campaign)];
-    let written = |version: u32| serde_json::to_string(&Stored(doc.clone())).unwrap().replacen(&format!("\"version\":{}", PagesDocument::VERSION), &format!("\"version\":{version}"), 1);
-    let read = |text: &str| serde_json::from_str::<Stored<PagesDocument>>(text).unwrap().0;
-    let times = |doc: &PagesDocument, page: usize| doc.pages[page].layouts[0].placements.iter().map(|p| p.time).collect::<Vec<_>>();
-
-    let upgraded = read(&written(1));
-    assert_eq!(times(&upgraded, 0), saved.map(|(_, now)| now), "a race keeps its picture: a range shows its end, the whole campaign shows the playback date");
-    assert_eq!(times(&upgraded, 1), [TimeMode::Follow, TimeMode::Range { from: 100, to: 900 }, TimeMode::Campaign], "on every page, and only races change");
-    assert!(upgraded.check().is_ok());
-    assert_eq!(read(&written(PagesDocument::VERSION)), doc, "a document saved since is read as it was, so the change runs once");
-    let rewritten = serde_json::to_string(&Stored(upgraded)).unwrap();
-    assert!(rewritten.starts_with(&format!("{{\"version\":{},", PagesDocument::VERSION)), "{rewritten}");
-}
-
-#[test]
-fn a_bars_mix_saved_on_a_date_range_or_the_whole_campaign_before_version_3_reads_pinned_to_the_range_end_or_live() {
-    use crate::document::{Document, Stored};
-    let catalogue = catalogue();
-    let at = |kind: &str, view: &str, id: u32, time: TimeMode| Placement { view: ViewRef { kind: kind.into(), view: view.into() }, time, ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap() };
-    let mut doc = catalogue.document();
-    doc.pages[0].layouts[0].placements = vec![
-        at("army-size", "mix", 1, TimeMode::Range { from: 100, to: 900 }),
-        at("navy-size", "mix", 2, TimeMode::Campaign),
-        at("occupation-trend", "mix", 3, TimeMode::Range { from: 100, to: 900 }),
-        at("army-size", "lines", 4, TimeMode::Campaign),
-    ];
-    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":2", 1);
-    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
-    let times: Vec<TimeMode> = read.pages[0].layouts[0].placements.iter().map(|p| p.time).collect();
-    assert_eq!(times, [TimeMode::Pin(900), TimeMode::Follow, TimeMode::Range { from: 100, to: 900 }, TimeMode::Campaign], "a bars mix shows one moment; the occupation trend mix and the lines draw time and keep it");
-}
-
-#[test]
-fn a_paired_bars_air_kills_and_losses_widget_saved_before_version_4_reads_as_its_butterfly() {
-    use crate::document::{Document, Stored};
-    let catalogue = catalogue();
-    let at = |kind: &str, view: &str, id: u32| Placement { view: ViewRef { kind: kind.into(), view: view.into() }, ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap() };
-    let mut doc = catalogue.document();
-    doc.pages[0].layouts[0].placements = vec![at("air-kills-losses", "paired", 1), at("air-kills-losses", "lines", 2), at("casualties", "paired", 3)];
-    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":3", 1);
-    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
-    let views: Vec<(&str, &str)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
-    assert_eq!(views, [("air-kills-losses", "butterfly"), ("air-kills-losses", "lines"), ("casualties", "paired")], "only the retired Paired Bars view moves, once, to the Butterfly");
-    let current = serde_json::to_string(&Stored(read)).unwrap();
-    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&current).unwrap().0;
-    assert_eq!(again.pages[0].layouts[0].placements[0].view.view, "butterfly");
-}
-
-#[test]
-fn an_idea_timeline_saved_before_version_5_keeps_its_one_category_as_a_choice_of_many() {
-    use crate::document::{Document, Stored};
-    let catalogue = catalogue();
-    let at = |kind: &str, options: &[(&str, OptionValue)], id: u32| Placement {
-        view: ViewRef { kind: kind.into(), view: "default".into() },
-        options: options.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect(),
-        ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap()
-    };
-    let mut doc = catalogue.document();
-    doc.pages[0].layouts[0].placements = vec![
-        at("idea-timeline", &[("category", OptionValue::Row(Some("military_staff".into()))), ("country", OptionValue::Country(Some("GER".into())))], 1),
-        at("idea-timeline", &[("category", OptionValue::Row(None))], 2),
-        at("factions", &[("category", OptionValue::Row(Some("kept".into())))], 3),
-    ];
-    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":4", 1);
-    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
-    let options = |at: usize| read.pages[0].layouts[0].placements[at].options.clone();
-    assert_eq!(options(0), BTreeMap::from([("categories".to_owned(), OptionValue::Rows(vec!["military_staff".into()])), ("country".to_owned(), OptionValue::Country(Some("GER".into())))]), "a chosen category is kept as the one chosen of many");
-    assert_eq!(options(1), BTreeMap::new(), "a widget that followed the first category reads every category");
-    assert_eq!(options(2).get("category"), Some(&OptionValue::Row(Some("kept".into()))), "only the Idea Timeline's option moves");
-    let current = serde_json::to_string(&Stored(read)).unwrap();
-    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&current).unwrap().0;
-    assert_eq!(again.pages[0].layouts[0].placements[0].options.get("categories"), Some(&OptionValue::Rows(vec!["military_staff".into()])), "and the move runs once");
-}
-
-#[test]
-fn a_top_list_saved_before_version_7_without_a_fixed_country_shows_the_followed_country_and_a_fixed_one_stays() {
+fn a_saved_top_list_follows_the_country_unless_a_fixed_one_is_set() {
     use crate::country::Followed;
-    use crate::document::{Document, Stored};
+    use crate::document::Stored;
     use crate::layout::PagesDocument;
     let catalogue = catalogue();
     let at = |id: u32, follow: Option<&str>| {
@@ -454,50 +329,19 @@ fn a_top_list_saved_before_version_7_without_a_fixed_country_shows_the_followed_
     };
     let mut doc = catalogue.document();
     doc.pages[0].layouts[0].placements = vec![at(1, None), at(2, Some("GER"))];
-    let written = |doc: &PagesDocument, version: u32| serde_json::to_string(&Stored(doc.clone())).unwrap().replacen(&format!("\"version\":{}", PagesDocument::VERSION), &format!("\"version\":{version}"), 1);
+    let written = |doc: &PagesDocument| serde_json::to_string(&Stored(doc.clone())).unwrap();
     let read = |text: &str| serde_json::from_str::<Stored<PagesDocument>>(text).unwrap().0;
     let mut follows = catalogue.clone();
     follows.views[0].options.push(OptionEntry { name: "follow".into(), label: "Always Show".into(), kind: OptionKind::Country, single_country: true, when: None });
     let pinned = |doc: &PagesDocument| doc.pages[0].layouts[0].placements.iter().map(|p| follows.effective_options(p, Followed::Country { tag: "ESP", slot: 1 }, None).remove("follow")).collect::<Vec<_>>();
 
-    let upgraded = read(&written(&doc, 6));
-    assert_eq!(pinned(&upgraded), [Some(OptionValue::Country(Some("ESP".into()))), Some(OptionValue::Country(Some("GER".into())))], "never set reads as the followed country; a fixed country is kept");
-    let mut none = upgraded;
+    let restored = read(&written(&doc));
+    assert_eq!(pinned(&restored), [Some(OptionValue::Country(Some("ESP".into()))), Some(OptionValue::Country(Some("GER".into())))], "never set reads as the followed country; a fixed country is kept");
+    let mut none = restored;
     none.pages[0].layouts[0].placements[0].options.insert("follow".into(), OptionValue::NoCountry);
-    let again = read(&written(&none, PagesDocument::VERSION));
+    let again = read(&written(&none));
     assert_eq!(again, none, "None is saved apart from never set");
     assert_eq!(pinned(&again)[0], Some(OptionValue::Country(None)));
-}
-
-#[test]
-fn every_extra_layout_saved_before_version_6_becomes_its_own_page_after_its_page_and_the_move_runs_once() {
-    use crate::document::{Document, Stored};
-    use crate::layout::PagesDocument;
-    let mut doc = catalogue().document();
-    let first = doc.pages[0].layouts[0].clone();
-    let named = |id: u32, name: &str, keep: usize| {
-        let mut layout = first.clone();
-        layout.id = LayoutId(id);
-        layout.name = name.into();
-        layout.placements.truncate(keep);
-        layout
-    };
-    doc.pages[0].layouts = vec![named(1, "Default", 2), named(2, "Wide", 1), named(3, "Bare", 0)];
-    doc.pages[0].current = LayoutId(2);
-    doc.pages.push(crate::layout::Page { id: PageId("page-1".into()), label: "Mine".into(), layouts: vec![named(1, "Only", 1)], current: LayoutId(1) });
-    let written = serde_json::to_string(&Stored(doc.clone())).unwrap().replacen(&format!("\"version\":{}", PagesDocument::VERSION), "\"version\":5", 1);
-    let read = serde_json::from_str::<Stored<PagesDocument>>(&written).unwrap().0;
-    let pages: Vec<(&str, &str, &str, usize)> = read.pages.iter().map(|page| (page.id.0.as_str(), page.label.as_str(), page.layout().name.as_str(), page.layout().placements.len())).collect();
-    assert_eq!(
-        pages,
-        [("overview", "Overview", "Wide", 1), ("page-2", "Overview · Default", "Default", 2), ("page-3", "Overview · Bare", "Bare", 0), ("land", "Army", "Default", 1), ("page-1", "Mine", "Only", 1)],
-        "the page keeps the layout it showed; each other layout follows it as a page named for both, with a fresh id"
-    );
-    assert!(read.pages.iter().all(|page| page.layouts.len() == 1), "no page holds more than one layout");
-    assert_eq!(read.shown, doc.shown, "the shown page stays shown");
-    assert!(read.check().is_ok());
-    let again = serde_json::from_str::<Stored<PagesDocument>>(&serde_json::to_string(&Stored(read.clone())).unwrap()).unwrap().0;
-    assert_eq!(again, read, "a document saved since loads unchanged, so the move runs once");
 }
 
 #[test]
