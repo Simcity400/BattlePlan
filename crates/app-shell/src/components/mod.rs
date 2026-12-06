@@ -642,15 +642,13 @@ pub fn uncovered(mut shown: egui::Rect, covers: impl IntoIterator<Item = egui::R
         if !shown.intersect(cover).is_positive() {
             continue;
         }
-        let tall = cover.top() <= shown.top() && cover.bottom() >= shown.bottom();
-        let wide = cover.left() <= shown.left() && cover.right() >= shown.right();
         let parts = [
-            (tall, egui::Rect::from_min_max(shown.min, egui::pos2(cover.left(), shown.bottom()))),
-            (tall, egui::Rect::from_min_max(egui::pos2(cover.right(), shown.top()), shown.max)),
-            (wide, egui::Rect::from_min_max(shown.min, egui::pos2(shown.right(), cover.top()))),
-            (wide, egui::Rect::from_min_max(egui::pos2(shown.left(), cover.bottom()), shown.max)),
+            egui::Rect::from_min_max(shown.min, egui::pos2(cover.left(), shown.bottom())),
+            egui::Rect::from_min_max(egui::pos2(cover.right(), shown.top()), shown.max),
+            egui::Rect::from_min_max(shown.min, egui::pos2(shown.right(), cover.top())),
+            egui::Rect::from_min_max(egui::pos2(shown.left(), cover.bottom()), shown.max),
         ];
-        shown = parts.into_iter().filter(|(spans, part)| *spans && part.is_positive()).map(|(_, part)| part).max_by(|a, b| a.area().total_cmp(&b.area()))?;
+        shown = parts.into_iter().filter(|part| part.is_positive()).max_by(|a, b| a.area().total_cmp(&b.area()))?;
     }
     Some(shown)
 }
@@ -1772,7 +1770,7 @@ mod tests {
         assert_eq!(uncovered(field, [at(0.0, 50.0, 140.0, 300.0)]), Some(at(140.0, 100.0, 300.0, 130.0)), "a menu over its left end leaves its right part");
         assert_eq!(uncovered(field, [at(150.0, 50.0, 180.0, 300.0)]), Some(at(180.0, 100.0, 300.0, 130.0)), "a menu across its middle leaves the larger side");
         assert_eq!(uncovered(field, [at(50.0, 120.0, 400.0, 300.0)]), Some(at(100.0, 100.0, 300.0, 120.0)), "a menu over its lower edge leaves the band above");
-        assert_eq!(uncovered(field, [at(250.0, 120.0, 400.0, 300.0)]), None, "a menu over one corner hides it rather than draw over the menu");
+        assert_eq!(uncovered(field, [at(250.0, 120.0, 400.0, 300.0)]), Some(at(100.0, 100.0, 250.0, 130.0)), "a menu over one corner leaves the largest band clear of it");
         assert_eq!(uncovered(field, [at(220.0, 50.0, 400.0, 300.0), at(0.0, 50.0, 140.0, 300.0)]), Some(at(140.0, 100.0, 220.0, 130.0)), "two menus each take their end");
     }
 
