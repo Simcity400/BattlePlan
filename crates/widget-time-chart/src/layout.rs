@@ -376,15 +376,12 @@ pub(crate) fn merge_tolerance(domain: &Domain, plot: Rect, width: f32) -> f32 {
 fn value_texts(form: Form, format: &widget_core::Format, (lo, hi): (f64, f64)) -> Vec<String> {
     let mut texts = vec![widget_core::missing::DASH.to_owned()];
     if form == Form::Share {
-        texts.extend([(1, 1), (99, 100), (99, 1000)].into_iter().filter_map(|(n, d)| widget_core::format::format_share_ratio(n, d).ok()));
+        texts.extend(widget_core::format::share_samples());
     } else {
         let compact = widget_core::format::FormatOptions { compact: true, ..widget_core::format::FormatOptions::default() };
         for bound in [lo, hi].into_iter().filter(|b| b.is_finite() && *b != 0.0) {
-            let sign = bound.signum();
-            let most = bound.abs();
-            let repunits = (0..24).map(|digits| (10f64.powi(digits) - 1.0) / 9.0 + 0.111_111).take_while(|f| *f <= most);
-            for figure in std::iter::once(most).chain(repunits) {
-                let Ok(fixed) = widget_core::Fixed::from_f64(sign * figure) else { continue };
+            for figure in widget_core::format::compact_samples(bound) {
+                let Ok(fixed) = widget_core::Fixed::from_f64(figure) else { continue };
                 if let Ok(f) = widget_core::format::format_value(&widget_core::Value::known(fixed), format, &compact) {
                     texts.push(f.drawn);
                 }

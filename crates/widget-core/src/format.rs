@@ -915,6 +915,17 @@ pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
     }
 }
 
+pub fn share_samples() -> impl Iterator<Item = String> {
+    [(1, 1), (99, 100), (99, 1000)].into_iter().filter_map(|(n, d)| format_share_ratio(n, d).ok())
+}
+
+pub fn compact_samples(bound: f64) -> impl Iterator<Item = f64> {
+    let sign = bound.signum();
+    let most = bound.abs();
+    let repunits = (0..24).map(|digits| (10f64.powi(digits) - 1.0) / 9.0 + 0.111_111).take_while(move |f| *f <= most);
+    std::iter::once(most).chain(repunits).map(move |figure| sign * figure)
+}
+
 pub fn widest_sample(format: &Format) -> String {
     match format {
         Format::WholePercent | Format::Progress | Format::Share | Format::RecordedPercent => {
