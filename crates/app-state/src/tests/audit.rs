@@ -313,15 +313,11 @@ impl Oracle {
     }
 
     fn before(&self, app: &App, next: &AppEvent) -> Before {
+        let dirty = app.pages().dirty(app.pages().shown());
         let saved = match (next, app.pages().edit(app.pages().shown())) {
-            (AppEvent::Pages(PagesEvent::Save(how)), Edit::Editing { draft, .. }) => {
-                let page = app.pages().document().shown();
-                let layout = match how {
-                    SaveAs::Update => page.current,
-                    SaveAs::New => LayoutId(page.layouts.iter().map(|layout| layout.id.0).max().unwrap_or(0) + 1),
-                };
-                Some(((page.id.clone(), layout), draft.clone()))
-            }
+            (AppEvent::Pages(PagesEvent::Save(SaveAs::New)), Edit::Editing { draft, .. }) => Some(((app.pages().document().fresh_page(), LayoutId(1)), draft.clone())),
+            (AppEvent::Pages(PagesEvent::Save(SaveAs::Update)), Edit::Editing { draft, .. }) => Some(((app.pages().shown().clone(), app.pages().document().shown().current), draft.clone())),
+            (AppEvent::Pages(PagesEvent::Done), Edit::Editing { draft, .. }) if dirty => Some(((app.pages().shown().clone(), app.pages().document().shown().current), draft.clone())),
             _ => None,
         };
         let drafts = app.pages().document().pages.iter().filter_map(|page| match app.pages().edit(&page.id) {
@@ -373,7 +369,7 @@ impl Oracle {
             let shown = (app.pages().shown().clone(), app.pages().document().shown().current);
             let current = app.pages().document().shown().layout().placements.clone();
             match next {
-                AppEvent::Pages(PagesEvent::Save(_)) => {
+                AppEvent::Pages(PagesEvent::Save(_) | PagesEvent::Done) => {
                     if let Some((key, placements)) = before.saved {
                         self.ledger.insert(key, placements);
                     }
@@ -392,9 +388,6 @@ impl Oracle {
                 }
                 AppEvent::Frames(_) | AppEvent::Pages(PagesEvent::AddBelow { .. }) if before.kind == "viewing" => {
                     self.ledger.insert(shown, current);
-                }
-                AppEvent::Pages(PagesEvent::DeleteLayout(id)) => {
-                    self.ledger.remove(&(shown.0, *id));
                 }
                 AppEvent::Pages(PagesEvent::ResetPages) => self.ledger = ledger(app.pages().document()),
                 AppEvent::Leaving(LeavingEvent::Save) => {
@@ -579,9 +572,9 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
             ("viewing", _) => AppEvent::Pages(PagesEvent::Edit),
             ("editing", 1) => AppEvent::Frames(crate::frame::FramesEvent::Set(first, crate::layout::Change::Zoom(150))),
             ("editing", _) if !dirty => AppEvent::Pages(PagesEvent::Remove(first)),
+            ("editing", 2) => AppEvent::Pages(PagesEvent::Save([SaveAs::New, SaveAs::Update][pick as usize / 5 % 2])),
             ("editing", _) => AppEvent::Pages(PagesEvent::Done),
-            ("naming", 1) => AppEvent::Pages(PagesEvent::Name(["X", "Y"][pick as usize / 5 % 2].into())),
-            ("naming", _) => AppEvent::Pages(PagesEvent::Save([SaveAs::New, SaveAs::Update][pick as usize / 5 % 2])),
+            ("renaming-page", 1) => AppEvent::Pages(PagesEvent::Name(["X", "Y"][pick as usize / 5 % 2].into())),
             ("confirming-discard" | "confirming-reset" | "confirming-delete", _) => AppEvent::Pages(PagesEvent::Confirm),
             _ => AppEvent::Pages(PagesEvent::Back),
         },

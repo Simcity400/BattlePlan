@@ -6,17 +6,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use app_state::app::AppEvent;
 use app_state::map::{AircraftState, AircraftStatus, Camera, MapEvent, MapSurface};
 use app_state::session::{Joins, RecordingId, Role};
-use egui::{Align, Color32, Id, Order, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
+use egui::{Id, Pos2, Rect, Sense, Vec2, WidgetInfo, WidgetType};
+use taffy::prelude::*;
 use native_air::aircraft_catalogue::{
     AircraftEntry, AircraftKind, CatalogueCache, CatalogueIndex, CataloguePage, CatalogueQuery, OriginFilter, PresentationInput, PresentedCatalogue,
     DesignRows, RecordedDesigns, RecordingIndex, UNKNOWN_ORIGIN_TEXT, model_label,
 };
 use recording::{At, Cell, Choices, ColumnId, Field, Hour, Key, Keys, Moves, Scalar, Standing, Standings, Stood};
 use replay::campaign::recorded::Recorded;
-use scene_style::{ColourRole, SpaceRole, TypeRole};
+use scene_style::{SpaceRole, TypeRole};
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Size};
+use crate::components::{self as kit_ui, Kind, Kit, MenuItem, Size};
+use crate::menu::{Look, Menu, build};
 use crate::icons::Icon;
 
 pub const AIRCRAFT: &str = "Aircraft";
@@ -650,244 +652,117 @@ fn chosen_title(camera: &Camera, catalogue: Option<&CatalogueIndex>) -> Option<S
     Some(catalogue.and_then(|index| index.entry_by_name(name)).map_or_else(|| model_label(name), |entry| entry.label.clone()))
 }
 
-pub fn trigger(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>, acts: &mut Vec<Act>) {
-    let c = &kit.c;
+pub fn chip(camera: &Camera, view: &View<'_>) -> crate::frame::AircraftChip {
     let chosen_name = camera.aircraft.as_deref();
     let title = chosen_title(camera, view.catalogue);
-    let label = title.as_deref().unwrap_or(FREE_CAMERA_LABEL);
-    let state = trigger_state(chosen_name, view.status);
-    let line = status_line(chosen_name, title.as_deref(), view.status);
-    let ink_role = if state == TriggerState::Free && !view.open { c.quiet_ink } else { c.button_ink };
-    let text_ink = kit.ink(c.button_ink);
-    let icon_ink = kit.ink(ink_role);
-    let galley = egui::WidgetText::from(kit.text(label, c.button_font, c.button_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), c.aircraft_trigger_max_width, egui::FontSelection::Default);
-    let icon_size = kit.tokens.type_scale.get(c.button_font).size;
-    let gap = kit.space(SpaceRole::Xs);
-    let dot_space = if matches!(state, TriggerState::Loading | TriggerState::Refused) { c.aircraft_status_dot_radius + c.aircraft_status_dot_radius + gap } else { 0.0 };
-    let width = (c.button_small_pad_x + c.button_small_pad_x + icon_size + gap + galley.size().x + dot_space).max(c.tab_height);
-    let (_, rect) = ui.allocate_space(Vec2::new(width, c.tab_height));
-    let response = ui.interact(rect, trigger_id(), Sense::click());
-    let accessible = match &title {
+    let spoken = match &title {
         Some(title) => format!("{AIRCRAFT}: {title}"),
         None => format!("{AIRCRAFT}: none, free camera"),
     };
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, view.open, accessible.as_str()));
-    let radius = kit.radius(c.chip_radius);
-    let fill = if response.is_pointer_button_down_on() {
-        kit.ink(c.button_press_band)
-    } else if view.open || response.hovered() || response.has_focus() {
-        kit.ink(c.button_hover_band)
-    } else {
-        kit.ink(c.button_band)
+    let tip = status_line(chosen_name, title.as_deref(), view.status).map_or_else(|| CHOOSE_AIRCRAFT.to_owned(), |line| line.text);
+    let dot = match trigger_state(chosen_name, view.status) {
+        TriggerState::Loading => Some(crate::frame::Dot::Busy),
+        TriggerState::Refused => Some(crate::frame::Dot::Refused),
+        TriggerState::Free | TriggerState::Ready => None,
     };
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, fill);
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-    }
-    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + c.button_small_pad_x, rect.center().y - f32::midpoint(icon_size, 0.0)), Vec2::splat(icon_size));
-    crate::icons::paint(painter, icon_rect, Icon::Plane, icon_ink);
-    let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - f32::midpoint(galley.size().y, 0.0));
-    painter.galley(text_pos, galley, text_ink);
-    match state {
-        TriggerState::Loading => {
-            let dot = Pos2::new(rect.right() - c.button_small_pad_x - c.aircraft_status_dot_radius, rect.center().y);
-            painter.circle_filled(dot, c.aircraft_status_dot_radius, kit.ink(c.quiet_ink));
-        }
-        TriggerState::Refused => {
-            let dot = Pos2::new(rect.right() - c.button_small_pad_x - c.aircraft_status_dot_radius, rect.center().y);
-            painter.circle_filled(dot, c.aircraft_status_dot_radius, crate::components::colour(&kit.tokens, ColourRole::Negative));
-        }
-        TriggerState::Free | TriggerState::Ready => {}
-    }
-    ui.ctx().data_mut(|data| data.insert_temp(trigger_rect_id(), rect));
-    let was_open = ui.ctx().data(|data| data.get_temp::<bool>(was_open_id())).unwrap_or(false);
-    if was_open && !view.open {
-        ui.ctx().memory_mut(|memory| memory.request_focus(trigger_id()));
-        ui.ctx().data_mut(|data| data.insert_temp(was_open_id(), false));
-    }
-    let tooltip = line.map_or_else(|| CHOOSE_AIRCRAFT.to_owned(), |line| line.text);
-    if response.on_hover_text(tooltip).clicked() {
-        acts.push(Act::Aircraft(Action::Toggle));
+    crate::frame::AircraftChip { title: title.unwrap_or_else(|| FREE_CAMERA_LABEL.to_owned()), spoken, tip, open: view.open, dot }
+}
+
+pub fn anchor_at(ctx: &egui::Context, rect: Rect, open: bool) {
+    ctx.data_mut(|data| data.insert_temp(trigger_rect_id(), rect));
+    let was_open = ctx.data(|data| data.get_temp::<bool>(was_open_id())).unwrap_or(false);
+    if was_open && !open {
+        ctx.memory_mut(|memory| memory.request_focus(trigger_id()));
+        ctx.data_mut(|data| data.insert_temp(was_open_id(), false));
     }
 }
 
-fn popover_plate(ctx: &egui::Context, kit: &Kit, anchor: Rect, width: f32, add: impl FnOnce(&mut Ui, &Kit)) -> Rect {
-    let screen = ctx.content_rect();
-    let pad = kit.space(SpaceRole::Sm);
-    let clamped_width = width.min((screen.width() - pad - pad).max(kit.c.menu_width));
-    let x = anchor.left().min(screen.right() - clamped_width - pad).max(screen.left() + pad);
-    let y = (anchor.bottom() + kit.space(SpaceRole::Xs)).max(screen.top() + pad);
-    let max_height = (screen.bottom() - y - pad).max(kit.c.picker_height.min((screen.height() - pad - pad).max(kit.c.popover_min_size)));
-    let inner = egui::Area::new(popover_id())
-        .order(Order::Foreground)
-        .fixed_pos(Pos2::new(x, y))
-        .constrain(true)
-        .show(ctx, |ui| {
-            kit_ui::floating(ui, kit, kit.overlay(), |ui, kit| {
-                ui.set_width(clamped_width);
-                ui.set_max_height(max_height);
-                add(ui, kit);
-            });
-        });
-    inner.response.rect
-}
-
-pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>, acts: &mut Vec<Act>) {
+pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>, countries: &[crate::header::Country], acts: &mut Vec<Act>) {
     let anchor = ctx
         .data(|data| data.get_temp::<Rect>(trigger_rect_id()))
         .unwrap_or_else(|| Rect::from_min_size(Pos2::new(kit.space(SpaceRole::Sm), kit.c.header_height), Vec2::new(kit.c.aircraft_trigger_fallback_width, kit.c.tab_height)));
     let was_open = ctx.data(|data| data.get_temp::<bool>(was_open_id())).unwrap_or(false);
     let mut query = view.query.to_owned();
-    let meta = view.catalogue.and_then(|index| {
-        index
-            .page(&CatalogueQuery {
-                query: view.query.to_owned(),
-                first: 0,
-                count: 1,
-                origin: view.origin.cloned(),
-            })
-            .ok()
-    });
+    let meta = view.catalogue.and_then(|index| index.page(&CatalogueQuery { query: view.query.to_owned(), first: 0, count: 1, origin: view.origin.cloned() }).ok());
     if let (Some(chosen_origin), Some(page)) = (view.origin, &meta)
         && !page.origins.iter().any(|entry| entry.origin.matches(chosen_origin))
     {
         acts.push(Act::Aircraft(Action::Origin(None)));
     }
-    let rect = popover_plate(ctx, kit, anchor, kit.c.aircraft_popover_width, |ui, kit| {
-        header_bar(ui, kit, camera, acts);
+    let c = kit.compact().c;
+    let config = kit_ui::PopoverConfig::new(popover_id(), kit_ui::AnchorRect::of(anchor), AIRCRAFT_LIST).align(kit_ui::PopoverAlign::End).width(c.aircraft_popover_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(trigger_id()));
+    let out = crate::menu::popover(ctx, kit, config, |m| {
+        let c = m.kit.c;
+        header_bar(m, camera, acts);
         if let Some(page) = &meta
             && !page.origins.is_empty()
         {
-            ui.add_space(kit.space(SpaceRole::Xs));
-            origin_tabs(ui, kit, page, view.origin, acts);
+            origin_tabs(m, page, view.origin, acts);
         }
-        ui.add_space(kit.space(SpaceRole::Xs));
-        let field = kit_ui::field(ui, kit, &mut query, SEARCH_PLACEHOLDER, search_id());
-        field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, SEARCH_LABEL));
-        if !was_open {
-            ctx.memory_mut(|memory| memory.request_focus(search_id()));
-        }
+        m.boxed(Style { padding: build::pad(c.picker_search_inset, c.picker_search_inset), ..build::row(0.0) }, |m| {
+            let field = m.field(search_id(), &mut query, SEARCH_LABEL, SEARCH_PLACEHOLDER, Some(Icon::Search));
+            if !was_open {
+                field.request_focus();
+            }
+        });
         if query != view.query {
             acts.push(Act::Aircraft(Action::Query(query)));
         }
-        ui.add_space(kit.space(SpaceRole::Xs));
-        status_strip(ui, kit, camera, view);
-        ui.add_space(kit.space(SpaceRole::Xs));
+        status_strip(m, camera, view);
         if let Some(why) = view.failed {
-            failure_banner(ui, kit, "Couldn’t load aircraft.", Some(why), true, acts);
+            failure_banner(m, COULD_NOT_LOAD, Some(why), true, acts);
         } else if let (Some(index), Some(page)) = (view.catalogue, &meta) {
-            catalogue_list(ui, kit, camera, view, index, page, acts);
-        } else if view.loading {
-            let response = ui.label(kit.text(READING_AIRCRAFT, TypeRole::Body, kit.c.overlay_quiet_ink));
-            ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_role(egui::accesskit::Role::Status);
-                node.set_label(READING_AIRCRAFT);
-            });
+            free_camera_row(m, camera, acts);
+            catalogue_list(m, camera, view, index, page, countries, acts);
         } else {
-            ui.label(kit.text(READING_AIRCRAFT, TypeRole::Body, kit.c.overlay_quiet_ink));
+            m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| m.note(READING_AIRCRAFT));
         }
     });
     ctx.data_mut(|data| data.insert_temp(was_open_id(), true));
-    let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-    let clicked_outside = was_open
-        && ctx.input(|input| {
-            input.pointer.primary_pressed()
-                && input
-                    .pointer
-                    .interact_pos()
-                    .is_some_and(|pos| !rect.contains(pos) && !anchor.contains(pos))
-        });
-    if escaped || clicked_outside {
+    if out.closed {
+        kit_ui::popover_close(ctx, popover_id(), false);
         acts.push(Act::Aircraft(Action::Close));
     }
 }
 
-fn icon_button(ui: &mut Ui, kit: &Kit, id: Id, icon: Icon, name: &str, tooltip: &str) -> Response {
-    let c = &kit.c;
-    let size = c.icon_button_size;
-    let glyph = kit.tokens.type_scale.get(c.button_font).size;
-    let (_, rect) = ui.allocate_space(Vec2::splat(size));
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
-    let fill = if response.is_pointer_button_down_on() {
-        kit.ink(c.button_press_band)
-    } else if response.hovered() || response.has_focus() {
-        kit.ink(c.button_hover_band)
-    } else {
-        Color32::TRANSPARENT
-    };
-    let radius = kit.radius(c.chip_radius);
-    let painter = ui.painter();
-    if fill != Color32::TRANSPARENT {
-        painter.rect_filled(rect, radius, fill);
-    }
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-    }
-    let ink = if response.hovered() || response.has_focus() { kit.ink(c.button_ink) } else { kit.ink(c.quiet_ink) };
-    let glyph_rect = Rect::from_center_size(rect.center(), Vec2::splat(glyph));
-    crate::icons::paint(painter, glyph_rect, icon, ink);
-    response.on_hover_text(tooltip)
-}
+pub const COULD_NOT_LOAD: &str = "Couldn’t load aircraft.";
 
-fn header_bar(ui: &mut Ui, kit: &Kit, camera: &Camera, acts: &mut Vec<Act>) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            kit_ui::heading(ui, kit, AIRCRAFT);
-        });
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if icon_button(ui, kit, close_id(), Icon::Close, CLOSE_LABEL, CLOSE_TOOLTIP).clicked() {
-                acts.push(Act::Aircraft(Action::Close));
-            }
-            if camera.aircraft.is_some() && icon_button(ui, kit, eject_id(), Icon::Eject, EJECT_LABEL, EJECT_TOOLTIP).clicked() {
-                acts.push(Act::app(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera.with_aircraft(None)))));
-            }
-        });
+fn header_bar(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
+    let c = m.kit.c;
+    m.boxed(Style { size: taffy::Size { width: auto(), height: length(c.popover_heading_height) }, padding: build::pad(c.menu_row_pad_x, 0.0), ..build::row(c.menu_item_gap) }, |m| {
+        m.label(AIRCRAFT, c.heading_font, c.overlay_ink, false);
+        if camera.aircraft.is_some() && m.ghost(eject_id(), Icon::Eject, EJECT_LABEL, false, c.popover_action_size, c.menu_icon_size).clicked() {
+            acts.push(Act::app(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera.with_aircraft(None)))));
+        }
+        if m.ghost(close_id(), Icon::Close, CLOSE_LABEL, false, c.popover_action_size, c.menu_icon_size).clicked() {
+            acts.push(Act::Aircraft(Action::Close));
+        }
     });
 }
 
-fn origin_tab(ui: &mut Ui, kit: &Kit, id: Id, label: &str, count: u32, selected: bool) -> Response {
-    let c = &kit.c;
-    let text = format!("{label} ({count})");
-    let ink_role = if selected { c.tab_selected_ink } else { c.tab_ink };
-    let ink = kit.ink(ink_role);
-    let galley = egui::WidgetText::from(kit.text(text.as_str(), c.tab_font, ink_role)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
-    let width = (c.tab_pad_x + c.tab_pad_x + galley.size().x).max(c.tab_height);
-    let (_, rect) = ui.allocate_space(Vec2::new(width, c.tab_height));
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, text.as_str()));
-    let radius = kit.radius(c.chip_radius);
-    let painter = ui.painter();
-    if selected {
-        painter.rect_filled(rect, radius, kit.ink(c.tab_selected_band));
+fn origin_tabs(m: &mut Menu<'_>, page: &CataloguePage, selected: Option<&OriginFilter>, acts: &mut Vec<Act>) {
+    let c = m.kit.c;
+    let mut filters: Vec<Option<OriginFilter>> = vec![None];
+    let mut labels: Vec<String> = vec![format!("{ALL_ORIGINS} ({})", page.found)];
+    for entry in &page.origins {
+        filters.push(Some(entry.origin.filter()));
+        labels.push(format!("{} ({})", entry.origin.tab_label(), entry.count));
     }
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-    }
-    let pos = Pos2::new(rect.left() + c.tab_pad_x, rect.center().y - f32::midpoint(galley.size().y, 0.0));
-    painter.galley(pos, galley, ink);
-    response
-}
-
-fn origin_tabs(ui: &mut Ui, kit: &Kit, page: &CataloguePage, selected: Option<&OriginFilter>, acts: &mut Vec<Act>) {
-    egui::ScrollArea::horizontal().id_salt("aircraft_origin_tabs").show(ui, |ui| {
-        kit.track().show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = kit.c.tab_gap;
-            ui.horizontal(|ui| {
-                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                    node.set_role(egui::accesskit::Role::Group);
-                    node.set_label(ORIGINS_LABEL);
-                });
-                if origin_tab(ui, kit, origin_tab_id(None), ALL_ORIGINS, page.found, selected.is_none()).clicked() && selected.is_some() {
-                    acts.push(Act::Aircraft(Action::Origin(None)));
-                }
-                for entry in &page.origins {
-                    let filter = entry.origin.filter();
-                    let active = selected == Some(&filter);
-                    if origin_tab(ui, kit, origin_tab_id(Some(&filter)), entry.origin.tab_label(), entry.count, active).clicked() && !active {
-                        acts.push(Act::Aircraft(Action::Origin(Some(filter))));
+    let at = filters.iter().position(|filter| filter.as_ref() == selected);
+    m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), flex_wrap: FlexWrap::Wrap, ..build::row(c.tab_gap) }, |m| {
+        m.named(Id::new("aircraft origins"), egui::accesskit::Role::Group, ORIGINS_LABEL, |m| {
+            let track = Style { padding: build::pad(c.tab_track_pad, c.tab_track_pad), flex_wrap: FlexWrap::Wrap, ..build::row(c.tab_gap) };
+            let at_track = m.add(track, crate::menu::Kind::Fill { role: c.tab_track_band, radius: m.kit.tokens.radius.get(c.chip_radius), opacity: 1.0 });
+            m.inside(at_track, |m| {
+                for (index, (filter, label)) in filters.iter().zip(&labels).enumerate() {
+                    let on = at == Some(index);
+                    let style = Style { size: taffy::Size { width: auto(), height: length(c.tab_height) }, padding: build::pad(c.tab_pad_x, 0.0), justify_content: JustifyContent::CENTER, ..build::row(0.0) };
+                    let (response, ()) = m.hit(origin_tab_id(filter.as_ref()), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
+                        m.text(label, c.tab_font, if on { c.tab_selected_ink } else { c.tab_ink });
+                    });
+                    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, label.as_str()));
+                    if response.clicked() && !on {
+                        acts.push(Act::Aircraft(Action::Origin(filter.clone())));
                     }
                 }
             });
@@ -895,50 +770,43 @@ fn origin_tabs(ui: &mut Ui, kit: &Kit, page: &CataloguePage, selected: Option<&O
     });
 }
 
-fn status_strip(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>) {
+fn status_strip(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>) {
     let title = chosen_title(camera, view.catalogue);
-    let Some(line) = status_line(camera.aircraft.as_deref(), title.as_deref(), view.status) else {
-        return;
-    };
+    let Some(line) = status_line(camera.aircraft.as_deref(), title.as_deref(), view.status) else { return };
     if line.alert {
-        failure_banner(ui, kit, &line.text, None, false, &mut Vec::new());
+        failure_banner(m, &line.text, None, false, &mut Vec::new());
     } else {
-        let response = ui.add(egui::Label::new(kit.text(&line.text, TypeRole::Label, kit.c.overlay_quiet_ink)).wrap());
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_role(egui::accesskit::Role::Status);
-            node.set_label(line.text);
-        });
+        let c = m.kit.c;
+        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::column(0.0) }, |m| m.said(&line.text, TypeRole::Label, c.overlay_quiet_ink, egui::accesskit::Role::Status));
     }
 }
 
-fn failure_banner(ui: &mut Ui, kit: &Kit, message: &str, detail: Option<&str>, retry: bool, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    let frame = egui::Frame::new()
-        .fill(kit.faded(c.error_band, c.notice_opacity))
-        .corner_radius(kit.radius(c.control_radius))
-        .inner_margin(egui::Margin::symmetric(c.notice_pad_x as i8, c.notice_pad_y as i8));
-    frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let icon_size = kit.tokens.type_scale.get(TypeRole::Body).size;
-            crate::icons::draw(ui, icon_size, Icon::Alert, kit.ink(c.negative_ink));
-            ui.vertical(|ui| {
-                let heading = ui.add(egui::Label::new(kit.text(message, TypeRole::Body, c.overlay_ink)).wrap());
-                ui.ctx().accesskit_node_builder(heading.id, |node| {
-                    node.set_role(egui::accesskit::Role::Alert);
-                    node.set_label(message);
-                });
-                if let Some(detail) = detail.filter(|text| !text.is_empty()) {
-                    ui.add(egui::Label::new(kit.text(detail, TypeRole::Label, c.overlay_quiet_ink)).wrap());
-                }
-                if retry && ui.push_id(retry_id(), |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, crate::chrome::TRY_AGAIN)).inner.clicked() {
-                    acts.push(Act::Aircraft(Action::Retry));
-                }
-            });
+fn failure_banner(m: &mut Menu<'_>, message: &str, detail: Option<&str>, retry: bool, acts: &mut Vec<Act>) {
+    let c = m.kit.c;
+    let band = m.add(Style { padding: build::pad(c.notice_pad_x, c.notice_pad_y), margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(c.popover_compact_pad) }, ..build::row(c.notice_gap) }, crate::menu::Kind::Fill { role: c.error_band, radius: m.kit.tokens.radius.get(c.control_radius), opacity: c.notice_opacity });
+    m.inside(band, |m| {
+        m.icon(Icon::Alert, c.menu_icon_size, c.negative_ink, false);
+        m.boxed(build::grow(build::column(c.menu_item_gap)), |m| {
+            m.said(message, TypeRole::Body, c.overlay_ink, egui::accesskit::Role::Alert);
+            if let Some(detail) = detail.filter(|text| !text.is_empty()) {
+                m.wrapped(detail, TypeRole::Label, c.overlay_quiet_ink);
+            }
+            if retry && m.boxed(build::row(0.0), |m| m.button_as(retry_id(), Kind::Secondary, Size::Small, None, crate::chrome::TRY_AGAIN, true)).clicked() {
+                acts.push(Act::Aircraft(Action::Retry));
+            }
         });
     });
 }
 
-fn catalogue_list(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>, index: &CatalogueIndex, meta: &CataloguePage, acts: &mut Vec<Act>) {
+fn free_camera_row(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
+    let free = camera.aircraft.is_none();
+    if m.item_as(Id::new("aircraft free camera row"), &MenuItem::new(FREE_CAMERA_LABEL).icon(Icon::Eye).checked(free)).clicked() && !free {
+        acts.push(Act::app(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera.with_aircraft(None)))));
+    }
+}
+
+fn catalogue_list(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, index: &CatalogueIndex, meta: &CataloguePage, countries: &[crate::header::Country], acts: &mut Vec<Act>) {
+    let c = m.kit.c;
     let matching = meta.matching as usize;
     let flyable = meta.flyable as usize;
     if matching == 0 {
@@ -949,80 +817,59 @@ fn catalogue_list(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>, inde
         } else {
             NO_AIRCRAFT
         };
-        ui.label(kit.text(empty, TypeRole::Body, kit.c.overlay_quiet_ink));
+        m.boxed(Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(0.0) }, |m| m.note(empty));
         return;
     }
     let has_refused = flyable < matching;
     let total_rows = matching + usize::from(has_refused);
-    let row_height = kit.c.aircraft_row_height;
-    let list_height = kit.c.picker_height.min(ui.available_height().max(row_height + row_height));
-    let mut visible_tags = Vec::new();
-    egui::ScrollArea::vertical()
-        .id_salt("aircraft_picker_scroll")
-        .max_height(list_height)
-        .show_rows(ui, row_height, total_rows, |ui, range| {
-            let entry_index = |virtual_row: usize| -> Option<usize> {
-                if has_refused {
-                    match virtual_row.cmp(&flyable) {
-                        std::cmp::Ordering::Less => Some(virtual_row),
-                        std::cmp::Ordering::Equal => None,
-                        std::cmp::Ordering::Greater => Some(virtual_row - 1),
-                    }
-                } else {
-                    Some(virtual_row)
-                }
-            };
-            let entry_indices: Vec<usize> = range.clone().filter_map(entry_index).collect();
-            let slice = if let (Some(&first), Some(&last)) = (entry_indices.first(), entry_indices.last()) {
-                index
-                    .page(&CatalogueQuery {
-                        query: view.query.to_owned(),
-                        first: first as u32,
-                        count: (last - first + 1) as u32,
-                        origin: view.origin.cloned(),
-                    })
-                    .ok()
+    let entry_index = |virtual_row: usize| -> Option<usize> {
+        if !has_refused {
+            return Some(virtual_row);
+        }
+        match virtual_row.cmp(&flyable) {
+            std::cmp::Ordering::Less => Some(virtual_row),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(virtual_row - 1),
+        }
+    };
+    let ctx = m.ctx();
+    let list = Id::new("aircraft_picker_scroll");
+    let row_height = c.aircraft_row_height;
+    let height = c.picker_height.min(total_rows as f32 * row_height);
+    let offset = crate::menu::build::offset_of(&ctx, list);
+    let first = (offset / row_height).floor() as usize;
+    let last = (((offset + height) / row_height).ceil() as usize + 1).min(total_rows);
+    let shown: Vec<usize> = (first.min(total_rows)..last).filter_map(entry_index).collect();
+    let slice = match (shown.first(), shown.last()) {
+        (Some(&a), Some(&z)) => index.page(&CatalogueQuery { query: view.query.to_owned(), first: a as u32, count: (z - a + 1) as u32, origin: view.origin.cloned() }).ok(),
+        _ => None,
+    };
+    let visible_tags = slice.as_ref().map(|page| distinct_tags(&page.entries)).unwrap_or_default();
+    m.list(list, total_rows, row_height, c.picker_height, |m, virtual_row| match entry_index(virtual_row) {
+        None => {
+            let label = format!("{CANT_BE_FLOWN} · {}", meta.refused_count());
+            m.boxed(Style { size: taffy::Size { width: auto(), height: length(row_height) }, padding: build::pad(c.row_pad_x, 0.0), align_items: AlignItems::FLEX_END, ..build::row(0.0) }, |m| m.group(&label));
+        }
+        Some(at) => {
+            if let Some(page) = &slice
+                && let Some(entry) = at.checked_sub(page.first as usize).and_then(|offset| page.entries.get(offset))
+            {
+                aircraft_row(m, camera, view, entry, countries, acts);
             } else {
-                None
-            };
-            if let Some(page) = &slice {
-                visible_tags = distinct_tags(&page.entries);
+                m.space(row_height);
             }
-            for virtual_row in range {
-                match entry_index(virtual_row) {
-                    None => {
-                        let label = format!("{CANT_BE_FLOWN} · {}", meta.refused_count());
-                        let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), row_height));
-                        let response = ui.interact(rect, refused_group_id(), Sense::hover());
-                        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, label.as_str()));
-                        let galley = egui::WidgetText::from(kit.text(label.as_str(), kit.c.group_font, kit.c.group_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), rect.width(), egui::FontSelection::Default);
-                        let pos = Pos2::new(rect.left() + kit.c.row_pad_x, rect.bottom() - galley.size().y - kit.space(SpaceRole::Xs));
-                        ui.painter().galley(pos, galley, kit.ink(kit.c.group_ink));
-                    }
-                    Some(at) => {
-                        if let Some(page) = &slice
-                            && let Some(offset) = at.checked_sub(page.first as usize)
-                            && let Some(entry) = page.entries.get(offset)
-                        {
-                            aircraft_row(ui, kit, camera, view, entry, acts);
-                        }
-                    }
-                }
-            }
-        });
+        }
+    });
     if visible_tags != view.visible_tags {
         acts.push(Act::Aircraft(Action::VisibleTags(visible_tags)));
     }
 }
 
-fn aircraft_row(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>, entry: &AircraftEntry, acts: &mut Vec<Act>) {
-    let c = &kit.c;
+fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &AircraftEntry, countries: &[crate::header::Country], acts: &mut Vec<Act>) {
+    let c = m.kit.c;
     let refused = entry.refusal.as_ref();
     let flyable = refused.is_none();
     let picked = camera.aircraft.as_deref() == Some(entry.name.as_str());
-    let width = ui.available_width();
-    let (_, rect) = ui.allocate_space(Vec2::new(width, c.aircraft_row_height));
-    let response = ui.interact(rect, row_id(&entry.name), if flyable { Sense::click() } else { Sense::hover() });
     let (origin_text, origin_tip) = match &entry.origin {
         Some(origin) => origin.source_text(),
         None => (UNKNOWN_ORIGIN_TEXT, None),
@@ -1031,103 +878,40 @@ fn aircraft_row(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>, entry:
         Some(refusal) => format!("{}, {}, {}", entry.label, origin_text, refusal.kind.picker_text()),
         None => format!("{}, {}", entry.label, origin_text),
     };
-    response.widget_info(|| {
-        if flyable {
-            WidgetInfo::selected(WidgetType::Button, true, picked, accessible.as_str())
-        } else {
-            WidgetInfo::labeled(WidgetType::Button, false, accessible.as_str())
-        }
-    });
-    let radius = kit.radius(c.control_radius);
-    let painter = ui.painter();
-    if picked {
-        painter.rect_filled(rect, radius, kit.ink(c.row_selected_band));
-        painter.rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.overlay_line)), StrokeKind::Inside);
-    } else if flyable && response.hovered() {
-        painter.rect_filled(rect, radius, kit.ink(c.row_hover_band));
-    }
-    if response.has_focus() {
-        painter.rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
-    }
-
-    let pad_x = c.row_pad_x;
-    let gap = kit.space(SpaceRole::Sm);
-    let tile_rect = Rect::from_min_size(Pos2::new(rect.left() + pad_x, rect.center().y - f32::midpoint(c.aircraft_tile_height, 0.0)), Vec2::new(c.aircraft_tile_width, c.aircraft_tile_height));
-    let quiet = if flyable { kit.ink(c.overlay_quiet_ink) } else { kit.faded(c.overlay_quiet_ink, c.disabled_opacity) };
-    match entry.country.as_deref() {
-        Some(tag) => match view.flags.get(tag) {
-            Some(Ok(texture)) => {
-                let flag_rect = Rect::from_center_size(tile_rect.center(), Vec2::new(c.aircraft_flag_width, c.aircraft_flag_height));
-                let flag_radius = Kit::corner(c.flag_radius);
-                painter.add(egui::epaint::RectShape::filled(flag_rect, flag_radius, Color32::WHITE).with_texture(*texture, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))));
-                painter.rect_stroke(flag_rect, flag_radius, Stroke::new(c.control_stroke, kit.ink(c.overlay_line)), StrokeKind::Inside);
-            }
-            Some(Err(_)) => {
-                painter.rect_stroke(tile_rect, radius, Stroke::new(c.control_stroke, kit.ink(c.overlay_line)), StrokeKind::Inside);
-                let tag_galley = egui::WidgetText::from(kit.weighted(tag, TypeRole::Micro, quiet)).into_galley(ui, Some(egui::TextWrapMode::Extend), c.aircraft_tile_width, egui::FontSelection::Default);
-                painter.galley(egui::Align2::CENTER_CENTER.anchor_size(tile_rect.center(), tag_galley.size()).min, tag_galley, quiet);
-            }
-            None => {
-                painter.rect_stroke(tile_rect, radius, Stroke::new(c.control_stroke, kit.ink(c.overlay_line)), StrokeKind::Inside);
-                let tag_galley = egui::WidgetText::from(kit.weighted(tag, TypeRole::Micro, quiet)).into_galley(ui, Some(egui::TextWrapMode::Extend), c.aircraft_tile_width, egui::FontSelection::Default);
-                painter.galley(egui::Align2::CENTER_CENTER.anchor_size(tile_rect.center(), tag_galley.size()).min, tag_galley, quiet);
-            }
-        },
-        None => {
-            painter.rect_stroke(tile_rect, radius, Stroke::new(c.control_stroke, kit.ink(c.overlay_line)), StrokeKind::Inside);
-            let icon_rect = Rect::from_center_size(tile_rect.center(), Vec2::splat(c.menu_icon_size));
-            crate::icons::paint(painter, icon_rect, Icon::Plane, quiet);
-        }
-    }
-
-    let state_width = if picked { c.aircraft_state_width } else { 0.0 };
-    let text_left = tile_rect.right() + gap;
-    let text_width = (rect.right() - pad_x - state_width - text_left).max(c.menu_row_text_min_width);
-    let title_text = if entry.kind == AircraftKind::Mesh {
-        format!("{} · {NO_ANIMATION}", entry.label)
-    } else {
-        entry.label.clone()
-    };
-    let title_ink = if flyable { kit.ink(c.row_ink) } else { kit.ink(c.overlay_quiet_ink) };
-    let title_galley = egui::WidgetText::from(kit.weighted(title_text, c.button_font, title_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), text_width, egui::FontSelection::Default);
+    let title = if entry.kind == AircraftKind::Mesh { format!("{} · {NO_ANIMATION}", entry.label) } else { entry.label.clone() };
     let also = entry.also_titles();
-    let detail_text = if also.is_empty() {
-        origin_text.to_owned()
-    } else {
-        format!("{origin_text} · Also {}", also.join(", "))
-    };
-    let detail_galley = egui::WidgetText::from(kit.text(detail_text, TypeRole::Label, c.overlay_quiet_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), text_width, egui::FontSelection::Default);
-    let refusal_galley = refused.map(|refusal| {
-        egui::WidgetText::from(kit.text(refusal.kind.picker_text(), TypeRole::Label, c.overlay_quiet_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), text_width, egui::FontSelection::Default)
-    });
-    let title_h = title_galley.size().y;
-    let detail_h = detail_galley.size().y;
-    let total_text_h = title_h + detail_h + refusal_galley.as_ref().map_or(0.0, |g| g.size().y) + c.menu_item_gap;
-    let mut y = rect.center().y - f32::midpoint(total_text_h, 0.0);
-    painter.galley(Pos2::new(text_left, y), title_galley, title_ink);
-    y += title_h + 1.0;
-    painter.galley(Pos2::new(text_left, y), detail_galley, kit.ink(c.overlay_quiet_ink));
-    if let Some(refusal_galley) = refusal_galley {
-        y += detail_h + 1.0;
-        painter.galley(Pos2::new(text_left, y), refusal_galley, kit.ink(c.overlay_quiet_ink));
-    }
-
-    if picked {
-        let icon_center = Pos2::new(rect.right() - pad_x - c.aircraft_state_inset, rect.center().y);
-        match trigger_state(Some(&entry.name), view.status) {
-            TriggerState::Ready => {
-                crate::icons::paint(painter, Rect::from_center_size(icon_center, Vec2::splat(c.popover_icon_slot)), Icon::Check, kit.ink(c.row_ink));
+    let detail = if also.is_empty() { origin_text.to_owned() } else { format!("{origin_text} · Also {}", also.join(", ")) };
+    let ctx = m.ctx();
+    let style = Style { size: taffy::Size { width: auto(), height: length(c.aircraft_row_height) }, padding: build::pad(c.row_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Sm)) };
+    let sense = if flyable { Sense::click() } else { Sense::hover() };
+    let (response, ()) = m.hit(row_id(&entry.name), Look::Row { checked: picked, danger: false }, sense, style, |m, _| {
+        m.boxed(Style { size: build::sq(c.aircraft_tile_width, c.aircraft_tile_height), align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, flex_shrink: 0.0, ..Default::default() }, |m| match entry.country.as_deref() {
+            Some(tag) => {
+                let art = countries.iter().find(|country| country.tag == tag).map(|country| country.art.as_ref());
+                let art = match art {
+                    Some(handle) => crate::components::picker::flag_art(&ctx, handle, tag),
+                    None => widget_core::art::Art::missing(tag, view.flags.get(tag).and_then(|held| held.as_ref().err()).map_or(crate::header::NO_FLAG, String::as_str)),
+                };
+                m.art(art, c.aircraft_flag_width, c.aircraft_flag_height, c.flag_radius);
             }
-            TriggerState::Refused => {
-                crate::icons::paint(painter, Rect::from_center_size(icon_center, Vec2::splat(c.popover_icon_slot)), Icon::Alert, kit.ink(c.negative_ink));
+            None => m.icon(Icon::Plane, c.menu_icon_size, c.overlay_quiet_ink, !flyable),
+        });
+        m.boxed(build::grow(build::column(0.0)), |m| {
+            m.label(&title, c.button_font, if flyable { c.row_ink } else { c.overlay_quiet_ink }, false);
+            m.label(&detail, TypeRole::Label, c.overlay_quiet_ink, false);
+            if let Some(refusal) = refused {
+                m.label(refusal.kind.picker_text(), TypeRole::Label, c.overlay_quiet_ink, false);
             }
-            TriggerState::Loading | TriggerState::Free => {
-                let loading = egui::WidgetText::from(kit.text("…", c.button_font, c.overlay_quiet_ink)).into_galley(ui, Some(egui::TextWrapMode::Extend), c.aircraft_loading_width, egui::FontSelection::Default);
-                painter.galley(egui::Align2::CENTER_CENTER.anchor_size(icon_center, loading.size()).min, loading, kit.ink(c.overlay_quiet_ink));
+        });
+        if picked {
+            match trigger_state(Some(&entry.name), view.status) {
+                TriggerState::Ready => m.icon(Icon::Check, c.popover_icon_slot, c.row_ink, false),
+                TriggerState::Refused => m.icon(Icon::Alert, c.popover_icon_slot, c.negative_ink, false),
+                TriggerState::Loading | TriggerState::Free => m.text(LOADING_MARK, c.button_font, c.overlay_quiet_ink),
             }
         }
-    }
-
+    });
+    response.widget_info(|| if flyable { WidgetInfo::selected(WidgetType::Button, true, picked, accessible.as_str()) } else { WidgetInfo::labeled(WidgetType::Button, false, accessible.as_str()) });
     let mut tips = Vec::new();
     if picked && flyable {
         tips.push(CLICK_TO_EJECT.to_owned());
@@ -1138,12 +922,14 @@ fn aircraft_row(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>, entry:
     if !also.is_empty() {
         tips.push(format!("Also {}", also.join(", ")));
     }
-    let response = if tips.is_empty() { response } else { response.on_hover_text(tips.join("\n")) };
+    let response = if tips.is_empty() { response } else { kit_ui::on_hover_tooltip(response, &m.kit, &tips.join("\n"), false) };
     if flyable && response.clicked() {
         let next = if picked { None } else { Some(entry.name.clone()) };
         acts.push(Act::app(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera.with_aircraft(next)))));
     }
 }
+
+pub const LOADING_MARK: &str = "…";
 
 #[cfg(test)]
 mod tests {

@@ -724,7 +724,30 @@ const MIXED_BARS: &[&str] = &["army-size", "factories", "air-force-size", "navy-
 const RETIRED_VIEWS: &[(&str, &str, &str)] = &[("air-kills-losses", "paired", "butterfly")];
 const ONE_ROW_TO_MANY: &[(&str, &str, &str)] = &[("idea-timeline", "category", "categories")];
 
+pub fn layout_page_label(page: &str, layout: &str) -> String {
+    format!("{page} · {layout}")
+}
+
 impl PagesDocument {
+    fn pages_from_layouts(&mut self) {
+        let mut pages: Vec<Page> = Vec::with_capacity(self.pages.len());
+        let held = std::mem::take(&mut self.pages);
+        let mut taken: BTreeSet<String> = held.iter().map(|page| page.id.0.clone()).collect();
+        for mut page in held {
+            let current = page.current;
+            let extra: Vec<Layout> = page.layouts.iter().filter(|layout| layout.id != current).cloned().collect();
+            page.layouts.retain(|layout| layout.id == current);
+            let label = page.label.clone();
+            pages.push(page);
+            for layout in extra {
+                let id = (1..).map(|n| format!("page-{n}")).find(|id| !taken.contains(id)).expect("some page number is free");
+                taken.insert(id.clone());
+                pages.push(Page { id: PageId(id), label: layout_page_label(&label, &layout.name), current: layout.id, layouts: vec![layout] });
+            }
+        }
+        self.pages = pages;
+    }
+
     fn rows_from_one_row(&mut self) {
         let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements {
@@ -765,7 +788,7 @@ impl PagesDocument {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
     const OLDEST: u32 = 1;
 
     fn upgraded(mut self, from: u32) -> Self {
@@ -780,6 +803,9 @@ impl Document for PagesDocument {
         }
         if from < 3 {
             self.at_one_moment(|view| view.view == MIX && MIXED_BARS.contains(&view.kind.as_str()));
+        }
+        if from < 6 {
+            self.pages_from_layouts();
         }
         self
     }

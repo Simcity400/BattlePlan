@@ -1,0 +1,644 @@
+use std::sync::Arc;
+
+use egui::{Id, Response, Sense, Vec2, WidgetInfo, WidgetType};
+use scene_style::{ColourRole, TypeRole};
+use taffy::prelude::*;
+use widget_core::art::Art;
+
+use super::{Kind, Laid, Lines, Live, Look, Node};
+use crate::components::{self as kit_ui, ConfirmChoice, Confirmation, Kind as ButtonKind, Kit, MenuItem, PopoverHeadingActions, PopoverHeadingOutcome, PopoverScope, Size as ButtonSize};
+use crate::icons::Icon;
+
+pub struct Menu<'u> {
+    pub ui: &'u mut egui::Ui,
+    pub kit: Kit,
+    pub scope: PopoverScope,
+    nodes: Vec<Node>,
+    stack: Vec<usize>,
+    counts: Vec<u32>,
+    prev: Arc<Laid>,
+    origin: egui::Pos2,
+    scrolls: Vec<Id>,
+    groups: Vec<egui::Ui>,
+    in_hit: u32,
+}
+
+pub fn sq(w: f32, h: f32) -> Size<Dimension> {
+    Size { width: length(w), height: length(h) }
+}
+
+pub fn pad(x: f32, y: f32) -> taffy::Rect<LengthPercentage> {
+    taffy::Rect { left: length(x), right: length(x), top: length(y), bottom: length(y) }
+}
+
+pub fn row(gap: f32) -> Style {
+    Style { display: Display::Flex, flex_direction: FlexDirection::Row, align_items: AlignItems::CENTER, gap: Size { width: length(gap), height: length(0.0) }, flex_shrink: 0.0, ..Default::default() }
+}
+
+pub fn column(gap: f32) -> Style {
+    Style { display: Display::Flex, flex_direction: FlexDirection::Column, align_items: AlignItems::STRETCH, gap: Size { width: length(0.0), height: length(gap) }, flex_shrink: 0.0, ..Default::default() }
+}
+
+pub fn grow(style: Style) -> Style {
+    Style { flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), min_size: Size { width: length(0.0), height: auto() }, ..style }
+}
+
+pub fn fixed(w: f32, h: f32) -> Style {
+    Style { size: sq(w, h), flex_shrink: 0.0, ..Default::default() }
+}
+
+fn centred(style: Style) -> Style {
+    Style { align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, ..style }
+}
+
+impl<'u> Menu<'u> {
+    pub fn new(ui: &'u mut egui::Ui, kit: Kit, scope: PopoverScope, root: Id, style: Style, prev: Arc<Laid>, origin: egui::Pos2) -> Self {
+        let node = Node { key: root, parent: None, style, kind: Kind::Box };
+        Self { ui, kit, scope, nodes: vec![node], stack: vec![0], counts: vec![0], prev, origin, scrolls: Vec::new(), groups: Vec::new(), in_hit: 0 }
+    }
+
+    pub fn finish(self) -> (Vec<Node>, PopoverScope) {
+        (self.nodes, self.scope)
+    }
+
+    pub fn ctx(&self) -> egui::Context {
+        self.ui.ctx().clone()
+    }
+
+    fn next_key(&mut self) -> Id {
+        let parent = *self.stack.last().unwrap_or(&0);
+        let n = self.counts[parent];
+        self.counts[parent] += 1;
+        self.nodes[parent].key.with(n)
+    }
+
+    fn put(&mut self, key: Id, style: Style, kind: Kind) -> usize {
+        let parent = self.stack.last().copied();
+        self.nodes.push(Node { key, parent, style, kind });
+        self.counts.push(0);
+        self.nodes.len() - 1
+    }
+
+    pub fn add(&mut self, style: Style, kind: Kind) -> usize {
+        let key = self.next_key();
+        self.put(key, style, kind)
+    }
+
+    pub fn inside<R>(&mut self, at: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.stack.push(at);
+        let inner = f(self);
+        self.stack.pop();
+        inner
+    }
+
+    pub fn boxed<R>(&mut self, style: Style, f: impl FnOnce(&mut Self) -> R) -> R {
+        let at = self.add(style, Kind::Box);
+        self.inside(at, f)
+    }
+
+    pub fn row<R>(&mut self, gap: f32, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.boxed(row(gap), f)
+    }
+
+    pub fn column<R>(&mut self, gap: f32, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.boxed(column(gap), f)
+    }
+
+    pub fn space(&mut self, height: f32) {
+        self.add(Style { size: Size { width: auto(), height: length(height) }, flex_shrink: 0.0, ..Default::default() }, Kind::Box);
+    }
+
+    pub fn filler(&mut self) {
+        self.add(grow(Style::default()), Kind::Box);
+    }
+
+    pub fn style_last(&mut self, f: impl FnOnce(&mut Style)) {
+        if let Some(node) = self.nodes.last_mut() {
+            f(&mut node.style);
+        }
+    }
+
+    pub fn prev_rect(&self, key: Id) -> Option<egui::Rect> {
+        self.prev.get(key).map(|placed| super::egui_rect(placed.rect.translate(self.origin.x, self.origin.y)))
+    }
+
+    fn shown_rect(&self, key: Id) -> egui::Rect {
+        self.prev.shown(key).map_or(egui::Rect::from_min_size(self.origin, Vec2::ZERO), |rect| super::egui_rect(rect.translate(self.origin.x, self.origin.y)))
+    }
+
+    fn surface(&mut self) -> &mut egui::Ui {
+        match self.groups.last_mut() {
+            Some(group) => group,
+            None => self.ui,
+        }
+    }
+
+    pub fn interact(&mut self, id: Id, sense: Sense) -> Response {
+        let rect = self.shown_rect(id);
+        let response = self.surface().interact(rect, id, sense);
+        self.reveal(&response);
+        response
+    }
+
+    pub fn named<R>(&mut self, id: Id, role: egui::accesskit::Role, label: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        let child = self.surface().new_child(egui::UiBuilder::new().id_salt(id));
+        child.ctx().accesskit_node_builder(child.unique_id(), |node| {
+            node.set_role(role);
+            node.set_label(label);
+        });
+        self.groups.push(child);
+        let inner = f(self);
+        self.groups.pop();
+        inner
+    }
+
+    pub fn slot<R>(&mut self, id: Id, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let ctx = self.ctx();
+        let size_key = id.with("slot size");
+        let held = ctx.data(|data| data.get_temp::<Vec2>(size_key)).unwrap_or(Vec2::ZERO);
+        let key = id.with("slot");
+        self.put(key, Style { size: Size { width: auto(), height: length(held.y) }, min_size: Size { width: length(held.x), height: auto() }, flex_shrink: 0.0, ..Default::default() }, Kind::Box);
+        let at = self.prev_rect(key).unwrap_or_else(|| egui::Rect::from_min_size(self.origin, Vec2::new(self.prev.size.0.max(held.x), held.y)));
+        let room = egui::Rect::from_min_size(at.min, Vec2::new(at.width(), f32::INFINITY));
+        let mut child = self.surface().new_child(egui::UiBuilder::new().id_salt(id).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
+        let inner = f(&mut child);
+        let used = child.min_rect().size();
+        if (used - held).length() >= 1.0 {
+            ctx.data_mut(|data| data.insert_temp(size_key, used));
+            ctx.request_repaint();
+        }
+        inner
+    }
+
+    pub fn marker(&mut self, top: f32, height: f32, role: ColourRole) {
+        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(top), bottom: auto() }, size: Size { width: auto(), height: length(height) }, ..Default::default() }, Kind::Fill { role, radius: 0.0, opacity: 1.0 });
+    }
+
+    pub fn slider(&mut self, id: Id, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, width: f32, label: &str) -> Response {
+        let c = self.kit.c;
+        let (lo, hi) = (*range.start(), *range.end());
+        let span = (hi - lo).max(f64::EPSILON);
+        let thumb = c.bar_zoom_thumb_size;
+        let before = *value;
+        let (mut response, ()) = self.hit(id, Look::Slider, Sense::click_and_drag(), fixed(width, c.switch_height), |m, response| {
+            let snap = |v: f64| (lo + ((v - lo) / step).round() * step).clamp(lo, hi);
+            if (response.dragged() || response.clicked())
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                let rect = response.rect;
+                let fraction = f64::from(((at.x - rect.left() - f32::midpoint(thumb, 0.0)) / (rect.width() - thumb).max(1.0)).clamp(0.0, 1.0));
+                *value = snap(lo + fraction * span);
+                response.request_focus();
+            }
+            if response.has_focus() {
+                response.ctx.memory_mut(|memory| memory.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+                let keys = response.ctx.input(|input| (input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::ArrowDown), input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::ArrowUp), input.key_pressed(egui::Key::Home), input.key_pressed(egui::Key::End)));
+                match keys {
+                    (true, ..) => *value = snap(*value - step),
+                    (_, true, ..) => *value = snap(*value + step),
+                    (.., true, _) => *value = lo,
+                    (.., true) => *value = hi,
+                    _ => {}
+                }
+            }
+            if let Some(stepped) = crate::access::stepped(m.surface(), response.id) {
+                *value = snap(*value + f64::from(stepped) * step);
+            }
+            let at = ((*value - lo) / span) as f32;
+            m.add(fixed(width, c.switch_height), Kind::Thumb { at });
+        });
+        if (*value - before).abs() > f64::EPSILON {
+            response.mark_changed();
+        }
+        let shown = *value;
+        response.widget_info(|| WidgetInfo::slider(true, shown, label));
+        response
+    }
+
+    fn reveal(&mut self, response: &Response) {
+        if !response.gained_focus() || !kit_ui::keyboard_led(&response.ctx) {
+            return;
+        }
+        let (Some(scroll), Some(placed)) = (self.scrolls.last().copied(), self.prev.get(response.id)) else { return };
+        let Some(view) = self.prev.scroll(scroll) else { return };
+        let rect = placed.rect;
+        let offset = if rect.y0 < view.view.y0 {
+            view.offset - (view.view.y0 - rect.y0)
+        } else if rect.y1 > view.view.y1 {
+            view.offset + (rect.y1 - view.view.y1)
+        } else {
+            return;
+        };
+        set_offset(&self.ctx(), scroll, offset.max(0.0));
+        self.ctx().request_repaint();
+    }
+
+    pub fn hit<R>(&mut self, id: Id, look: Look, sense: Sense, style: Style, f: impl FnOnce(&mut Self, &Response) -> R) -> (Response, R) {
+        let at = self.put(id, style, Kind::Hit { id, look, live: Live::default() });
+        let response = self.interact(id, sense);
+        let live = Live {
+            hovered: response.hovered(),
+            pressed: response.is_pointer_button_down_on(),
+            focused: response.has_focus() && kit_ui::keyboard_led(&response.ctx),
+            lit: false,
+            dim: !sense.senses_click() && !sense.senses_drag(),
+        };
+        if let Kind::Hit { live: held, .. } = &mut self.nodes[at].kind {
+            *held = live;
+        }
+        self.in_hit += 1;
+        let inner = self.inside(at, |m| f(m, &response));
+        self.in_hit -= 1;
+        (response, inner)
+    }
+
+    fn speak(&mut self, at: usize, text: &str) {
+        if self.in_hit > 0 || text.is_empty() {
+            return;
+        }
+        let key = self.nodes[at].key;
+        let rect = self.shown_rect(key);
+        let response = self.surface().interact(rect, key, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    }
+
+    pub fn light(&mut self, id: Id, lit: bool) {
+        if let Some(Node { kind: Kind::Hit { live, .. }, .. }) = self.nodes.iter_mut().rev().find(|node| node.key == id) {
+            live.lit |= lit;
+        }
+    }
+
+    pub fn text(&mut self, text: &str, role: TypeRole, ink: ColourRole) {
+        let at = self.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
+        self.speak(at, text);
+    }
+
+    pub fn label(&mut self, text: &str, role: TypeRole, ink: ColourRole, dim: bool) {
+        let at = self.add(Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim });
+        self.speak(at, text);
+    }
+
+    pub fn wrapped(&mut self, text: &str, role: TypeRole, ink: ColourRole) {
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: false });
+        self.speak(at, text);
+    }
+
+    pub fn said(&mut self, text: &str, role: TypeRole, ink: ColourRole, access: egui::accesskit::Role) {
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: false });
+        self.speak(at, text);
+        let key = self.nodes[at].key;
+        self.ctx().accesskit_node_builder(key, |node| node.set_role(access));
+    }
+
+    pub fn icon(&mut self, icon: Icon, size: f32, ink: ColourRole, dim: bool) {
+        self.add(fixed(size, size), Kind::Icon { icon, ink, dim });
+    }
+
+    pub fn art(&mut self, art: Art, w: f32, h: f32, radius: f32) {
+        self.add(fixed(w, h), Kind::Art { art, radius });
+    }
+
+    pub fn width(&self, text: &str, role: TypeRole) -> f32 {
+        super::measure(self.ui.ctx()).width(text, &self.kit.tokens.type_scale.get(role)).ceil()
+    }
+
+    pub fn overlay<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.boxed(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, f)
+    }
+
+    pub fn span(&mut self, from: f32, to: f32, height: f32, role: ColourRole, round: bool) {
+        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Span { from, to, height, role, round });
+    }
+
+    pub fn text_at(&mut self, text: &str, role: TypeRole, ink: ColourRole, left: f32) {
+        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
+    }
+
+    pub fn swatch(&mut self, colour: scene_marks::Color, size: f32, radius: f32) {
+        self.add(fixed(size, size), Kind::Swatch { colour, radius });
+    }
+
+    pub fn rule(&mut self) {
+        let c = &self.kit.c;
+        let (stroke, pad, inset) = (c.control_stroke, c.menu_separator_pad_y, c.menu_separator_inset_x);
+        self.add(
+            Style { size: Size { width: auto(), height: length(stroke) }, margin: taffy::Rect { left: length(inset), right: length(inset), top: length(pad), bottom: length(pad) }, flex_shrink: 0.0, ..Default::default() },
+            Kind::Rule,
+        );
+    }
+
+    pub fn separator(&mut self) {
+        self.rule();
+    }
+
+    pub fn group(&mut self, text: &str) {
+        let c = &self.kit.c;
+        let (role, ink) = (c.group_font, c.group_ink);
+        self.text(text, role, ink);
+    }
+
+    pub fn auto_id(&mut self) -> Id {
+        self.next_key()
+    }
+
+    pub fn caption(&mut self, text: &str) {
+        let c = self.kit.c;
+        let style = Style { padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(c.menu_row_pad_x), top: length(c.menu_separator_pad_y), bottom: length(c.menu_item_gap) }, ..row(0.0) };
+        self.boxed(style, |m| m.group(text));
+    }
+
+    pub fn heading_text(&mut self, text: &str) {
+        let c = &self.kit.c;
+        let (role, ink) = (c.heading_font, c.overlay_ink);
+        self.text(text, role, ink);
+    }
+
+    pub fn note(&mut self, text: &str) {
+        let ink = self.kit.c.overlay_quiet_ink;
+        self.wrapped(text, TypeRole::Label, ink);
+    }
+
+    pub fn scroll<R>(&mut self, id: Id, max_height: f32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let style = Style { max_size: Size { width: auto(), height: length(max_height) }, overflow: taffy::Point { x: taffy::Overflow::Visible, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, flex_shrink: 1.0, display: Display::Flex, flex_direction: FlexDirection::Column, ..Default::default() };
+        let at = self.put(id, style, Kind::Scroll { id });
+        self.scrolls.push(id);
+        let inner = self.inside(at, |m| m.column(0.0, f));
+        self.scrolls.pop();
+        inner
+    }
+
+    pub fn list(&mut self, id: Id, count: usize, row_height: f32, max_height: f32, mut each: impl FnMut(&mut Self, usize)) {
+        let view = max_height.min(count as f32 * row_height);
+        let offset = offset_of(&self.ctx(), id).clamp(0.0, (count as f32 * row_height - view).max(0.0));
+        let first = ((offset / row_height).floor() as usize).min(count);
+        let last = (((offset + view) / row_height).ceil() as usize + 1).min(count);
+        let style = Style { size: Size { width: auto(), height: length(view) }, overflow: taffy::Point { x: taffy::Overflow::Visible, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, flex_shrink: 0.0, display: Display::Flex, flex_direction: FlexDirection::Column, ..Default::default() };
+        let at = self.put(id, style, Kind::Scroll { id });
+        self.scrolls.push(id);
+        let content = Style { padding: taffy::Rect { left: length(0.0), right: length(0.0), top: length(first as f32 * row_height), bottom: length((count - last) as f32 * row_height) }, ..column(0.0) };
+        self.inside(at, |m| {
+            m.boxed(content, |m| {
+                for index in first..last {
+                    each(m, index);
+                }
+            });
+        });
+        self.scrolls.pop();
+    }
+
+    pub fn item(&mut self, item: &MenuItem<'_>) -> Response {
+        let id = self.next_key();
+        self.item_as(id, item)
+    }
+
+    pub fn item_as(&mut self, id: Id, item: &MenuItem<'_>) -> Response {
+        let c = self.kit.c;
+        let sense = if item.disabled { Sense::hover() } else { Sense::click() };
+        let style = Style { min_size: Size { width: auto(), height: length(c.menu_row_min_height) }, padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..row(c.menu_row_gap) };
+        let (response, ()) = self.hit(id, Look::Row { checked: item.checked, danger: item.danger }, sense, style, |m, _| {
+            let ink = if item.danger { c.negative_ink } else { c.overlay_quiet_ink };
+            match item.icon {
+                Some(icon) => m.icon(icon, c.menu_icon_size, ink, item.disabled),
+                None if item.reserve_icon_slot => {
+                    m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Box);
+                }
+                None => {}
+            }
+            let title = if item.danger { c.negative_ink } else { c.row_ink };
+            m.boxed(grow(column(c.menu_item_gap)), |m| {
+                m.label(item.label, TypeRole::Body, title, item.disabled);
+                if let Some(hint) = item.hint.filter(|hint| !hint.is_empty()) {
+                    m.label(hint, TypeRole::Label, c.overlay_quiet_ink, false);
+                }
+            });
+            if item.checked {
+                m.icon(Icon::Check, c.menu_icon_size, c.primary_band, false);
+            }
+        });
+        response.widget_info(|| {
+            let mut info = WidgetInfo::labeled(WidgetType::Button, !item.disabled, item.label);
+            info.selected = item.checked.then_some(true);
+            info
+        });
+        response
+    }
+
+    pub fn choice(&mut self, id: Id, label: &str, checked: bool) -> Response {
+        self.item_as(id, &MenuItem::new(label).checked(checked).reserve_icon_slot(false))
+    }
+
+    pub fn button(&mut self, kind: ButtonKind, size: ButtonSize, label: &str) -> Response {
+        self.button_with(kind, size, None, label)
+    }
+
+    pub fn button_with(&mut self, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str) -> Response {
+        let id = self.next_key();
+        self.button_as(id, kind, size, icon, label, true)
+    }
+
+    pub fn button_as(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
+        let c = self.kit.c;
+        let (height, pad_x, glyph) = match size {
+            ButtonSize::Regular => (c.button_height, c.button_pad_x, c.nav_action_glyph_size),
+            ButtonSize::Small => (c.button_small_height, c.button_small_pad_x, c.popover_small_icon_size),
+        };
+        let ink = match kind {
+            ButtonKind::Primary => c.primary_ink,
+            ButtonKind::Secondary => c.button_ink,
+            ButtonKind::Quiet => c.quiet_ink,
+            ButtonKind::Danger => c.danger_ink,
+        };
+        let style = centred(Style { size: Size { width: auto(), height: length(height) }, min_size: Size { width: length(height), height: auto() }, padding: pad(pad_x, 0.0), ..row(c.edit_button_gap) });
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let (response, ()) = self.hit(id, Look::Button(kind), sense, style, |m, _| {
+            if let Some(icon) = icon {
+                m.icon(icon, glyph, ink, !enabled);
+            }
+            m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: label.to_owned(), role: c.button_font, ink, lines: Lines::One, dim: !enabled });
+        });
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+        response
+    }
+
+    pub fn ghost(&mut self, id: Id, icon: Icon, label: &str, danger: bool, size: f32, glyph: f32) -> Response {
+        let c = self.kit.c;
+        let (response, ()) = self.hit(id, Look::Ghost { danger }, Sense::click(), centred(fixed(size, size)), |m, response| {
+            let active = response.hovered() || response.has_focus();
+            let ink = match (danger, active) {
+                (true, true) => c.negative_ink,
+                (false, true) => c.overlay_ink,
+                _ => c.overlay_quiet_ink,
+            };
+            m.icon(icon, glyph, ink, false);
+        });
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        kit_ui::on_hover_tooltip(response, &self.kit, label, false)
+    }
+
+    pub fn heading(&mut self, title: &str, actions: PopoverHeadingActions<'_>) -> PopoverHeadingOutcome {
+        let c = self.kit.c;
+        let mut out = PopoverHeadingOutcome::default();
+        let base = self.next_key();
+        self.boxed(Style { size: Size { width: auto(), height: length(c.popover_heading_height) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(c.popover_gap) }, ..row(c.menu_item_gap) }, |m| {
+            m.label(title, c.heading_font, c.overlay_ink, false);
+            if let Some(reset) = actions.reset {
+                let style = centred(Style { size: Size { width: auto(), height: length(c.popover_reset_height) }, padding: pad(c.popover_reset_pad_x, 0.0), ..row(c.popover_reset_gap) });
+                let (response, ()) = m.hit(base.with("reset"), Look::Ghost { danger: false }, Sense::click(), style, |m, response| {
+                    let ink = if response.hovered() || response.has_focus() { c.overlay_ink } else { c.overlay_quiet_ink };
+                    m.icon(Icon::Refresh, c.popover_small_icon_size, ink, false);
+                    m.text(crate::arrange::RESET, TypeRole::Ui, ink);
+                });
+                response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, reset));
+                out.reset = kit_ui::on_hover_tooltip(response, &m.kit, reset, false).clicked();
+            }
+            if let Some(delete) = actions.delete {
+                let response = m.ghost(base.with("delete"), Icon::Trash, delete, true, c.popover_action_size, c.menu_icon_size);
+                let wanted = Id::new(kit_ui::FOCUS_DELETE);
+                if response.ctx.data(|data| data.get_temp::<bool>(wanted)).unwrap_or(false) {
+                    if response.has_focus() {
+                        response.ctx.data_mut(|data| data.remove::<bool>(wanted));
+                    } else {
+                        response.request_focus();
+                    }
+                }
+                out.delete = response.clicked();
+            }
+            out.close = m.ghost(base.with("close"), Icon::Close, actions.close, false, c.popover_action_size, c.menu_icon_size).clicked();
+        });
+        out
+    }
+
+    pub fn switch(&mut self, id: Id, on: &mut bool, label: &str) -> Response {
+        let c = self.kit.c;
+        let was = *on;
+        let (mut response, ()) = self.hit(id, Look::Bare, Sense::click(), fixed(c.switch_width, c.switch_height), |m, response| {
+            let live = Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), focused: response.has_focus() && kit_ui::keyboard_led(&response.ctx), lit: false, dim: false };
+            m.add(fixed(c.switch_width, c.switch_height), Kind::Switch { on: was ^ response.clicked(), live });
+        });
+        if response.clicked() {
+            *on = !*on;
+            response.mark_changed();
+        }
+        let now = *on;
+        response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, now, label));
+        response
+    }
+
+    pub fn switch_row(&mut self, id: Id, on: &mut bool, label: &str) -> Response {
+        let c = self.kit.c;
+        let style = Style { min_size: Size { width: auto(), height: length(c.row_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) };
+        self.boxed(style, |m| {
+            m.label(label, TypeRole::Body, c.row_ink, false);
+            m.switch(id, on, label)
+        })
+    }
+
+    pub fn field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, icon: Option<Icon>) -> Response {
+        let c = self.kit.c;
+        let hit = id.with("field");
+        let style = Style { size: Size { width: auto(), height: length(c.field_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.field_pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(c.menu_row_gap) };
+        let at = self.put(hit, style, Kind::Hit { id: hit, look: Look::Field, live: Live::default() });
+        let font = self.kit.font(c.field_font);
+        let ink = self.kit.ink(c.overlay_ink);
+        let slot = id.with("slot");
+        let rect = self.shown_rect(slot);
+        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0));
+        let response = self.surface().put(rect, edit);
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
+        self.reveal(&response);
+        if let Kind::Hit { live, .. } = &mut self.nodes[at].kind {
+            *live = Live { hovered: response.hovered(), pressed: false, focused: response.has_focus(), lit: false, dim: false };
+        }
+        let empty = text.is_empty();
+        self.inside(at, |m| {
+            if let Some(icon) = icon {
+                m.icon(icon, c.picker_icon_size, c.overlay_quiet_ink, false);
+            }
+            let leaf = m.put(slot, grow(Style { size: Size { width: auto(), height: length(c.field_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty });
+            m.inside(leaf, |_| {});
+        });
+        response
+    }
+
+    pub fn segments(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool) -> Option<usize> {
+        let c = self.kit.c;
+        let mut chosen = None;
+        let track = Style { padding: pad(c.tab_track_pad, c.tab_track_pad), ..row(c.tab_gap) };
+        let track = if full { Style { align_self: Some(AlignSelf::STRETCH), ..track } } else { Style { align_self: Some(AlignSelf::FLEX_START), ..track } };
+        let at = self.add(track, Kind::Fill { role: c.tab_track_band, radius: self.kit.tokens.radius.get(c.chip_radius), opacity: 1.0 });
+        self.inside(at, |m| {
+            for (index, label) in labels.iter().enumerate() {
+                let on = selected == Some(index);
+                let base = centred(Style { size: Size { width: auto(), height: length(c.tab_height) }, padding: pad(c.tab_pad_x, 0.0), ..row(0.0) });
+                let style = if full { grow(base) } else { base };
+                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
+                    m.text(label, c.tab_font, if on { c.tab_selected_ink } else { c.tab_ink });
+                });
+                response.widget_info(|| {
+                    let mut info = WidgetInfo::labeled(WidgetType::Button, true, *label);
+                    info.selected = on.then_some(true);
+                    info
+                });
+                let response = match tips.get(index) {
+                    Some(tip) => kit_ui::on_hover_tooltip(response, &m.kit, tip, false),
+                    None => response,
+                };
+                if response.clicked() {
+                    chosen = Some(index);
+                }
+            }
+        });
+        chosen
+    }
+
+    pub fn row_choice(&mut self, id: Id, selected: bool, label: &str) -> Response {
+        let c = self.kit.c;
+        let style = Style { min_size: Size { width: auto(), height: length(c.row_height) }, padding: pad(c.row_pad_x, 0.0), ..row(c.menu_row_gap) };
+        let (response, ()) = self.hit(id, Look::Row { checked: selected, danger: false }, Sense::click(), style, |m, _| {
+            m.label(label, c.button_font, c.row_ink, false);
+        });
+        response.widget_info(|| {
+            let mut info = WidgetInfo::labeled(WidgetType::Button, true, label);
+            info.selected = Some(selected);
+            info
+        });
+        response
+    }
+
+    pub fn confirm(&mut self, confirmation: Confirmation<'_>, just_entered: bool) -> ConfirmChoice {
+        let c = self.kit.c;
+        let base = self.next_key();
+        let mut choice = ConfirmChoice::Pending;
+        self.boxed(Style { size: Size { width: length(c.confirm_width), height: auto() }, ..column(c.popover_compact_pad) }, |m| {
+            m.wrapped(confirmation.title, TypeRole::BodyStrong, c.overlay_ink);
+            m.wrapped(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink);
+            m.boxed(Style { justify_content: JustifyContent::FLEX_END, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(0.0) }, ..row(c.popover_gap) }, |m| {
+                let cancel = m.button_as(base.with("cancel"), ButtonKind::Quiet, ButtonSize::Small, None, crate::arrange::CANCEL, true);
+                if just_entered {
+                    cancel.request_focus();
+                } else {
+                    m.scope.autofocus(&cancel);
+                }
+                if cancel.clicked() {
+                    choice = ConfirmChoice::Cancel;
+                }
+                if m.button_as(base.with("confirm"), ButtonKind::Danger, ButtonSize::Small, None, confirmation.action, true).clicked() {
+                    choice = ConfirmChoice::Confirm;
+                }
+            });
+        });
+        choice
+    }
+}
+
+fn offset_key(id: Id) -> Id {
+    id.with("menu scroll offset")
+}
+
+pub fn offset_of(ctx: &egui::Context, id: Id) -> f32 {
+    ctx.data(|data| data.get_temp::<f32>(offset_key(id))).unwrap_or(0.0)
+}
+
+pub fn set_offset(ctx: &egui::Context, id: Id, offset: f32) {
+    ctx.data_mut(|data| data.insert_temp(offset_key(id), offset));
+}

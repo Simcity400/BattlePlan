@@ -162,7 +162,7 @@ pub fn rename_field(ui: &mut Ui, kit: &Kit, acts: &mut Vec<Act>) {
     ctx.data_mut(|data| data.insert_temp(rename_id(), renaming));
 }
 
-pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::header::Country], flags: &crate::components::ArtTextures, acts: &mut Vec<Act>) {
+pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::header::Country], acts: &mut Vec<Act>) {
     if kit_ui::popover_is_open(ctx, menu_id())
         && let Some((row, anchor)) = ctx.data(|data| data.get_temp::<(Row, egui::Rect)>(menu_id()))
     {
@@ -190,13 +190,13 @@ pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::head
         && let Some((row, anchor)) = ctx.data(|data| data.get_temp::<(Row, egui::Rect)>(flag_popover_id()))
         && let Some(recording) = row.recording
     {
-        flag_picker(ctx, kit, app.edits().flag(&recording), AnchorRect::of(anchor), countries, flags, &mut |tag| {
+        flag_picker(ctx, kit, app.edits().flag(&recording), AnchorRect::of(anchor), countries, &mut |tag| {
             acts.push(Act::app(AppEvent::Edits(EditsEvent::Do(Job::Flag { recording: recording.clone(), tag: Some(tag) }))));
         });
     }
 }
 
-fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: AnchorRect, countries: &[crate::header::Country], flags: &crate::components::ArtTextures, choose: &mut dyn FnMut(String)) {
+fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: AnchorRect, countries: &[crate::header::Country], choose: &mut dyn FnMut(String)) {
     use crate::components::picker::{self, PickerAction, PickerConfig};
     let id = flag_popover_id();
     let entries: Vec<_> = countries.iter().map(|country| picker::country_entry(country, chosen == Some(country.tag.as_str()))).collect();
@@ -205,12 +205,11 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
         .width(kit.c.header_picker_width)
         .padding(egui::Vec2::splat(kit.c.picker_pad))
         .opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
-        kit_ui::group(ui, kit, CAMPAIGN_FLAG);
+    let out = crate::menu::popover(ctx, kit, config, |m| {
+        let c = m.kit.c;
+        m.boxed(taffy::Style { padding: crate::menu::build::pad(c.picker_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(CAMPAIGN_FLAG));
         let picked = picker::picker(
-            ui,
-            kit,
-            scope,
+            m,
             PickerConfig {
                 id: id.with("list"),
                 search_label: crate::header::FIND_COUNTRY,
@@ -227,11 +226,10 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
                 retry: false,
             },
             &entries,
-            flags,
         );
         if let Some(PickerAction::Choose(tag)) = picked {
             choose(tag);
-            scope.close();
+            m.scope.close();
         }
     });
     if out.closed {
