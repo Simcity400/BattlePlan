@@ -78,7 +78,6 @@ pub(crate) fn unstarted(error: &scene_render::OptionsError) -> String {
 pub const THEME: &str = "theme";
 pub const PROGRESS_FRAMES: u64 = 30;
 pub const PROGRESS_SECONDS: f64 = 1.0;
-const INITIAL_FLAG_PREFETCH: usize = 20;
 const CHROME_ART_FRAMES: u64 = 60;
 
 struct ChromeArt {
@@ -1382,7 +1381,7 @@ impl Shell {
         let encoders = self.encoders_shown();
         let map = (!self.app.map().closed()).then(|| self.app.map().state().clone());
         self.sweep_chrome_art();
-        let mut header = self.header_shown();
+        let header = self.header_shown();
         let recording_presets = self
             .app
             .campaigns()
@@ -1400,10 +1399,6 @@ impl Shell {
         let tooltips = self.tooltips();
         let tooltip_art = self.tooltip_art(&tooltips);
         let row_choices = self.row_choices();
-        let (country_flags, flag_reasons) = self.country_flags(header.as_ref(), row_choices.as_ref());
-        if let Some(header) = header.as_mut() {
-            header.flag_reasons = flag_reasons;
-        }
         let aircraft_flags = self.aircraft_pass(header.as_ref());
         let aircraft_status = self.app.map().feedback().aircraft.as_ref();
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
@@ -1434,7 +1429,6 @@ impl Shell {
             spots: self.seen.spots(),
             tooltips: &tooltips,
             tooltip_art: &tooltip_art,
-            country_flags: &country_flags,
             row_choices: row_choices.as_ref(),
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 columns: arrangement.columns,
@@ -1808,7 +1802,7 @@ impl Shell {
         };
         let chosen_flag = self.app.campaigns().shown().and_then(|(recording, _)| self.app.edits().flag(&recording.id)).map(str::to_owned);
         let campaign_flag = chosen_flag.and_then(|tag| list.iter().find(|country| country.tag == tag).and_then(|country| country.art.clone())).and_then(|art| self.chrome_texture(&art, campaign_size)).and_then(Result::ok);
-        Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, campaign_flag, shield, flag_reasons: BTreeMap::new(), list })
+        Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, campaign_flag, shield, list })
     }
 
     fn header_shield(&mut self, art: &Arc<str>, size: scene_marks::ArtSize) -> Option<crate::shield_flag::Shield> {
@@ -1902,41 +1896,6 @@ impl Shell {
         let groups = placed.and_then(|(reads, _)| self.groups_of(self.app.role_for(reads)).cloned());
         let hour = placed.and_then(|(reads, time)| self.group_hour(reads, time)).or_else(|| self.app.sample().map(|sample| sample.hour())).unwrap_or(0);
         Some(crate::arrange::RowChoices { placement, options, groups, hour, within })
-    }
-
-    fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (crate::components::ArtTextures, BTreeMap<Arc<str>, String>) {
-        let widget_open = matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. });
-        let header_open = header.is_some_and(|header| crate::components::popover_is_open(self.chrome.context(), crate::chrome::header_country_popover_id(header.role)))
-            || crate::components::popover_is_open(self.chrome.context(), crate::library_controls::flag_popover_id());
-        if !widget_open && !header_open {
-            return (BTreeMap::new(), BTreeMap::new());
-        }
-        let mut handles = crate::components::picker::wanted_art(self.chrome.context());
-        let c = &self.chrome.kit().c;
-        let row = crate::components::pixels(egui::vec2(c.picker_row_flag_width, c.picker_row_flag_height), self.pixels_per_point);
-        if handles.is_empty() {
-            let countries = header.into_iter().flat_map(|header| header.list.iter().filter_map(|country| country.art.clone()).take(INITIAL_FLAG_PREFETCH));
-            let chosen = rows
-                .into_iter()
-                .flat_map(|rows| rows.options.values())
-                .filter_map(|listed| listed.as_ref().ok())
-                .flat_map(|listed| listed.iter().filter_map(|row| row.art.as_ref().map(|art| Arc::clone(&art.handle))).take(INITIAL_FLAG_PREFETCH));
-            handles.extend(countries.chain(chosen).map(|handle| (handle, row)));
-        }
-        let mut loaded = BTreeMap::new();
-        let mut reasons = BTreeMap::new();
-        for (handle, size) in handles {
-            match self.chrome_texture(&handle, size) {
-                Some(Ok(texture)) => {
-                    loaded.insert((handle, size), texture);
-                }
-                Some(Err(why)) => {
-                    reasons.insert(handle, why);
-                }
-                None => {}
-            }
-        }
-        (loaded, reasons)
     }
 
     fn act(&mut self, event: AppEvent) {

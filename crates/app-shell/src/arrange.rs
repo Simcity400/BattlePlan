@@ -61,7 +61,6 @@ const TRASH: &str = "edit focus trash";
 
 pub struct CountryChooser<'a> {
     pub list: &'a [crate::header::Country],
-    pub flags: &'a crate::components::ArtTextures,
     pub rows: Option<&'a RowChoices>,
     pub shown: Option<&'a str>,
 }
@@ -650,8 +649,7 @@ mod tests {
             hour: 0,
             within: BTreeMap::from([("leader".to_owned(), BTreeSet::from(["11".to_owned(), "12".to_owned()]))]),
         };
-        let flags = BTreeMap::new();
-        let chooser = CountryChooser { list: &[], flags: &flags, rows: Some(&rows), shown: None };
+        let chooser = CountryChooser { list: &[], rows: Some(&rows), shown: None };
         let offered = |placement: u32, option: &str, key: &str, chosen: bool| chooser.offered(PlacementId(placement), option, &row(key), chosen);
         assert!(offered(4, "leader", "11", false), "a row of the scope's countries is offered");
         assert!(!offered(4, "leader", "31", false), "a row of another country is not");

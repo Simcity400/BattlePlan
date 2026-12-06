@@ -316,13 +316,12 @@ struct Header {
     flag: Option<Result<egui::TextureId, String>>,
     campaign_flag: Option<egui::TextureId>,
     shield: Option<crate::shield_flag::Shield>,
-    flag_reasons: BTreeMap<Arc<str>, String>,
     list: Arc<[crate::header::Country]>,
 }
 
 impl Header {
     fn of(header: &HeaderShown) -> Self {
-        let HeaderShown { role, chosen, player, gone, pending, error, flag, campaign_flag, shield, flag_reasons, list } = header;
+        let HeaderShown { role, chosen, player, gone, pending, error, flag, campaign_flag, shield, list } = header;
         Header {
             role: *role,
             chosen: chosen.clone(),
@@ -333,7 +332,6 @@ impl Header {
             flag: flag.clone(),
             campaign_flag: *campaign_flag,
             shield: *shield,
-            flag_reasons: flag_reasons.clone(),
             list: Arc::clone(list),
         }
     }
@@ -348,7 +346,6 @@ impl Header {
             && self.flag == header.flag
             && self.campaign_flag == header.campaign_flag
             && self.shield == header.shield
-            && self.flag_reasons == header.flag_reasons
             && (Arc::ptr_eq(&self.list, &header.list) || self.list == header.list)
     }
 }
@@ -374,7 +371,6 @@ pub struct Inputs {
     grid_height: f32,
     spots: Vec<crate::arrange::Spot>,
     tooltip_art: crate::components::ArtTextures,
-    country_flags: crate::components::ArtTextures,
     unavailable: BTreeMap<app_state::layout::ViewRef, String>,
     header: Option<Header>,
     pointer: Option<Pos2>,
@@ -397,7 +393,6 @@ impl Inputs {
             spots: _,
             tooltips,
             tooltip_art: _,
-            country_flags: _,
             row_choices,
             cells,
             unavailable: _,
@@ -436,7 +431,6 @@ impl Inputs {
             grid_height: shown.grid_height,
             spots: shown.spots.to_vec(),
             tooltip_art: shown.tooltip_art.clone(),
-            country_flags: shown.country_flags.clone(),
             unavailable: shown.unavailable.clone(),
             header: shown.header.map(Header::of),
             pointer: shown.pointer,
@@ -458,7 +452,6 @@ impl Inputs {
             && self.grid_height == shown.grid_height
             && spots_same(&self.spots, shown.spots, shown.pointer.or(hover))
             && self.tooltip_art == *shown.tooltip_art
-            && self.country_flags == *shown.country_flags
             && self.unavailable == *shown.unavailable
             && match (&self.header, shown.header) {
                 (Some(kept), Some(header)) => kept.same(header),
