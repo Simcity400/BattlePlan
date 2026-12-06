@@ -1589,6 +1589,26 @@ fn a_narrow_reading_chip_without_a_spinner_still_shows_a_mark() {
 }
 
 #[test]
+fn the_reading_chip_sets_its_date_in_fixed_slots_so_nothing_moves_sideways_as_the_date_changes() {
+    use game_base::calendar::{GameDate, engine_hour};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let chip = |month: u8, day: u8| {
+        let mut c = content();
+        c.time = Some(TimeChip::Reading { hour: engine_hour(GameDate { year: 1941, month, day, hour: 1 }).unwrap(), spinner: false });
+        frame::layout(&c, 900.0, 300.0, true, &cx).controls.into_iter().find(|p| p.control == FrameControl::Time).expect("time chip")
+    };
+    let chips = [chip(1, 1), chip(5, 31), chip(9, 30), chip(11, 8)];
+    assert!(chips.iter().all(|p| p.rect == chips[0].rect), "the chip keeps one place and width for every date: {:?}", chips.iter().map(|p| p.rect).collect::<Vec<_>>());
+    let slots = |p: &frame::Placed| match &p.look {
+        frame::Look::Chip { text: Some(lead), date: Some(d), .. } => (lead.width, d.parts.iter().skip(1).map(|(_, x)| *x).collect::<Vec<f32>>(), d.width),
+        other => panic!("the reading chip carries a slotted date: {other:?}"),
+    };
+    assert!(chips.iter().all(|p| slots(p) == slots(&chips[0])), "the month and year start at the same place for every date");
+    assert!(chips[0].name.contains("Reading \u{b7} 1 Jan 1941"), "the chip still names its date in full: {}", chips[0].name);
+}
+
+#[test]
 fn a_held_chip_names_the_hour_it_is_held_from_in_full_and_compact_forms() {
     let morning = game_base::calendar::engine_hour(game_base::calendar::GameDate { year: 1940, month: 10, day: 5, hour: 3 }).expect("a calendar hour");
     let evening = morning + 14;
