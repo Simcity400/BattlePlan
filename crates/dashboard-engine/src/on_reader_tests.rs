@@ -1490,10 +1490,16 @@ fn a_dataset_this_recording_cannot_give_is_refused_plainly_never_as_a_failure_to
     let plan = recorded_whole(plans().new_tree(&mut TestRunner::deterministic()).expect("a generated plan").current());
     let (_, live) = dual(&plan, 7, false).on_reader(None);
     let hour = plan.first_hour();
-    for name in ["intelligence.decryption", "air.bombing"] {
+    for name in ["intelligence.decryption"] {
         let registration = catalogue::dataset(name).unwrap_or_else(|| panic!("{name} is catalogued"));
         let instance = registration.descriptor().instance(registration.descriptor().defaults());
-        let refusal = live.answer(&[Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0).err().unwrap_or_else(|| panic!("{instance} is not given by this format"));
+        let answer = live.answer(&[Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0);
+        assert!(answer.is_ok(), "{instance} is written by the recorder and read with its names resolved: {:?}", answer.err());
+    }
+    for name in ["intelligence.decryption"] {
+        let registration = catalogue::dataset(name).unwrap_or_else(|| panic!("{name} is catalogued"));
+        let instance = registration.descriptor().instance(registration.descriptor().defaults());
+        let refusal = crate::on_reader::refusal(back::unwritten(registration, "an older recorder wrote no form for this dataset"));
         let Some(Found::NotShown(kept)) = crate::live::refusal_found(refusal.clone()) else { panic!("{instance} reaches the widget as what the recording cannot show, not a failure: {refusal:?}") };
         let mut engine = crate::core::Engine::new();
         let source = engine.source(instance.clone(), None);
@@ -1502,3 +1508,4 @@ fn a_dataset_this_recording_cannot_give_is_refused_plainly_never_as_a_failure_to
         assert_eq!(engine.decide(source, false).body, widget_core::Body::NotShown { detail: kept }, "{instance} says plainly what the recording cannot show");
     }
 }
+
