@@ -373,6 +373,16 @@ pub fn format_rational(
     ))
 }
 
+pub fn format_rational_nearest(numerator: i128, denominator: i128, options: RationalOptions<'_>) -> Result<String, FormatError> {
+    if denominator <= 0 {
+        return Err(FormatError::NonPositiveDenominator);
+    }
+    let step = 10_i128.checked_pow(u32::from(options.max_decimals)).ok_or(FormatError::Overflow)?;
+    let scaled = numerator.checked_mul(step).ok_or(FormatError::Overflow)?;
+    let rounded = scaled.checked_abs().and_then(|magnitude| magnitude.checked_add(denominator / 2)).ok_or(FormatError::Overflow)? / denominator * scaled.signum();
+    if rounded == 0 && numerator != 0 { format_rational(numerator, denominator, options) } else { format_rational(rounded, step, options) }
+}
+
 pub fn format_exact_rational(
     raw: i128,
     denominator: i128,
