@@ -625,6 +625,7 @@ impl Chrome {
             }
             crate::theme_editor::panel(&ctx, &kit, app, (shown.draft_refused, shown.fonts), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
+            crate::menu::host::cover(&ctx);
         });
         self.model = Some(model);
         self.menus = crate::menu::sheets(&self.ctx);
