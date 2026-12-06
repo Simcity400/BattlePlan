@@ -625,7 +625,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         let r = Rect::new(body.x0, y, body.x1, y + st.gap_row_height);
         y += st.gap_row_height;
         let room = (body.width() - st.row_margin_x - st.row_margin_x - st.cell_pad_x - st.cell_pad_x).max(0.0);
-        (r, cx.shape(&words, st.missing_font, Some(room)), words)
+        (r, cx.fit_whole(&words, st.missing_font, room), words)
     });
     if !spec.panes.is_empty() {
         y += st.pane_title_height;
@@ -658,10 +658,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let foot = (!model.is_empty()).then(|| {
         let (left, right) = foot_words(model, &order, sorted, top_n);
         let rect = Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1);
-        let right_t = right.as_ref().map(|u| cx.shape(u, TypeRole::Label, Some(f32::midpoint(body.width(), 0.0))));
+        let right_t = right.as_ref().map(|u| cx.fit_whole(u, TypeRole::Label, f32::midpoint(body.width(), 0.0)));
         let room = (body.width() - right_t.as_ref().map_or(0.0, |t| t.width + st.bar_gap) - st.cell_pad_x - st.cell_pad_x).max(0.0);
         let said = right.as_ref().map_or_else(|| left.clone(), |u| format!("{left}, {u}"));
-        Foot { rect, left: cx.shape(&left, TypeRole::Label, Some(room)), right: right_t, said }
+        Foot { rect, left: cx.fit_whole(&left, TypeRole::Label, room), right: right_t, said }
     });
     let (heads, chrome) = match kept_chrome {
         Some((heads, kept_foot, titles, chrome)) => {
@@ -675,7 +675,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                 p.title = spec.panes.get(p.index).map(|pane| {
                     let f = cells::name_of(&pane.title);
                     let ink = if f.look.is_missing() { cx.ink(st.secondary_ink) } else { cx.ink(st.primary_ink) };
-                    (cx.shape(&f.drawn, TypeRole::BodyStrong, Some(pane_w - st.flag_w - st.flag_gap)), pane.art.clone(), ink)
+                    (cx.fit_whole(&f.drawn, TypeRole::BodyStrong, pane_w - st.flag_w - st.flag_gap), pane.art.clone(), ink)
                 });
             }
             let mut heads = Vec::new();
@@ -868,12 +868,12 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
-    let text = cx.shape(crate::fit::head_label(model, c.column, room, cx), st.head_font, Some(room));
+    let text = cx.fit_whole(crate::fit::head_label(model, c.column, room, cx), st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
     let lead = if sorted.is_some() { arrow } else { 0.0 };
     let x = if c.end { x1 - text.width } else { x0 + lead };
     let unit = head_unit(&col.label, look.unit.as_deref()).map(|u| {
-        let t = cx.shape(u, TypeRole::Label, Some((x1 - x0).max(0.0)));
+        let t = cx.fit_whole(u, TypeRole::Label, (x1 - x0).max(0.0));
         let ux = if c.end { x1 - t.width } else { x0 + lead };
         (ux.round(), t)
     });
@@ -890,7 +890,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         let n = labels.len().max(1) as f32;
         let slot = (x1 - x0) / n;
         for (k, l) in labels.into_iter().enumerate() {
-            let t = cx.shape(&l, TypeRole::Micro, Some(slot.max(0.0)));
+            let t = cx.fit_whole(&l, TypeRole::Micro, slot.max(0.0));
             let right = x0 + slot * (k as f32 + 1.0);
             parts.push(((right - t.width).round(), t));
         }
@@ -1073,7 +1073,7 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
                 (f.drawn, f.spoken)
             });
             let count = l.members;
-            let text = cx.shape(&format!("{label} · {count}"), st.group_font, Some(x1 - x0));
+            let text = cx.fit_whole(&format!("{label} · {count}"), st.group_font, x1 - x0);
             let y = baseline(0.0, height, &text);
             p.marks.push((ROW, Mark::Text { origin: Point::new((x0 + st.row_margin_x + st.cell_pad_x).round(), y), text, ink: cx.ink(st.secondary_ink) }));
             p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
@@ -1086,7 +1086,7 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             let inset = st.row_margin_x;
             let band = Rect::new(x0 + inset, cx.hairline(), x1 - inset, height - cx.hairline());
             p.marks.push((ROW, Mark::Hatch { rect: band }));
-            let text = cx.shape(&words, st.missing_font, Some((band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0)));
+            let text = cx.fit_whole(&words, st.missing_font, (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0));
             p.marks.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
             p.areas.push((TableTarget::of_line(&l.id), Rect::new(x0, 0.0, x1, height)));
             p.name = words;

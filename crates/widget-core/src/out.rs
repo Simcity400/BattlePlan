@@ -76,23 +76,43 @@ pub struct Eased {
     pub within: Key,
     pub to: Tween<scene_marks::Lanes>,
     pub shade: Tween<f32>,
+    pub shift: bool,
 }
 
 impl Eased {
     pub fn rect(key: Key, within: Key, rect: Tween<Rect>) -> Self {
-        Self { key, within, to: rect.map(Rect::to_array), shade: Tween::from(0.0) }
+        Self { key, within, to: rect.map(Rect::to_array), shade: Tween::from(0.0), shift: false }
     }
 
     pub fn sector(key: Key, within: Key, radii: (f32, f32), angles: Tween<(f32, f32)>) -> Self {
-        Self { key, within, to: angles.map(|(a0, a1)| [radii.0, radii.1, a0, a1]), shade: Tween::from(0.0) }
+        Self { key, within, to: angles.map(|(a0, a1)| [radii.0, radii.1, a0, a1]), shade: Tween::from(0.0), shift: false }
     }
 
     pub fn band(key: Key, within: Key, edges: Tween<BandEdges>) -> Self {
-        Self { key, within, to: edges.map(|e| [e.a0, e.a1, e.b0, e.b1]), shade: Tween::from(0.0) }
+        Self { key, within, to: edges.map(|e| [e.a0, e.a1, e.b0, e.b1]), shade: Tween::from(0.0), shift: false }
     }
 
     pub fn shade(key: Key, within: Key, t: Tween<f32>) -> Self {
-        Self { key, within, to: Tween::from([0.0; scene_marks::NUDGE_LANES]), shade: t }
+        Self { key, within, to: Tween::from([0.0; scene_marks::NUDGE_LANES]), shade: t, shift: false }
+    }
+
+    pub fn shift(key: Key, within: Key, at: Tween<Point>) -> Self {
+        Self { key, within, to: at.map(|p| [p.x, p.y, 1.0, 1.0]), shade: Tween::from(0.0), shift: true }
+    }
+
+    pub fn flip(key: Key, within: Key, about: Point, vertical: f32) -> Self {
+        Self { key, within, to: Tween::from([about.x, about.y, 1.0, vertical]), shade: Tween::from(0.0), shift: true }
+    }
+
+    pub fn placed(&self, rides: Transform, lanes: scene_marks::Lanes) -> Transform {
+        let [x, y, sx, sy] = lanes;
+        let [fx, fy, ..] = self.to.from;
+        let (tx, ty) = (x - fx * sx, y - fy * sy);
+        Transform {
+            translate: Point::new(rides.translate.x + tx * rides.scale.x, rides.translate.y + ty * rides.scale.y),
+            scale: Point::new(rides.scale.x * sx, rides.scale.y * sy),
+            opacity: rides.opacity,
+        }
     }
 
     pub fn at(&self, fraction: f32) -> (scene_marks::Lanes, f32) {
@@ -564,7 +584,8 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn eased(&mut self, eased: Eased) -> SlotId {
         self.record(Declaration::Eased(eased));
-        let at_rest = self.b.slot_transform(eased.within).unwrap_or(Transform::IDENTITY);
+        let rides = self.b.slot_transform(eased.within).unwrap_or(Transform::IDENTITY);
+        let at_rest = if eased.shift { eased.placed(rides, eased.to.from) } else { rides };
         let slot = self.b.slot(eased.key, at_rest);
         self.b.set_slot(slot);
         slot

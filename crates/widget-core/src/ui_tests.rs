@@ -1181,6 +1181,7 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
     use crate::pose::seconds;
     let k = kit();
     let (row, bar, cell) = (scene_marks::Key::of("row"), scene_marks::Key::of("bar"), scene_marks::Key::of("cell"));
+    let (label, wedge) = (scene_marks::Key::of("label"), scene_marks::Key::of("wedge"));
     let build = |y: f32, x1: f32, t: f32| {
         let mut out: Out<()> = Out::new();
         out.moving(Moving { key: row, x: 0.0, y, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
@@ -1189,7 +1190,15 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
         out.b.rect(bar.child("rect"), rect, &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         out.eased(Eased::shade(cell, row, Tween::from(t)));
         out.b.rect(cell.child("rect"), Rect::new(0.0, 0.0, 5.0, 5.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.eased(Eased::shift(label, row, Tween::from(Point::new(x1, 5.0))));
+        out.b.rect(label.child("rect"), Rect::new(x1, 0.0, x1 + 4.0, 4.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.eased(Eased::flip(wedge, row, Point::new(3.0, 20.0), if t > 0.5 { -1.0 } else { 1.0 }));
+        out.b.rect(wedge.child("rect"), Rect::new(1.0, 16.0, 6.0, 20.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         out.finish()
+    };
+    let ride = |scene: &Scene, key: scene_marks::Key| {
+        let (t, r) = (scene.transform(key).unwrap(), scene.transform(row).unwrap());
+        (t.translate.x - r.translate.x, t.translate.y - r.translate.y, t.scale.y)
     };
     let drawn_at = |scene: &Scene, x0: f32| scene.draw_list().into_iter().find(|(r, _)| r.a[0] == x0).expect("the mark is drawn").1;
     let slot = |scene: &Scene, _: scene_marks::Key| drawn_at(scene, 10.0);
@@ -1200,6 +1209,7 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
     scene.reconcile(b, Fades::NONE);
     pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
     assert_eq!(slot(&scene, bar).nudge, [0.0; 4], "at rest the mark is drawn as recorded");
+    assert_eq!((ride(&scene, label), ride(&scene, wedge)), ((0.0, 0.0, 1.0), (0.0, 0.0, 1.0)), "at rest a following mark and an upright wedge are drawn as recorded");
     let (b, p) = build(40.0, 150.0, 0.8);
     scene.reconcile(b, Fades::NONE);
     pose.apply(&p, &tick, &k.tokens, &mut scene);
@@ -1209,6 +1219,10 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
     assert_eq!(scene.transform(bar), scene.transform(row), "it rides its row's glide");
     let shade = drawn_at(&scene, 0.0).shade;
     assert!(shade < 0.0 && shade > -0.6, "the shade eases from 0.2 toward 0.8: nudged by {shade}");
+    let (dx, dy, _) = ride(&scene, label);
+    assert!((dx - s.nudge[2]).abs() < 1e-3 && dy == 0.0, "a label drawn at the bar's new end is shifted back exactly as far as the bar's end trails: {dx} and {}", s.nudge[2]);
+    let (_, ty, sy) = ride(&scene, wedge);
+    assert!(sy > -1.0 && sy < 1.0 && (ty - 20.0 * (1.0 - sy)).abs() < 1e-3, "a wedge turning down passes through its centre line rather than flipping in one frame: scale {sy}");
     let settle = seconds(k.tokens.followers.bar_follower.settle_ms);
     let mut t = tick.dt;
     while t < settle + tick.dt {
@@ -1220,6 +1234,7 @@ fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_sna
     scene.reconcile(b, Fades::NONE);
     pose.apply(&p, &Clock { reduced: true, ..tick }, &k.tokens, &mut scene);
     assert_eq!(slot(&scene, bar).nudge, [0.0; 4], "reduced motion draws the recorded shape at once");
+    assert_eq!((ride(&scene, label), ride(&scene, wedge)), ((0.0, 0.0, 1.0), (0.0, 0.0, 1.0)), "and the following label and the wedge with it");
     let (b, p) = build(40.0, 120.0, 0.9);
     scene.reconcile(b, Fades::NONE);
     pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
@@ -1571,6 +1586,26 @@ fn a_narrow_reading_chip_without_a_spinner_still_shows_a_mark() {
     let l = frame::layout(&c, 180.0, 300.0, true, &cx);
     let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
     assert!(matches!(&chip.look, frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
+}
+
+#[test]
+fn the_reading_chip_sets_its_date_in_fixed_slots_so_nothing_moves_sideways_as_the_date_changes() {
+    use game_base::calendar::{GameDate, engine_hour};
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let chip = |month: u8, day: u8| {
+        let mut c = content();
+        c.time = Some(TimeChip::Reading { hour: engine_hour(GameDate { year: 1941, month, day, hour: 1 }).unwrap(), spinner: false });
+        frame::layout(&c, 900.0, 300.0, true, &cx).controls.into_iter().find(|p| p.control == FrameControl::Time).expect("time chip")
+    };
+    let chips = [chip(1, 1), chip(5, 31), chip(9, 30), chip(11, 8)];
+    assert!(chips.iter().all(|p| p.rect == chips[0].rect), "the chip keeps one place and width for every date: {:?}", chips.iter().map(|p| p.rect).collect::<Vec<_>>());
+    let slots = |p: &frame::Placed| match &p.look {
+        frame::Look::Chip { text: Some(lead), date: Some(d), .. } => (lead.width, d.parts.iter().skip(1).map(|(_, x)| *x).collect::<Vec<f32>>(), d.width),
+        other => panic!("the reading chip carries a slotted date: {other:?}"),
+    };
+    assert!(chips.iter().all(|p| slots(p) == slots(&chips[0])), "the month and year start at the same place for every date");
+    assert!(chips[0].name.contains("Reading \u{b7} 1 Jan 1941"), "the chip still names its date in full: {}", chips[0].name);
 }
 
 #[test]

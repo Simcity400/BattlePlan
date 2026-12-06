@@ -1034,6 +1034,9 @@ fn find_campaigns(app: &App, search: &str, shelf: usize) -> app_state::library::
 
 pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, search: &mut String) -> (bool, egui::Id) {
     let c = &kit.c;
+    let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).layout(*ui.layout()));
+    clipped.set_clip_rect(kit_ui::uncovered_clip(ui, rect));
+    let ui = &mut clipped;
     let id = search_id();
     let focused = ui.memory(|memory| memory.has_focus(id));
     if focused && !search.is_empty() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -1762,10 +1765,18 @@ fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
 }
 
 fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32) -> (egui::Rect, f32) {
-    let scroll_by = scroll_by + ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::new(crate::arrange::GRID_REVEAL))).unwrap_or(0.0);
+    let reveal = ui.data_mut(|data| {
+        let id = egui::Id::new(crate::arrange::GRID_REVEAL);
+        let held = data.get_temp::<egui::Rect>(id);
+        data.remove::<egui::Rect>(id);
+        held
+    });
     let output = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]).show(ui, |ui| {
         if scroll_by != 0.0 {
             ui.scroll_with_delta(egui::vec2(0.0, -scroll_by));
+        }
+        if let Some(within) = reveal {
+            ui.scroll_to_rect(within.translate(ui.max_rect().min.to_vec2()), None);
         }
         ui.set_min_height(height);
         ui.allocate_space(egui::vec2(ui.available_width(), height));
@@ -2177,6 +2188,27 @@ mod tests {
             let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
             let $shown = empty_shown($app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
         };
+    }
+
+    #[test]
+    fn a_revealed_widget_scrolls_into_the_grid_wherever_the_grid_sits_this_frame() {
+        let within = egui::Rect::from_min_max(egui::pos2(0.0, 1176.0), egui::pos2(452.0, 1502.0));
+        for top in [126.0, 204.0] {
+            let ctx = egui::Context::default();
+            let view = egui::Rect::from_min_max(egui::pos2(232.0, top), egui::pos2(1600.0, 1000.0));
+            let mut offset = 0.0;
+            for (at, time) in [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0].into_iter().enumerate() {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), time: Some(time), ..Default::default() };
+                let _ = ctx.run_ui(input, |ui| {
+                    if at == 1 {
+                        ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::GRID_REVEAL), within));
+                    }
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0).1);
+                });
+            }
+            let shown = within.translate(egui::vec2(0.0, top - offset));
+            assert!(shown.top() >= top && shown.bottom() <= 1000.0 + 0.5, "with the grid from {top} the widget and its margin come fully into view: {shown:?} at offset {offset}");
+        }
     }
 
     #[test]

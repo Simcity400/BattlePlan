@@ -401,6 +401,7 @@
    "role": "text-primary",
    "on": ["controlBand", "controlHoverBand"]
   },
+  "figureSampleCount": 8,
   "trackGround": "bar-track",
   "axisRule": "axis",
   "skeletonGround": "fill-control-hover"
@@ -2313,6 +2314,7 @@
   "libRowRadius": 12,
   "libPadTop": 12,
   "libListGap": 2,
+  "libKeptRowsCount": 3,
   "libSearchHeight": 30,
   "libSearchGap": 8,
   "sideFlagWidth": 22,

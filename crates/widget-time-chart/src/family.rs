@@ -514,8 +514,6 @@ fn stack_sum(model: &TimeChartModel, said: &[(&RowKey, Said<'_>)], hour: i32) ->
     total.map_or_else(|| Value::NotRecorded(widget_core::value::Reason::new(crate::facts::STACK_UNREAD).expect("fixed reason")), Value::known)
 }
 
-/// The stack's total from an hour's exact read: a layer the read does not hold has nothing at
-/// that hour, as an absent layer has.
 fn read_sum(model: &TimeChartModel, read: &TimeChartModel, said: &[(&RowKey, Said<'_>)], hour: i32) -> Value {
     let mut total = Some(Fixed::ZERO);
     for (key, _) in said.iter().filter(|(key, _)| model.role(key) != Role::Ceiling) {
@@ -585,6 +583,7 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
 }
 
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
+pub const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
 
 fn unread(why: &'static str) -> Value {
     Value::NotRecorded(widget_core::value::Reason::new(why).expect("fixed reason"))
@@ -617,6 +616,12 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
         total = last.total();
     } else {
         for key in model.keys() {
+            if model.answer(key, at).is_some_and(|answer| months::earlier(&answer, last.last)) {
+                total = None;
+                let name = crate::facts::name_of(model.name(key)).drawn;
+                rows.push(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)).swatch(model.paint(key)).art(model.art(key).cloned()));
+                continue;
+            }
             let Some(said) = said_at(model, key, at) else { continue };
             match said.measured {
                 Some(v) => total = total.and_then(|sum| sum.checked_add(v).ok()),
@@ -636,7 +641,6 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).note(hint))
 }
 
-/// The hover tooltip at hour h, read from `exact` where it holds that hour's exact reading.
 fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Option<&Exactly>) -> Option<Tooltip> {
     let nearest = l.hover.as_ref().and_then(|x| x.nearest.as_ref());
     let parted = model.spec().form == Form::Lines && model.has_parts();

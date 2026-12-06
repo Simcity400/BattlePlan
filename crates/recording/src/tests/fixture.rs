@@ -54,6 +54,8 @@ pub const TOTALS: FormId = FormId(1);
 pub const SPANS: FormId = FormId(2);
 pub const SEEDED: FormId = FormId(3);
 pub const UNSEEDED: FormId = FormId(4);
+pub const SEEDED_TABLE: FormId = FormId(5);
+pub const UNSEEDED_TABLE: FormId = FormId(6);
 pub const NOT_SEEDED: &str = "the fold could not take up the branch's state";
 pub const STATE_KINDS: [Kind; 5] = [Kind::I32, Kind::U8, Kind::Bytes, Kind::OptionalI32, Kind::U32];
 pub const OWNER: u16 = 4;
@@ -499,6 +501,10 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
             .into_iter()
             .map(|form| (form, generate_table(&mut seeds_rng, plan.first, plan.last, &Shape { kinds: &TOTAL_KINDS, keys: keys / 2, owner: None, truncatable: false, plain: true, tiny: false, churn: 20 })))
             .collect();
+        let companions: Vec<(FormId, TableTruth)> = [SEEDED_TABLE, UNSEEDED_TABLE]
+            .into_iter()
+            .map(|form| (form, generate_table(&mut seeds_rng, plan.first, plan.last, &Shape { kinds: &TOTAL_KINDS, keys: 2, owner: None, truncatable: false, plain: true, tiny: false, churn: 20 })))
+            .collect();
         let parent = plan.parent.map(|(run, hour, carried)| Parent { run: RunId(run), hour, evidence: Evidence::Process, carried });
         let candidates = parent.iter().map(|parent| Parent { carried: false, ..parent.clone() }).collect();
         let years = ((plan.last - plan.first) / YEAR + 1) as u32;
@@ -549,13 +555,17 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                 refused: None,
             });
         }
+        for (form, truth) in &companions {
+            let title = if *form == SEEDED_TABLE { "Identities#table" } else { "Raids#table" };
+            tables.push(info(TableId::Form(*form), title, truth, None, Carry::None, Vec::new(), years, CaptureMode::Full));
+        }
         tables.sort_by_key(|table| table.table);
         runs.push(RunInfo { id, first: plan.first, last: plan.last, live: false, loaded: None, segments, parent, candidates, spool_branch: None, tables });
         let mut held = HashMap::new();
         held.insert(setup.state, state);
         held.insert(TableId::Form(TOTALS), totals);
         held.insert(TableId::Form(SPANS), spans);
-        held.extend(seeds.into_iter().map(|(form, truth)| (TableId::Form(form), truth)));
+        held.extend(seeds.into_iter().chain(companions).map(|(form, truth)| (TableId::Form(form), truth)));
         truths.push((held, log));
     }
     let world = Arc::new(World {
