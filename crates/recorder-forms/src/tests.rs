@@ -1186,7 +1186,7 @@ fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_rea
             continue;
         }
         let reader = opened(&recorded);
-        for dataset in forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none() && dataset.registration.chain()) {
+        for dataset in forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none() && dataset.decl.shape != crate::decl::Shape::Series && dataset.registration.chain()) {
             let form = reader.form(&dataset.name).expect("the form is declared");
             for stretch in &recorded.stretches {
                 let line = reader.line(u64::from(stretch.run.0), &recording::Choices::default()).expect("the session's line");

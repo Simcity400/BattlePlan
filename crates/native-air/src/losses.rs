@@ -134,6 +134,10 @@ fn cause_column(cause: u32, ordinal: u8) -> Column {
     Column::new(format!("{CAUSE_PREFIX}{cause}"), cause_label(cause)).format(format_aircraft()).paint(Paint::Series(ordinal % 10))
 }
 
+fn proved(filter: &Filter) -> Vec<u32> {
+    PROVED_CAUSES.into_iter().filter(|&cause| filter.keeps(cause)).collect()
+}
+
 fn build_columns(causes: &[u32]) -> Vec<Column> {
     let mut cols = Vec::with_capacity(6 + causes.len());
     cols.push(Column::new(NAME.key, NAME.label));
@@ -256,7 +260,7 @@ impl AirLosses {
     }
 
     pub fn filtered(filter: Filter) -> Self {
-        let causes: Vec<u32> = PROVED_CAUSES.into_iter().filter(|&cause| filter.keeps(cause)).collect();
+        let causes = proved(&filter);
         Self {
             shown: Shown::new(build_columns(&causes)),
             causes,
@@ -503,6 +507,11 @@ impl Fold for AirLosses {
             let dark: Arc<str> = if table.complete() { Arc::from(why.as_str()) } else { Arc::from(table.refusal(TableId::AirLossTotals)) };
             self.series.dark(Dark::Blind(dark));
             if !self.refused || table.moved || holders_in.moved {
+                let proved = proved(&self.filter);
+                if self.causes != proved {
+                    self.causes = proved;
+                    self.shown.reset(build_columns(&self.causes));
+                }
                 self.shown.clear();
                 self.shown.populate(Population::default());
                 self.shown.refuse(Some(Arc::from(why)));

@@ -585,7 +585,7 @@ impl Holders {
         self.whole = holders.whole;
         let unresolved_changed = self.holding.unresolved() != note;
         let first_hour = self.last.is_none();
-        let identity_changed = self.last.is_some_and(|last| identities.changes_in(last, hour));
+        let identity_changed = self.last.is_some_and(|last| identities.changes_in(last.min(hour), last.max(hour)));
         self.last = Some(hour);
         self.renamed = unresolved_changed || first_hour;
         if self.renamed || self.whole {
