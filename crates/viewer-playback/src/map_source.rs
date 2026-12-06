@@ -123,9 +123,9 @@ impl SampleSource for ReaderRosters {
         }
     }
 
-    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Option<Hour>> {
-        let Ok(line) = self.line(branch) else { return Some(None) };
-        Some(line.stretches.iter().rev().find(|stretch| stretch.first <= hour).map(|stretch| stretch.first))
+    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour> {
+        let line = self.line(branch).ok()?;
+        line.stretches.iter().rev().find(|stretch| stretch.first <= hour).map(|stretch| stretch.first)
     }
 }
 

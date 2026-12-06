@@ -1,4 +1,4 @@
-use replay::campaign::{Replay, SeekResult};
+use replay::campaign::{recorded::Recorded, SeekResult};
 use replay_capture_spool::spool::Record;
 use replay_data::{
     rows::CountryLinkRow, rows::LandCombatRow, rows::LandCombatSideRow, rows::TableId,
@@ -15,7 +15,7 @@ const SIDE_DIVISIONS: usize = 4;
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().collect();
-    let replay = Replay::open(fs::read(&args[1])?)?;
+    let replay = Recorded::open_path(std::path::Path::new(&args[1]))?;
     let count: usize = args[3].parse().unwrap();
     let hours: i32 = args[4].parse().unwrap();
     let stress = args.get(5).is_some_and(|v| v == "stress");
@@ -23,7 +23,7 @@ fn main() -> io::Result<()> {
     let wing_count = division_count;
     let ship_count = if stress { 50_000 } else { 20_000 };
     let first = replay.index[0].first_hour;
-    let mut frame = match replay.seek(1, first + 1)? {
+    let mut frame = match replay.seek(replay.index[0].branch, first + 1)? {
         SeekResult::Frame(frame) => frame,
         SeekResult::Gap { reason, .. } => panic!("source gap: {reason}"),
     };
@@ -376,11 +376,15 @@ fn main() -> io::Result<()> {
             TableView::Complete(TableRows::LandCombats(hour_combats)).into();
         records.push(Record::Frame(encoder.encode(hour, offset == 0)?));
     }
-    let output = Replay::from_records(recorder_derive::writers(), replay.campaign_id, &[records])?;
-    fs::write(&args[2], output.bytes())?;
+    let path = std::path::Path::new(&args[2]);
+    if let Some(pack) = replay.facts() {
+        replay::campaign::fixtures::record_with_facts(path, recorder_derive::writers(), &replay.campaign_id, &[records], pack.to_vec())?;
+    } else {
+        replay::campaign::fixtures::record(path, recorder_derive::writers(), &replay.campaign_id, &[records])?;
+    }
     println!(
         "synthetic countries={count} hours={hours} first_hour={first} land_provinces={land} bytes={} source_country_count={}",
-        output.bytes().len(),
+        fs::metadata(path)?.len(),
         original.len()
     );
     Ok(())

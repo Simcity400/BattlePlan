@@ -28,7 +28,7 @@ impl Playback {
         let branch = recording.main();
         let (hour, _) = recording.range(branch).ok_or_else(|| unknown_branch(branch))?;
         let map = MapSource::reading(recording.reader().clone(), recording.choices().clone());
-        let sampler = Arc::new(Sampler::new(None, Box::new(ReaderRosters::new(recording.reader().clone(), recording.choices().clone()))));
+        let sampler = Arc::new(Sampler::new(Box::new(ReaderRosters::new(recording.reader().clone(), recording.choices().clone()))));
         let rosters = Arc::new(AirRosters(RosterHistory::of(Arc::clone(&sampler))));
         Ok(Self { recording, sampler, rosters, branch, hour, current: Current::Gap { branch, hour, reason: "hour has not been decoded".into() }, map })
     }
