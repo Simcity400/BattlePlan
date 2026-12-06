@@ -272,6 +272,8 @@ pub struct Hsv {
 }
 
 impl Hsv {
+    pub const SECTORS: u8 = 6;
+
     pub fn of(srgb: Srgb8) -> Self {
         let [r, g, b] = [srgb.r, srgb.g, srgb.b].map(|c| f32::from(c) / 255.0);
         let max = r.max(g).max(b);
@@ -280,17 +282,17 @@ impl Hsv {
         let sector = if delta == 0.0 {
             0.0
         } else if max == r {
-            ((g - b) / delta).rem_euclid(6.0)
+            ((g - b) / delta).rem_euclid(f32::from(Self::SECTORS))
         } else if max == g {
             (b - r) / delta + 2.0
         } else {
             (r - g) / delta + 4.0
         };
-        Self { h: sector / 6.0, s: if max == 0.0 { 0.0 } else { delta / max }, v: max }
+        Self { h: sector / f32::from(Self::SECTORS), s: if max == 0.0 { 0.0 } else { delta / max }, v: max }
     }
 
     pub fn srgb(self) -> Srgb8 {
-        let h = self.h.rem_euclid(1.0) * 6.0;
+        let h = self.h.rem_euclid(1.0) * f32::from(Self::SECTORS);
         let (s, v) = (self.s.clamp(0.0, 1.0), self.v.clamp(0.0, 1.0));
         let c = v * s;
         let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
