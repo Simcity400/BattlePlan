@@ -2540,50 +2540,91 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
     Ok(())
 }
 
+fn kept_case(spec: KSpec, changes: &[(KStep, Vec<KPoke>)], with_next: bool, size: (f32, f32), seed: u64) -> Result<(), TestCaseError> {
+    let kit = Kit::new();
+    let refused = refused::refused();
+    let view = |l: &TableLayout| laid_out(l);
+    let check = widget_core::testing::KeptKit::<TableFamily> {
+        cx: kit.cx(),
+        frame: widget_core::FrameContent { title: "Scoreboard".into(), ..widget_core::FrameContent::default() },
+        subject: widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false },
+        fractions: &[0.0, 0.5, 1.0],
+        layout: &view,
+        targets: &|_| Vec::new(),
+        acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
+        refused: &refused,
+        seed,
+    };
+    let mut track_b = spec.track_b;
+    let steps = kept_steps(spec, changes, with_next, size);
+    let stats = widget_core::testing::kept_matches_full(&check, &steps);
+    prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
+    let stats = stats.unwrap();
+    let truth = oracles(&kit, &steps);
+    prop_assert!(truth.is_ok(), "{}", truth.unwrap_err());
+    let mut clicked = false;
+    for (k, report) in stats.iter().enumerate().skip(1) {
+        let (change, _) = &changes[k - 1];
+        let r = &report.stats;
+        clicked |= report.input.iter().any(|p| matches!(p, widget_core::testing::Poke::Click(..) | widget_core::testing::Poke::Press(..) | widget_core::testing::Poke::Release(..)));
+        track_b ^= matches!(change, KStep::Rekind);
+        if !with_next && !clicked && !report.cleared && report.input.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
+            match change {
+                KStep::Nothing => {
+                    prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
+                    prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
+                }
+                KStep::Beta(..) if !track_b => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
     #[test]
     fn kept_rows_and_groups_draw_the_same_table_as_a_full_rebuild(spec in arb_kspec(), changes in arb_ksteps(), with_next in any::<bool>(), w in 280.0f32..900.0, h in 120.0f32..640.0, seed in any::<u64>()) {
-        let kit = Kit::new();
-        let refused = refused::refused();
-        let view = |l: &TableLayout| laid_out(l);
-        let check = widget_core::testing::KeptKit::<TableFamily> {
-            cx: kit.cx(),
-            frame: widget_core::FrameContent { title: "Scoreboard".into(), ..widget_core::FrameContent::default() },
-            subject: widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false },
-            fractions: &[0.0, 0.5, 1.0],
-            layout: &view,
-            targets: &|_| Vec::new(),
-            acted: &|a: &TableState, b: &TableState| (a.sort != b.sort || a.open != b.open).then(|| format!("sort {:?} became {:?}, or a row opened or closed", a.sort, b.sort)),
-            refused: &refused,
-            seed,
-        };
-        let mut track_b = spec.track_b;
-        let steps = kept_steps(spec, &changes, with_next, (w, h));
-        let stats = widget_core::testing::kept_matches_full(&check, &steps);
-        prop_assert!(stats.is_ok(), "{}", stats.as_ref().unwrap_err());
-        let stats = stats.unwrap();
-        let truth = oracles(&kit, &steps);
-        prop_assert!(truth.is_ok(), "{}", truth.unwrap_err());
-        let mut clicked = false;
-        for (k, report) in stats.iter().enumerate().skip(1) {
-            let (change, _) = &changes[k - 1];
-            let r = &report.stats;
-            clicked |= report.input.iter().any(|p| matches!(p, widget_core::testing::Poke::Click(..) | widget_core::testing::Poke::Press(..) | widget_core::testing::Poke::Release(..)));
-            track_b ^= matches!(change, KStep::Rekind);
-            if !with_next && !clicked && !report.cleared && report.input.is_empty() && steps[k].model.is_some() && steps[k].size == steps[k - 1].size && steps[k].revision == steps[k - 1].revision {
-                match change {
-                    KStep::Nothing => {
-                        prop_assert!(r.groups > 1, "step {}: the table draws in groups", k);
-                        prop_assert_eq!(r.groups_kept, r.groups, "step {}: an unchanged step keeps every group", k);
-                    }
-                    KStep::Beta(..) if !track_b => prop_assert!(r.groups - r.groups_kept <= 2, "step {}: one changed cell redraws at most its row's paint and nodes: {} of {} groups drawn", k, r.groups - r.groups_kept, r.groups),
-                    _ => {}
-                }
-            }
-        }
+        kept_case(spec, &changes, with_next, (w, h), seed)?;
     }
+}
+
+#[test]
+fn a_kept_table_refits_its_columns_to_the_rows_it_draws_after_a_reorder() {
+    let spec = KSpec {
+        rows: vec![
+            KRow { id: 0, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 1, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 2, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 3, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 4, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 5, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 6, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 7, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 8, a: Value::Zero, b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 9, a: known(-1010), b: Value::Zero, t: Value::Zero, name: "".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 10, a: Value::Zero, b: Value::Zero, t: known(12), name: " ".into(), parent: Some(23), group: None, total: false, reveal: None, open: false, hour: Some(1034), alias: 0, pane: 0, bar: None },
+            KRow { id: 11, a: Value::partial(Fixed::new(821, 0).unwrap(), reason("2 days unread"), Bound::AtLeast), b: Value::partial(Fixed::new(45, 1).unwrap(), reason("partial"), Bound::Partial), t: Value::NotApplicable(reason("No navy")), name: "lT icw".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: Some(973), alias: 0, pane: 1, bar: Some(14) },
+            KRow { id: 12, a: Value::partial(Fixed::new(21, 1).unwrap(), reason("partial"), Bound::Partial), b: Value::partial(Fixed::new(828, 2).unwrap(), reason("partial"), Bound::Partial), t: Value::partial(Fixed::new(553, 0).unwrap(), reason("2 days unread"), Bound::AtLeast), name: "n i".into(), parent: None, group: None, total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+            KRow { id: 13, a: Value::partial(Fixed::new(566, 1).unwrap(), reason("partial"), Bound::Partial), b: Value::partial(Fixed::new(525, 1).unwrap(), reason("partial"), Bound::Partial), t: Value::partial(Fixed::new(914, 1).unwrap(), reason("partial"), Bound::Partial), name: " p ".into(), parent: None, group: Some(2), total: false, reveal: None, open: true, hour: None, alias: 2, pane: 1, bar: None },
+            KRow { id: 14, a: Value::Zero, b: known(4006232), t: Value::partial(Fixed::new(792, 1).unwrap(), reason("partial"), Bound::Partial), name: "".into(), parent: None, group: Some(0), total: false, reveal: None, open: false, hour: None, alias: 0, pane: 0, bar: None },
+        ],
+        hour: 1000, gaps: vec![], sorted: Some(true), grouped: true, ranks: 0, top: None, shape: 4, paned: false, followed: Some(5), track_b: false, cols: vec!['a', 'b', 't', 'x', 'o', 'p', 'n'],
+    };
+    let changes = vec![
+        (KStep::Flip, vec![KPoke::Click(0.44788724, 0.05642294)]),
+        (KStep::Rekind, vec![]),
+        (KStep::AddColumn, vec![]),
+        (KStep::Theme, vec![]),
+        (KStep::Name(9085282835428494241, "N Y Ic".into()), vec![]),
+        (KStep::DropColumn, vec![]),
+        (KStep::Add(3708004820672576468, Value::NotRecorded(reason("Not recorded here"))), vec![KPoke::Wheel(-24.358492, 110.69249)]),
+        (KStep::Reverse, vec![KPoke::Leave]),
+        (KStep::Flip, vec![]),
+    ];
+    kept_case(spec, &changes, false, (802.83936, 208.8229), 5566942444673794403).unwrap();
 }
 
 fn tv(s: &str) -> TextValue {
