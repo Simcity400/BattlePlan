@@ -796,6 +796,7 @@ fn days(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, playhead: Option<i32>
     let all: Vec<u8> = (1..=count).collect();
     let mut picked = None;
     let mut focused = None;
+    let mut home = None;
     let columns = c.calendar_columns_count as usize;
     grid(m, c.calendar_day_gap, c.calendar_day_height, &all, columns, |m, day| {
         let state = bounds.day_state(year, month, day);
@@ -829,6 +830,7 @@ fn days(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, playhead: Option<i32>
         }
         if enabled && (selected || ends.is_empty() && ring == Some(day)) {
             m.scope.autofocus(&response);
+            home = home.or(Some(day));
         }
         if response.has_focus() {
             focused = Some(day);
@@ -846,7 +848,8 @@ fn days(m: &mut Menu<'_>, id: Id, bounds: &CalendarBounds, playhead: Option<i32>
         };
         drop(response);
     });
-    if let Some(day) = focused {
+    let typing = ctx.memory(|held| held.focused()).is_some_and(|at| egui::text_edit::TextEditState::load(&ctx, at).is_some());
+    if let Some(day) = focused.or(home.filter(|_| !typing)) {
         step_focus(&ctx, bounds, memory, year, month, day, columns as i32);
     }
     picked
@@ -1093,6 +1096,38 @@ mod tests {
         assert!(!texts(&may).contains(&LOADED_A_SAVE.to_owned()), "no key in a month without a load");
         assert_eq!(dots(&may, warning), 0);
         assert!(!texts(&may).iter().any(|text| ["Mon", "Tue", "Sun"].contains(&text.as_str())), "the game has no weekdays");
+    }
+
+    fn key(key: Key) -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE }).into()
+    }
+
+    #[test]
+    fn a_calendar_opened_by_pointer_takes_arrow_keys_into_its_days_and_enter_commits_the_focused_day() {
+        let bounds = spain();
+        let scale = Scale::new(1.0).expect("a unit scale");
+        let kit = Kit::new(&Tokens::resolve(Theme::built_in(Mode::Light), scale), &FamilyStyles::at(scale), true);
+        let ctx = egui::Context::default();
+        crate::menu::measure_with(&ctx, Arc::new(Mono));
+        let id = Id::new("test calendar");
+        let shown = h(1939, 4, 17, 17);
+        crate::components::note_input(&ctx, &[egui::Event::PointerButton { pos: egui::pos2(60.0, 50.0), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+        open_one(&ctx, id, Id::new("anchor"), Some(shown), &bounds);
+        let mut picked = Vec::new();
+        for (at, events) in [Vec::new(), key(Key::ArrowRight), Vec::new(), key(Key::Enter), Vec::new()].into_iter().enumerate() {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), time: Some(at as f64), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                if let Some((one, ..)) = show(ui.ctx(), &kit, id, AnchorRect::of(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(120.0, 24.0))), &bounds, Some(shown), GO_TO_DATE) {
+                    picked.extend(one);
+                }
+            });
+            out.textures_delta.clear();
+            if at == 2 {
+                assert_eq!(ctx.memory(|memory| memory.focused()), Some(id.with(("day", 1939, 4u8, 18u8))), "the first arrow steps from the shown day into the grid");
+            }
+        }
+        assert_eq!(picked, vec![Picked::One(h(1939, 4, 18, 17))], "Enter commits the focused day at the shown hour");
+        assert!(!is_open(&ctx, id), "and closes the calendar");
     }
 
     #[test]
