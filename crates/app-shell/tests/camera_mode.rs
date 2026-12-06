@@ -105,6 +105,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
     let draft_refused = DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
+    let text = scene_text::TextSystem::bundled_only();
     let shown = Shown {
         app,
         map: map.as_ref(),
@@ -136,6 +137,9 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         encoders: None,
+        text: &text,
+        brand: None,
+        maximised: false,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
@@ -749,6 +753,6 @@ fn a_frame_where_only_the_playhead_moved_redraws_the_date_and_the_cursor_alone_w
         assert!(kept.len() == drawn.len() && first.is_none(), "the kept frame draws what a full pass draws at that hour ({entries} entries, {added} pages added): {} against {} triangles, first difference {first:?}: {:?} against {:?}", kept.len(), drawn.len(), first.and_then(|at| kept.get(at)), first.and_then(|at| drawn.get(at)));
     }
     assert!(playhead.windows(2).all(|pair| pair[0] == pair[1]), "the same work at 5 and 500 library entries and with 11 more pages: {playhead:?}");
-    assert!(full[2].tessellated > full[0].tessellated, "a full pass grows with the pages listed, the playhead frame does not: {full:?}");
+    assert_eq!(full[2].tessellated, full[0].tessellated, "the sidebar is drawn as marks, so not even a full pass grows with the pages listed: {full:?}");
     assert!(playhead[0].shaped <= 2 && playhead[0].tessellated < full[0].tessellated / 10, "{playhead:?} against a full pass {full:?}");
 }

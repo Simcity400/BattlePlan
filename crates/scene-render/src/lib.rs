@@ -1319,19 +1319,37 @@ impl Renderer {
     }
 
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        if self.last_size != target.size {
-            self.last_size = target.size;
+        self.render_layers(device, queue, encoder, target, true);
+    }
+
+    pub fn render_above_page(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
+        self.render_layers(device, queue, encoder, target, false);
+    }
+
+    pub fn render_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
+        self.bake_backdrop(device, queue, encoder, target.size);
+        let mut pass = begin(encoder, target.view, None);
+        self.backdrop.draw_sharp(&mut pass);
+    }
+
+    fn bake_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) {
+        if self.last_size != size {
+            self.last_size = size;
             self.gens[0] += 1;
         }
-        let blurs = self.tier.blurs();
-        let lite = self.tier == GlassTier::Lite;
-        let page = self.page_glass().filter(|_| blurs).map(|sigma| (sigma, lite));
-        if self.backdrop.bake(device, queue, encoder, target.size, page) {
+        let page = self.page_glass().filter(|_| self.tier.blurs()).map(|sigma| (sigma, self.tier == GlassTier::Lite));
+        if self.backdrop.bake(device, queue, encoder, size, page) {
             self.page_band = None;
             for b in &mut self.bands {
                 b.bind = None;
             }
         }
+    }
+
+    fn render_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, pages: bool) {
+        self.bake_backdrop(device, queue, encoder, target.size);
+        let blurs = self.tier.blurs();
+        let lite = self.tier == GlassTier::Lite;
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
         let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
         let still = target.backdrop || std::mem::take(&mut self.external_still);
@@ -1398,7 +1416,9 @@ impl Renderer {
         pass.set_pipeline(&self.marks);
         pass.set_bind_group(0, &bind, &[]);
         pass.set_bind_group(1, &page_band, &[]);
-        self.draw_layer(&mut pass, Layer::Page);
+        if pages {
+            self.draw_layer(&mut pass, Layer::Page);
+        }
         for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
             if fresh[k]
                 && let Some(texture) = target.texture
@@ -1432,6 +1452,28 @@ impl Renderer {
             self.write(queue, &self.uniforms.clone(), 0, bytemuck::bytes_of(&uniforms));
             self.sent_uniforms = Some(uniforms);
         }
+    }
+
+    pub fn render_page(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, scissor: [u32; 4]) {
+        let [x0, y0, x1, y1] = scissor;
+        let (x1, y1) = (x1.min(target.size.0), y1.min(target.size.1));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        if self.sent_uniforms.is_none_or(|s| s.page != [target.size.0 as f32, target.size.1 as f32]) {
+            self.send_uniforms(queue, target.size);
+        }
+        let bind = self.bind_group(device);
+        if self.page_band.is_none() {
+            self.page_band = Some(self.band_bind(device, &self.page_uniform, &[]));
+        }
+        let page_band = self.page_band.clone().expect("the page band is bound");
+        let mut pass = begin(encoder, target.view, Some(()));
+        pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+        pass.set_pipeline(&self.marks);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(1, &page_band, &[]);
+        self.draw_layer(&mut pass, Layer::Page);
     }
 
     pub fn render_widgets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, widgets: &[WidgetId], scissor: Option<[u32; 4]>) {

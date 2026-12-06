@@ -482,7 +482,7 @@ pub fn speed_menu(ui: &mut Ui, kit: &Kit, current: Speed, enabled: bool, narrow:
     }
 }
 
-fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let config = PopoverConfig::new(id, anchor, "Playback Speed")
         .align(PopoverAlign::End)
