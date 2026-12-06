@@ -594,8 +594,8 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(keys, ["item", "net", "sum"], "Short or over, then Produced − Need = Balance; Stored is a hover fact");
     let at = |model: &TableModel, key: &str| model.columns().iter().position(|c| &*c.key == key).unwrap();
     assert_eq!(table_model.look(at(&table_model, "sum")).kind, widget_table::Kind::Stock(widget_table::StockForm::Sum));
-    let (net, sum) = (table_model.look(at(&table_model, "net")), table_model.look(at(&table_model, "sum")));
-    assert!(net.hideable && !sum.hideable && net.priority > sum.priority, "a narrow table gives up Short or Over first and keeps the names and the balance");
+    let hideable: Vec<&str> = table_model.columns().iter().enumerate().filter(|&(c, col)| !col.key.is_empty() && table_model.look(c).hideable).map(|(_, col)| &*col.key).collect();
+    assert_eq!(hideable, ["net"], "a narrow table gives up Short or Over first and keeps the names and the balance");
     let carbines = table_model.rows().position(&RowKey::new("KQA#0/t#41")).unwrap();
     let widget_table::TableCell::Stock(stock) = table_model.rows().cell(carbines, at(&table_model, "net")) else { panic!("Short or over is a stock cell") };
     assert_eq!((&stock.produced, &stock.need, &stock.balance), (&Value::known(Fixed::new(250_000, 5).unwrap()), &Value::known(Fixed::new(370_000, 5).unwrap()), &Value::known(Fixed::new(-120_000, 5).unwrap())));

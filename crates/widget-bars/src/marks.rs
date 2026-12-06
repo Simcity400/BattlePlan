@@ -107,23 +107,27 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
-            let slots = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down });
-            (keys, slots)
+            out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down });
+            keys
         });
         out.b.set_slot(row_slot);
         if p.head > 0 {
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
         }
-        out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
-        if let Some((keys, (up, down))) = cue.filter(|_| cued) {
-            let size = st.rank_cue_size;
-            let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
-            let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
-            out.b.set_slot(up);
-            triangle(out, keys.up.child("mark"), mark, true, cx.ink(st.rank_up_mark));
-            out.b.set_slot(down);
-            triangle(out, keys.down.child("mark"), mark, false, cx.ink(st.rank_down_mark));
-        }
+        out.group(p.ids.group, p.stamp, |out| {
+            row(l, p, &bars, cx, out);
+            if let Some(keys) = cue.filter(|_| cued) {
+                let size = st.rank_cue_size;
+                let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
+                let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
+                let up = out.b.select_slot(keys.up);
+                out.b.set_slot(up);
+                triangle(out, keys.up.child("mark"), mark, true, cx.ink(st.rank_up_mark));
+                let down = out.b.select_slot(keys.down);
+                out.b.set_slot(down);
+                triangle(out, keys.down.child("mark"), mark, false, cx.ink(st.rank_down_mark));
+            }
+        });
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);

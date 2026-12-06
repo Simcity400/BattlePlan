@@ -522,6 +522,9 @@ impl Rows<BarTarget> for RowsOf<'_> {
     }
 
     fn position(&self, target: &BarTarget) -> Option<usize> {
+        if let BarTarget::Head(h) = target {
+            return self.layout.heads.iter().any(|p| p.head == Some(*h)).then_some(0);
+        }
         let slot = self.layout.index_of(self.model, target.row()?)?;
         let i = self.layout.model_row(slot);
         let (t, c, form) = (&self.model.rows, &self.layout.cols, self.layout.form);
@@ -645,6 +648,7 @@ struct Prior<'a> {
     bar_height: f32,
     rows_top: f32,
     viewport: f32,
+    extent: f32,
     shown: usize,
     name_widths: Vec<(TextValue, f32)>,
 }
@@ -671,7 +675,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let frame = |n: Option<&BarsModel>| n.map(|n| (n.spec.clone(), n.rows.columns().to_vec()));
     let (mut tops, mut visible, mut prior) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout: pl }) => {
-            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, foot, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, shown, name_widths, .. } = pl;
+            let BarsLayout { mut tops, visible: mut old, spare: mut fresh, geo, axes, ticks, caption, legend, foot, info, heads, chrome, row_height, bar_height, cols, rows_top, viewport, extent, shown, name_widths, .. } = pl;
             tops.clear();
             fresh.clear();
             old.reverse();
@@ -692,6 +696,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 bar_height,
                 rows_top,
                 viewport,
+                extent,
                 shown,
                 name_widths,
             });
@@ -926,7 +931,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let ticks = (want_axis && form == Form::Race).then(|| {
         let a = axes[0];
         let earlier = prior.as_mut().and_then(|p| {
-            let same = p.axes.first().is_some_and(|b| b.target == a.target);
+            let same = p.axes.first().is_some_and(|b| b.target == a.target && b.scale() == a.scale());
             p.ticks.take_if(|t| same && t.top == rows_bottom && t.height == axis_h)
         });
         ticks_kept = earlier.is_some();
@@ -971,6 +976,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                 && p.geo == geo
                 && p.rows_top == rows_top
                 && p.viewport == viewport
+                && p.extent.min(p.viewport) == extent.min(viewport)
                 && p.axes.len() == axes.len()
                 && p.axes.iter().zip(&axes).all(|(a, b)| scale_of(a) == scale_of(b))
                 && match (&p.ticks, &ticks) {
@@ -1401,7 +1407,14 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             g.show_readout = spec.ratio.is_some() && !narrow;
             g.readout_w = if g.show_readout { st.paired_ratio } else { 0.0 };
             g.readout_x = right - g.readout_w;
-            g.pair_x = if g.show_readout { g.readout_x - g.gap } else { right } - g.gutter_right;
+            let end = if g.show_readout { g.readout_x - g.gap } else { right };
+            let least_plot = st.min_bar + st.min_bar + g.gap + g.gap;
+            g.show_pair = end - g.gutter_right - g.gap - name_x - g.gap - g.gutter_left - g.gap >= least_plot;
+            if !g.show_pair {
+                g.gutter_left = 0.0;
+                g.gutter_right = 0.0;
+            }
+            g.pair_x = end - g.gutter_right;
             let room = (g.pair_x - g.gap - name_x - g.gap - g.gutter_left - g.gap).max(0.0);
             let min = if g.short {
                 st.paired_name_short
@@ -1415,7 +1428,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             let wanted = if widest > 0.0 { (widest + st.ordered_name_pad).ceil().max(min) } else { share };
             g.name_w = wanted.min(share).min(st.paired_name_max);
             g.plot_left = name_x + g.name_w + g.gap + g.gutter_left + g.gap;
-            g.plot_right = (g.pair_x - g.gap).max(g.plot_left + st.min_bar + st.min_bar + g.gap + g.gap);
+            g.plot_right = (g.pair_x - g.gap).max(g.plot_left + least_plot);
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
         Form::Race => {
@@ -1889,6 +1902,9 @@ fn place(
                             let rect = Tween::new(Rect::new(0.0, by, len(now), by + bar_h), Rect::new(0.0, by, len(later), by + bar_h));
                             r.marks.push(Mark::Bar { axis, rect, colour: paint.resolve(cx.tokens), corners: if right_side { Corners::ROUND_RIGHT } else { Corners::ROUND_LEFT }, radius, sign: Sign::Any });
                         }
+                    }
+                    if !g.show_pair {
+                        continue;
                     }
                     let text = cx.shape(&f.drawn, value_style, None);
                     let w = text.width;
