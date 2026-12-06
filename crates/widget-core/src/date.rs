@@ -168,7 +168,6 @@ pub fn quarter_of(hour: i32) -> Option<i32> {
     first_hour_of_month(date.year, date.month - (date.month - 1) % QUARTER_MONTHS)
 }
 
-const DAYS_PER_YEAR: i32 = 365;
 const MONTHS_FROM_DAYS: i32 = 60;
 const DAYS_PER_MONTH: f64 = 30.4;
 
