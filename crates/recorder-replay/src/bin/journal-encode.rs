@@ -36,8 +36,7 @@ fn main() -> io::Result<()> {
         } else if let Some(path) = option.strip_prefix("--times=") {
             times = Some(Factors::read(Path::new(path))?);
         } else if let Some(given) = option.strip_prefix("--start=") {
-            let block = given.rsplit_once(',').map_or(given, |(_, block)| block);
-            start = Some(block.parse::<u32>().map_err(|_| usage())?);
+            start = Some(given.parse::<u32>().map_err(|_| usage())?);
         } else if let Some(path) = option.strip_prefix("--start-file=") {
             start_file = Some(std::path::PathBuf::from(path));
         } else if let Some(given) = option.strip_prefix("--stop-after=") {

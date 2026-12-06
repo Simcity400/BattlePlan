@@ -327,7 +327,7 @@ fn journal_mode(args: &[String]) -> io::Result<()> {
     let (mut block, mut file, mut limit, mut times) = (None, None, u64::MAX, None);
     for option in rest {
         if let Some(given) = option.strip_prefix("--start=") {
-            block = Some(given.rsplit_once(',').map_or(given, |(_, block)| block).parse::<u32>().map_err(|_| invalid(USAGE))?);
+            block = Some(given.parse::<u32>().map_err(|_| invalid(USAGE))?);
         } else if let Some(given) = option.strip_prefix("--start-file=") {
             file = Some(std::path::PathBuf::from(given));
         } else if let Some(given) = option.strip_prefix("--hours=") {
