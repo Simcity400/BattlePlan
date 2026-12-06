@@ -1444,9 +1444,10 @@ fn italys_value_inside_its_army_size_bar_is_light_ink_in_both_themes() {
         b.row("GER#1", who("German Reich", 1), known(2_750_520));
         b.ranked();
         let m = b.build().unwrap();
-        let l = Bars::layout(&m, None, &BarsState::default(), Rect::new(10.0, 0.0, 410.0, 300.0), &cx);
+        let l = Bars::layout(&m, None, &BarsState::default(), Rect::new(10.0, 0.0, 250.0, 300.0), &cx);
+        assert!(l.geo.value_inside, "{mode:?}: below valueInsideBelow the figures sit inside their bars");
         let row = l.visible.iter().find(|p| p.key.as_str() == "ITA#16").unwrap();
-        let ink = row.marks.iter().find_map(|m| if let Mark::Text { axis: Some(0), text, ink, .. } = m { (glyph_string(text) == "2,951,060").then_some(*ink) } else { None });
+        let ink = row.marks.iter().find_map(|m| if let Mark::Text { axis: Some(0), text, ink, .. } = m { (glyph_string(text) == "2.95M").then_some(*ink) } else { None });
         assert_eq!(ink, Some(cx.ink(ColourRole::FillInkLight)), "{mode:?}: Italy's figure, drawn inside its dark green bar, is light like every other bar's");
     }
 }
@@ -2168,7 +2169,7 @@ fn a_row_with_no_recorded_paint_takes_the_missing_mark_binding() {
 }
 
 #[test]
-fn a_withheld_rank_is_a_dash_and_the_list_says_nothing_about_why() {
+fn a_withheld_ranking_draws_no_dash_and_the_list_says_nothing_about_why() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
     b.row("a", who("Alpha", 1), known(10));
@@ -2180,7 +2181,7 @@ fn a_withheld_rank_is_a_dash_and_the_list_says_nothing_about_why() {
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 300.0));
     assert_eq!(shown_as(&m, &d.layout, "a", "rank"), Some(Shown::Withheld));
     assert_eq!(shown_as(&m, &d.layout, "a", "value"), Some(Shown::Exact));
-    assert!(texts(&d.layout, "a").contains(&"\u{2014}".to_owned()), "the withheld rank is a dash");
+    assert!(!d.layout.geo.ranked && !texts(&d.layout, "a").contains(&"\u{2014}".to_owned()), "a ranking withheld for every row reserves no rank column and draws no dash");
     assert!(d.scene.semantics().iter().all(|n| !n.name.contains("not recorded") && !n.name.contains("incomplete")), "nothing says why");
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Rank" && matches!(r.value, TipValue::NotApplicable(_))), "{:?}", tip.rows);
