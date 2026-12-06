@@ -8,7 +8,6 @@ use crate::settings::Theme;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ImageUse {
     Backdrop,
-    WorkspaceBackdrop,
     SidebarIcon(String),
     WidgetIcon(String),
 }
@@ -88,6 +87,7 @@ impl Kind for FilesEffect {
     }
 }
 
+pub const NO_THEME_OPEN: &str = "The theme you chose this image for is no longer being edited, so it wasn’t used.";
 pub const WAIT_FOR_FILE: &str = "Another file is still being read or written. Wait for it, or cancel it.";
 
 pub fn job_name(job: &Job) -> &'static str {

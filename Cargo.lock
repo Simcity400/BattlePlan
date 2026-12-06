@@ -403,6 +403,7 @@ version = "0.1.0"
 dependencies = [
  "playback-clock",
  "proptest",
+ "scene-style",
  "serde",
  "serde_json",
  "test-unify",

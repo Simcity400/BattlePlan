@@ -35,7 +35,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
     let path = PathBuf::from("/campaigns/one.battleplan");
     let id = PlacementId(3);
     let role = Role(1);
-    let theme = Theme { id: "dusk".into(), name: "Dusk".into(), dark: BTreeMap::from([("accent".into(), "#336699".into())]), light: BTreeMap::new() };
+    let mut theme = Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) };
+    theme.dark.accent = "#336699".into();
     let camera = Camera { mode: CameraMode::Fly, overlays: true, aircraft: Some("bomber".into()) };
     let recording = recording(&path, 2);
     let shown = crate::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: 1 };
@@ -44,9 +45,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
         AppEvent::Go(Location::Analytics),
         AppEvent::Go(Location::Settings(Section::Folders)),
         AppEvent::Go(Location::Settings(Section::Appearance)),
-        AppEvent::Go(Location::Settings(Section::Graphics)),
-        AppEvent::Go(Location::Settings(Section::Updates)),
-        AppEvent::Go(Location::Settings(Section::Diagnostics)),
+        AppEvent::Go(Location::Settings(Section::Map)),
+        AppEvent::Go(Location::Settings(Section::About)),
         AppEvent::Load(path.clone()),
         AppEvent::Open(path.clone()),
         AppEvent::Show(role),
@@ -131,7 +131,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             events.push(AppEvent::Notice(NoticeEvent::Post { about: about.clone(), text: "Preparing the widgets.".into(), dismissal }));
         }
     }
-    let images = [ImageUse::Backdrop, ImageUse::WorkspaceBackdrop, ImageUse::SidebarIcon("library".into()), ImageUse::WidgetIcon("bars".into())];
+    let images = [ImageUse::Backdrop, ImageUse::SidebarIcon("library".into()), ImageUse::WidgetIcon("bars".into())];
     events.extend(images.map(|use_for| AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for }))));
     events.extend(
         [
@@ -337,7 +337,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
     events.push(AppEvent::Missing { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
     events.push(AppEvent::RetryBake { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
     events.push(AppEvent::Damaged { role, revision: "abc".into(), branch: 1, part });
-    events.extend([ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() }, ThemeEvent::Edit(theme), ThemeEvent::Save, ThemeEvent::Cancel].map(AppEvent::Theme));
+    events.extend([ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone(), half: crate::settings::Half::Dark }, ThemeEvent::Edit(theme), ThemeEvent::Half(crate::settings::Half::Light), ThemeEvent::Save, ThemeEvent::Cancel].map(AppEvent::Theme));
     let surfaces = [Surface::Chrome, Surface::Dashboard, Surface::Map(1), Surface::Widget(id), Surface::Text(Field::Search), Surface::Text(Field::Other(2))];
     events.extend(surfaces.map(|surface| AppEvent::Input(InputEvent::Focus(surface))));
     let pointer = PointerId(1);
@@ -564,7 +564,7 @@ fn the_snapshot_names_are_a_contract() {
     assert_eq!(keys(&value["page"]), names(&["id", "label", "state", "layout", "unsaved", "columns", "height", "widgets"]));
     assert_eq!(keys(&value["page"]["widgets"][0]), names(&["placement", "kind", "view", "title", "cell", "rect", "frame", "popover", "undo_seconds"]));
     assert_eq!(keys(&value["settings"]), names(&["folders", "session", "appearance", "map"]));
-    assert_eq!(value["settings"]["appearance"]["contrast"], serde_json::json!(75.0));
+    assert_eq!(value["settings"]["appearance"]["theme"], serde_json::json!(crate::settings::DEFAULT_THEME));
     assert_eq!(keys(&value["playback"]), names(&["state", "branch", "position", "hour", "playing", "hours_per_second", "speed", "first", "last"]));
     let awaited = serde_json::to_value(Awaited { request: Request::Map, token: Token::raw(9) }).unwrap();
     assert_eq!(awaited, serde_json::json!({ "for": "Map", "token": 9 }));
