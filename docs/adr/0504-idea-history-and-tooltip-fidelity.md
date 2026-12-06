@@ -6,4 +6,4 @@ Use the game's modifier formatting flags and ordering. Format fixed-point values
 
 Keep the traits, general effects, targets, research and equipment in game order. Equipment stats use the authored values when the recording lacks the engine format table. Limit visible effects by line budget, taking wrapping labels, dividers and the hidden-count notice into account. The accessible description still reads the tooltip content.
 
-[Idea history](../../ui/src/dashboard/ideaHistory.ts) · [Tooltip reply validation](../../ui/src/dashboard/ideaHistoryReply.ts) · [Tooltip formatting](../../ui/src/dashboard/ideaTooltip.ts)
+[Idea history](../../ui/src/dashboard/ideaHistory.ts) · [Tooltip reply validation](../../ui/src/dashboard/ideaHistoryReply.ts) · Tooltip formatting

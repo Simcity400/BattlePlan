@@ -142,7 +142,7 @@ fn plain_glance() -> CardModel {
 
 fn table_of(m: &CardModel, edit: impl FnOnce(&mut Vec<Column>, &mut Vec<(RowKey, Vec<Cell>)>)) -> CardModel {
     let mut columns = m.rows.columns().to_vec();
-    let mut rows: Vec<(RowKey, Vec<Cell>)> = m.rows.rows().iter().map(|r| (r.key.clone(), r.cells.clone())).collect();
+    let mut rows: Vec<(RowKey, Vec<Cell>)> = m.rows.rows().iter().map(|r| (r.key.clone(), r.cells.to_vec())).collect();
     edit(&mut columns, &mut rows);
     let mut t = Table::new(columns);
     for (k, cells) in rows {

@@ -252,7 +252,7 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
 
     let mut multipliers = dataset::Fold::shown(&crate::score_multipliers::Multipliers::new()).clone();
     let raw = [100_000, 150_000, 50_000, 125_000, 0, 200_000];
-    multipliers.table.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(r, 5).unwrap()))).collect()).unwrap();
+    multipliers.table.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(r, 5).unwrap()))).collect::<Vec<_>>()).unwrap();
     let mut members = Table::new(vec![Column::new(dataset::factions::FACTION.key, ""), Column::new(dataset::factions::FACTION_NAME.key, "")]);
     let known = |text: &str| Cell::Text(TextValue::from_option(Some(text), Reason::new("not recorded").unwrap()));
     for (country, faction, name) in [("KAA#3", "faction#7", "Northern Pact"), ("KCC#9", "faction#7", "Northern Pact")] {
@@ -1265,8 +1265,10 @@ fn navy_size_mix_projects_shares_from_baked_classes_and_matches_its_widget() {
     assert!(not_recorded(model.rows.cell(k05, skiff)).is_some_and(|why| why.contains("reconcile")));
     let link = model.rows.column(widget_bars::col::ACTION).unwrap();
     assert!(model.rows.rows().iter().all(|row| row.cells[link].text().and_then(TextValue::text).map(|t| t.as_str()) == Some(crate::navy::DETAIL)), "every country's bar opens its navy management window, its key the subject");
-    let Program::Bars(race) = crate::navy::RACE.program else { panic!("navy-size/race is a bars view") };
-    assert_eq!(race(&crate::navy::RACE.options([]).unwrap()).detail.as_deref(), Some(crate::navy::DETAIL), "the race's bars open the same window");
+    let Program::BarsAt(race) = crate::navy::RACE.program else { panic!("navy-size/race is a bars view") };
+    let race_model = race(&crate::navy::RACE.options([]).unwrap(), at10, &views::Population::default(), &views::Beside::NONE, 10).unwrap();
+    let race_link = race_model.rows.column(widget_bars::col::ACTION).unwrap();
+    assert!(race_model.rows.rows().iter().all(|row| row.cells[race_link].text().and_then(TextValue::text).map(|t| t.as_str()) == Some(crate::navy::DETAIL)), "the race's bars open the same window");
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K06")]))]).unwrap();
     let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
     assert_eq!(model.rows.len(), 1);
@@ -1681,7 +1683,7 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
     let state = scores_state();
     let multipliers = |raw: [i64; 6]| {
         let mut t = Table::new(crate::score_multipliers::MULTIPLIERS.iter().map(|c| Column::new(c.key, c.label)).collect());
-        t.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(i128::from(r), 5).unwrap()))).collect()).unwrap();
+        t.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(i128::from(r), 5).unwrap()))).collect::<Vec<_>>()).unwrap();
         Arc::new(State::new(t))
     };
     assert_eq!(crate::game_score::LINES.hosted(), Ok(()));

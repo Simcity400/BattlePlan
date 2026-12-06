@@ -112,7 +112,7 @@ impl Default for HeadRows {
             arrows: AtHead::new("selection arrows", &[], PACE).keeps_its_answer(),
             air: AtHead::with("selection air", &[Need::keys(TableId::AirWings), Need::keys(TableId::AirBaseRegistrations)], PACE).keeps_its_answer(),
             fleets: AtHead::with("selection fleets", &[Need::keys(TableId::Fleets)], PACE).keeps_its_answer(),
-            clicks: AtHead::new("overlay clicks", &click_tables(Clickable::GROUND, &[]), PACE),
+            clicks: AtHead::new("overlay clicks", &click_tables(Clickable::GROUND, &[]), PACE).lagging(),
             clickable: Clickable::GROUND,
             learned: Vec::new(),
             click_at: None,

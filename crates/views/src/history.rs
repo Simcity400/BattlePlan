@@ -400,7 +400,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
             }
             let labels = run_labels.get_or_insert_with(|| Labels::from(beside, look.runs));
             let cells = run_cells(look, beside, labels, &lane, run);
-            runs.appended.push(Row { key, cells });
+            runs.appended.push(Row::new(key, cells));
         }
     }
     if !new_lanes.is_empty() {
@@ -412,7 +412,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
                 lanes_delta.moves.push((RowKey::new(&**key), u32::try_from(at).unwrap_or(u32::MAX)));
             }
         }
-        lanes_delta.inserted = new_lanes.iter().map(|(_, key, run)| Row { key: RowKey::new(&**key), cells: lane_cells(&lanes, key, run) }).collect();
+        lanes_delta.inserted = new_lanes.iter().map(|(_, key, run)| Row::new(RowKey::new(&**key), lane_cells(&lanes, key, run))).collect();
     }
     let held_gaps = usize::from(open_gap.is_some());
     let tail = open_gap.zip(gaps.first()).filter(|(was, now)| was != now).map(|(_, now)| now.clone());

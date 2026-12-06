@@ -209,6 +209,7 @@ pub struct Scope<'a> {
 
 const DEFERRED_COOLDOWN: u8 = 16;
 const DEFERRED_MARGIN: Duration = Duration::from_millis(2);
+const DEFERRED_BUDGET: Duration = Duration::from_millis(2);
 
 fn moving_columns(moving: Option<Moving<'_>>) -> Vec<crate::layers::Moving> {
     let Some((layers, reads, ready)) = moving else { return Vec::new() };
@@ -410,19 +411,27 @@ impl ReaderFeed {
             }
             return;
         }
+        let stride = self.clock.stride();
+        let cap = Instant::now() + DEFERRED_BUDGET;
+        let deferred_deadline = Some(deadline.map_or(cap, |until| until.min(cap)));
         self.tables.lend(mirrors);
-        let extra = self.tables.advance_with(head, &self.generation, deadline, notes, Some(scope.deferred), &[], false);
+        let extra = self.tables.advance_with(head, &self.generation, deferred_deadline, notes, Some(scope.deferred), &[], false);
         self.tables.lend(mirrors);
         match extra {
             Ok(Moved::Step { step, reset: extra_reset, behind: next_behind, .. }) => {
                 steps.push(step);
                 reset.extend(extra_reset);
                 *behind = next_behind;
-                if scope.deferred.iter().any(|table| behind.contains(table)) {
+                if stride > 1 || scope.deferred.iter().any(|table| behind.contains(table)) {
                     self.deferred_cooldown = DEFERRED_COOLDOWN;
                 }
             }
-            Ok(Moved::Same) => *behind = self.tables.behind(),
+            Ok(Moved::Same) => {
+                *behind = self.tables.behind();
+                if stride > 1 {
+                    self.deferred_cooldown = DEFERRED_COOLDOWN;
+                }
+            }
             Ok(Moved::Whole { behind: next_behind }) => {
                 *behind = next_behind;
                 self.deferred_cooldown = DEFERRED_COOLDOWN;

@@ -445,14 +445,14 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
             match open.remove(&lane) {
                 Some(Open::Held(row, run)) => runs.cells.push((row, 0, Run { end: Some(at - 1), ..run })),
                 Some(Open::Added(i)) => {
-                    if let Some(run) = runs.appended[i].cells.first_mut() {
+                    if let Some(run) = runs.appended[i].cells.make_mut().first_mut() {
                         run.end = Some(at - 1);
                     }
                 }
                 None => {}
             }
             open.insert(lane.clone(), Open::Added(runs.appended.len()));
-            runs.appended.push(Row { key: Run::key(&lane, *at), cells: vec![Run { lane, start: *at, end: None, tile: now }] });
+            runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile: now }]));
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };

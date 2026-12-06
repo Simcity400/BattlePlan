@@ -646,6 +646,10 @@ impl Changes {
         self.status = Some((status, sampled));
     }
 
+    pub fn mark_undated(&mut self, hour: Hour) {
+        self.status_left = Some(self.status_left.map_or(hour, |held| held.min(hour)));
+    }
+
     pub fn table(&self) -> usize {
         self.table
     }

@@ -181,7 +181,7 @@ mod tests {
     use timeline::Span;
     use views::{Beside, OptionValue, Side};
     use widget_bars::col;
-    use widget_core::model::{Cell, RowKey};
+    use widget_core::model::RowKey;
     use widget_core::{Fixed, TextValue, Value};
 
     use super::*;
@@ -276,7 +276,7 @@ mod tests {
         let d0 = d10.rows.position(&RowKey::from(format!("{fk}/doctrine#0").as_str())).unwrap();
         let d1 = d10.rows.position(&RowKey::from(format!("{fk}/doctrine#1").as_str())).unwrap();
         assert_eq!(d10.rows.cell(d0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Lance Doctrine"));
-        assert!(matches!(d10.rows.cell(d1, name_col), Cell::Text(TextValue::NotRecorded(_))), "unlocalised doctrine spelling is not recorded with its reason");
+        assert_eq!(d10.rows.cell(d1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("zz_doc_unknown"), "unlocalised doctrine spelling falls back to its raw key");
         assert_eq!(run(&DOCTRINE_VIEW, 10, "W02").unwrap_err(), NO_DOCTRINES);
         assert!(run(&DOCTRINE_VIEW, 21, "W00").unwrap_err().contains("doctrine"), "unread FactionDoctrine refuses doctrine view");
 

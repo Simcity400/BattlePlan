@@ -11,7 +11,7 @@ use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::chain::Row;
 
-pub const VERSION: u8 = 28;
+pub const VERSION: u8 = 29;
 
 pub fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
@@ -154,12 +154,21 @@ pub fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
 }
 
 pub fn records(w: &mut Writer, records: &[(u128, Vec<u8>)]) {
-    w.list(records, |w, (key, record)| {
+    w.usize(records.len());
+    for (key, record) in records {
         w.uv(*key);
-        w.list(record, |w, &byte| w.u8(byte));
-    });
+        w.usize(record.len());
+        w.bytes.extend_from_slice(record);
+    }
 }
 
 pub fn records_of(r: &mut Reader<'_>) -> Result<Vec<(u128, Vec<u8>)>, CodecError> {
-    r.list(|r| Ok((r.uv()?, r.list(Reader::u8)?)))
+    let count = r.usize()?;
+    let mut out = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let key = r.uv()?;
+        let len = r.usize()?;
+        out.push((key, r.raw(len)?.to_vec()));
+    }
+    Ok(out)
 }

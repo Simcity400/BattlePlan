@@ -439,6 +439,10 @@ impl Fold for ProducedModels {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 fn split_text_value(cell: &Cell) -> (Option<String>, Option<String>) {

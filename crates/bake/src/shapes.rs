@@ -90,6 +90,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("production.construction-log", Shape::Log, Carry::Concatenate),
     ("production.spending-months", Shape::Total, Carry::None),
     ("production.spending-month-totals", Shape::Points, Carry::None),
+    ("production.produced", Shape::Total, Carry::Local),
     ("world.threat-events", Shape::Log, Carry::Concatenate),
 ];
 
@@ -189,7 +190,7 @@ pub fn table_of(state: &State) -> Rows {
 pub fn state_of(table: &Rows) -> State {
     let mut out = widget_core::model::Table::new(table.attrs.columns.clone());
     for (key, cells) in &table.rows {
-        out.push(RowKey::new(key.as_str()), cells.iter().map(|v| v.0.clone()).collect()).expect("an assembled row fits its columns");
+        out.push(RowKey::new(key.as_str()), cells.iter().map(|v| v.0.clone()).collect::<Vec<_>>()).expect("an assembled row fits its columns");
     }
     State { table: out, missing: table.attrs.missing.clone(), population: table.attrs.population.clone() }
 }

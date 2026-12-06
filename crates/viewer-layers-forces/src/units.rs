@@ -469,6 +469,9 @@ impl Units {
     pub fn pick_divisions(&self) -> HashMap<u32, Vec<PickDivision>> {
         let provinces: std::collections::HashSet<u32> =
             self.stacks.iter().filter(|stack| stack.figure.is_some()).map(|stack| stack.key.0).collect();
+        if provinces.is_empty() {
+            return HashMap::new();
+        }
         let mut slots: Vec<u32> = self
             .stacks
             .iter()

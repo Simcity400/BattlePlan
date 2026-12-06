@@ -307,6 +307,7 @@ fn presence_bytes(presence: &Presence) -> Vec<u8> {
 #[derive(Clone, Default)]
 pub struct HistoryOut {
     before: Declared,
+    began_last: Vec<u64>,
     said: Said,
     settled: bool,
     out: Out,
@@ -350,6 +351,60 @@ impl HistoryOut {
             return;
         }
         let said = std::mem::take(&mut self.said);
+        let next_light = said.light.clone().unwrap_or_else(|| self.before.light.clone());
+        let light_changed = next_light != self.before.light;
+        if next_light == Light::Lit {
+            for key in self.began_last.drain(..) {
+                if let Some(presence) = self.before.open.get_mut(&key) {
+                    if let Some(told) = &mut self.told {
+                        told.open.entry(key).or_insert(Some(*presence));
+                    }
+                    presence.began = false;
+                }
+            }
+            let mut closes: Vec<u64> = Vec::new();
+            for &key in &said.absent {
+                if said.presented.contains_key(&key) {
+                    continue;
+                }
+                if let Some(prev) = self.before.open.remove(&key) {
+                    if let Some(told) = &mut self.told {
+                        told.open.entry(key).or_insert(Some(prev));
+                    }
+                    closes.push(key);
+                }
+            }
+            for (&key, &presence) in &said.presented {
+                if let Some(&prev) = self.before.open.get(&key)
+                    && !(!presence.began && presence.lane == prev.lane && presence.id == prev.id)
+                {
+                    closes.push(key);
+                }
+            }
+            closes.sort_unstable();
+            for key in closes {
+                self.out.push(&Record::Close { key });
+            }
+            if light_changed && let Some(record) = next_light.mark(&Arc::from("")) {
+                self.out.push(&record);
+            }
+            for (key, presence) in said.presented {
+                let prev = self.before.open.get(&key).copied();
+                let continues = matches!(prev, Some(carried) if !presence.began && presence.lane == carried.lane && presence.id == carried.id);
+                if !continues {
+                    self.out.push(&Record::Open { key, lane: presence.lane, id: presence.id, known: presence.began });
+                }
+                if let Some(told) = &mut self.told {
+                    told.open.entry(key).or_insert(prev);
+                }
+                if presence.began {
+                    self.began_last.push(key);
+                }
+                self.before.open.insert(key, presence);
+            }
+            self.before.light = next_light;
+            return;
+        }
         let now = said.declare(&self.before);
         for record in history::delta(&self.before, &now) {
             self.out.push(&record);
@@ -357,6 +412,7 @@ impl HistoryOut {
         if let Some(told) = &mut self.told {
             told.note(&said, &self.before, &now);
         }
+        self.began_last.clear();
         self.before = now;
     }
 
@@ -410,6 +466,7 @@ impl HistoryOut {
         if light != Light::Lit && !open.is_empty() {
             return Err("the handed-over history holds open spans while it is not lit".to_owned());
         }
+        self.began_last = open.iter().filter(|(_, p)| p.began).map(|(&k, _)| k).collect();
         self.before = Declared { light, open };
         self.out.encoder = encoder;
         self.settled = true;

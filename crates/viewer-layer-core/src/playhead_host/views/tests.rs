@@ -696,20 +696,37 @@ fn a_typed_view_spare_keeps_only_the_next_patch_candidate() {
     lane.seek(0).unwrap();
     let mirror = Mirror::rebuild(&lane, &columns);
     let make = || SharedView::from(super::view::make(COUNTRIES, &mirror, (&entry.kinds()[COUNTRIES.index()], super::view::EVERY), false, &mut Vec::new()).0);
-    let (first, second) = (make(), make());
+    let mut kept = Vec::new();
     let mut made = super::Columns::new();
+    let first = make();
     let TableView::Complete(rows) = first.held() else { panic!("expected recorded countries") };
     made.rows = rows.len();
     made.keep(first.clone(), &[]);
-    made.keep(second.clone(), &[]);
+    for _ in 0..super::FRAMES_KEPT {
+        let next = make();
+        made.keep(next.clone(), &[]);
+        kept.push(next);
+    }
 
-    assert!(!first.is_shared(), "the first snapshot can drop when its last reader lets go");
-    assert!(second.is_shared(), "the predecessor can still supply the next patch");
+    assert!(!first.is_shared(), "snapshots evicted past FRAMES_KEPT drop when their last reader lets go");
+    assert!(kept.iter().all(SharedView::is_shared), "recent predecessors stay available to supply the next patch");
 
-    made.built = Some((made.stamp, make()));
+    let reusable = kept.remove(0);
+    drop(reusable);
+    let current = make();
+    let held_current = current.clone();
+    let mut touched = super::Touched::default();
+    touched.key(9);
+    made.built = Some((made.stamp, current));
+    made.touched = Ok(touched);
+    let mut report = super::Made::default();
+    made.make(COUNTRIES.index(), super::view::EVERY, (&mirror, &entry.kinds()[COUNTRIES.index()], false), &mut Vec::new(), &mut report);
+    assert!(matches!(report.builds.as_slice(), [(_, _, _, super::Make::InPlace, _)]), "an unshared spare is patched in place instead of copying");
+    drop(held_current);
+
     made.touched = Ok(super::Touched::default());
     made.make(COUNTRIES.index(), super::view::EVERY, (&mirror, &entry.kinds()[COUNTRIES.index()], false), &mut Vec::new(), &mut super::Made::default());
-    assert!(!second.is_shared(), "a step that reuses the current view releases the spare");
+    assert!(kept.iter().all(|view| !view.is_shared()), "a step that reuses the current view releases every spare");
 }
 
 #[test]

@@ -344,16 +344,15 @@ impl RowMut<'_> {
     }
 
     pub fn parts(self, values: impl IntoIterator<Item = (Arc<str>, Value)>) -> Self {
-        let mut me = self;
+        let Some(row) = self.row else { return self };
         for (part, value) in values {
-            let key = format!("{}{part}", col::PART);
-            if me.b.table.column(&key).is_none() {
-                me.b.fail(BuildError::UnknownPart(part));
-                continue;
+            let col_idx = self.b.table.columns().iter().position(|c| c.key.strip_prefix(col::PART) == Some(&*part));
+            match col_idx {
+                Some(c) => self.b.table.set(row, c, Cell::Value(value)),
+                None => self.b.fail(BuildError::UnknownPart(part)),
             }
-            me = me.set(&key, Cell::Value(value), "parts");
         }
-        me
+        self
     }
 
     pub fn detail(self, detail: &str) -> Self {
@@ -572,7 +571,7 @@ impl BarsBuilder {
         columns.extend(labels.iter().enumerate().map(|(k, (label, format))| Column::new(col::fact(k), label.clone()).format(format.clone().unwrap_or(Format::Integer))));
         let mut table = Table::new(columns);
         for r in self.table.rows() {
-            let mut cells = r.cells.clone();
+            let mut cells = r.cells.to_vec();
             cells.resize(first + labels.len(), Cell::Empty);
             if table.push(r.key.clone(), cells).is_err() {
                 self.fail(BuildError::DuplicateKey(r.key.clone()));
@@ -911,19 +910,35 @@ impl BarsBuilder {
         if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE).or_else(|| self.table.column(col::WHOLE))) {
             let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
             let section = self.table.column(col::SECTION).expect("section column");
-            let mut groups: HashMap<RowKey, (usize, bool)> = HashMap::with_capacity(self.table.len());
-            let mut group = 0usize;
-            for r in self.table.rows() {
-                let heading = !matches!(r.cells[section], Cell::Empty);
-                group += usize::from(heading);
-                groups.insert(r.key.clone(), (group, heading));
+            let has_sections = self.table.rows().iter().any(|r| !matches!(r.cells[section], Cell::Empty));
+            fn row_name(r: &Row) -> &str {
+                r.cells.first().and_then(Cell::text).and_then(TextValue::text).map_or("", |t| t.as_str())
             }
-            self.table.sort_by(|a, b| {
-                let name = |r: &widget_core::model::Row| r.cells.first().and_then(Cell::text).and_then(TextValue::text).map_or(String::new(), |t| t.as_str().to_owned());
-                let ((ga, ha), (gb, hb)) = (groups[&a.key], groups[&b.key]);
-                let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
-                ga.cmp(&gb).then(hb.cmp(&ha)).then_with(|| compare_rows((va, &name(a), &a.key), (vb, &name(b), &b.key), direction))
-            });
+            if has_sections {
+                let mut groups: HashMap<RowKey, (usize, bool)> = HashMap::with_capacity(self.table.len());
+                let mut group = 0usize;
+                for r in self.table.rows() {
+                    let heading = !matches!(r.cells[section], Cell::Empty);
+                    group += usize::from(heading);
+                    groups.insert(r.key.clone(), (group, heading));
+                }
+                self.table.sort_by(|a, b| {
+                    let ((ga, ha), (gb, hb)) = (groups[&a.key], groups[&b.key]);
+                    let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
+                    ga.cmp(&gb).then(hb.cmp(&ha)).then_with(|| compare_rows((va, row_name(a), &a.key), (vb, row_name(b), &b.key), direction))
+                });
+            } else {
+                let ordered = self.table.rows().is_sorted_by(|a, b| {
+                    let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
+                    compare_rows((va, row_name(a), &a.key), (vb, row_name(b), &b.key), direction).is_le()
+                });
+                if !ordered {
+                    self.table.sort_by(|a, b| {
+                        let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
+                        compare_rows((va, row_name(a), &a.key), (vb, row_name(b), &b.key), direction)
+                    });
+                }
+            }
             let data = |r: &Row| matches!(r.cells[section], Cell::Empty);
             if self.spec.top.is_some() && !ranks_zero(direction, self.table.rows().iter().filter(|&r| data(r)).filter_map(|r| r.cells[v].value())) {
                 let mut kept = Table::new(self.table.columns().to_vec());

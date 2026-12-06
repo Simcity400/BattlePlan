@@ -367,7 +367,7 @@ impl<R: Rows> Fold for Market<R> {
         self.seen = version;
         let names = self.designs.changes(at, holders_changed);
         let extra = R::EXTRA.map(|_| at.input(OWN + 1));
-        all |= names.all || extra.as_ref().is_some_and(|extra| extra.whole || extra.moved);
+        all |= holders_changed || names.all || extra.as_ref().is_some_and(|extra| extra.whole || extra.moved);
         if all {
             self.shown.clear();
             self.owners.clear();

@@ -296,6 +296,7 @@ impl Counting {
 
     fn reset(&mut self) {
         self.holding = Holding::default();
+        self.kinds.forget();
         self.month = None;
         self.month_first = 0;
         self.observed = None;
@@ -489,6 +490,7 @@ impl Counting {
         if at.fresh {
             self.reset();
         }
+        let _ = self.kinds.touched_definitions(&at.input(DEFINITIONS));
         let (month, first) = month_of(at.hour);
         if self.month.is_some_and(|m| m != month) {
             self.roll();

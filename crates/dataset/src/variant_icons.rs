@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use replay_data::rows::{Recorded, TableId};
 
@@ -245,29 +245,34 @@ impl Default for Columns {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Model {
     ruling: Option<Option<String>>,
     culture: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
 struct Appearance {
     reference: Recorded<Option<i32>>,
     tag: Option<Vec<u8>>,
     culture_2d: String,
 }
 
+#[derive(PartialEq, Eq)]
 struct Context {
     faction_tags: Vec<String>,
     continent: Continent,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Prepared {
     contexts: HashMap<u32, Context>,
     capital_states: HashMap<u32, u32>,
+    capital_state_set: HashSet<u32>,
     continent_tokens: HashMap<u32, u32>,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct HourFacts {
     links: HashMap<u32, u32>,
     models: HashMap<u32, Model>,
@@ -397,6 +402,199 @@ impl HourFacts {
         let prepared = prepare(tables, columns, &links, &countries);
         Ok(Self { links, models, own_handles, handle_tags, boundary, appearance: appearance.map_err(|why| format!("the country appearance table is unavailable: {why}")), prepared })
     }
+
+    pub fn relevant_change(&self, tables: &Tables<'_>, columns: &Columns) -> bool {
+        let always = [&tables.links, &tables.countries, &tables.appearance, &tables.reserved, &tables.factions, &tables.members];
+        if always.iter().any(|input| input.whole || input.moved || !input.quiet()) {
+            return true;
+        }
+        if tables.lexical.whole || tables.lexical.moved {
+            return true;
+        }
+        if !tables.lexical.quiet()
+            && let Ok(prepared) = &self.prepared
+        {
+            for (_, key) in tables.lexical.deleted().iter().copied().chain(tables.lexical.touched()) {
+                let tok = key as u32;
+                if prepared.continent_tokens.values().any(|&t| t == tok) {
+                    return true;
+                }
+            }
+        }
+        if tables.parties.whole || tables.parties.moved {
+            return true;
+        }
+        if !tables.parties.quiet() {
+            if !tables.parties.deleted().is_empty() {
+                return true;
+            }
+            for (row, key) in tables.parties.touched() {
+                let is_ruling = tables.parties.number(columns.ruling, row).unwrap_or(0) != 0;
+                if is_ruling {
+                    let Some(&slot) = self.links.get(&((key >> 32) as u32)) else {
+                        return true;
+                    };
+                    let tok = std::str::from_utf8(tables.parties.text(columns.token, row).unwrap_or_default()).ok();
+                    let matches = self.models.get(&slot).is_some_and(|m| match (&m.ruling, tok) {
+                        (Some(Some(cur)), Some(t)) => cur.as_str() == t,
+                        (None, None) => true,
+                        _ => false,
+                    });
+                    if !matches {
+                        return true;
+                    }
+                } else if let Some(&slot) = self.links.get(&((key >> 32) as u32))
+                    && let Some(model) = self.models.get(&slot)
+                    && let Some(Some(cur)) = &model.ruling
+                {
+                    let tok = std::str::from_utf8(tables.parties.text(columns.token, row).unwrap_or_default()).ok();
+                    if tok == Some(cur.as_str()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if tables.politics.whole || tables.politics.moved {
+            return true;
+        }
+        if !tables.politics.quiet() {
+            let Ok(prepared) = &self.prepared else {
+                return true;
+            };
+            if !tables.politics.deleted().is_empty() {
+                return true;
+            }
+            for (row, key) in tables.politics.touched() {
+                let Some(&slot) = self.links.get(&(key as u32)) else {
+                    return true;
+                };
+                let original = tables.politics.number(columns.original_capital, row).unwrap_or(0);
+                let capital = if original != 0 { original } else { tables.politics.number(columns.capital, row).unwrap_or(0) };
+                let prev = prepared.capital_states.get(&slot).copied().map(i64::from).unwrap_or(0);
+                if capital != prev {
+                    return true;
+                }
+            }
+        }
+        if tables.states.whole || tables.states.moved {
+            return true;
+        }
+        if !tables.states.quiet() {
+            let Ok(prepared) = &self.prepared else {
+                return true;
+            };
+            for &(_, key) in tables.states.deleted() {
+                if prepared.capital_state_set.contains(&(key as u32)) {
+                    return true;
+                }
+            }
+            for (row, key) in tables.states.touched() {
+                let state = key as u32;
+                if !prepared.capital_state_set.contains(&state) {
+                    continue;
+                }
+                let tok = tables.states.number(columns.continent, row).map(|v| v as u32);
+                for (&slot, &cap) in &prepared.capital_states {
+                    if cap == state && prepared.continent_tokens.get(&slot).copied() != tok.filter(|&t| t != 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn changed_slots(&self, other: &Self) -> Option<HashSet<u32>> {
+        if self.boundary != other.boundary {
+            return None;
+        }
+        let mut slots = HashSet::new();
+        if self.handle_tags != other.handle_tags {
+            let mut note_handle = |raw: u32| {
+                if let Some(&slot) = self.links.get(&raw) {
+                    slots.insert(slot);
+                }
+                if let Some(&slot) = other.links.get(&raw) {
+                    slots.insert(slot);
+                }
+            };
+            for (&raw, tag) in &self.handle_tags {
+                if other.handle_tags.get(&raw) != Some(tag) {
+                    note_handle(raw);
+                }
+            }
+            for (&raw, tag) in &other.handle_tags {
+                if self.handle_tags.get(&raw) != Some(tag) {
+                    note_handle(raw);
+                }
+            }
+        }
+        if self.links != other.links {
+            for (&raw, &slot) in &self.links {
+                if other.links.get(&raw) != Some(&slot) {
+                    slots.insert(slot);
+                }
+            }
+            for (&raw, &slot) in &other.links {
+                if self.links.get(&raw) != Some(&slot) {
+                    slots.insert(slot);
+                }
+            }
+        }
+        for (&slot, model) in &self.models {
+            if other.models.get(&slot) != Some(model) {
+                slots.insert(slot);
+            }
+        }
+        for (&slot, model) in &other.models {
+            if self.models.get(&slot) != Some(model) {
+                slots.insert(slot);
+            }
+        }
+        for (&slot, &handle) in &self.own_handles {
+            if other.own_handles.get(&slot) != Some(&handle) {
+                slots.insert(slot);
+            }
+        }
+        for (&slot, &handle) in &other.own_handles {
+            if self.own_handles.get(&slot) != Some(&handle) {
+                slots.insert(slot);
+            }
+        }
+        match (&self.appearance, &other.appearance) {
+            (Ok(a), Ok(b)) => {
+                for (&slot, app) in a {
+                    if b.get(&slot) != Some(app) {
+                        slots.insert(slot);
+                    }
+                }
+                for (&slot, app) in b {
+                    if a.get(&slot) != Some(app) {
+                        slots.insert(slot);
+                    }
+                }
+            }
+            (Err(a), Err(b)) if a == b => {}
+            _ => return None,
+        }
+        match (&self.prepared, &other.prepared) {
+            (Ok(a), Ok(b)) => {
+                for (&slot, ctx) in &a.contexts {
+                    if b.contexts.get(&slot) != Some(ctx) {
+                        slots.insert(slot);
+                    }
+                }
+                for (&slot, ctx) in &b.contexts {
+                    if a.contexts.get(&slot) != Some(ctx) {
+                        slots.insert(slot);
+                    }
+                }
+            }
+            (Err(a), Err(b)) if a == b => {}
+            _ => return None,
+        }
+        Some(slots)
+    }
 }
 
 fn complete(input: &In<'_>, table: TableId) -> Result<(), String> {
@@ -458,6 +656,7 @@ fn prepare(tables: &Tables<'_>, columns: &Columns, links: &HashMap<u32, u32>, co
             Continent::Known(None)
         } else if let Some(row) = tables.states.find(capital as u128) {
             prepared.capital_states.insert(country_slot, capital as u32);
+            prepared.capital_state_set.insert(capital as u32);
             if !tables.states.recorded(columns.continent, row) {
                 Continent::OfState(capital as u32)
             } else {

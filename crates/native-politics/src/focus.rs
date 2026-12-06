@@ -570,6 +570,10 @@ impl Fold for Focuses {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out) && self.dated.export(DATED, out, put_dated) && self.track.export(TRACK, out, put_track) && self.keyed.export(out)

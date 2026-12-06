@@ -213,10 +213,7 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     assert_eq!(s0.table.cell(velor_row, name_col), &Cell::Text(known("Velor Coalition")));
     assert_eq!(s0.table.cell(velor_row, paint_col), &Cell::Paint(PartyDefs::group("velor_party").unwrap().paint().unwrap()));
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_party}"))).unwrap();
-    assert!(matches!(
-        s0.table.cell(mod_row, name_col),
-        Cell::Text(TextValue::NotRecorded(_))
-    ));
+    assert_eq!(s0.table.cell(mod_row, name_col), &Cell::Text(known("tuv_mod_party")));
     assert_eq!(s0.table.cell(mod_row, paint_col), &Cell::Empty);
 
     assert!(matches!(series.at(10, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("token")));

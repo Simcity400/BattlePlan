@@ -194,7 +194,7 @@ fn render(
         }
         let sample = clock.sample();
         for (index, map) in maps.iter_mut().enumerate() {
-            let output = map.frame(embed::View { area: placed[index], pixels_per_point, focused: index == focus, sample });
+            let output = map.frame(embed::View { area: placed[index], pixels_per_point, focused: index == focus, sample, scrubbing: false });
             if sample.is_none()
                 && index == 0
                 && let (Some(head), Some(extent)) = (output.head, output.extent)

@@ -438,4 +438,8 @@ impl Fold for EquipmentMonths {
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(self.carried.keys_mut())
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.carried.state()
+    }
 }

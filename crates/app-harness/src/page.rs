@@ -1,3 +1,4 @@
+pub use app_capture::text_gamma;
 use crate::Look;
 use scene_marks::motion::{AxisFollower, AxisRules};
 use scene_marks::{
@@ -433,10 +434,6 @@ impl DemoPage {
 }
 
 pub const STEM_DARKENING: (f32, f32) = (scene_text::STEM_DARKENING[0], scene_text::STEM_DARKENING[1]);
-
-pub fn text_gamma() -> (f32, f32) {
-    (scene_render::TEXT_GAMMA[0], scene_render::TEXT_GAMMA[1])
-}
 
 struct Ctx<'a> {
     t: &'a Tokens,

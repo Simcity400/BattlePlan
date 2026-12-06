@@ -50,6 +50,7 @@ pub struct Resolver {
     pub key: Option<&'static str>,
     pub columns: &'static [&'static str],
     pub resolve: Resolve,
+    pub pure: bool,
 }
 
 pub type ChildColumns = fn(&NameKey) -> Option<&'static [&'static str]>;
@@ -139,7 +140,11 @@ const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static 
 }
 
 const fn resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
-    Naming { resolver: Some(Resolver { key, columns, resolve }), ..naming }
+    Naming { resolver: Some(Resolver { key, columns, resolve, pure: true }), ..naming }
+}
+
+const fn varying(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
+    Naming { resolver: Some(Resolver { key, columns, resolve, pure: false }), ..naming }
 }
 
 const fn with_children(naming: Naming, columns: ChildColumns, resolve: ResolveChild) -> Naming {
@@ -151,7 +156,7 @@ const PARTS: [&str; 3] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.ke
 pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), ""),
     naming("wars.casualty-pairs", country(owner_or_pair, "", Part::Key, When::Asked, true), ""),
-    resolved(
+    varying(
         naming("wars.casualty-breakdown", country(owner_war_or_enemy, BREAKDOWN_PARTS, Part::Last, When::Asked, true), BREAKDOWN_PARTS),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
@@ -159,22 +164,22 @@ pub const NAMINGS: &[Naming] = &[
     ),
     naming("wars.territory-transfers", country(every_row, "", Part::Key, When::AtMost("read-hour"), false), ""),
     naming("wars.contributions", country(every_row, "", Part::AfterColon, When::Cell("as-of"), true), ""),
-    resolved(
+    varying(
         naming("wars.war-labels", country(war_or_capitulation, CAPITULATED, Part::Key, When::Asked, true), WAR_LABEL),
         Some(dataset::NAME.key),
         &["label", dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
         native_wars::war_history::named,
     ),
-    resolved(naming("wars.faction-names", None, FACTION_NAME), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
-    resolved(naming("wars.faction-rules", None, FACTION_RULE), Some(dataset::NAME.key), &[dataset::NAME.key, "subtitle"], native_wars::faction_rules::named),
+    varying(naming("wars.faction-names", None, FACTION_NAME), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
+    varying(naming("wars.faction-rules", None, FACTION_RULE), Some(dataset::NAME.key), &[dataset::NAME.key, "subtitle"], native_wars::faction_rules::named),
     resolved(naming("land.leader-choices", None, LEADER), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_choices::named),
-    resolved(
+    varying(
         naming("land.leader-career", None, LEADER),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::ART.key, "rank", "flag"],
         native_land::leader_career::named,
     ),
-    resolved(
+    varying(
         naming("land.division-choices", None, DIVISION),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::ART.key, "flag", "template", "level-name", "awards"],
@@ -194,7 +199,7 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
         native_politics::ideas::named,
     ),
-    resolved(
+    varying(
         naming("research.technologies", None, TECHNOLOGY),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "folder-name"],
@@ -206,13 +211,13 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::ART.key, "scientist", "scientist-art", "specialization"],
         native_research::projects::projects_named,
     ),
-    resolved(
+    varying(
         naming("research.project-names", None, PROJECT),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "specialization"],
         native_research::projects::project_names_named,
     ),
-    resolved(
+    varying(
         naming(
             "air.aces",
             Some(Country { name: "country", paint: "", art: "flag", row: resolved_and_country, refused: "", part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
@@ -402,6 +407,36 @@ impl Columns {
             cells[*at] = cell.clone();
         }
         let row = naming.country.map(|country| (country.row)(key));
+        if matches!(row, None | Some(Row::Resolved | Row::Both))
+            && let Some(resolver) = naming.resolver.filter(|resolver| resolver.pure)
+            && let Some(name_key) = name_key
+        {
+            if let Some(found) = facts.resolved.cells(naming.dataset, name_key, || match (resolver.resolve)(facts, key, Some(name_key), asked) {
+                Some(Named::Cells(found)) => Some(found),
+                _ => None,
+            }) {
+                for (at, cell) in self.resolved.iter().zip(found.iter()) {
+                    if let Some(at) = at {
+                        cells[*at] = cell.clone();
+                    }
+                }
+                if row != Some(Row::Both) {
+                    return;
+                }
+            }
+            let Some(country) = naming.country else { return };
+            let named = match (country.row)(key) {
+                Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
+                Row::Refused | Row::Resolved => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
+                Row::Country | Row::Both => self.country(country, key, cells, asked, &facts.identities, shared),
+            };
+            for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
+                if let Some(at) = at {
+                    cells[at] = cell;
+                }
+            }
+            return;
+        }
         let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved | Row::Both))).and_then(|resolver| (resolver.resolve)(facts, key, name_key, asked));
         let by_country = match answer {
             Some(Named::Cells(found)) => {

@@ -19,7 +19,7 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
 pub const WEAKER: f64 = 4.0;
-pub const AFTER_UPDATE_NS: u64 = 1_000_000;
+pub const AFTER_UPDATE_NS: u64 = 1_600_000;
 pub const PROJECTION_THREADS: usize = 2;
 pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
@@ -765,6 +765,7 @@ impl Dashboard {
             self.waiting.push((generation, deliveries));
         } else {
             self.dropped += deliveries.len() as u64;
+            dashboard_engine::retire::drop_bg(deliveries);
         }
     }
 
@@ -773,7 +774,10 @@ impl Dashboard {
             let part = self.parts.iter_mut().find(|part| part.generation == generation).map(|part| &mut part.page);
             match self.page.as_mut().filter(|_| generation == self.generation).or(part) {
                 Some(page) => self.delivered += deliveries.into_iter().map(|delivery| u64::from(page.deliver(delivery))).sum::<u64>(),
-                None => self.dropped += deliveries.len() as u64,
+                None => {
+                    self.dropped += deliveries.len() as u64;
+                    dashboard_engine::retire::drop_bg(deliveries);
+                }
             }
         }
     }
@@ -803,7 +807,7 @@ impl Dashboard {
         }
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let began = platform::meter::precise_thread_ns();
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
@@ -831,12 +835,12 @@ impl Dashboard {
         if let Some(page) = self.page.as_mut() {
             page.set_reduced(reduced);
             page.set_budget(left());
-            self.stats = page.update(cx, clock, dt, fades, |at, patch| apply(None, at, patch));
+            self.stats = page.update_on(cx, pool, clock, dt, fades, |_| true, |at, patch| apply(None, at, patch));
         }
         for (at, part) in self.parts.iter_mut().enumerate() {
             part.page.set_reduced(reduced);
             part.page.set_budget(left());
-            compared_bytes += part.page.update(cx, &part.track.clock(clock), dt, fades, |index, patch| apply(Some(at), index, patch)).patch_bytes;
+            compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), dt, fades, |_| true, |index, patch| apply(Some(at), index, patch)).patch_bytes;
         }
         for widget in &mut self.widgets {
             let key = match widget.drawn {

@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::batch::{Stored, keep_stored};
-use crate::{AliveAt, Births, CarriedAt, CellsAt, Changed, ColumnAt, History, HourRows, Key, Lifetimes, LogAt, Moves, Refusal, SampledAt, SpansAt, Standings, Upcoming};
+use crate::{AliveAt, Births, CarriedAt, CarriedView, CellsAt, Changed, ColumnAt, History, HourRows, Key, Lifetimes, LogAt, Moves, Refusal, SampledAt, SpansAt, Standings, Upcoming};
 
 #[doc(hidden)]
 pub enum Answer {
@@ -17,6 +17,7 @@ pub enum Answer {
     Log(LogAt),
     Spans(SpansAt),
     Carried(CarriedAt),
+    CarriedView(CarriedView),
     Sampled(SampledAt),
     Standings(Standings),
     Cells(CellsAt),
@@ -88,6 +89,7 @@ answered! {
     Log => LogAt,
     Spans => SpansAt,
     Carried => CarriedAt,
+    CarriedView => CarriedView,
     Sampled => SampledAt,
     Standings => Standings,
     Cells => CellsAt,

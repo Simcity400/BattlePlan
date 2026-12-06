@@ -38,7 +38,6 @@ unify-ahash = { package = "ahash", version = "0.8.12", default-features = false,
 unify-egui-wgpu = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
 unify-egui-wgpu-linux = { package = "egui-wgpu", version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "wayland", "winit", "x11"] }
 unify-egui-winit = { package = "egui-winit", version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
-unify-either = { package = "either", version = "1.18.0", default-features = false, features = ["default", "std", "use_std"] }
 unify-futures-util = { package = "futures-util", version = "0.3.34", default-features = false, features = ["alloc", "async-await", "async-await-macro", "default", "futures-macro", "slab", "std"] }
 unify-getrandom = { package = "getrandom", version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
 unify-hashbrown = { package = "hashbrown", version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
@@ -72,6 +71,7 @@ unify-x11rb = { package = "x11rb", version = "0.13.2", default-features = false,
 playback-clock = { path = "crates/playback-clock" }
 app-state = { path = "crates/app-state" }
 app-shell = { path = "crates/app-shell" }
+app-capture = { path = "crates/app-capture" }
 video-export = { path = "crates/video-export" }
 scene-marks = { path = "crates/scene-marks" }
 scene-style = { path = "crates/scene-style" }
@@ -292,12 +292,14 @@ collector-workers = { path = "crates/collector-workers", default-features = fals
 blake3 = "1"
 bytemuck = "1"
 dashboard = { path = "crates/dashboard" }
+dashboard-battles = { path = "crates/dashboard-battles" }
 dashboard-world = { path = "crates/dashboard-world" }
 dashboard-wars = { path = "crates/dashboard-wars" }
 dashboard-production = { path = "crates/dashboard-production" }
 dashboard-politics = { path = "crates/dashboard-politics" }
 dashboard-players = { path = "crates/dashboard-players" }
 dashboard-naval = { path = "crates/dashboard-naval" }
+dashboard-naval-battles = { path = "crates/dashboard-naval-battles" }
 dashboard-land = { path = "crates/dashboard-land" }
 dashboard-economy = { path = "crates/dashboard-economy" }
 dashboard-air = { path = "crates/dashboard-air" }
@@ -396,6 +398,7 @@ content-reader-military = { path = "crates/content-reader-military" }
 content-reader-politics = { path = "crates/content-reader-politics" }
 content-reader-image = { path = "crates/content-reader-image" }
 content-reader-save = { path = "crates/content-reader-save" }
+content-reader-save-core = { path = "crates/content-reader-save-core" }
 libmimalloc-sys = { version = "0.1.49", default-features = false }
 png = "0.18"
 pollster = "1"
@@ -497,19 +500,15 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = 0
 lto = "off"
 
 [profile.dev.package."*"]
-opt-level = 3
-
-[profile.ci]
-inherits = "dev"
-opt-level = 0
-
-[profile.ci.package."*"]
 opt-level = 1
+
+[profile.release]
+lto = "off"
 
 [profile.release-lto]
 inherits = "release"

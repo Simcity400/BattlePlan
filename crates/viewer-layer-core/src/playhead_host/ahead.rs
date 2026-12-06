@@ -101,7 +101,7 @@ struct Worker {
 
 impl Worker {
     fn new(reading: Reading) -> Self {
-        Self { tables: reading.tables(), declared: BTreeMap::new(), seeded_ticket: 0, at: None }
+        Self { tables: reading.tables().with_follow(recording::Follow::Capped), declared: BTreeMap::new(), seeded_ticket: 0, at: None }
     }
 
     fn step_once(&mut self, shared: &Shared) -> bool {
