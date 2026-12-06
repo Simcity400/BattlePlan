@@ -527,3 +527,4 @@
 526 DivisionKills 64 killed_raw:I64,incomplete_from:OptionalI32
 527 PowerSpendPayments 104 ordinal:U32,known:I64,payments:I64,unknown:I64,uncovered:I64,latest_hour:OptionalI32,latest_sequence:OptionalU64,latest_ordinal:OptionalU32
 528 PowerSpendGains 104 event_hour:OptionalI32,gained:I64,capped:I64,days:I64,unknown_days:I64,unmatched:I64
+529 ProductionLineConversions 96 source:U64,state:U8,latest_hour:I32

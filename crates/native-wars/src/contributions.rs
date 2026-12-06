@@ -61,7 +61,7 @@ const ACTIVE_COL: usize = 8;
 
 pub static CONTRIBUTIONS: Descriptor = Descriptor {
     name: "wars.contributions",
-    version: 1,
+    version: 2,
     title: "War contributions",
     shape: Shape::Table,
     key: "The war (hour.number, see the war column) and the member country's tag and slot (hour.number:TAG#slot); one row for every member of the group the game lists for each war the recording client's viewpoint has fought in this branch, carrying ended wars' last recorded figures with active = 0 and as-of at their last active hour",
@@ -94,7 +94,7 @@ pub static CONTRIBUTIONS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) or during a recording gap; a war whose sides match no group the game lists, or whose participation ledgers or lend-lease histories are not recorded or ambiguous, keeps its members with every measure not recorded and why; a side whose orientation the overview cannot name has its attacking side not recorded; the lend-lease factors come from the recording's own defines and are refused by name when absent; ended wars keep their last recorded figures with active = 0 and as-of at their last observed hour, and a war seen again after a gap is a new war",
+    missing: "The hour is refused, naming why, while the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) or during a recording gap; a war whose sides match no group the game lists, or whose participation ledgers or lend-lease histories are not recorded or ambiguous, keeps its members with every measure not recorded and why; a side whose orientation the overview cannot name has its attacking side not recorded; the lend-lease factors come from the recording's own defines and are refused by name when absent; ended wars keep their last recorded figures with active = 0 and as-of at their last observed hour; a war seen again after a gap or a load is the war that held one of its war relations when last seen, as wars.participants follows it",
 };
 
 const PARTICIPATION_COLUMNS: [&str; 12] = [
@@ -391,13 +391,11 @@ fn measure_cells((s, share): (Scores, i64)) -> [Cell; 12] {
 impl Fold for WarContributions {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.follow.restart();
             self.end_all_active();
         }
         let read = match self.reader.read(at) {
             Ok(read) => read,
             Err(why) => {
-                self.follow.reset();
                 self.end_all_active();
                 self.refuse(format!("War contributions are not known at this hour: {why}"));
                 return;
@@ -434,7 +432,6 @@ impl Fold for WarContributions {
     }
 
     fn gap(&mut self, why: &str) {
-        self.follow.restart();
         self.end_all_active();
         self.refuse(why.to_owned());
     }

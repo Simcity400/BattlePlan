@@ -160,6 +160,7 @@ const fn with_children(naming: Naming, columns: ChildColumns, resolve: ResolveCh
 }
 
 const PARTS: [&str; 3] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key];
+const CATEGORISED_PARTS: [&str; 7] = [dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "factory", "category", "category-art", "category-key"];
 
 pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), ""),
@@ -272,16 +273,16 @@ pub const NAMINGS: &[Naming] = &[
         native_politics::feed::child_named,
     ),
     resolved(naming("politics.power-spending", country(owner_or_part, SPENT, Part::Key, When::Asked, true), SPENT), Some(dataset::NAME.key), &PARTS, native_politics::power_spending::named),
-    resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &PARTS, native_production::repairs::named),
-    resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &PARTS, native_production::losses::named),
-    resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::spending::named),
+    resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::repairs::named),
+    resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::losses::named),
+    resolved(naming("production.spending", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &CATEGORISED_PARTS, native_production::spending::named),
     resolved(naming("production.construction", country(owner_or_part, BUILT, Part::Key, When::Asked, true), BUILT), Some(dataset::NAME.key), &PARTS, native_production::construction::named),
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
-    resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_production::produced_types::named),
+    resolved(naming("production.produced-types", None, PRODUCED_TYPE), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "factory", "category", "category-art", "category-key"], native_production::produced_types::named),
     resolved(
         naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
         Some(dataset::NAME.key),
-        &[dataset::NAME.key, "type-name"],
+        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key"],
         native_production::detail::produced::named,
     ),
 ];
@@ -425,6 +426,12 @@ impl Columns {
             cells[*at] = cell.clone();
         }
         let row = naming.country.map(|country| (country.row)(key));
+        if matches!(row, Some(Row::Country | Row::Empty | Row::Refused)) {
+            let country = [self.name, self.paint, self.art];
+            for at in self.resolved.iter().flatten().filter(|at| !country.contains(&Some(**at))) {
+                cells[*at] = Cell::Empty;
+            }
+        }
         if matches!(row, None | Some(Row::Resolved | Row::Both))
             && let Some(resolver) = naming.resolver.filter(|resolver| resolver.pure)
             && let Some(name_key) = name_key

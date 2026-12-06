@@ -108,6 +108,7 @@ pub const fn cadence(table: TableId) -> Cadence {
         | TableId::IndustrialOrganisationDetails
         | TableId::IndustrialOrganisationPolicies
         | TableId::ProductionLineOutput
+        | TableId::ProductionLineConversions
         | TableId::RocketProductionOutput
         | TableId::Stockpiles
         | TableId::ProductionLicenses

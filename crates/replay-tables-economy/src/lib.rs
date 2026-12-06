@@ -68,6 +68,7 @@ replay_rows::row_ops! {
     ConstructionLineOutput => ConstructionLineOutputRow,
     DivisionEquipmentDeletions => DivisionEquipmentDeletionRow,
     RocketProductionOutput => RocketProductionOutputRow,
+    ProductionLineConversions => ProductionLineConversionRow,
     FuelDemandParts => FuelDemandPartRow,
     FuelAwardRecipients => FuelAwardRecipientRow,
     VariantChanges => VariantChangeRow,

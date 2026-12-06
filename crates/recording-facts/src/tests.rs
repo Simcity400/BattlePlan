@@ -155,34 +155,37 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
     assert!(folder.contains("cannot be read"), "{folder}");
 }
 
+struct Held {
+    layers: content_reader_layers::ResolvedLayers,
+    tables: Option<engine_executable::executable_tables::Tables>,
+    localisation: Option<content_reader_localisation::localisation::Localisation>,
+}
+
+impl crate::definitions::Holder for Held {
+    fn layers(&self) -> Result<&content_reader_layers::ResolvedLayers, String> {
+        Ok(&self.layers)
+    }
+    fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
+        self.tables
+    }
+    fn localisation(&self) -> Result<&content_reader_localisation::localisation::Localisation, String> {
+        self.localisation.as_ref().ok_or_else(|| "no localisation in this test".to_owned())
+    }
+    fn politics(&self) -> Result<crate::definitions::Politics<'_>, String> {
+        Err("no politics in this test".to_owned())
+    }
+    fn events(&self) -> Result<&content_reader_events::events::LazyEvents, String> {
+        Err("no events in this test".to_owned())
+    }
+}
+
 #[test]
 fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by_name_without_its_registries() {
-    struct Held {
-        layers: content_reader_layers::ResolvedLayers,
-        tables: Option<engine_executable::executable_tables::Tables>,
-    }
-    impl crate::definitions::Holder for Held {
-        fn layers(&self) -> Result<&content_reader_layers::ResolvedLayers, String> {
-            Ok(&self.layers)
-        }
-        fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
-            self.tables
-        }
-        fn localisation(&self) -> Result<&content_reader_localisation::localisation::Localisation, String> {
-            Err("no localisation in this test".to_owned())
-        }
-        fn politics(&self) -> Result<crate::definitions::Politics<'_>, String> {
-            Err("no politics in this test".to_owned())
-        }
-        fn events(&self) -> Result<&content_reader_events::events::LazyEvents, String> {
-            Err("no events in this test".to_owned())
-        }
-    }
     let root = std::env::temp_dir().join(format!("recording-facts-faction-templates-{}", std::process::id()));
     let path = root.join("common/factions/templates/a.txt");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "zz_pact = { name = ZZ_PACT visible = { always = yes } }").unwrap();
-    let held = |tables| Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables };
+    let held = |tables| Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables, localisation: None };
     let on_worker = |held: Held| std::thread::spawn(move || crate::definitions::Decoded::default().faction_template(&held, "zz_pact", &mut |_| Ok(None))).join();
     let read = on_worker(held(Some(content_reader_script::test_game::tables())));
     let without = on_worker(held(None));
@@ -213,4 +216,57 @@ fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by
     assert_eq!(read, Err("Faction template \"zz_pact\": no localisation in this test".to_owned()), "the template is found and only its name waits on the localisation");
     let without = without.expect("a recording with no tables is refused, never a panic");
     assert!(without.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES)), "the missing registries are named: {without:?}");
+}
+
+#[test]
+fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_content() {
+    let root = std::env::temp_dir().join(format!("recording-facts-faction-goals-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (file, text) in [
+        ("common/factions/goals/zz_goals.txt", "zz_goal_unity = { name = ZZ_GOAL_UNITY_NAME description = ZZ_GOAL_UNITY_DESC category = long_term }\nzz_goal_scripted = { name = ZZ_GOAL_SCRIPTED_NAME category = medium_term }\n"),
+        ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZ_GOAL_UNITY_NAME:0 \"Unity of the Pact\"\n ZZ_GOAL_UNITY_DESC:0 \"Stand together across every front.\"\n ZZ_GOAL_SCRIPTED_NAME:0 \"[Root.GetName] Pledge\"\n LONG_TERM:0 \"Long Term\"\n"),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap();
+    let localisation = content_reader_localisation::localisation::read(&layers, "english").unwrap();
+    let held = Held { layers, tables: Some(content_reader_script::test_game::tables()), localisation: Some(localisation) };
+    let decoded = crate::definitions::Decoded::default();
+    let unity = decoded.faction_goal_details(&held, "zz_goal_unity", &mut |_| Ok(None));
+    let scripted = decoded.faction_goal_details(&held, "zz_goal_scripted", &mut |_| Ok(None));
+    let absent = decoded.faction_goal_details(&held, "zz_goal_absent", &mut |_| Ok(None));
+    std::fs::remove_dir_all(&root).unwrap();
+    let unity = unity.expect("the recording's goals are read").expect("the goal is defined");
+    assert_eq!(unity.name, Ok("Unity of the Pact".to_owned()));
+    assert_eq!(unity.description, Ok(Some("Stand together across every front.".to_owned())));
+    assert_eq!((unity.term.as_deref(), unity.term_name.as_deref()), (Some("long_term"), Some("Long Term")));
+    let scripted = scripted.expect("the recording's goals are read").expect("the goal is defined");
+    assert!(scripted.name.as_ref().is_err_and(|why| why.contains("[Root.GetName]")), "a name the game evaluates at the hour is not named, with why: {:?}", scripted.name);
+    assert_eq!(scripted.description, Ok(None), "a goal with no description has none");
+    assert_eq!((scripted.term.as_deref(), scripted.term_name.as_deref()), (Some("medium_term"), None), "a term the localisation does not name is kept unnamed");
+    assert_eq!(absent, Ok(None), "a goal the content does not define is absent, not refused");
+}
+
+#[test]
+fn an_equipment_type_s_production_category_falls_back_to_its_archetype_as_the_game_does() {
+    let root = std::env::temp_dir().join(format!("recording-facts-categories-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let path = root.join("common/units/equipment/zz.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "equipments = { zz_chassis = { is_archetype = yes interface_category = interface_category_armor } zz_chassis_1 = { archetype = zz_chassis } zz_chassis_own = { archetype = zz_chassis interface_category = interface_category_land } zz_bare = { is_archetype = yes } }",
+    )
+    .unwrap();
+    let held = Held { layers: content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap(), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let decoded = crate::definitions::Decoded::default();
+    let category = |token: &str| decoded.equipment_category(&held, token);
+    let read = [category("zz_chassis"), category("zz_chassis_1"), category("zz_chassis_own"), category("zz_bare")];
+    let absent = category("zz_absent");
+    std::fs::remove_dir_all(&root).unwrap();
+    let armor = Ok(Some("interface_category_armor".to_owned()));
+    assert_eq!(read, [armor.clone(), armor, Ok(Some("interface_category_land".to_owned())), Ok(None)]);
+    assert!(absent.is_err_and(|why| why.contains("zz_absent")), "a type the content lacks is refused by name");
 }

@@ -35,7 +35,7 @@ const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "IC spe
     .decimals(5)
     .unit("IC");
 
-const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
+const COLUMNS: [ColumnSpec; 12] = tree::categorised(SPENT);
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
@@ -113,7 +113,7 @@ const JOINED: u8 = 0;
 const STALE: u8 = 1;
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    tree::part_cells(facts, key?).map(Named::Cells)
+    tree::categorised_cells(facts, key?).map(Named::Cells)
 }
 
 pub(crate) fn put_spent(spent: &Option<i64>, w: &mut Writer) {
@@ -415,7 +415,7 @@ impl Kinds {
         arch
     }
 
-    pub(crate) fn part(&self, names: &Names, lexical: &In<'_>, token: u32) -> Part {
+    pub(crate) fn part(&self, names: &Names, definitions: &Definitions, lexical: &In<'_>, token: u32) -> Part {
         if token == 0 {
             return Part::named(MID_NO_TYPE, "~type", TYPE_NOT_RECORDED, None);
         }
@@ -428,7 +428,7 @@ impl Kinds {
             Part::missing(code, key, &lexical.refusal(TableId::LexicalTokens))
         } else {
             match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
-                Some(Ok(spelling)) => Part::looked(code, key, names, spelling),
+                Some(Ok(spelling)) => Part::looked(code, key, names, definitions, spelling),
                 Some(Err(_)) => Part::missing(code, key, "The equipment type token is not UTF-8"),
                 None => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
             }
@@ -446,6 +446,7 @@ pub struct Spending {
     scope: Scope,
     refits: bool,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     designs: Designs,
     kinds: Kinds,
     fields: Fields,
@@ -471,6 +472,7 @@ impl Spending {
             scope,
             refits,
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
+            definitions,
             names,
             kinds: Kinds::new(),
             fields: Fields::new(),
@@ -594,7 +596,7 @@ impl Spending {
         let definitions = at.input(DEFINITIONS);
         let lexical = at.input(LEXICAL);
         let scope = self.scope;
-        let mut tree = Tree::default();
+        let mut tree = Tree::categorised(Arc::clone(&self.names));
         let mut equipment: Result<(), &'static str> = Ok(());
         let mut unproven = false;
         let mut leaves: BTreeMap<(u64, Option<OutputPurpose>), (Acc, u32)> = BTreeMap::new();
@@ -642,7 +644,7 @@ impl Spending {
                     let Some(value) = acc.value() else { continue };
                     let domain = self.kinds.domain(&definitions, variant);
                     let design = design_part(&mut self.designs, at, holders, variant);
-                    let kind = self.kinds.part(&self.names, &lexical, self.kinds.archetype(&definitions, *archetype, variant));
+                    let kind = self.kinds.part(&self.names, &self.definitions, &lexical, self.kinds.archetype(&definitions, *archetype, variant));
                     let path = match (domain, purpose) {
                         (None, Some(purpose)) => [unresolved(), purpose_part(scope, purpose, true), design],
                         (None, None) => [unresolved(), kind, design],

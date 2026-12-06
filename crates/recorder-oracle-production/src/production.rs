@@ -423,6 +423,8 @@ mod line_output;
 #[cfg(test)]
 use line_output::LINE_OUTPUT_TABLES;
 pub use line_output::compare_line_output;
+mod conversions;
+pub use conversions::compare_conversions;
 
 fn compare_available_variants(
     frame: &DecodedFrame,
