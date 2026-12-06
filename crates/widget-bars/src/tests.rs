@@ -465,8 +465,8 @@ fn stacked_parts_carry_inline_labels() {
     b.share_row("supply", who("Supply", 0), known(100), [(Arc::from("full"), known(72)), (Arc::from("low"), known(20))]);
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 480.0, 120.0));
-    let dark = kit.cx().ink(ColourRole::SurfaceCanvas);
-    assert!(d.layout.visible[0].marks.iter().any(|m| matches!(m, Mark::Text { text, ink, .. } if glyph_string(text) == "72%" && *ink == dark)), "a segment shows its share alone");
+    let fill_inks = [kit.cx().ink(ColourRole::FillInkLight), kit.cx().ink(ColourRole::FillInkDark)];
+    assert!(d.layout.visible[0].marks.iter().any(|m| matches!(m, Mark::Text { text, ink, .. } if glyph_string(text) == "72%" && fill_inks.contains(ink))), "a segment shows its share alone, in a fill ink");
     let mut p = panel(&kit, (480.0, 120.0));
     p.set_model(m, None);
     assert!(p.rebuild(&kit.cx(), Fades::NONE));
@@ -1428,6 +1428,27 @@ fn top_n_ends_at_the_last_included_row() {
     let l = layout_of(&kit, &m, None, 600.0, 300.0);
     assert_eq!(l.shown, 2);
     assert_eq!(l.visible.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["north", "a"]);
+}
+
+#[test]
+fn italys_value_inside_its_army_size_bar_is_light_ink_in_both_themes() {
+    let italy = Paint::Recorded(scene_marks::Color::rgba(0x20, 0x51, 0x20, 255));
+    for mode in [Mode::Dark, Mode::Light] {
+        let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.55 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let mut b = BarsBuilder::race(1, "Manpower", Format::Integer);
+        b.row("ITA#16", Who::named("Greater Italy", italy), known(2_951_060));
+        b.row("JAP#48", who("Imperial Japan", 3), known(2_832_600));
+        b.row("GER#1", who("German Reich", 1), known(2_750_520));
+        b.ranked();
+        let m = b.build().unwrap();
+        let l = Bars::layout(&m, None, &BarsState::default(), Rect::new(10.0, 0.0, 410.0, 300.0), &cx);
+        let row = l.visible.iter().find(|p| p.key.as_str() == "ITA#16").unwrap();
+        let ink = row.marks.iter().find_map(|m| if let Mark::Text { axis: Some(0), text, ink, .. } = m { (glyph_string(text) == "2,951,060").then_some(*ink) } else { None });
+        assert_eq!(ink, Some(cx.ink(ColourRole::FillInkLight)), "{mode:?}: Italy's figure, drawn inside its dark green bar, is light like every other bar's");
+    }
 }
 
 #[test]

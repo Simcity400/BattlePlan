@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
 use scene_marks::{Color, Corners, Hatch, Key, Point, Rect, ShapedText, Stamp, Tween};
-use scene_style::{BarsStyle, ColourRole, Density, Mode, SpaceRole, TypeRole};
+use scene_style::{BarsStyle, ColourRole, Density, SpaceRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline, readable_on};
 use widget_core::fit::{Priority, Slot, allocate, longest_indices, use_alt_for_group_with};
 use widget_core::format::{FormatOptions, format_text};
@@ -1573,7 +1573,7 @@ fn place(
     }
 
     let ink = cx.ink(st.primary_ink);
-    let dark_ink = if cx.tokens.mode == Mode::Dark { cx.ink(ColourRole::SurfaceCanvas) } else { ink };
+    let (light_ink, dark_ink) = (cx.ink(ColourRole::FillInkLight), cx.ink(ColourRole::FillInkDark));
     let muted = cx.ink(st.secondary_ink);
     let colour = cell(t, i, cols.paint).paint().map_or_else(|| cx.ink(st.missing_mark), |p| p.resolve(cx.tokens));
     let (head_stamp, name_missing, spoken_name, art_unshown) = match earlier {
@@ -1744,7 +1744,7 @@ fn place(
                         let x0 = end_px + st.value_gap;
                         r.text(Some(0), end, shifted, lead, (x0, x0 + label_w));
                     } else {
-                        let on = if in_shortage { ink } else { readable_on(bar_colour, cx.ink(ColourRole::TextOnAccent), dark_ink) };
+                        let on = if in_shortage { ink } else { readable_on(bar_colour, light_ink, dark_ink) };
                         let shifted = widget_core::ctx::shifted(text, -(label_w + st.value_inside_pad));
                         let x1 = end_px - st.value_inside_pad;
                         r.text(Some(0), end, shifted, on, (x1 - label_w, x1));
@@ -1829,7 +1829,7 @@ fn place(
                         let px = a.px(x1) - a.px(x0) - st.segment_gap;
                         let st_ = share.text();
                         if spec.segment_labels && px >= st.segment_label_min {
-                            let label_ink = readable_on(pc, cx.ink(ColourRole::TextOnAccent), dark_ink);
+                            let label_ink = readable_on(pc, light_ink, dark_ink);
                             let shaped = cx.shape(&st_.drawn, st.segment_label_font, None);
                             if shaped.width <= px - st.segment_label_pad - st.segment_label_pad {
                                 let w = shaped.width;
