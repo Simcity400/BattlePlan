@@ -1212,8 +1212,9 @@ fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
         }
     }
     let rank = |t: &Tokens| (t.followers.rank_follower.interval_count, t.followers.rank_follower.min_ms, t.followers.rank_follower.max_ms);
-    assert_eq!(rank(&snappy), (2, 60, 200));
-    assert_eq!(rank(&cinematic), (2, 213, 711));
+    assert_eq!(rank(&smooth), (2, 520, 520));
+    assert_eq!(rank(&snappy), (2, 260, 260));
+    assert_eq!(rank(&cinematic), (2, 924, 924));
     let axis = |t: &Tokens| (t.followers.axis_follower.grow_ratio, t.followers.axis_follower.shrink_ratio, t.followers.axis_follower.shrink_delay_ms);
     assert_eq!(axis(&snappy), (0.4, 0.18, 200));
     assert_eq!(axis(&cinematic), (0.4, 0.18, 711));
