@@ -60,6 +60,13 @@ pub struct Ranked {
     pub down: Key,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RankedSlots {
+    pub plate: SlotId,
+    pub up: SlotId,
+    pub down: SlotId,
+}
+
 impl Ranked {
     pub fn keys(&self) -> impl Iterator<Item = Key> {
         [Some(self.row), self.with.0, self.with.1].into_iter().flatten()
@@ -595,10 +602,10 @@ impl<T: Hash + Clone> Out<T> {
         slot
     }
 
-    pub fn ranked(&mut self, ranked: Ranked) -> [SlotId; 3] {
+    pub fn ranked(&mut self, ranked: Ranked) -> RankedSlots {
         self.record(Declaration::Ranked(ranked));
         let hidden = Transform::IDENTITY.with_opacity(0.0);
-        [ranked.plate, ranked.up, ranked.down].map(|key| self.b.slot(key, hidden))
+        RankedSlots { plate: self.b.slot(ranked.plate, hidden), up: self.b.slot(ranked.up, hidden), down: self.b.slot(ranked.down, hidden) }
     }
 
     pub fn length(&mut self, key: Key, length: Tween<f32>) {

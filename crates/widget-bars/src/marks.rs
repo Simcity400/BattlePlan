@@ -1,12 +1,10 @@
-use std::hash::{DefaultHasher, Hash, Hasher};
-
-use scene_marks::{ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, Stamp, Tween};
+use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::out::{TickLabel, Ticks};
-use scene_style::{ShadowLayer, TypeRole};
+use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, legend, shadow, sort_arrow, triangle};
+use widget_core::paint::{band, focus_ring, legend, lift_plate, rank_cues, sort_arrow};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
 
@@ -26,15 +24,6 @@ struct Cue {
 
 fn cue_keys(row: &str) -> Cue {
     Cue { plate: Key::of(("bars", "lift", row)), up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
-}
-
-fn plate_stamp(rect: Rect, radius: f32, fill: Color, layers: &[ShadowLayer]) -> Stamp {
-    let mut h = DefaultHasher::new();
-    ([rect.x0, rect.y0, rect.x1, rect.y1, radius].map(f32::to_bits), fill).hash(&mut h);
-    for s in layers {
-        ([s.x, s.y, s.blur, s.spread].map(f32::to_bits), Color::from(s.colour)).hash(&mut h);
-    }
-    Stamp::of(h.finish())
 }
 
 fn segmented(marks: &[Mark], axis: usize) -> bool {
@@ -121,36 +110,22 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
-            let [plate, _, _] = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, reach: p.height, plate: keys.plate, up: keys.up, down: keys.down });
-            out.b.set_slot(plate);
-            let rect = Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height);
-            let radius = cx.radius(st.lift_radius);
-            let layers = cx.tokens.elevation.get(st.lift_shadow);
-            let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
-            out.group(keys.plate.child("group"), plate_stamp(rect, radius, fill, &layers), |out| {
-                shadow(out, keys.plate.child("shadow"), rect, radius, &layers);
-                out.b.rect(keys.plate.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
-            });
+            let slots = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, reach: p.height, plate: keys.plate, up: keys.up, down: keys.down });
+            out.b.set_slot(slots.plate);
+            lift_plate(out, keys.plate, Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height), cx);
             keys
         });
         out.b.set_slot(row_slot);
         if p.head > 0 {
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
         }
-        out.group(p.ids.group, p.stamp, |out| {
-            row(l, p, &bars, cx, out);
-            if let Some(keys) = cue.filter(|_| cued) {
-                let size = st.rank_cue_size;
-                let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
-                let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
-                let up = out.b.select_slot(keys.up);
-                out.b.set_slot(up);
-                triangle(out, keys.up.child("mark"), mark, true, cx.ink(st.rank_up_mark));
-                let down = out.b.select_slot(keys.down);
-                out.b.set_slot(down);
-                triangle(out, keys.down.child("mark"), mark, false, cx.ink(st.rank_down_mark));
-            }
-        });
+        out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
+        if let Some(keys) = cue.filter(|_| cued) {
+            let size = st.rank_cue_size;
+            let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
+            let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
+            rank_cues(out, keys.plate.child("cues"), (keys.up, keys.down), mark, cx);
+        }
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
