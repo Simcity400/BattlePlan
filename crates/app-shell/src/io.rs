@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use app_state::document::{Document, Stored};
 use app_state::library::Entry;
-use app_state::session::{Branch, Evidence, Join, JoinChoice, Notice, Recording, RecordingId};
+use app_state::session::{Recording, RecordingId};
 use dashboard_engine::{Delivery, Live, Progress, Read, Request, Store, Wanted};
 use dataset::Instance;
 use playback_clock::Extent;
@@ -30,11 +30,7 @@ pub fn baked(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: Op
 
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
-    if crate::native::is_native(path) {
-        return crate::native::campaign(path).map_err(io::Error::other);
-    }
-    let campaign = replay::campaign::Replay::read_campaign_id(path)?;
-    Ok(RecordingId(campaign.iter().map(|byte| format!("{byte:02x}")).collect()))
+    crate::native::campaign(path).map_err(io::Error::other)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,53 +451,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
     let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     between()?;
-    let read = if crate::native::is_native(path) { open_native(path, id, cache, joins) } else { (|| -> Result<(Recording, Reader), String> {
-    let mut choices = std::collections::BTreeMap::new();
-    for (segment, parent) in joins {
-        let (Ok(segment), Ok(parent)) = (segment.parse::<u64>(), parent.parse::<u64>()) else {
-            return Err(format!("The saved history choice {segment} → {parent} names a history this recording cannot hold."));
-        };
-        choices.insert(segment, parent);
-    }
-    let dashboard_base::opened::Indexed { source, metadata, stretches } = dashboard_base::stamps::span("open: recording index", || dashboard_base::opened::index(path, &choices)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
-    let segments: HashMap<u64, Segments> = stretches.into_iter().collect();
-    let replay = (source.replay(), source.key().revision.clone());
-    crate::missing::log_changed("recorded with DLC", &[], &replay.0.identity.dlc.iter().map(|dlc| dlc.id.clone()).collect::<Vec<_>>());
-    let mut branches = Vec::with_capacity(metadata.branches.len());
-    for branch in &metadata.branches {
-        let id = branch.id.parse::<u64>().map_err(|_| format!("The recording names a history “{}” this BattlePlan cannot read.", branch.id))?;
-        let gaps = branch.gaps.iter().map(|gap| Extent { first: gap.first_hour, last: gap.last_hour }).collect();
-        let joins = branch.joins.iter().map(|join| Join {
-            segment: join.segment_id.clone(),
-            at: join.hour,
-            evidence: match join.evidence {
-                dashboard_core::dto::JoinEvidence::Counters | dashboard_core::dto::JoinEvidence::Only | dashboard_core::dto::JoinEvidence::Process => Evidence::Confirmed,
-                dashboard_core::dto::JoinEvidence::Unconfirmed => Evidence::Unconfirmed,
-                dashboard_core::dto::JoinEvidence::Unrecorded => Evidence::Unrecorded,
-                dashboard_core::dto::JoinEvidence::Chosen => Evidence::Chosen,
-            },
-            parent: join.parent_id.clone(),
-            choices: join.choices.iter().map(|choice| JoinChoice { segment: choice.segment_id.clone(), extent: Extent { first: choice.first_hour, last: choice.last_hour } }).collect(),
-        });
-        let fork = branch.fork.as_ref().map(|fork| fork.hour);
-        branches.push(Branch { id, extent: Extent { first: branch.first_hour, last: branch.last_hour }, gaps, fork, joins: joins.collect(), main: branch.main });
-    }
-    let mut notices = Vec::new();
-    if let Some(partial) = &metadata.partial {
-        notices.push(Notice::Partial { detail: partial.reason.clone() });
-    }
-    if let Some(damaged) = &metadata.damaged {
-        notices.push(Notice::Damaged { parts: u32::try_from(damaged.parts).unwrap_or(u32::MAX), detail: damaged.reasons.join(" ") });
-    }
-    notices.extend(metadata.build_warnings.iter().map(|warning| Notice::UnrecognisedBuild { version: warning.clone() }));
-    notices.extend(viewer::embed::omitted(&replay.0).map(|omits| Notice::MapOnly { omits: omits.to_owned() }));
-    notices.extend(dashboard_base::opened::unverified(&source).map(|warning| Notice::UnrecognisedBuild { version: warning }));
-    let identity = dataset::revision_identity(replay.0.recording().revision().into());
-    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
-    let player_slot = metadata.player_country_id.as_deref().and_then(|id| id.parse::<u32>().ok());
-    let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), player_slot, branches, notices };
-    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: Some(replay), source: Some(source), segments, opened: Mutex::default(), countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default(), unheld: Arc::default(), native: None }))
-    })() };
+    let read = open_native(path, id, cache, joins);
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
@@ -509,20 +459,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
 }
 
 pub fn admit(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
-    use std::io::Read as _;
-    off_frame();
-    let mut header = [0; recording_format::header::HEADER_BYTES];
-    let checked = match std::fs::File::open(path) {
-        Ok(mut file) => match file.read_exact(&mut header) {
-            Ok(()) => recording_format::header::check(&header),
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(recording_format::refused::Refused::NotARecording),
-            Err(error) => Err(error.into()),
-        },
-        Err(error) => Err(error.into()),
-    };
-    checked.map_err(|refused| format!("{}: {}: {refused}", path.display(), refused.name()))?;
-    let id = crate::native::campaign(path)?;
-    open_native(path, id, cache, joins)
+    open(path, cache, joins)
 }
 
 pub fn reopen(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
@@ -530,9 +467,6 @@ pub fn reopen(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> R
     let once = || -> Result<(Recording, Reader), String> {
         if !path.exists() {
             return Err(format!("The recording {} {GONE}.", path.display()));
-        }
-        if !crate::native::is_native(path) {
-            return Err(NOT_A_RECORDING.into());
         }
         let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
         open_native(path, id, cache, joins)
@@ -729,7 +663,7 @@ mod scan_tests {
     }
 
     fn healthy(path: &Path, campaign: &[u8]) {
-        dashboard_base::test_fixtures::bakeable_recording(path, campaign, 2);
+        dashboard_base::test_fixtures::bakeable_native_recording(path, campaign, 2);
     }
 
     #[test]

@@ -475,9 +475,9 @@ fn an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_se
     let _serial = serial();
     let dir = Scratch::new("old");
     let path = dir.0.join("old.battleplan");
-    dashboard_base::test_fixtures::bakeable_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    std::fs::write(&path, [b"H4COLUMN".as_slice(), &12u32.to_le_bytes()].concat()).unwrap();
     let refused = app_shell::io::admit(&path, &dir.0.join("cache"), &app_state::session::Joins::new()).err().expect("an old-format recording is refused");
-    assert!(refused.contains("older recording format") && refused.contains(recording_format::refused::OLDER_FORMAT), "{refused}");
+    assert!(refused.contains("BattlePlan recording format 12 is no longer supported."), "{refused}");
     let (data, out, path_text) = (dir.0.join("data").to_string_lossy().into_owned(), dir.0.join("old.mp4").to_string_lossy().into_owned(), path.to_string_lossy().into_owned());
     for args in [
         command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "1", "--to-hour", "9", "--data", &data, "--out", &out]),
@@ -485,7 +485,7 @@ fn an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_se
     ] {
         let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
         let why = app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().expect("the command refuses an old-format recording");
-        assert!(why.contains("older recording format"), "{why}");
+        assert!(why.contains("BattlePlan recording format 12 is no longer supported."), "{why}");
         assert_eq!((lab.devices, lab.workers), (0, 0), "no graphics device and no encoder worker were set up");
     }
     assert_eq!(dir.names(), ["old.battleplan"], "nothing was written beside the recording");
