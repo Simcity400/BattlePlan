@@ -50,17 +50,17 @@ struct Leaving {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Ease {
-    to: [Follower; 4],
+    to: [Follower; scene_marks::NUDGE_LANES],
     shade: Follower,
 }
 
 impl Ease {
-    fn at(to: [f32; 4], shade: f32) -> Self {
+    fn at(to: scene_marks::Lanes, shade: f32) -> Self {
         let rest = |position: f32| Follower { position, velocity: 0.0 };
         Self { to: to.map(rest), shade: rest(shade) }
     }
 
-    fn nudge(&self, to: [f32; 4], shade: f32) -> Nudge {
+    fn nudge(&self, to: scene_marks::Lanes, shade: f32) -> Nudge {
         Nudge { by: std::array::from_fn(|i| self.to[i].position - to[i]), shade: self.shade.position - shade }
     }
 }
@@ -166,7 +166,7 @@ impl Pose {
             let floor = reached.get(&axis.key).copied().unwrap_or(data);
             let target = axis.target.max(data);
             let rest = AxisFollower::at(target.max(floor));
-            let fitted = axis.target <= data && aimed.get(&axis.key).is_some_and(|&a| a > 0.0 && (a - data).abs() <= data * 1e-4);
+            let fitted = axis.target <= data && aimed.get(&axis.key).is_some_and(|&a| a > 0.0 && (a - data).abs() <= data * scene_marks::AXIS_FIT_TOLERANCE);
             let before = self.axes.get(&axis.key).copied().unwrap_or(rest);
             let follower = self.axes.entry(axis.key).or_insert(rest);
             if snap {

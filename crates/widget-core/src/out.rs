@@ -74,7 +74,7 @@ pub struct Length {
 pub struct Eased {
     pub key: Key,
     pub within: Key,
-    pub to: Tween<[f32; 4]>,
+    pub to: Tween<scene_marks::Lanes>,
     pub shade: Tween<f32>,
 }
 
@@ -92,10 +92,10 @@ impl Eased {
     }
 
     pub fn shade(key: Key, within: Key, t: Tween<f32>) -> Self {
-        Self { key, within, to: Tween::from([0.0; 4]), shade: t }
+        Self { key, within, to: Tween::from([0.0; scene_marks::NUDGE_LANES]), shade: t }
     }
 
-    pub fn at(&self, fraction: f32) -> ([f32; 4], f32) {
+    pub fn at(&self, fraction: f32) -> (scene_marks::Lanes, f32) {
         let lerp = |a: f32, b: f32| a + (b - a) * fraction;
         (std::array::from_fn(|i| lerp(self.to.from[i], self.to.to[i])), lerp(self.shade.from, self.shade.to))
     }

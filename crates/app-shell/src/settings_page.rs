@@ -27,6 +27,7 @@ pub const CANCEL_FILE: &str = "Stop";
 pub const SETTINGS: &str = "Settings";
 pub const CLOSE_SETTINGS: &str = "Close Settings";
 pub const SEARCH_SETTINGS: &str = "Search";
+pub const SEARCH_SETTINGS_LABEL: &str = "Search Settings";
 pub const NO_SETTINGS_MATCH: &str = "No matching settings.";
 pub const DETECT_FOLDERS: &str = "Detect Folders";
 pub const EXPORT_ENCODING: &str = "Export";
@@ -251,7 +252,7 @@ fn settings_search_row(ui: &mut egui::Ui, kit: &Kit, query: &mut String, has_res
             .vertical_align(egui::Align::Center)
             .desired_width(field_rect.width()),
     );
-    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search Settings"));
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, SEARCH_SETTINGS_LABEL));
     if row.clicked() {
         field.request_focus();
     }

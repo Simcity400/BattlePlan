@@ -47,7 +47,7 @@ pub use builder::{
     SlotId, Stamp, Stroke, RampId,
 };
 pub use fault::{Fault, FaultKind, Faults};
-pub use geom::{Color, Nudge, Point, Rect, Transform, Tween, Wave};
+pub use geom::{Color, Lanes, Nudge, Point, Rect, Transform, Tween, Wave, AXIS_FIT_TOLERANCE, NUDGE_LANES};
 pub use key::{Key, KeyMap, StableHasher};
 pub use pick::Reach;
 pub use scene::{Fades, Hit, Patch, Presented, ReconcileStats, Run, Scene, WidgetState};
