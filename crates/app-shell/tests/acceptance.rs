@@ -4438,14 +4438,15 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
 
 #[test]
 fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
+    use app_shell::popovers::{DATE_RANGE, FIXED, LIVE, UP_TO_A_DATE, WHOLE_CAMPAIGN};
     let run = Run::new("time-menu-modes");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let steps = script([
         opened(&recording),
         vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "snapshot": run.path("open-live.json") })],
-        vec![json!({ "press": "Pin To A Date…" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("pinned.json") })],
-        vec![json!({ "press": "Date Range…" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("range.json") })],
+        vec![json!({ "press": UP_TO_A_DATE }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("pinned.json") })],
+        vec![json!({ "press": DATE_RANGE }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("range.json") })],
         vec![
             app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 4, "to": 24 } } }] } })),
             frames(2),
@@ -4453,8 +4454,8 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
             frames(2),
             json!({ "snapshot": run.path("range-set.json") }),
         ],
-        vec![json!({ "press": "Whole Campaign" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("campaign.json") })],
-        vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "press": "Live" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("back-live.json") })],
+        vec![json!({ "press": WHOLE_CAMPAIGN }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("campaign.json") })],
+        vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "press": "From Campaign Start" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("back-live.json") })],
         vec![
             app(json!({ "Frames": { "Set": [1, { "Time": { "Pin": 9999 } }] } })),
             frames(2),
@@ -4476,10 +4477,11 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
     let end = run.play(steps, &[]);
     let open_live = run.snapshot("open-live.json");
     assert_eq!(open_live["popover"].as_u64(), Some(1));
-    assert!(find(&open_live, "Live").is_some() && find(&open_live, "Whole Campaign").is_some() && find(&open_live, "Pin To A Date…").is_some() && find(&open_live, "Date Range…").is_some(), "{:?}", labels(&open_live));
+    let offered: Vec<String> = labels(&open_live).into_iter().skip_while(|label| label != LIVE).collect();
+    assert_eq!(offered, [LIVE, "From Campaign Start", "Last Year", "Last 3 Months", "Last Month", FIXED, WHOLE_CAMPAIGN, UP_TO_A_DATE, DATE_RANGE], "a Lines view offers its live windows and then its fixed modes");
 
     let pinned = run.snapshot("pinned.json");
-    assert_eq!(pinned["popover"].as_u64(), Some(1), "choosing Pin To A Date keeps the time popover open");
+    assert_eq!(pinned["popover"].as_u64(), Some(1), "choosing Up To A Date keeps the time popover open");
     assert!(find(&pinned, "Pin To Now").is_some(), "{:?}", labels(&pinned));
 
     let range = run.snapshot("range.json");
@@ -4494,7 +4496,7 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
     assert!(campaign["popover"].is_null(), "choosing Whole Campaign closes the time popover");
 
     let back_live = run.snapshot("back-live.json");
-    assert!(back_live["popover"].is_null(), "choosing Live closes the time popover");
+    assert!(back_live["popover"].is_null(), "choosing a live window closes the time popover");
 
     let outside_pin = run.snapshot("outside-pin.json");
     assert_eq!(widget(&outside_pin, 1)["body"], "not-recorded");
