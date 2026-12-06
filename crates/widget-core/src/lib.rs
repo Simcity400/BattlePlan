@@ -32,7 +32,7 @@ pub use fixed::{Fixed, NumberError, Overflow, Ratio, Scale};
 pub use format::{
     Format, FormatError, FormatOptions, Formatted, Look, NumberFormat, Percent, format_value,
 };
-pub use frame::{CountryChip, FrameContent, FrameControl, StaticTime, TimeChip, ViewSwitch};
+pub use frame::{BackChip, CountryChip, FrameContent, FrameControl, StaticTime, TimeChip, ViewSwitch};
 pub use icons::Icon;
 pub use model::{Cell, Codec, Column, Model, Paint, Refusal, RowKey, Scalars, Spec, Table, Valid};
 pub use list::{ListEvent, ListRules, ListState, Rows};

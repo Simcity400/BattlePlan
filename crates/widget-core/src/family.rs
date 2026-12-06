@@ -79,6 +79,15 @@ pub trait Family {
         false
     }
 
+    fn back(state: &Self::State) -> Option<crate::BackChip> {
+        let _ = state;
+        None
+    }
+
+    fn leave(state: &Self::State) -> Self::State {
+        state.clone()
+    }
+
     fn retime(model: &Self::Model, layout: &Self::Layout, hour: i32) -> Option<<Self::Model as crate::model::Model>::Delta> {
         let _ = (model, layout, hour);
         None

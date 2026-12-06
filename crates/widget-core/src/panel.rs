@@ -398,7 +398,7 @@ impl<F: Family> Panel<F> {
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
         let shows = state_body.shows_picture();
         let held = self.held(cx);
-        let presented = presented(&self.frame, self.steady, self.playing, held);
+        let presented = backed(presented(&self.frame, self.steady, self.playing, held), F::back(&self.state));
         let unchanged = self.frame_inputs.as_ref().is_some_and(|f| {
             f.content == *presented && f.size == self.size && f.shows == shows && f.hover == self.hover && f.lit == self.lit() && f.reduced == self.reduced
         });
@@ -631,6 +631,15 @@ impl<F: Family> Panel<F> {
         intents
     }
 
+    fn went_back(&mut self) -> Vec<Intent> {
+        let state = F::leave(&self.state);
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+        Vec::new()
+    }
+
     fn set_hover(&mut self, hover: Option<FrameControl>) {
         if self.hover != hover {
             self.hover = hover;
@@ -688,6 +697,7 @@ impl<F: Family> Panel<F> {
                 subject: Some(std::sync::Arc::from("icon")),
                 hour: None,
             }],
+            Some(Target::Frame(FrameControl::Back)) if primary && pressed == Some(Target::Frame(FrameControl::Back)) => self.went_back(),
             Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![Intent::Control(*c)],
             Some(Target::Action(a)) if primary && pressed.as_ref() == Some(&Target::Action(a.clone())) => vec![Intent::State(a.clone())],
             Some(t @ Target::Body(_)) if pressed.as_ref() == Some(t) => self.body_input(cx, Input::Release { at, over: over.and_then(body), button }),
@@ -718,6 +728,7 @@ impl<F: Family> Panel<F> {
     pub fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
         if let Some(target) = self.out.picture().target(key) {
             return match target {
+                Target::Frame(FrameControl::Back) => self.went_back(),
                 Target::Frame(other) => vec![Intent::Control(other)],
                 Target::Action(action) => vec![Intent::State(action)],
                 Target::Body(_) => {
@@ -757,6 +768,13 @@ fn presented(frame: &FrameContent, steady: Option<TimeChip>, playing: bool, held
     let steady = steady.unwrap_or(TimeChip::Live { playing });
     let time = if chip.is_static() { steady.as_static() } else { steady };
     std::borrow::Cow::Owned(FrameContent { time: Some(time), busy: held.spinner, ..frame.clone() })
+}
+
+fn backed(frame: std::borrow::Cow<'_, FrameContent>, back: Option<crate::BackChip>) -> std::borrow::Cow<'_, FrameContent> {
+    match back {
+        Some(back) => std::borrow::Cow::Owned(FrameContent { back: Some(back), ..frame.into_owned() }),
+        None => frame,
+    }
 }
 
 fn body<T>(hit: Hit<Target<T>>) -> Option<Hit<T>> {

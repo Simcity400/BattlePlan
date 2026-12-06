@@ -87,6 +87,14 @@ impl Family for TimeChart {
         })
     }
 
+    fn back(state: &ChartState) -> Option<widget_core::BackChip> {
+        state.drill.map(|year| widget_core::BackChip { label: year.to_string(), name: months::BACK_HINT.to_owned() })
+    }
+
+    fn leave(state: &ChartState) -> ChartState {
+        leave(state)
+    }
+
     fn pinned(state: &ChartState, target: &ChartTarget) -> bool {
         state.pinned.as_ref().is_some_and(|p| p.target() == *target)
     }
@@ -250,12 +258,25 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     s.focus = s.focus.take().filter(line);
     s.legend_from = s.legend_from.take().filter(|k| line(k) && model.role(k) != crate::model::Role::Tail);
     s.over = s.over.take().filter(|t| drawn(l, t));
+    let years = game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0;
+    s.drill = s.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years.contains(year));
     s
 }
 
 fn change(model: &TimeChartModel, line: Option<&RowKey>, hour: i32, forward: bool) -> Option<i32> {
     let found = model.keys().filter(|k| line.is_none_or(|l| *k == l)).filter_map(|k| model.change_hour(k, hour, forward));
     if forward { found.min() } else { found.max() }
+}
+
+fn drill(s: &mut ChartState, hour: i32) {
+    s.drill = Some(game_base::calendar::month_year(game_base::calendar::month_index(hour)).0);
+    s.pinned = None;
+    s.cursor = None;
+    s.hover = None;
+}
+
+pub fn leave(state: &ChartState) -> ChartState {
+    ChartState { drill: None, pinned: None, cursor: None, hover: None, ..state.clone() }
 }
 
 fn month_step(m: &MonthsPlace, from: i32, forward: bool) -> Option<i32> {
@@ -326,6 +347,11 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         intents.push(Intent::Seek { hour: h });
                     }
                 }
+                Some(ChartTarget::Plot | ChartTarget::Gap(_)) if l.months.as_ref().is_some_and(MonthsPlace::drills) => {
+                    if let Some(p) = pressed {
+                        drill(&mut s, p.hour);
+                    }
+                }
                 Some(ChartTarget::Plot | ChartTarget::Gap(_)) => {
                     if let Some(p) = pressed {
                         match opening(model, &s, p.hour, cx).filter(|_| p.gap.is_none()) {
@@ -383,6 +409,11 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         s.cursor.get_or_insert(from);
                     }
                 }
+                Nav::Activate if l.months.as_ref().is_some_and(MonthsPlace::drills) && s.shown_hour().is_some() => {
+                    if let Some(hour) = s.shown_hour() {
+                        drill(&mut s, hour);
+                    }
+                }
                 Nav::Activate if s.cursor.and_then(|hour| opening(model, &s, hour, cx)).is_some() => {
                     if let Some(open) = s.cursor.and_then(|hour| opening(model, &s, hour, cx)) {
                         intents.push(open);
@@ -396,6 +427,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         (None, ..) => None,
                     };
                 }
+                Nav::Escape if s.drill.is_some() => s = leave(&s),
                 Nav::Escape => {
                     s.pinned = None;
                     s.cursor = None;
@@ -539,29 +571,56 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
         .collect()
 }
 
+pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
+
+fn unread(why: &'static str) -> Value {
+    Value::NotRecorded(widget_core::value::Reason::new(why).expect("fixed reason"))
+}
+
+fn year_rows(model: &TimeChartModel, col: &months::MonthCol) -> Vec<TipRow> {
+    model
+        .keys()
+        .filter_map(|key| {
+            let value = match col.parts.iter().find(|p| &p.key == key) {
+                Some(p) => Value::known(p.value),
+                None if col.missing.contains(key) => unread(YEAR_PART_UNREAD),
+                None => return None,
+            };
+            let name = crate::facts::name_of(model.name(key)).drawn;
+            Some(TipRow::of(name, &formatted(&value, model)).swatch(model.paint(key)).art(model.art(key).cloned()))
+        })
+        .collect()
+}
+
 fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour: i32) -> Option<Tooltip> {
     let s = m.slot_of(hour)?;
     let (first, last) = (&m.cols[s.cols.0], &m.cols[s.cols.1]);
     let at = last.hour;
-    let title = if s.folded() { months::span_title(first, last) } else { months::title(last) };
+    let title = if s.folded() { months::span_title(first, last, m.columns) } else { months::title(last, m.columns) };
     let mut rows = Vec::new();
     let mut total = Some(Fixed::ZERO);
-    for key in model.keys() {
-        let Some(said) = said_at(model, key, at) else { continue };
-        match said.measured {
-            Some(v) => total = total.and_then(|sum| sum.checked_add(v).ok()),
-            None if !matches!(model.answer(key, at), Some(Answer::Absent { .. })) => total = None,
-            None => {}
+    if m.columns == months::Columns::Years && !s.folded() {
+        rows = year_rows(model, last);
+        total = last.total();
+    } else {
+        for key in model.keys() {
+            let Some(said) = said_at(model, key, at) else { continue };
+            match said.measured {
+                Some(v) => total = total.and_then(|sum| sum.checked_add(v).ok()),
+                None if !matches!(model.answer(key, at), Some(Answer::Absent { .. })) => total = None,
+                None => {}
+            }
+            rows.push(said.row().swatch(model.paint(key)).art(model.art(key).cloned()));
+            rows.extend(fact_rows(model, key.as_str(), at, true));
         }
-        rows.push(said.row().swatch(model.paint(key)).art(model.art(key).cloned()));
-        rows.extend(fact_rows(model, key.as_str(), at, true));
+        rows.extend(fact_rows(model, "", at, false));
     }
     if model.keys().len() > 1 {
-        let value = total.map_or_else(|| Value::NotRecorded(widget_core::value::Reason::new(MONTH_TOTAL_UNREAD).expect("fixed reason")), Value::known);
-        rows.push(TipRow::of(TOTAL, &formatted(&value, model)).strong());
+        let value = total.map_or_else(|| unread(MONTH_TOTAL_UNREAD), Value::known);
+        rows.insert(0, TipRow::of(TOTAL, &formatted(&value, model)).strong());
     }
-    rows.extend(fact_rows(model, "", at, false));
-    Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)))
+    let hint = (m.drills() && !s.folded()).then(|| months::DRILL_HINT.to_owned());
+    Some(Tooltip::new(title, Some(at), rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).note(hint))
 }
 
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {

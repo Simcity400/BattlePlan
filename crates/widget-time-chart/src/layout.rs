@@ -71,6 +71,7 @@ pub struct ChartState {
     pub legend_from: Option<RowKey>,
     pub playback: Option<i32>,
     pub exact: Option<Exactly>,
+    pub drill: Option<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -653,7 +654,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     markers_all.sort_by_key(|m| m.hour);
     let marker_gap_spans = model.marker_gap_spans();
     let lane_h = if marker_gap_spans.is_empty() && (markers_all.is_empty() || spec.ruled) { 0.0 } else if small { st.marker_lane_small } else { st.marker_lane };
-    let axis_top = body.y1 - st.x_axis_height;
+    let columns = months::Columns::of(model, state.drill);
+    let axis_rows = spec.months.map_or(1, |_| months::rows(columns));
+    let axis_top = body.y1 - st.x_axis_height * f32::from(axis_rows);
     let bottom = axis_top - lane_h;
 
     let window = window_of(model, state.zoom);
@@ -729,7 +732,16 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let most = ((f32::midpoint(body.height(), 0.0) / st.legend_height).floor() as usize).max(1);
         let mut next = None;
         let mut hidden = None;
-        if rows(&entries) > most {
+        let short = usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1);
+        if spec.months.is_some() && narrow && n > short + 1 {
+            entries.truncate(short);
+            let said = crate::facts::hidden(n - short);
+            entries.push(LegendEntry { label: said.drawn, colour: Color::TRANSPARENT, hatched: true, dash: None, pattern: widget_core::paint::Pattern::Solid });
+            hidden = Some(Shown::of(said.look));
+            targets.truncate(short);
+            targets.push(ChartTarget::LegendMore);
+            next = Some(all[(from + short) % n].clone());
+        } else if rows(&entries) > most {
             let more = |count: usize| {
                 let said = crate::facts::hidden(count);
                 (LegendEntry { label: said.drawn, colour: Color::TRANSPARENT, hatched: true, dash: None, pattern: widget_core::paint::Pattern::Solid }, Shown::of(said.look))
@@ -819,17 +831,27 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let mut month_before: Option<months::Before> = None;
     let month_cols = spec.months.map(|_| {
-        let shown = months::months_shown(model, window);
+        let shown = months::shown_for(columns, months::months_shown(model, window));
         let taken = prior.as_mut().and_then(|p| p.layout.months.take().map(|m| (m, p.extends, p.model.hour())));
+        let mut prior_years = Vec::new();
         let kept = taken.and_then(|(m, extends, hour)| {
-            let stamps = m.cols.iter().map(|c| (c.month, c.stamp)).collect();
+            let same = m.columns == columns;
+            let stamps = if same { m.cols.iter().map(|c| (c.month, c.stamp)).collect() } else { Vec::new() };
             let reuse = extends && m.colours == month_colours;
-            month_before = Some(months::Before { slots: m.slots, labels: m.labels, stamps });
-            reuse.then_some((m.cols, hour))
+            if same && columns == months::Columns::Years {
+                prior_years.clone_from(&m.cols);
+            }
+            let monthly = m.months.unwrap_or(m.cols);
+            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, so_far: m.so_far });
+            reuse.then_some((monthly, hour))
         });
-        months::columns(model, shown, &month_colours, kept)
+        let monthly = months::columns(model, shown, &month_colours, kept);
+        match columns {
+            months::Columns::Years => (months::years(model, &monthly, &month_colours, &prior_years), Some(monthly)),
+            months::Columns::Months | months::Columns::Year(_) => (monthly, None),
+        }
     });
-    let month_extent = month_cols.as_deref().map(months::extent);
+    let month_extent = month_cols.as_ref().map(|(cols, _)| months::extent(cols));
     let (data, data_next) = match month_extent {
         Some(e) => (e, e),
         None => measure(guess),
@@ -859,7 +881,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let right = (body.x1 - column).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
     let px_per_hour = plot.width() / span;
-    let months = month_cols.map(|cols| months::place(model, cols, month_colours, &months::Room { plot, small }, month_before.take(), cx));
+    let months = month_cols.map(|(cols, monthly)| months::place(model, columns, cols, monthly, month_colours, &months::Room { plot, narrow }, month_before.take(), cx));
     let shift = shift_for(1.0 / px_per_hour.max(f32::MIN_POSITIVE)).max(floor);
     let union = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
         (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),

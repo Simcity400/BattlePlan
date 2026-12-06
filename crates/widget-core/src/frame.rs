@@ -19,7 +19,14 @@ pub enum FrameControl {
     Country,
     ViewMenu,
     Time,
+    Back,
     Menu,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackChip {
+    pub label: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +182,7 @@ pub struct FrameContent {
     pub measure: Option<String>,
     pub busy: bool,
     pub window: Option<String>,
+    pub back: Option<BackChip>,
 }
 
 fn time_text(t: &TimeChip, window: Option<&str>, compact: bool) -> String {
@@ -263,6 +271,11 @@ impl Measure<'_, '_> {
         (f.view_menu_pad_left + self.w(label, TypeRole::Ui) + f.view_menu_gap + f.chevron_size + f.view_menu_pad_right).ceil()
     }
 
+    fn back(&self, label: &str) -> f32 {
+        let f = &self.cx.styles.frame;
+        (f.view_menu_pad_left + f.chevron_size + f.view_menu_gap + self.w(label, TypeRole::Ui) + f.view_menu_pad_right).ceil()
+    }
+
     fn measure_chrome(&self) -> f32 {
         let f = &self.cx.styles.frame;
         f.measure_pad_x + f.measure_gap + f.chevron_size + f.measure_pad_x
@@ -346,10 +359,11 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     let country_full = content.country.as_ref().map_or(0.0, |c| m.country(c, false));
     let country_compact = content.country.as_ref().map_or(0.0, |c| m.country(c, true));
     let view_w = content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str)));
-    let time_full = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), false, content.busy));
-    let time_compact = content.time.as_ref().map_or(0.0, |t| m.time(t, content.window.as_deref(), true, content.busy));
+    let back_w = content.back.as_ref().map(|b| m.back(&b.label));
+    let time_full = back_w.or_else(|| content.time.as_ref().map(|t| m.time(t, content.window.as_deref(), false, content.busy))).unwrap_or(0.0);
+    let time_compact = back_w.or_else(|| content.time.as_ref().map(|t| m.time(t, content.window.as_deref(), true, content.busy))).unwrap_or(0.0);
 
-    let right_count = usize::from(content.country.is_some()) + usize::from(has_views) + usize::from(content.time.is_some()) + 1;
+    let right_count = usize::from(content.country.is_some()) + usize::from(has_views) + usize::from(content.time.is_some() || content.back.is_some()) + 1;
     let leading_gaps = (usize::from(content.editing) + usize::from(content.icon.is_some())) as f32 * f.title_gap;
     let controls_gaps = right_count.saturating_sub(1) as f32 * f.control_gap;
     let base = grip_w + icon_w + f.menu_width + leading_gaps + f.title_gap + controls_gaps;
@@ -395,7 +409,9 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     if has_views {
         placed_widths.push((FrameControl::ViewMenu, view_w));
     }
-    if let Some(t) = &content.time {
+    if let Some(w) = back_w {
+        placed_widths.push((FrameControl::Back, w));
+    } else if let Some(t) = &content.time {
         placed_widths.push((FrameControl::Time, m.time(t, content.window.as_deref(), st.time == Form::Compact, content.busy)));
     }
     placed_widths.push((FrameControl::Menu, f.menu_width));
@@ -503,6 +519,12 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             let text = (!label.is_empty()).then(|| cx.shape(&label, f.time_font, None));
             let name = if content.busy { format!("{title}: time, {}, {}", t.label(), READING.to_lowercase()) } else { format!("{title}: time, {}", t.label()) };
             Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark } }
+        }
+        FrameControl::Back => {
+            let b = content.back.as_ref().expect("back chip");
+            let mark = centred_box(rect.x0 + f.view_menu_pad_left, f.chevron_size, f.chevron_size);
+            let text = cx.shape(&b.label, TypeRole::Ui, None);
+            Placed { control, rect, hit, name: format!("{title}: {}, {}", b.name, b.label), look: Look::Chip { text: Some(text), flag: None, chevron: false, mark: Some(mark) } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
         FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
@@ -666,7 +688,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                     }
                     x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
-                if let Some(r) = mark {
+                if let (FrameControl::Back, Some(r)) = (p.control, mark) {
+                    icons::draw(out, key.child("back"), *r, Icon::ChevronLeft, cx.ink(f.chevron_mark));
+                    x = r.x1 + part_gap;
+                } else if let Some(r) = mark {
                     match content.time.map(|t| t.shown_mark(content.busy)) {
                         Some(Mark::Dot) => {
                             let dot_ink = cx.ink(if hovered && !is_static_time { f.live_hover_mark } else { f.live_mark });
