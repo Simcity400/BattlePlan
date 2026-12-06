@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
+use dataset::handover;
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_FROM: &str = "from";
@@ -32,6 +33,39 @@ const UNPLACED_WHY: &str = "Some ciphers could not be placed on a country becaus
 const NO_STRENGTH: &str = "Raid intel inputs holds no cryptology strength for the target";
 const NO_TARGET_ROW: &str = "The target's raid intel inputs row is not recorded at this hour";
 const PROGRESS_OVERFLOW: &str = "Decryption progress could not be computed from this threshold";
+
+const ATTEMPTS: u8 = handover::OWN;
+const READ_BEFORE: u8 = handover::OWN + 1;
+
+fn put_seen(seen: &Option<Seen>, w: &mut Writer) {
+    w.opt(seen, |w, seen| {
+        w.i64(i64::from(seen.hour));
+        w.bool(seen.upper_bound);
+    });
+}
+
+fn seen_of(r: &mut Reader<'_>) -> Result<Option<Seen>, CodecError> {
+    r.opt(|r| Ok(Seen { hour: i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, upper_bound: r.bool()? }))
+}
+
+fn put_attempt(attempt: &Attempt, w: &mut Writer) {
+    put_seen(&attempt.started, w);
+    put_seen(&attempt.broke, w);
+    w.opt(&attempt.previous, |w, state| {
+        w.i64(state.amount);
+        w.bool(state.decrypting);
+        w.bool(state.bonus_active);
+        w.opt(&state.broken, |w, broken| w.bool(*broken));
+    });
+    w.bool(attempt.idle_known);
+}
+
+fn attempt_of(r: &mut Reader<'_>) -> Result<Attempt, CodecError> {
+    let started = seen_of(r)?;
+    let broke = seen_of(r)?;
+    let previous = r.opt(|r| Ok(CipherState { amount: r.i64()?, decrypting: r.bool()?, bonus_active: r.bool()?, broken: r.opt(|r| r.bool())? }))?;
+    Ok(Attempt { started, broke, previous, idle_known: r.bool()? })
+}
 
 const FIXED5_ONE: i64 = 100_000;
 const FIXED5_HALF: i64 = 50_000;
@@ -262,6 +296,8 @@ pub struct DecryptionFold {
     seen_holding: u64,
     attempts: BTreeMap<(u32, u32), Attempt>,
     read_before: bool,
+    told: Option<BTreeMap<(u32, u32), Vec<u8>>>,
+    told_read: handover::Scalars,
 }
 
 impl DecryptionFold {
@@ -284,6 +320,8 @@ impl DecryptionFold {
             seen_holding: u64::MAX,
             attempts: BTreeMap::new(),
             read_before: false,
+            told: None,
+            told_read: handover::Scalars::default(),
         }
     }
 
@@ -618,11 +656,61 @@ impl Fold for DecryptionFold {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
         self.shown.settle()
+    }
 
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) {
+            return false;
+        }
+        for (&(from, to), attempt) in &self.attempts {
+            out(handover::key(ATTEMPTS, (u128::from(from) << 32) | u128::from(to)), &handover::bytes(|w| put_attempt(attempt, w)));
+        }
+        out(handover::key(READ_BEFORE, 0), &handover::bytes(|w| w.bool(self.read_before)));
+        true
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, ATTEMPTS, READ_BEFORE])?;
+        self.shown.import(handover::SHOWN, records)?;
+        for (low, bytes) in handover::of(records, ATTEMPTS) {
+            let pair = (u32::try_from(low >> 32).map_err(|_| format!("a handed-over cipher pair {low:#x} is out of range"))?, low as u32);
+            self.attempts.insert(pair, handover::read("decryption attempt", bytes, attempt_of)?);
+        }
+        let mut read = handover::of(records, READ_BEFORE);
+        self.read_before = match (read.next(), read.next()) {
+            (Some((0, bytes)), None) => handover::read("read-before flag", bytes, |r| r.bool())?,
+            _ => return Err("the handed-over read-before flag is not one record".to_owned()),
+        };
+        self.keys = self.shown.ids().collect();
+        self.refused = self.shown.shown().missing.as_deref().map(str::to_owned);
+        self.told = None;
+        self.told_read.import();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let now: BTreeMap<(u32, u32), Vec<u8>> = self.attempts.iter().map(|(&pair, attempt)| (pair, handover::bytes(|w| put_attempt(attempt, w)))).collect();
+        let key = |(from, to): (u32, u32)| handover::key(ATTEMPTS, (u128::from(from) << 32) | u128::from(to));
+        let attempts = match self.told.replace(now) {
+            None => false,
+            Some(before) => {
+                let now = self.told.as_ref().expect("just told");
+                for (&pair, bytes) in now {
+                    if before.get(&pair) != Some(bytes) {
+                        out(key(pair), Some(bytes));
+                    }
+                }
+                for &pair in before.keys().filter(|pair| !now.contains_key(pair)) {
+                    out(key(pair), None);
+                }
+                true
+            }
+        };
+        let read = self.told_read.changed(handover::key(READ_BEFORE, 0), handover::bytes(|w| w.bool(self.read_before)), out);
+        shown && attempts && read
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

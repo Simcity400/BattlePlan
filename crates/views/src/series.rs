@@ -329,8 +329,16 @@ pub struct MixLook {
 
 const NOT_SERIES_STATE: &str = "This mix reads a series at the playhead, and its table holds no series keys";
 const NO_COUNTRY_READING: &str = "The recording holds no reading for this country at this hour.";
+const NO_ONE_HOLDER: &str = "No single country holds this tag at this hour.";
 
-fn bar_who(labels: &Labels, slot: u64) -> BarWho {
+pub fn pinned_who(labels: &Labels, tag: &str) -> BarWho {
+    match labels.slots(tag)[..] {
+        [slot] => bar_who(labels, slot),
+        _ => BarWho::unpainted(TextValue::NotRecorded(reason(NO_ONE_HOLDER))),
+    }
+}
+
+pub fn bar_who(labels: &Labels, slot: u64) -> BarWho {
     let (name, paint, art) = labels.who(slot);
     let who = match data_paint(paint) {
         Some(paint) => BarWho::new(name, paint),
@@ -506,7 +514,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         }
     }
     for (tag, val) in missing_rows {
-        let who = BarWho::unpainted(TextValue::from_option(Some(tag.as_str()), reason(NO_COUNTRY_READING)));
+        let who = pinned_who(&labels, &tag);
         let empty = specs.iter().map(|s| (s.key.clone(), val.clone())).collect::<Vec<_>>();
         b.share_row(&tag, who, val, empty).country(&tag);
     }

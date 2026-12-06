@@ -373,3 +373,38 @@ fn by_month_columns_show_every_month_with_month_labels_and_each_year_under_janua
     let narrow = draw(&kit, &war_years(true, at(1942, 4, 14, 9)), None, &ChartState::default(), 360.0, 300.0).layout;
     assert_eq!(labels(&narrow), ["'40", "'41", "'42"], "a narrow chart shortens years");
 }
+
+#[test]
+fn a_year_missing_months_is_at_least_its_sum_and_months_before_a_country_existed_are_not_gaps() {
+    use game_base::calendar::{month_index, month_last_hour};
+    let kit = Kit::new();
+    let (origin, head) = (at(1936, 1, 1, 1), at(1936, 12, 31, 24));
+    let july = month_index(at(1936, 7, 1, 1));
+    let build = |yearly: bool, gap: bool| {
+        losses(origin, head, true, |b| {
+            b.by_year(yearly);
+            let read: Vec<i32> = (july..july + 6).filter(|m| !gap || ![july + 2, july + 3].contains(m)).collect();
+            b.line("S", who("Spain", 0)).readings(read.iter().map(|&m| (month_last_hour(m), known(100))));
+        })
+    };
+    let year_tip = |model: &TimeChartModel| {
+        let l = draw(&kit, model, None, &ChartState::default(), 700.0, 300.0).layout;
+        crate::tooltip(model, &l, &ChartTarget::Hour(at(1936, 9, 1, 1))).expect("the year has a hover").rows[0].value.clone()
+    };
+    assert_eq!(year_tip(&build(true, false)), TipValue::Figure("600".to_owned()), "the months before the country existed are no gap, so its year is whole");
+    assert!(
+        matches!(year_tip(&build(true, true)), TipValue::Partial { figure, reason } if figure.starts_with('\u{2265}') && figure.contains("400") && reason.as_str() == crate::family::YEAR_PART_UNREAD),
+        "a year whose September and October were not read is at least the months it holds, never a plain total"
+    );
+
+    let monthly = build(false, false);
+    let l = draw(&kit, &monthly, None, &ChartState::default(), 900.0, 300.0).layout;
+    let months = l.months.as_ref().unwrap();
+    assert!(months.cols.iter().filter(|c| c.month < july).all(|c| c.outside && !c.read), "January to June 1936 are outside the country's existence");
+    assert!(months.cols.iter().filter(|c| c.month >= july).all(|c| !c.outside && c.read));
+    let before = crate::tooltip(&monthly, &l, &ChartTarget::Hour(at(1936, 3, 1, 1))).expect("a month before the country existed has a hover");
+    assert!(before.rows.iter().all(|r| r.value == TipValue::NotApplicable(widget_core::value::Reason::from(crate::family::OUTSIDE))), "and says so, not that it was unread: {:?}", before.rows);
+    let gapped = build(false, true);
+    let l = draw(&kit, &gapped, None, &ChartState::default(), 900.0, 300.0).layout;
+    assert!(l.months.as_ref().unwrap().cols.iter().filter(|c| c.month == july + 2).all(|c| !c.outside && !c.read), "a month the country was not read in is unread, not outside it");
+}

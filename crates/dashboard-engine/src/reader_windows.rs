@@ -70,10 +70,7 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
             None => match (stream, recorder_forms::decl::written_of(name), &scope.log) {
                 (Some(Kind::Series), Some(_), None) => Ok(Windowed::Form(registration)),
                 (Some(Kind::History), Some(_), None) => Ok(Windowed::Spans(registration)),
-                (Some(Kind::Log), Some(decl), Some(ask)) if matches!(decl.shape, recorder_forms::decl::Shape::Counts) => match ask.filter {
-                    Some(_) => Err(refused(forms::FILTER_NOT_STORED, format!("{instance} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on"))),
-                    None => Ok(Windowed::Raw(registration)),
-                },
+                (Some(Kind::Log), Some(decl), Some(_)) if matches!(decl.shape, recorder_forms::decl::Shape::Counts) => Ok(Windowed::Raw(registration)),
                 (Some(Kind::Log), Some(decl), Some(_)) => {
                     back::names_resolve(decl, registration).map_err(refusal)?;
                     Ok(Windowed::Log(decl, registration))
@@ -834,7 +831,172 @@ pub(crate) struct RawLogCursor {
     pub head: i32,
 }
 
+const RAW_SCANNED: u64 = 4096;
+const RAW_FOLDED: usize = 32;
+
+fn raw_births(on: &OnReader, registration: Registration, instance: &Instance, log: TableId, hours: &[i32], generation: &Generation) -> Result<Vec<(i32, Vec<dataset::log::Birth>)>, Refusal> {
+    let (reader, line) = (on.reader(), on.line());
+    let name = instance.to_string();
+    let at = |hour: i32| recording::At { revision: reader.revision(), line: line.id, hour };
+    on.declare(&[registration]);
+    let mut batch = reader.batch(generation);
+    batch.follow(recording::Follow::Own);
+    let planned: Vec<_> = hours.iter().map(|&h| (h, batch.born(line, log, h..=h), back::Rows::fresh(&mut batch, &[(registration, instance)], on.facts(), back::place_run(reader, line, h).unwrap_or(recording::RunId(0)), &at(h)))).collect();
+    let mut answers = batch.run(None);
+    let mut out = Vec::with_capacity(planned.len());
+    for (h, born, rows) in planned {
+        let held: u64 = taken(&name, answers.take(born))?.stretches.iter().map(|(_, rows)| rows.end - rows.start).sum();
+        let entries = taken(&name, rows.logged(&mut answers, reader, generation, on.facts()))?.into_iter().next().unwrap_or_else(|| Err(format!("{name} was not folded")));
+        let entries = entries.map_err(|why| refused(UNREADABLE, format!("{name} could not be read at hour {h}: {why}")))?;
+        let births: Vec<dataset::log::Birth> = entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                dataset::log::Entry::Born(birth) => Some(birth),
+                _ => None,
+            })
+            .collect();
+        if births.len() as u64 != held {
+            return Err(refused(UNREADABLE, format!("{name} bears {} occurrences at hour {h}, where {held} rows of its log were born", births.len())));
+        }
+        out.push((h, births));
+    }
+    on.counted(4, hours.len() as u64, hours.len() as u64);
+    Ok(out)
+}
+
+fn raw_counted(on: &OnReader, name: &str, lit_hours: &[(i32, i32)], filter: &dataset::log::Filter, generation: &Generation) -> Result<Option<u64>, Refusal> {
+    let [value] = filter.values() else { return Ok(None) };
+    let (reader, line) = (on.reader(), on.line());
+    let counts = reader.form(&format!("{name}{}", recorder_forms::COUNTS)).ok_or_else(|| refused(forms::FILTER_NOT_STORED, format!("{name} is read through a filter, and the recording keeps no count of its occurrences by the value filtered on")))?;
+    let mut through: Vec<(recording::RunId, i32)> = Vec::new();
+    for stretch in line.stretches.iter() {
+        let Some(last) = lit_hours.iter().filter(|&&(first, last)| first <= stretch.last && last >= stretch.first).map(|&(_, last)| last.min(stretch.last)).max() else { continue };
+        match through.iter_mut().find(|(run, _)| *run == stretch.run) {
+            Some((_, held)) => *held = (*held).max(last),
+            None => through.push((stretch.run, last)),
+        }
+    }
+    let key = [recorder_forms::logs::count_key(filter.column, *value)];
+    let column = ColumnId { table: TableId::Form(counts), field: Field::Value(recorder_forms::logs::COUNT) };
+    let mut batch = reader.batch(generation);
+    let slots: Vec<_> = through.iter().map(|&(_, last)| batch.column(&recording::At { revision: reader.revision(), line: line.id, hour: last }, column, Keys::Listed(&key))).collect();
+    let mut answers = batch.run(None);
+    let mut total = 0u64;
+    for slot in slots {
+        let held = taken(name, answers.take(slot))?;
+        if let Some(count) = number(&held.values.get(key[0])) {
+            total += u64::try_from(count).map_err(|_| refused(UNREADABLE, format!("{name} holds a negative count of its occurrences")))?;
+        }
+    }
+    Ok(Some(total))
+}
+
+fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, filter: &dataset::log::Filter, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
+    let (reader, line) = (on.reader(), on.line());
+    let name = instance.to_string();
+    let inputs = registration.inputs();
+    let source = inputs.last().map(|input| input.table).ok_or_else(|| refused(UNREADABLE, format!("{name} reads no table")))?;
+    let held_by = dataset::fold::HOLDER_TABLES[0].table;
+    let log = TableId::from(source);
+    let mut tables = vec![(log, source)];
+    if inputs.contains(&dataset::fold::HOLDER_TABLES[0]) {
+        tables.push((TableId::from(held_by), held_by));
+    }
+    let head = line.stretches.first().map_or(hour, |stretch| stretch.first);
+    let standings: Vec<Vec<Piece>> = tables.iter().map(|&(table, src)| taken(&name, on.standings(table, head, hour, generation)).map(|s| pieces_of(&s, src))).collect::<Result<_, _>>()?;
+    let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
+    let mut all_gaps: Vec<dataset::log::Run> = Vec::new();
+    let mut lit_hours: Vec<(i32, i32)> = Vec::new();
+    for (first, last, kinds) in &joint(&sets) {
+        match light_of(kinds, true) {
+            Some(dark) => match all_gaps.last_mut() {
+                Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
+                _ => all_gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
+            },
+            None => lit_hours.push((*first, *last)),
+        }
+    }
+    let lit: Vec<(recording::Stretch, Range<u64>)> = {
+        let mut batch = reader.batch(generation);
+        batch.follow(recording::Follow::Own);
+        let slots: Vec<_> = lit_hours.iter().map(|&(first, last)| batch.born(line, log, first..=last)).collect();
+        let mut answers = batch.run(None);
+        let mut out = Vec::new();
+        for slot in slots {
+            out.extend(taken(&name, answers.take(slot))?.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end));
+        }
+        out
+    };
+    let counted = raw_counted(on, &name, &lit_hours, filter, generation)?;
+    let page_of = |total: u64, rows: Vec<dataset::log_read::Row>| {
+        let reaches_head = total.saturating_sub(ask.offset) <= u64::from(ask.limit);
+        let from = if reaches_head { head } else { rows.last().map_or(hour, |row: &dataset::log_read::Row| row.occurrence.born) };
+        let mut gaps = all_gaps.clone();
+        gaps.retain(|run| run.last >= from);
+        let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
+        dataset::log_read::Page { hour, ask: ask.clone(), total, bounded: !all_gaps.is_empty(), rows, gaps, light, cost: dataset::log_read::Cost::default() }
+    };
+    if let (Some(prev), Some(total)) = (prev, counted)
+        && ask.offset == 0
+        && prev.page.ask == *ask
+        && hour >= prev.hour
+        && total == prev.page.total
+    {
+        return Ok(RawLogCursor { hour, page: page_of(total, prev.page.rows.clone()), gaps: all_gaps.clone(), head });
+    }
+    let wanted = ask.offset..ask.offset + u64::from(ask.limit);
+    let mut found: Vec<(u64, dataset::log::Occurrence)> = Vec::new();
+    let mut rank = 0u64;
+    let mut folded: BTreeSet<i32> = BTreeSet::new();
+    let at = |hour: i32| recording::At { revision: reader.revision(), line: line.id, hour };
+    'scan: for (stretch, rows) in lit.iter().rev() {
+        let mut end = rows.end;
+        while end > rows.start {
+            if counted.is_some() && rank >= wanted.end {
+                break 'scan;
+            }
+            let start = end.saturating_sub(RAW_SCANNED).max(rows.start);
+            let mut hours: Vec<i32> = {
+                let mut batch = reader.batch(generation);
+                batch.follow(recording::Follow::Own);
+                let slot = batch.log(&at(stretch.last.min(hour)), log, start..end);
+                taken(&name, batch.run(None).take(slot))?.rows.iter().map(|row| row.born).filter(|born| !folded.contains(born)).collect()
+            };
+            hours.sort_unstable_by(|a, b| b.cmp(a));
+            hours.dedup();
+            for chunk in hours.chunks(RAW_FOLDED) {
+                if counted.is_some() && rank >= wanted.end {
+                    break 'scan;
+                }
+                folded.extend(chunk.iter().copied());
+                for (born, births) in raw_births(on, registration, instance, log, chunk, generation)? {
+                    for birth in births.into_iter().rev() {
+                        if !birth.matches(Some(filter)) {
+                            continue;
+                        }
+                        if wanted.contains(&rank) {
+                            found.push((rank, dataset::log::Occurrence::of(born, birth)));
+                        }
+                        rank += 1;
+                    }
+                }
+            }
+            end = start;
+        }
+    }
+    let total = match counted {
+        Some(total) if rank > total || (rank < wanted.end && rank != total) => return Err(refused(UNREADABLE, format!("{name}'s count of {total} occurrences by the value filtered on disagrees with the {rank} its log holds"))),
+        Some(total) => total,
+        None => rank,
+    };
+    let rows = found.into_iter().map(|(rank, occurrence)| dataset::log_read::Row { position: total - 1 - rank, occurrence }).collect();
+    Ok(RawLogCursor { hour, page: page_of(total, rows), gaps: all_gaps, head })
+}
+
 fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
+    if let Some(filter) = &ask.filter {
+        return raw_filtered(on, registration, instance, hour, ask, filter, generation, prev);
+    }
     let (reader, line) = (on.reader(), on.line());
     let name = instance.to_string();
     let inputs = registration.inputs();

@@ -281,7 +281,6 @@
   "statusGap": 6,
   "winRateWidth": 116,
   "skillWidth": 68,
-  "stockWidth": 174,
   "shareTrackWidth": 56,
   "shareFigureSlot": 52,
   "twoWaySlot": 72,
@@ -305,7 +304,6 @@
   "paneGutter": 28,
   "paneTitleHeight": 26,
   "glyphSize": 14,
-  "operatorSlot": 16,
   "rankFont": "type-micro",
   "rankInk": {
    "role": "text-tertiary",
