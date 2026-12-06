@@ -6,7 +6,6 @@ use scene_marks::{ArtSize, Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Re
 
 use crate::body::Action;
 use crate::frame::FrameControl;
-use crate::pose::{Lift, Standing, Travel};
 use crate::project::{Domain, Projection, Stack};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -55,8 +54,6 @@ pub struct Ranked {
     pub place: u32,
     pub enter: Option<f32>,
     pub leave: Option<f32>,
-    pub reach: f32,
-    pub lift: Key,
     pub up: Key,
     pub down: Key,
 }
@@ -64,6 +61,54 @@ pub struct Ranked {
 impl Ranked {
     pub fn keys(&self) -> impl Iterator<Item = Key> {
         [Some(self.row), self.with.0, self.with.1].into_iter().flatten()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Length {
+    pub key: Key,
+    pub length: Tween<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TickLabel {
+    pub key: Key,
+    pub at: f32,
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ticks {
+    pub axis: AxisKey,
+    pub origin: f32,
+    pub sign: f32,
+    pub gap: f32,
+    pub labels: Vec<TickLabel>,
+    pub opacity: f32,
+}
+
+impl Ticks {
+    pub fn placed(&self, scale: f32, shown: f32) -> Vec<Option<f32>> {
+        let end = self.origin + self.sign * shown * scale;
+        let (lo, hi) = (self.origin.min(end), self.origin.max(end));
+        let mut free = f32::NEG_INFINITY;
+        let mut out = vec![None; self.labels.len()];
+        let mut order: Vec<usize> = (0..self.labels.len()).collect();
+        order.sort_by(|&a, &b| (self.sign * self.labels[a].at).total_cmp(&(self.sign * self.labels[b].at)));
+        for i in order {
+            let l = &self.labels[i];
+            if l.at > shown || l.at < 0.0 {
+                continue;
+            }
+            let x = self.origin + self.sign * l.at * scale;
+            let left = (x - f32::midpoint(l.width, 0.0)).clamp(lo, (hi - l.width).max(lo)).round();
+            if left < free {
+                continue;
+            }
+            free = left + l.width + self.gap;
+            out[i] = Some(left);
+        }
+        out
     }
 }
 
@@ -87,6 +132,8 @@ pub struct Wants {
 pub struct Picture<T> {
     pub targets: HashMap<Key, Target<T>>,
     pub moving: Vec<Moving>,
+    pub lengths: Vec<Length>,
+    pub ticks: Vec<Ticks>,
     pub ranked: Vec<Ranked>,
     pub axes: Vec<Axis>,
     pub pulses: Vec<Pulse>,
@@ -102,6 +149,8 @@ impl<T> Default for Picture<T> {
         Self {
             targets: HashMap::new(),
             moving: Vec::new(),
+            lengths: Vec::new(),
+            ticks: Vec::new(),
             ranked: Vec::new(),
             axes: Vec::new(),
             pulses: Vec::new(),
@@ -123,6 +172,8 @@ impl<T: Clone> Picture<T> {
 #[derive(Clone, Debug)]
 enum Declaration {
     Moving(Moving),
+    Length(Length),
+    Ticks(Ticks),
     Ranked(Ranked),
     Pulse(Pulse),
     Axis(Axis),
@@ -138,6 +189,8 @@ impl<T> Picture<T> {
     fn land(&mut self, dim: f32, d: Declaration) {
         match d {
             Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
+            Declaration::Length(l) => self.lengths.push(l),
+            Declaration::Ticks(t) => self.ticks.push(Ticks { opacity: t.opacity * dim, ..t }),
             Declaration::Ranked(r) => self.ranked.push(r),
             Declaration::Pulse(p) => self.pulses.push(Pulse { low: p.low * dim, high: p.high * dim, ..p }),
             Declaration::Axis(a) => {
@@ -163,6 +216,8 @@ impl<T> Picture<T> {
     fn mark(&self) -> Mark {
         Mark {
             moving: self.moving.len(),
+            lengths: self.lengths.len(),
+            ticks: self.ticks.len(),
             ranked: self.ranked.len(),
             pulses: self.pulses.len(),
             projections: self.projections.len(),
@@ -175,6 +230,8 @@ impl<T> Picture<T> {
 
     fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced<T>>) {
         self.moving.truncate(mark.moving);
+        self.lengths.truncate(mark.lengths);
+        self.ticks.truncate(mark.ticks);
         self.ranked.truncate(mark.ranked);
         self.hour = mark.hour;
         self.pulses.truncate(mark.pulses);
@@ -212,6 +269,8 @@ impl<T> Picture<T> {
 #[derive(Clone, Copy, Debug, Default)]
 struct Mark {
     moving: usize,
+    lengths: usize,
+    ticks: usize,
     ranked: usize,
     pulses: usize,
     projections: usize,
@@ -247,7 +306,6 @@ pub struct Out<T> {
     replaced: Vec<Replaced<T>>,
     step: u32,
     touched: usize,
-    standings: HashMap<Key, Standing>,
 }
 
 impl<T: Hash + Clone> Default for Out<T> {
@@ -271,7 +329,6 @@ impl<T: Hash + Clone> Out<T> {
             replaced: Vec::new(),
             step: 0,
             touched: 0,
-            standings: HashMap::new(),
         }
     }
 
@@ -279,6 +336,8 @@ impl<T: Hash + Clone> Out<T> {
         self.b.clear();
         let p = &mut self.picture;
         p.moving.clear();
+        p.lengths.clear();
+        p.ticks.clear();
         p.ranked.clear();
         p.hour = None;
         p.axes.clear();
@@ -297,20 +356,6 @@ impl<T: Hash + Clone> Out<T> {
         }
         self.step = self.step.wrapping_add(1);
         self.touched = 0;
-    }
-
-    pub(crate) fn stand(&mut self, standings: impl Iterator<Item = (Key, Standing)>) {
-        self.standings.clear();
-        self.standings.extend(standings);
-    }
-
-    pub fn lift(&self, row: Key, place: u32) -> Lift {
-        match self.standings.get(&row) {
-            Some(s) if s.place != place => Lift::Moving(Travel::between(s.place, place)),
-            Some(s) => s.lift,
-            None if self.standings.is_empty() => Lift::Still,
-            None => Lift::Entering,
-        }
     }
 
     pub fn forget(&mut self) {
@@ -467,10 +512,27 @@ impl<T: Hash + Clone> Out<T> {
         slot
     }
 
-    pub fn ranked(&mut self, ranked: Ranked) -> (SlotId, SlotId, SlotId) {
+    pub fn ranked(&mut self, ranked: Ranked) -> (SlotId, SlotId) {
         self.record(Declaration::Ranked(ranked));
         let hidden = Transform::IDENTITY.with_opacity(0.0);
-        (self.b.slot(ranked.lift, hidden), self.b.slot(ranked.up, hidden), self.b.slot(ranked.down, hidden))
+        (self.b.slot(ranked.up, hidden), self.b.slot(ranked.down, hidden))
+    }
+
+    pub fn length(&mut self, key: Key, length: Tween<f32>) {
+        self.record(Declaration::Length(Length { key, length }));
+    }
+
+    pub fn ticks(&mut self, ticks: Ticks, scale: f32, shown: f32) -> Vec<SlotId> {
+        let placed = ticks.placed(scale, shown);
+        let opacity = ticks.opacity * self.dim;
+        let slots = ticks
+            .labels
+            .iter()
+            .zip(placed)
+            .map(|(l, left)| self.b.slot(l.key, Transform { translate: Point::new(left.unwrap_or(0.0), 0.0), scale: Point::new(1.0, 1.0), opacity: if left.is_some() { opacity } else { 0.0 } }))
+            .collect();
+        self.record(Declaration::Ticks(ticks));
+        slots
     }
 
     pub fn domain(&mut self, domain: Domain) {

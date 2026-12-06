@@ -1,11 +1,11 @@
 use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
+use widget_core::out::{TickLabel, Ticks};
 use scene_style::TypeRole;
 use widget_core::art::art;
-use widget_core::ctx::{Ctx, baseline, shifted};
+use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Moving, Out, Ranked};
-use widget_core::paint::{band, focus_ring, legend, shadow, sort_arrow, triangle};
+use widget_core::paint::{band, focus_ring, legend, sort_arrow, triangle};
 use widget_core::value::Direction;
-use widget_core::pose::Lift;
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
@@ -17,13 +17,23 @@ fn list_key() -> Key {
 }
 
 struct Cue {
-    lift: Key,
     up: Key,
     down: Key,
 }
 
 fn cue_keys(row: &str) -> Cue {
-    Cue { lift: Key::of(("bars", "lift", row)), up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
+    Cue { up: Key::of(("bars", "up", row)), down: Key::of(("bars", "down", row)) }
+}
+
+fn length(marks: &[Mark], axis: usize) -> Option<Tween<f32>> {
+    let far = |r: Rect| r.x0.abs().max(r.x1.abs());
+    marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::Bar { axis: a, rect, .. } | Mark::Hatched { axis: a, rect, .. } | Mark::Outline { axis: a, rect, .. } if *a == axis => Some(rect.map(far)),
+            _ => None,
+        })
+        .reduce(|a, b| Tween::new(a.from.max(b.from), a.to.max(b.to)))
 }
 
 pub fn axis_key(i: usize) -> AxisKey {
@@ -66,7 +76,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let st = &cx.styles.bars;
     let ranking = spec.ranks && spec.form == Form::Race || matches!(spec.form, Form::Shares | Form::Paired);
     let cued = spec.form == Form::Race;
-    let below = (l.extent <= l.viewport).then_some(l.scroll + l.viewport);
+    let below = (l.extent <= l.viewport).then_some(l.extent);
     let place = |p: &Placed| u32::try_from(p.slot).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());
     for p in &l.visible {
@@ -76,6 +86,9 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             if p.axes & (1 << ai) != 0 {
                 let key = p.ids.bar.child(ai);
                 out.moving(Moving { key, x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+                if let Some(length) = length(&p.marks, ai) {
+                    out.length(key, length);
+                }
                 bars[ai] = Some(key);
             }
         }
@@ -83,24 +96,12 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         out.b.node_in(row_node(l, p), list_key());
         slots.push((row_slot, bars));
     }
-    let mut order: Vec<usize> = (0..l.visible.len()).collect();
-    if ranking {
-        order.sort_by_key(|&i| {
-            let p = &l.visible[i];
-            if p.section { Lift::Still } else { out.lift(p.ids.slot, place(p)) }
-        });
-    }
-    for i in order {
-        let p = &l.visible[i];
+    for (i, p) in l.visible.iter().enumerate() {
         let (row_slot, bars) = slots[i];
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
-            let slots = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, reach: p.height, lift: keys.lift, up: keys.up, down: keys.down });
-            out.b.set_slot(slots.0);
-            let plate = Rect::new((l.geo.left - st.lift_pad_x).max(l.body.x0), 0.0, (l.geo.right + st.lift_pad_x).min(l.body.x1), p.height);
-            shadow(out, keys.lift.child("shadow"), plate, st.lift_radius, &cx.tokens.elevation.get(st.lift_shadow));
-            out.b.rect(keys.lift.child("plate"), plate, &RectStyle::fill(cx.tokens.colour(st.lift_plate).with_alpha(1.0).into()).radius(st.lift_radius));
+            let slots = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down });
             (keys, slots)
         });
         out.b.set_slot(row_slot);
@@ -108,7 +109,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
         }
         out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
-        if let Some((keys, (_, up, down))) = cue.filter(|_| cued) {
+        if let Some((keys, (up, down))) = cue.filter(|_| cued) {
             let size = st.rank_cue_size;
             let x = l.geo.rank_x + st.rank_width + f32::midpoint(st.rank_cue_width - size, 0.0);
             let mark = Rect::from_size(x.round(), (f32::midpoint(p.height, 0.0) - f32::midpoint(size, 0.0)).round(), size, size);
@@ -189,28 +190,19 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
             out.b.text(Key::of(("bars", "unit")), Point::new(l.geo.left, baseline(ty, ticks.height, &t)), &t, muted);
         }
         out.moving(Moving { key: Key::of(("bars", "ticks")), x: a.origin, y: 0.0, offset: 0.0, glide: false, axis: Some((axis_key(0), a.sign)), opacity: 1.0 });
-        let n = ticks.ticks.len();
-        let mut free = f32::NEG_INFINITY;
-        for (k, (d, label)) in ticks.ticks.iter().enumerate() {
+        let key = |d: &scene_marks::motion::Decimal| Key::of(("bars", "tick", d.units, d.scale));
+        for (d, _) in &ticks.ticks {
             let x = d.to_f64() as f32;
-            if x > a.target {
-                continue;
+            if x <= a.target {
+                out.b.line(key(d), (Point::new(x, l.rows_top), Point::new(x, rows_bottom)), cx.hairline(), cx.ink(st.grid));
             }
-            let key = Key::of(("bars", "tick", d.units, d.scale));
-            out.b.line(key, (Point::new(x, l.rows_top), Point::new(x, rows_bottom)), cx.hairline(), cx.ink(st.grid));
-            let dx = if k == 0 {
-                0.0
-            } else if k + 1 == n {
-                -label.width
-            } else {
-                -f32::midpoint(label.width, 0.0)
-            };
-            let left = a.px(x) + dx;
-            if left < free {
-                continue;
-            }
-            free = left + label.width + st.value_gap;
-            out.b.text(key.child("label"), Point::new(x, baseline(ty, ticks.height, label)), &shifted(label.clone(), dx), muted);
+        }
+        let labels = ticks.ticks.iter().map(|(d, label)| TickLabel { key: key(d).child("label"), at: d.to_f64() as f32, width: label.width }).collect();
+        let shown = a.target.max(a.data.from).max(a.data.to);
+        let slots = out.ticks(Ticks { axis: axis_key(0), origin: a.origin, sign: a.sign, gap: st.value_gap, labels, opacity: 1.0 }, a.scale(), shown);
+        for ((d, label), slot) in ticks.ticks.iter().zip(slots) {
+            out.b.set_slot(slot);
+            out.b.text(key(d).child("label").child("text"), Point::new(0.0, baseline(ty, ticks.height, label)), label, muted);
         }
         out.still();
     }

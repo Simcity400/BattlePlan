@@ -1398,7 +1398,6 @@ pub enum ElevationRole {
     Chrome,
     Overlay,
     Lifted,
-    LiftedRow,
     Lens,
     LensHover,
     LensTint,
@@ -1406,15 +1405,14 @@ pub enum ElevationRole {
 }
 
 impl ElevationRole {
-    pub const COUNT: usize = 9;
-    pub const ALL: [Self; 9] = [Self::Panel, Self::Chrome, Self::Overlay, Self::Lifted, Self::LiftedRow, Self::Lens, Self::LensHover, Self::LensTint, Self::LensProminent];
+    pub const COUNT: usize = 8;
+    pub const ALL: [Self; 8] = [Self::Panel, Self::Chrome, Self::Overlay, Self::Lifted, Self::Lens, Self::LensHover, Self::LensTint, Self::LensProminent];
     pub const fn name(self) -> &'static str {
         match self {
             Self::Panel => "elevation-panel",
             Self::Chrome => "elevation-chrome",
             Self::Overlay => "elevation-overlay",
             Self::Lifted => "elevation-lifted",
-            Self::LiftedRow => "elevation-lifted-row",
             Self::Lens => "elevation-lens",
             Self::LensHover => "elevation-lens-hover",
             Self::LensTint => "elevation-lens-tint",
@@ -1429,7 +1427,6 @@ pub struct Elevations {
     pub chrome: [ShadowLayer; SHADOW_LAYERS],
     pub overlay: [ShadowLayer; SHADOW_LAYERS],
     pub lifted: [ShadowLayer; SHADOW_LAYERS],
-    pub lifted_row: [ShadowLayer; SHADOW_LAYERS],
     pub lens: [ShadowLayer; SHADOW_LAYERS],
     pub lens_hover: [ShadowLayer; SHADOW_LAYERS],
     pub lens_tint: [ShadowLayer; SHADOW_LAYERS],
@@ -1443,7 +1440,6 @@ impl Elevations {
             ElevationRole::Chrome => self.chrome,
             ElevationRole::Overlay => self.overlay,
             ElevationRole::Lifted => self.lifted,
-            ElevationRole::LiftedRow => self.lifted_row,
             ElevationRole::Lens => self.lens,
             ElevationRole::LensHover => self.lens_hover,
             ElevationRole::LensTint => self.lens_tint,
@@ -1458,7 +1454,6 @@ impl Elevations {
                 chrome: [ShadowLayer::new(0.0, 1.0, 0.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.35), scale), ShadowLayer::new(0.0, 12.0, 32.0, -18.0, Colour::new(Srgb8::new(0, 0, 0), 0.6), scale)],
                 overlay: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.2), scale), ShadowLayer::new(0.0, 18.0, 44.0, -18.0, Colour::new(Srgb8::new(0, 0, 0), 0.8), scale)],
                 lifted: [ShadowLayer::new(0.0, 2.0, 6.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 24.0, 72.0, -20.0, Colour::new(Srgb8::new(0, 0, 0), 0.9), scale)],
-                lifted_row: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 2.0, 10.0, -4.0, Colour::new(Srgb8::new(0, 0, 0), 0.5), scale)],
                 lens: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale), ShadowLayer::new(0.0, 12.0, 30.0, -12.0, Colour::new(Srgb8::new(0, 0, 0), 0.6), scale)],
                 lens_hover: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.3), scale), ShadowLayer::new(0.0, 18.0, 36.0, -12.0, Colour::new(Srgb8::new(0, 0, 0), 0.72), scale)],
                 lens_tint: [ShadowLayer::new(0.0, 2.0, 4.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale), ShadowLayer::new(0.0, 10.0, 24.0, -10.0, colour.get(ColourRole::LensTintShadow), scale)],
@@ -1469,7 +1464,6 @@ impl Elevations {
                 chrome: [ShadowLayer::new(0.0, 1.0, 0.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.05), scale), ShadowLayer::new(0.0, 12.0, 32.0, -20.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale)],
                 overlay: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.06), scale), ShadowLayer::new(0.0, 16.0, 40.0, -18.0, Colour::new(Srgb8::new(0, 0, 0), 0.55), scale)],
                 lifted: [ShadowLayer::new(0.0, 2.0, 6.0, 0.0, Colour::new(Srgb8::new(0, 0, 0), 0.08), scale), ShadowLayer::new(0.0, 24.0, 64.0, -24.0, Colour::new(Srgb8::new(0, 0, 0), 0.65), scale)],
-                lifted_row: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(22, 30, 44), 0.06), scale), ShadowLayer::new(0.0, 2.0, 10.0, -4.0, Colour::new(Srgb8::new(0, 0, 0), 0.25), scale)],
                 lens: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(22, 30, 44), 0.04), scale), ShadowLayer::new(0.0, 10.0, 26.0, -12.0, Colour::new(Srgb8::new(22, 30, 44), 0.2), scale)],
                 lens_hover: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(22, 30, 44), 0.05), scale), ShadowLayer::new(0.0, 14.0, 30.0, -12.0, Colour::new(Srgb8::new(22, 30, 44), 0.26), scale)],
                 lens_tint: [ShadowLayer::new(0.0, 1.0, 2.0, 0.0, Colour::new(Srgb8::new(30, 45, 110), 0.1), scale), ShadowLayer::new(0.0, 8.0, 20.0, -10.0, colour.get(ColourRole::LensTintShadow), scale)],
@@ -1720,16 +1714,18 @@ pub enum FollowerRole {
     RankFollower,
     RankCue,
     AxisFollower,
+    BarFollower,
 }
 
 impl FollowerRole {
-    pub const COUNT: usize = 3;
-    pub const ALL: [Self; 3] = [Self::RankFollower, Self::RankCue, Self::AxisFollower];
+    pub const COUNT: usize = 4;
+    pub const ALL: [Self; 4] = [Self::RankFollower, Self::RankCue, Self::AxisFollower, Self::BarFollower];
     pub const fn name(self) -> &'static str {
         match self {
             Self::RankFollower => "rank-follower",
             Self::RankCue => "rank-cue",
             Self::AxisFollower => "axis-follower",
+            Self::BarFollower => "bar-follower",
         }
     }
 }
@@ -1739,6 +1735,7 @@ pub struct Followers {
     pub rank_follower: RankFollower,
     pub rank_cue: RankCue,
     pub axis_follower: AxisFollower,
+    pub bar_follower: BarFollower,
 }
 
 impl Followers {
@@ -1747,6 +1744,7 @@ impl Followers {
             rank_follower: RankFollower { interval_count: self.rank_follower.interval_count, min_ms: ms(self.rank_follower.min_ms), max_ms: ms(self.rank_follower.max_ms) },
             rank_cue: RankCue { show_ms: ms(self.rank_cue.show_ms), fade_ms: ms(self.rank_cue.fade_ms), jump_ms: ms(self.rank_cue.jump_ms), jump_hour_count: self.rank_cue.jump_hour_count },
             axis_follower: AxisFollower { grow_ratio: self.axis_follower.grow_ratio, shrink_ratio: self.axis_follower.shrink_ratio, shrink_delay_ms: ms(self.axis_follower.shrink_delay_ms) },
+            bar_follower: BarFollower { settle_ms: ms(self.bar_follower.settle_ms) },
         }
     }
 }
@@ -1755,6 +1753,7 @@ pub(crate) const FOLLOWERS: Followers = Followers {
     rank_follower: RankFollower { interval_count: 2, min_ms: 520, max_ms: 520 },
     rank_cue: RankCue { show_ms: 2600, fade_ms: 220, jump_ms: 260, jump_hour_count: 96 },
     axis_follower: AxisFollower { grow_ratio: 0.4, shrink_ratio: 0.18, shrink_delay_ms: 400 },
+    bar_follower: BarFollower { settle_ms: 200 },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1777,6 +1776,11 @@ pub struct AxisFollower {
     pub grow_ratio: f32,
     pub shrink_ratio: f32,
     pub shrink_delay_ms: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarFollower {
+    pub settle_ms: u32,
 }
 
 pub(crate) const GLASS_SETTING: GlassSetting = GlassSetting { reference: 78.0, min: 40.0, max: 100.0, blur_offset: 60.0, surfaces: &[GlassSurface::Panel, GlassSurface::Overlay, GlassSurface::Window] };
@@ -2677,10 +2681,6 @@ pub struct BarsStyle {
     pub rank_ink: ColourRole,
     pub rank_up_mark: ColourRole,
     pub rank_down_mark: ColourRole,
-    pub lift_plate: ColourRole,
-    pub lift_shadow: ElevationRole,
-    pub lift_pad_x: f32,
-    pub lift_radius: f32,
     pub rank_motion: FollowerRole,
     pub axis_motion: MotionRole,
     pub pad_bottom: f32,
@@ -2852,10 +2852,6 @@ impl BarsStyle {
             rank_ink: ColourRole::TextTertiary,
             rank_up_mark: ColourRole::Positive,
             rank_down_mark: ColourRole::Negative,
-            lift_plate: ColourRole::GlassPanelFlat,
-            lift_shadow: ElevationRole::LiftedRow,
-            lift_pad_x: scale.px(6.0),
-            lift_radius: scale.px(8.0),
             rank_motion: FollowerRole::RankFollower,
             axis_motion: MotionRole::Axis,
             pad_bottom: scale.px(1.0),
