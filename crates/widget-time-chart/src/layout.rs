@@ -900,7 +900,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             && let Some(n) = l.name.take()
         {
             l.width -= n.width + st.end_label_inner_gap;
-            l.name_room = 0.0;
+            let room = (budget - l.width - st.end_label_inner_gap).max(0.0);
+            l.name = cx.fit_words(&l.full_name, st.end_label_font, room);
+            l.name_room = if l.name.is_some() { room } else { 0.0 };
+            l.width += l.name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
         }
         l.width = l.width.min(budget);
         if let Some(p) = prior.as_ref().filter(|_| !jump)
@@ -908,6 +911,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         {
             label_stamps(model, p.model, l, e);
         }
+    }
+    if spec.form != Form::Lines {
+        labels.retain(|l| l.name.is_some() || l.art.is_some());
     }
     let label_lane = (top - f32::midpoint(st.end_label_height, 0.0), plot.y1 + st.end_label_overhang);
 
