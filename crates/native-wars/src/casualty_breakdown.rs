@@ -7,7 +7,8 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::{Population, count, reason};
 use dataset::{COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Identities, Shape, Shown, State};
-use game_model::casualties::{Attribution, Identity, LabelEntry, Lifetime, NO_WAR, SEVERAL_WARS, disambiguate_labels};
+use game_model::casualties::{Identity, LabelEntry, Lifetime, disambiguate_labels};
+use game_model::war_overview::World;
 use replay_data::rows::TableId;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Program, Read, Side, View};
@@ -18,7 +19,7 @@ use widget_core::{Art, Bound, Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{IdentityBook, LAST_HOUR, hour_of, identity as total_identity, number_of, one_record, put_why, why_of};
 use crate::war_history::{KIND, LABEL, WAR_LABELS, WAR_ROW, Watch};
-use crate::war_view::{self, WarId};
+use crate::war_view::{self, WarId, key_of};
 use crate::contributions::WAR;
 
 pub const TAKEN_VALUE: ColumnSpec = ColumnSpec::new(
@@ -33,15 +34,15 @@ pub const COLUMNS: [ColumnSpec; 9] = [OWNER, PART, PARENT, NAME, PAINT, ART, TAK
 
 pub static CASUALTY_BREAKDOWN: Descriptor = Descriptor {
     name: "wars.casualty-breakdown",
-    version: 3,
+    version: 4,
     title: "Casualties breakdown",
     shape: Shape::Table,
-    key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (WarId hour.number, ~war:several, ~war:none, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
+    key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (hour.number for a war of the recording client's war overview, own:hour.number for a war of the owning country's own war overview, numbered per owner, ~war:not-read, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while holders are unknown or CasualtyLifetimes is unavailable or not recorded; a truncated CasualtyLifetimes hour leaves the whole not recorded and emits an Unread war relations bucket while keeping witnessed enemies inspectable; an unrecorded live or ended lifetime counter leaves its enemy, war and whole not recorded; a country whose CasualtyTotals row was ever partial on the branch, or one of whose relations was live when the recording went dark and was not seen again (or while CasualtyTotals is incomplete), shows witnessed figures as partial; every relation the branch has seen is kept across loads, an ended one at its last recorded count; relations outside the recording client's war overview fall under Ungrouped casualties, and relations placed in multiple wars fall under Multiple wars",
+    missing: "The hour is refused while holders are unknown or CasualtyLifetimes is unavailable or not recorded; a truncated CasualtyLifetimes hour leaves the whole not recorded and emits an Unread war relations bucket while keeping witnessed enemies inspectable; an unrecorded live or ended lifetime counter leaves its enemy, war and whole not recorded; a country whose CasualtyTotals row was ever partial on the branch, or one of whose relations was live when the recording went dark and was not seen again (or while CasualtyTotals is incomplete), shows witnessed figures as partial; every relation the branch has seen is kept across loads, an ended one at its last recorded count; a relation is placed in the recording client's war that holds it, otherwise in the war its owning country's own war overview holds it, which the game names only for the recording client, so that war's name is not recorded; a relation stays in the war it was placed in while that war still holds it, and one several wars take at once goes to the war whose oldest relation began first; an hour the war tables are not read keeps every placement, and a relation never placed falls under Not Recorded, naming the hours it was fought",
 };
 
 const LIFETIMES_INPUT: usize = war_view::FIRST_FREE;
@@ -70,9 +71,12 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(CasualtyBreakdownFold::new(facts), facts, &INPUTS),
 };
 
-pub const WAR_SEVERAL: &str = "~war:several";
-pub const WAR_NONE: &str = "~war:none";
 pub const WAR_UNREAD: &str = "~unread";
+pub const WAR_NOT_READ: &str = "~war:not-read";
+pub const OWN_PREFIX: &str = "own:";
+pub const OWN_WAR: &str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies.";
+const OWN_UNNAMED: &str = "The game names a war only in the recording country's war overview, and this war is not in it";
+const NOT_READ_NAME: &str = "Not Recorded";
 const STATUS_OWNER: &str = "~status";
 const STATUS_NAME: &str = "Casualties status";
 pub const READ_IN_PART: &str = "The game's war casualty list was read only in part";
@@ -86,29 +90,43 @@ pub const CHOOSE: &str = "Choose a country to see the casualties it took.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum WarBucket {
-    War(WarId),
-    Several,
-    None,
+    Client(WarId),
+    Own(WarId),
+    NotRead,
     Unread,
 }
 
 impl WarBucket {
-    fn from_attribution(attr: Attribution<WarId>) -> Self {
-        match attr {
-            Attribution::One(war) => Self::War(war),
-            Attribution::Ambiguous => Self::Several,
-            Attribution::None => Self::None,
-        }
-    }
-
     fn key(&self) -> String {
         match self {
-            Self::War(id) => id.text(),
-            Self::Several => WAR_SEVERAL.to_owned(),
-            Self::None => WAR_NONE.to_owned(),
+            Self::Client(id) => id.text(),
+            Self::Own(id) => format!("{OWN_PREFIX}{}", id.text()),
+            Self::NotRead => WAR_NOT_READ.to_owned(),
             Self::Unread => WAR_UNREAD.to_owned(),
         }
     }
+}
+
+type Candidates = Vec<(i32, WarBucket)>;
+
+fn place(previous: WarBucket, client: Option<&[(i32, WarBucket)]>, own: Option<&[(i32, WarBucket)]>) -> WarBucket {
+    let pick = |found: &[(i32, WarBucket)]| match found.iter().find(|&&(_, war)| war == previous) {
+        Some(_) => previous,
+        None => found.iter().min().map_or(previous, |&(_, war)| war),
+    };
+    match client {
+        Some(found) if !found.is_empty() => return pick(found),
+        None if matches!(previous, WarBucket::Client(_)) => return previous,
+        _ => {}
+    }
+    match own {
+        Some(found) if !found.is_empty() => pick(found),
+        _ => previous,
+    }
+}
+
+fn not_read(first: i32, last: i32) -> String {
+    format!("The war tables were not read while these relations were fought, from {} to {}", format_day(first), format_day(last))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -130,8 +148,9 @@ struct LifeState {
     living: bool,
     taken_a: Option<i64>,
     taken_b: Option<i64>,
+    first_hour: i32,
     last_hour: i32,
-    attribution: Attribution<WarId>,
+    placed: [WarBucket; 2],
     unwitnessed_now: bool,
 }
 
@@ -155,21 +174,24 @@ impl LifeState {
 impl StateKey for WarBucket {
     fn put(self, w: &mut Writer) {
         match self {
-            WarBucket::War(war) => {
+            WarBucket::Client(war) => {
                 w.u8(0);
                 war.put(w);
             }
-            WarBucket::Several => w.u8(1),
-            WarBucket::None => w.u8(2),
+            WarBucket::Own(war) => {
+                w.u8(1);
+                war.put(w);
+            }
+            WarBucket::NotRead => w.u8(2),
             WarBucket::Unread => w.u8(3),
         }
     }
 
     fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         Ok(match r.u8()? {
-            0 => WarBucket::War(WarId::take(r)?),
-            1 => WarBucket::Several,
-            2 => WarBucket::None,
+            0 => WarBucket::Client(WarId::take(r)?),
+            1 => WarBucket::Own(WarId::take(r)?),
+            2 => WarBucket::NotRead,
             3 => WarBucket::Unread,
             tag => return Err(CodecError::BadTag(tag)),
         })
@@ -236,15 +258,10 @@ fn put_life(state: &LifeState, w: &mut Writer) {
     w.bool(state.living);
     w.opt(&state.taken_a, |w, &taken| w.i64(taken));
     w.opt(&state.taken_b, |w, &taken| w.i64(taken));
+    w.i64(i64::from(state.first_hour));
     w.i64(i64::from(state.last_hour));
-    match state.attribution {
-        Attribution::One(war) => {
-            w.u8(0);
-            war.put(w);
-        }
-        Attribution::Ambiguous => w.u8(1),
-        Attribution::None => w.u8(2),
-    }
+    state.placed[0].put(w);
+    state.placed[1].put(w);
     w.bool(state.unwitnessed_now);
 }
 
@@ -252,14 +269,9 @@ fn life_of(r: &mut Reader<'_>) -> Result<LifeState, CodecError> {
     let living = r.bool()?;
     let taken_a = r.opt(|r| r.i64())?;
     let taken_b = r.opt(|r| r.i64())?;
-    let last_hour = hour_of(r)?;
-    let attribution = match r.u8()? {
-        0 => Attribution::One(WarId::take(r)?),
-        1 => Attribution::Ambiguous,
-        2 => Attribution::None,
-        tag => return Err(CodecError::BadTag(tag)),
-    };
-    Ok(LifeState { living, taken_a, taken_b, last_hour, attribution, unwitnessed_now: r.bool()? })
+    let (first_hour, last_hour) = (hour_of(r)?, hour_of(r)?);
+    let placed = [WarBucket::take(r)?, WarBucket::take(r)?];
+    Ok(LifeState { living, taken_a, taken_b, first_hour, last_hour, placed, unwitnessed_now: r.bool()? })
 }
 
 const FIELDS_PART: u8 = handover::OWN;
@@ -267,7 +279,7 @@ const LIVES_PART: u8 = handover::OWN + 1;
 const WATCH_PART: u8 = handover::OWN + 2;
 const BOOK_PART: u8 = handover::OWN + 4;
 const PARTIAL_PART: u8 = handover::OWN + 9;
-const STATE: u8 = 1;
+const STATE: u8 = 2;
 
 pub fn table_columns() -> Vec<Column> {
     COLUMNS
@@ -313,9 +325,9 @@ fn parts_cells(
 
 fn war_name(key: &str) -> TextValue {
     match key {
-        WAR_SEVERAL => known_text("Multiple wars"),
-        WAR_NONE => known_text("Ungrouped casualties"),
+        WAR_NOT_READ => known_text(NOT_READ_NAME),
         WAR_UNREAD => known_text("Unread war relations"),
+        own if own.starts_with(OWN_PREFIX) => TextValue::NotRecorded(reason(OWN_UNNAMED)),
         _ => TextValue::NotRecorded(reason(NO_WAR_LABEL)),
     }
 }
@@ -370,6 +382,7 @@ pub struct CasualtyBreakdownFold {
     life_cols: [usize; 2],
     partial_col: usize,
     lives: Kept<u128, LifeState>,
+    own: Option<HashMap<(u128, usize), Candidates>>,
     lives_hour: Option<i32>,
     partial_ids: Kept<Identity, ()>,
     dark: bool,
@@ -392,6 +405,7 @@ impl CasualtyBreakdownFold {
             life_cols: [fold::column(TableId::CasualtyLifetimes, "taken_a"), fold::column(TableId::CasualtyLifetimes, "taken_b")],
             partial_col: fold::column(TableId::CasualtyTotals, "partial"),
             lives: Kept::new(),
+            own: None,
             lives_hour: None,
             partial_ids: Kept::new(),
             dark: false,
@@ -417,6 +431,7 @@ impl CasualtyBreakdownFold {
     fn reset_stretch(&mut self) {
         self.book.close_open();
         self.watch.gap();
+        self.own = None;
         self.totals_refusal = None;
         self.truncated = None;
         self.seen = u64::MAX;
@@ -456,23 +471,116 @@ impl CasualtyBreakdownFold {
         changed
     }
 
-    fn attributions(&mut self, at: &Hour<'_>) -> HashMap<u128, Attribution<WarId>> {
-        let Ok(seen) = self.watch.hour(at) else {
-            return HashMap::new();
-        };
-        let mut by_key: HashMap<u128, Vec<WarId>> = HashMap::new();
+    fn client_wars(&mut self, at: &Hour<'_>) -> Option<HashMap<u128, Candidates>> {
+        let seen = self.watch.hour(at).ok()?;
+        let mut by_key: HashMap<u128, Candidates> = HashMap::new();
         for war in &seen.wars {
-            for &g in &war.groups {
-                for &(s1, i1, s2, i2, start) in &seen.groups[g].relations {
-                    let key = Lifetime::canonical((s1, i1), (s2, i2), start).key();
-                    by_key.entry(key).or_default().push(war.id);
+            let relations = || war.groups.iter().flat_map(|&g| seen.groups[g].relations.iter());
+            let oldest = relations().map(|relation| relation.4).min().unwrap_or(i32::MAX);
+            for &(s1, i1, s2, i2, start) in relations() {
+                let held = by_key.entry(Lifetime::canonical((s1, i1), (s2, i2), start).key()).or_default();
+                let candidate = (oldest, WarBucket::Client(war.id));
+                if !held.contains(&candidate) {
+                    held.push(candidate);
                 }
             }
         }
-        by_key.into_iter().map(|(key, wars)| (key, Attribution::from_wars(wars))).collect()
+        Some(by_key)
     }
 
-    fn update_lives(&mut self, at: &Hour<'_>, attributions: &HashMap<u128, Attribution<WarId>>, is_truncated: bool, reload: bool) -> bool {
+    fn own_wars(&self, world: &World, ids: &HashMap<u32, u32>, owners: &BTreeSet<u32>, hour: i32) -> HashMap<(u128, usize), Candidates> {
+        let mut open: HashMap<u32, BTreeMap<WarId, HashSet<u128>>> = HashMap::new();
+        for (&key, state) in self.lives.iter().filter(|(_, state)| state.living) {
+            let life = Lifetime::of(key);
+            for (side, end) in [life.a, life.b].into_iter().enumerate() {
+                if let WarBucket::Own(war) = state.placed[side] {
+                    open.entry(end.0).or_default().entry(war).or_default().insert(key);
+                }
+            }
+        }
+        let mut out: HashMap<(u128, usize), Candidates> = HashMap::new();
+        for &owner in owners {
+            let blobs: Vec<(i32, Vec<(u128, usize)>)> = world
+                .grouping(owner)
+                .blobs
+                .iter()
+                .map(|(_, pairs)| {
+                    let oldest = pairs.iter().map(|p| world.relations[p].start_hour).min().unwrap_or(i32::MAX);
+                    let mine = pairs
+                        .iter()
+                        .filter(|p| p.0 == owner || p.1 == owner)
+                        .map(|&p| {
+                            let (s1, i1, s2, i2, start) = key_of(world, ids, p);
+                            let life = Lifetime::canonical((s1, i1), (s2, i2), start);
+                            (life.key(), usize::from(life.a.0 != owner))
+                        })
+                        .collect();
+                    (oldest, mine)
+                })
+                .collect();
+            let held = open.remove(&owner).unwrap_or_default();
+            let mut overlaps: Vec<(usize, usize, WarId)> = Vec::new();
+            for (at, (_, mine)) in blobs.iter().enumerate() {
+                for (&war, keys) in &held {
+                    let shared = mine.iter().filter(|(key, _)| keys.contains(key)).count();
+                    if shared > 0 {
+                        overlaps.push((shared, at, war));
+                    }
+                }
+            }
+            overlaps.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            let mut wars: Vec<Option<WarId>> = vec![None; blobs.len()];
+            let mut taken: HashSet<WarId> = HashSet::new();
+            for (_, at, war) in overlaps {
+                if wars[at].is_none() && taken.insert(war) {
+                    wars[at] = Some(war);
+                }
+            }
+            let mut born = 0;
+            for (war, (oldest, mine)) in wars.into_iter().zip(blobs) {
+                let war = war.unwrap_or_else(|| {
+                    born += 1;
+                    WarId { first_hour: hour, number: born - 1 }
+                });
+                for side in mine {
+                    let held = out.entry(side).or_default();
+                    if !held.iter().any(|&(_, placed)| placed == WarBucket::Own(war)) {
+                        held.push((oldest, WarBucket::Own(war)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn update_own(&mut self, at: &Hour<'_>, dirty: bool) {
+        if !dirty && self.own.is_some() {
+            return;
+        }
+        let input = at.input(LIFETIMES_INPUT);
+        let mut owners: BTreeSet<u32> = BTreeSet::new();
+        for (&key, _) in self.lives.iter().filter(|(_, state)| state.living) {
+            let life = Lifetime::of(key);
+            owners.extend([life.a.0, life.b.0]);
+        }
+        for (slot, key) in input.rows() {
+            if input.witnessed(slot) {
+                let life = Lifetime::of(key);
+                owners.extend([life.a.0, life.b.0]);
+            }
+        }
+        self.own = match self.watch.world(at) {
+            Ok((world, ids)) => Some(self.own_wars(&world, &ids, &owners, at.hour)),
+            Err(_) => None,
+        };
+    }
+
+    fn placed(&self, key: u128, previous: [WarBucket; 2], client: Option<&HashMap<u128, Candidates>>) -> [WarBucket; 2] {
+        let client = client.map(|wars| wars.get(&key).map_or(&[][..], Vec::as_slice));
+        [0, 1].map(|side| place(previous[side], client, self.own.as_ref().map(|wars| wars.get(&(key, side)).map_or(&[][..], Vec::as_slice))))
+    }
+
+    fn update_lives(&mut self, at: &Hour<'_>, client: Option<&HashMap<u128, Candidates>>, is_truncated: bool, reload: bool) -> bool {
         let input = at.input(LIFETIMES_INPUT);
         let mut changed = reload;
         let before = self.lives_hour;
@@ -488,8 +596,8 @@ impl CasualtyBreakdownFold {
             let lost = self.dark && !is_truncated;
             for (key, state) in living {
                 let next = if let Some(&(taken_a, taken_b)) = present.get(&key) {
-                    let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
-                    let next = LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false };
+                    let placed = self.placed(key, state.placed, client);
+                    let next = LifeState { living: true, taken_a, taken_b, last_hour: at.hour, placed, unwitnessed_now: false, ..state };
                     if state == next {
                         continue;
                     }
@@ -516,16 +624,17 @@ impl CasualtyBreakdownFold {
             }
             for (key, (taken_a, taken_b)) in present {
                 if self.lives.get(&key).is_none_or(|state| !state.living) {
-                    let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
-                    self.lives.insert(key, LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false }.kept());
+                    let placed = self.placed(key, [WarBucket::NotRead; 2], client);
+                    let state = LifeState { living: true, taken_a, taken_b, first_hour: at.hour, last_hour: at.hour, placed, unwitnessed_now: false };
+                    self.lives.insert(key, state.kept());
                     changed = true;
                 }
             }
         } else {
             for (key, state) in living {
-                let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
-                if state.attribution != attr || state.unwitnessed_now {
-                    self.lives.insert(key, LifeState { attribution: attr, unwitnessed_now: false, last_hour: at.hour, ..state }.kept());
+                let placed = self.placed(key, state.placed, client);
+                if state.placed != placed || state.unwitnessed_now {
+                    self.lives.insert(key, LifeState { placed, unwitnessed_now: false, last_hour: at.hour, ..state }.kept());
                     changed = true;
                 }
             }
@@ -592,6 +701,7 @@ impl CasualtyBreakdownFold {
 
             type PairAcc = (Result<i128, String>, Option<i32>, bool);
             let mut wars: BTreeMap<WarBucket, BTreeMap<Identity, PairAcc>> = BTreeMap::new();
+            let mut fought: HashMap<WarBucket, (i32, i32)> = HashMap::new();
             for &(_, enemy_id, is_a, state) in &by_owner[&owner_id] {
                 let raw = if state.unwitnessed_now {
                     Err(self.truncated.clone().unwrap_or_else(|| COUNTER_NOT_RECORDED.to_owned()))
@@ -605,7 +715,10 @@ impl CasualtyBreakdownFold {
                 if matches!(raw, Ok(0)) && totals_issue.is_none() {
                     continue;
                 }
-                let bucket = WarBucket::from_attribution(state.attribution);
+                let bucket = state.placed[usize::from(!is_a)];
+                let last = if state.living { hour } else { state.last_hour };
+                let span = fought.entry(bucket).or_insert((state.first_hour, last));
+                *span = (span.0.min(state.first_hour), span.1.max(last));
                 let enemies = wars.entry(bucket).or_default();
                 let entry = enemies.entry(enemy_id).or_insert((Ok(0), None, false));
                 match (&mut entry.0, raw) {
@@ -705,9 +818,9 @@ impl CasualtyBreakdownFold {
                     Err(why) => Value::NotRecorded(reason(why)),
                 };
                 let war_comp = match bucket {
-                    WarBucket::War(_) | WarBucket::Unread => None,
-                    WarBucket::Several => Some(known_text(SEVERAL_WARS)),
-                    WarBucket::None => Some(known_text(NO_WAR)),
+                    WarBucket::Client(_) | WarBucket::Unread => None,
+                    WarBucket::Own(_) => Some(known_text(OWN_WAR)),
+                    WarBucket::NotRead => fought.get(bucket).map(|&(first, last)| known_text(&not_read(first, last))),
                 };
                 let war_name = war_name(&war_key);
                 let rid = RowId::War(owner_rec.slot, owner_rec.ordinal, *bucket);
@@ -793,12 +906,19 @@ impl Fold for CasualtyBreakdownFold {
         let reload = lifetimes.whole || lifetimes.moved || recovering;
         let truncated_changed = self.truncated != truncated_now;
         self.truncated = truncated_now;
-        let attributions = self.attributions(at);
+        let client = self.client_wars(at);
+        let holders_moved = held.whole() || held.renamed() || holding.version() != self.seen;
+        let tables_moved = war_view::WORLD.iter().any(|&index| {
+            let input = at.input(index);
+            !input.complete() || !input.quiet()
+        });
+        let new_lives = lifetimes.touched().iter().any(|&(_, key)| self.lives.get(&key).is_none_or(|state| !state.living));
+        self.update_own(at, at.fresh || reload || holders_moved || tables_moved || new_lives);
         let mut changed = !book_dirty.is_empty() || truncated_changed || recovering;
         let is_truncated = self.truncated.is_some();
-        changed |= self.update_lives(at, &attributions, is_truncated, reload);
+        changed |= self.update_lives(at, client.as_ref(), is_truncated, reload);
         changed |= self.update_totals(at, reload);
-        changed |= held.whole() || held.renamed() || holding.version() != self.seen;
+        changed |= holders_moved;
         self.seen = holding.version();
         if recovering {
             self.shown.refuse(None);
@@ -1045,6 +1165,29 @@ struct WarPart {
     children: Vec<ChildEntry>,
 }
 
+fn enemies_name(children: &[ChildEntry]) -> TextValue {
+    let named: Vec<&ChildEntry> = children.iter().take(2).collect();
+    let label = |child: &ChildEntry| child.name.text().map_or_else(|| child.key.clone(), |text| text.as_str().to_owned());
+    let text = match (named.as_slice(), children.len()) {
+        ([], _) => return TextValue::NotRecorded(reason(OWN_UNNAMED)),
+        ([one], _) => format!("War With {}", label(one)),
+        ([a, b], 2) => format!("War With {} And {}", label(a), label(b)),
+        ([a, b], 3) => format!("War With {}, {} And 1 Other", label(a), label(b)),
+        ([a, b], all) => format!("War With {}, {} And {} Others", label(a), label(b), all - 2),
+        _ => unreachable!("at most two enemies are named"),
+    };
+    let Ok(text) = Text::new(text) else { return TextValue::NotRecorded(reason(OWN_UNNAMED)) };
+    let unsure = named.iter().find_map(|child| match &child.name {
+        TextValue::Known(_) => None,
+        TextValue::Partial { reason: why, .. } | TextValue::NotRecorded(why) => Some(why.clone()),
+        _ => None,
+    });
+    match unsure {
+        Some(why) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
+        None => TextValue::Known(text),
+    }
+}
+
 pub(crate) const NO_CASUALTIES: &str = "No war casualties by this date.";
 
 fn project_breakdown(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
@@ -1107,8 +1250,12 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
     let mut parts: Vec<WarPart> = Vec::with_capacity(war_rows.len());
     for (war_key, row) in war_rows {
         let neutral = war_key.starts_with('~');
+        let mut children = children_by_war.remove(&war_key).unwrap_or_default();
+        children.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
         let name = if neutral {
             t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)))
+        } else if war_key.starts_with(OWN_PREFIX) {
+            enemies_name(&children)
         } else {
             match &war_labels {
                 Ok(map) => map.get(&war_key).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_WAR_LABEL))),
@@ -1117,8 +1264,6 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
         };
         let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
         let note = cell_text(t, row, comp_col).map(str::to_owned);
-        let mut children = children_by_war.remove(&war_key).unwrap_or_default();
-        children.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
         parts.push(WarPart { key: war_key, neutral, name, value, note, children });
     }
 

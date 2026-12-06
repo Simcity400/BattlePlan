@@ -5,7 +5,6 @@ use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal,
 use dataset::fold::Facts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Arg, Identities, Identity, NameSource, Names, Registration, State};
-use game_model::casualties::{NO_WAR, SEVERAL_WARS};
 use replay_data::rows::{
     CasualtyLifetimeRow, CasualtyTotalRow, CountryAppearanceRow, CountryLinkRow, FactionMemberRow, LocalPlayerRow, PoliticalPartyRow, PoliticsRow, Recorded, TableId, TagHolderRow, TagNameRow,
     WarNameRuleRow, WarOverviewCountryRow, WarOwnedRelationRow, WarRelationRow,
@@ -16,16 +15,22 @@ use widget_breakdown::{Form, child_key, col};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::casualty_breakdown::{self, DEFAULT, WAR_NONE};
+use crate::casualty_breakdown::{self, DEFAULT, WAR_NOT_READ};
 use crate::casualties_tests::{TWINS, Variant, cell, defaults, known, twin, twin_factor};
 use crate::war_history;
 
 const ORDINARY: Variant = Variant { ids: 8000, twins: 0 };
-const COUNT: u32 = 7;
+const COUNT: u32 = 12;
 const HOURS: u32 = 80;
 const GAP: std::ops::Range<u32> = 50..55;
 const TOTALS_MISSING: std::ops::Range<u32> = 44..46;
 const LIFETIMES_MISSING: std::ops::Range<u32> = 65..67;
+const WAR_TABLES_MISSING: u32 = 68;
+const GER: u32 = 7;
+const ENG: u32 = 8;
+const SOV: u32 = 9;
+const ITA: u32 = 10;
+const JAP: u32 = 11;
 
 fn tag(slot: u32) -> String {
     format!("Z{slot:02}")
@@ -135,6 +140,32 @@ fn life(a: (u32, u32), b: (u32, u32), start: i32, taken_a: i64, taken_b: i64) ->
     CasualtyLifetimeRow { slot_a: first.0, id_a: first.1, slot_b: second.0, id_b: second.1, start_hour: start, taken_a: ta, taken_b: tb, unknown_a: 0, unknown_b: 0 }
 }
 
+fn theatre(h: u32) -> Vec<(u32, u32, i32)> {
+    let mut relations = Vec::new();
+    if h >= 20 {
+        relations.extend([(GER, ENG, 20), (GER, SOV, 20), (ITA, ENG, 20), (ITA, SOV, 20)]);
+    }
+    if h >= 25 {
+        relations.push((JAP, SOV, 25));
+    }
+    if h >= WAR_TABLES_MISSING {
+        relations.push((JAP, ENG, 68));
+    }
+    relations
+}
+
+fn theatre_taken(a: u32, b: u32, h: u32) -> (i64, i64) {
+    let n = i64::from(h);
+    match (a, b) {
+        (GER, ENG) => (2 * n, n),
+        (GER, SOV) => (3 * n, 5 * n),
+        (ITA, ENG) => (n, n),
+        (ITA, SOV) => (n, 2 * n),
+        (JAP, SOV) => (4 * n, 6 * n),
+        _ => (10, 20),
+    }
+}
+
 fn campaign(variant: Variant) -> Campaign {
     campaign_with(variant, false)
 }
@@ -179,7 +210,16 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
         let at = |slot: u32| (slot, c(slot));
         snapshot(synthetic, TableId::LocalPlayer, &[LocalPlayerRow { country: c(0), observer_country: 0 }]);
         snapshot(synthetic, TableId::WarNameRules, &[WarNameRuleRow { index: 0, viewpoint: c(0), prefix: b"WAR_NAME".to_vec() }]);
-        snapshot(synthetic, TableId::FactionMembers, &[FactionMemberRow { country: c(0), faction: 1, ..Default::default() }, FactionMemberRow { country: c(1), faction: 1, ..Default::default() }]);
+        snapshot(
+            synthetic,
+            TableId::FactionMembers,
+            &[
+                FactionMemberRow { country: c(0), faction: 1, ..Default::default() },
+                FactionMemberRow { country: c(1), faction: 1, ..Default::default() },
+                FactionMemberRow { country: c(GER), faction: 2, ..Default::default() },
+                FactionMemberRow { country: c(ITA), faction: 2, ..Default::default() },
+            ],
+        );
         snapshot(
             synthetic,
             TableId::WarOverviewCountries,
@@ -209,8 +249,13 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
         if (15..=34).contains(&h) {
             add_rel(4, 5, 15, 1, 0);
         }
+        for (a, b, start) in theatre(h) {
+            add_rel(a, b, start, 10 + b, 10 + a);
+        }
         snapshot(synthetic, TableId::WarRelations, &relations);
-        snapshot(synthetic, TableId::WarOwnedRelations, &owned);
+        if h < WAR_TABLES_MISSING {
+            snapshot(synthetic, TableId::WarOwnedRelations, &owned);
+        }
 
         if !LIFETIMES_MISSING.contains(&h) {
             let mut lives = Vec::new();
@@ -231,6 +276,10 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
             }
             for j in 0..variant.twins {
                 lives.push(life(at(j % 2), (3, twin(variant, j)), 0, n, twin_factor(j) * n));
+            }
+            for (a, b, start) in theatre(h) {
+                let (taken_a, taken_b) = theatre_taken(a, b, h);
+                lives.push(life(at(a), at(b), start, taken_a, taken_b));
             }
             snapshot(synthetic, TableId::CasualtyLifetimes, &lives);
         }
@@ -289,7 +338,7 @@ fn note_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<String
 }
 
 #[test]
-fn casualty_breakdown_attributes_wars_ended_relations_ungrouped_and_departed_identities() {
+fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departed_identities() {
     assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group), ("casualties-breakdown", "default", "Casualties Breakdown", "Ring", "Army"));
     assert_eq!(DEFAULT.hosted(), Ok(()));
     assert!(DEFAULT.unbound(&DEFAULT.options(Vec::new()).unwrap()).is_some(), "view asks for a country first");
@@ -332,16 +381,16 @@ fn casualty_breakdown_attributes_wars_ended_relations_ungrouped_and_departed_ide
     assert_eq!(value_of(&at_32, "30.0"), Some(Value::known(Fixed::from(132))));
     assert_eq!(name_of(&at_32, "30.0").as_deref(), Some("Z00_ADJ-Z03_ADJ War"));
 
-    let ungrouped = run(25, "Z05", "mosaic").unwrap();
-    assert_eq!(ungrouped.spec.0.form, Form::Mosaic);
-    assert_eq!(ungrouped.spec.0.whole, Value::known(Fixed::from(225)), "non-client war still reports exact enemy casualties");
-    assert_eq!(name_of(&ungrouped, WAR_NONE).as_deref(), Some("Ungrouped casualties"));
-    assert_eq!(note_of(&ungrouped, WAR_NONE).as_deref(), Some(NO_WAR));
-    assert_eq!(value_of(&ungrouped, &child_key(WAR_NONE, "Z04#4")), Some(Value::known(Fixed::from(225))));
+    let outside = run(25, "Z05", "mosaic").unwrap();
+    assert_eq!(outside.spec.0.form, Form::Mosaic);
+    assert_eq!(outside.spec.0.whole, Value::known(Fixed::from(225)), "a war the recording client is not in still reports exact enemy casualties");
+    assert_eq!(name_of(&outside, "own:21.0").as_deref(), Some("War With Zland 4"), "once the client made peace, the relation is grouped as Z05's own war overview groups it, named by its enemies");
+    assert_eq!(note_of(&outside, "own:21.0").as_deref(), Some(casualty_breakdown::OWN_WAR));
+    assert_eq!(value_of(&outside, &child_key("own:21.0", "Z04#4")), Some(Value::known(Fixed::from(225))));
 
     let departed = run(40, "Z05", "ring").unwrap();
     assert_eq!(departed.spec.0.whole, Value::known(Fixed::from(9 * 34)), "annexed/departed Z05 still resolves and shows its final casualties");
-    assert_eq!(value_of(&departed, &child_key(WAR_NONE, "Z04#4@34")), Some(Value::known(Fixed::from(9 * 34))), "departed enemy keeps its own identity key");
+    assert_eq!(value_of(&departed, &child_key("own:21.0", "Z04#4@34")), Some(Value::known(Fixed::from(9 * 34))), "departed enemy keeps its own identity key");
 
     let unread_totals = run(45, "Z00", "ring").unwrap();
     assert!(
@@ -402,34 +451,40 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_broken_down_in_iden
 }
 
 #[test]
-fn ambiguous_war_bucket_surfaces_several_wars_reason() {
-    let mut table = widget_core::model::Table::new(casualty_breakdown::table_columns());
-    let text = |s: &str| Cell::Text(widget_core::TextValue::from_option(Some(s), dataset::rows::reason("n")));
-    let num = |n: i64| Cell::Value(Value::known(Fixed::from(n)));
-    table
-        .push(RowKey::from("Z00#0"), vec![text("Z00#0"), Cell::Empty, Cell::Empty, text("Z00"), Cell::Empty, Cell::Empty, num(50), Cell::Empty, Cell::Empty])
-        .unwrap();
-    table
-        .push(
-            RowKey::from("Z00#0/~war:several"),
-            vec![text("Z00#0"), text(casualty_breakdown::WAR_SEVERAL), Cell::Empty, text("Multiple wars"), Cell::Empty, Cell::Empty, num(50), text(SEVERAL_WARS), Cell::Empty],
-        )
-        .unwrap();
-    table
-        .push(
-            RowKey::from("Z00#0/~war:several/Z02#2"),
-            vec![text("Z00#0"), text("Z02#2"), text(casualty_breakdown::WAR_SEVERAL), text("Z02"), Cell::Empty, Cell::Empty, num(50), Cell::Empty, Cell::Empty],
-        )
-        .unwrap();
-    let state = State::new(table);
-    let Program::Breakdown(project) = DEFAULT.program else { panic!("Breakdown") };
-    let sides = [Side::Without(Arc::from("unused"))];
-    let beside = views::Beside::new(DEFAULT.beside(), &sides);
-    let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("Z00"))))]).unwrap();
-    let model = project(&options, &state, &dataset::rows::population(&state), &beside, 10).unwrap();
-    assert_eq!(name_of(&model, casualty_breakdown::WAR_SEVERAL).as_deref(), Some("Multiple wars"));
-    assert_eq!(note_of(&model, casualty_breakdown::WAR_SEVERAL).as_deref(), Some(SEVERAL_WARS));
-    assert_eq!(value_of(&model, &child_key(casualty_breakdown::WAR_SEVERAL, "Z02#2")), Some(Value::known(Fixed::from(50))));
+fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_hours() {
+    let Program::Breakdown(project) = DEFAULT.program else { panic!("casualties-breakdown is Breakdown") };
+    let states = breakdown_states(ORDINARY);
+    let labels = label_states(ORDINARY);
+    let run = |h: i32, country: &str| {
+        let sides = [Side::Read(Arc::new(labels[&h].clone()))];
+        let beside = views::Beside::new(DEFAULT.beside(), &sides);
+        let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
+        project(&options, &states[&h], &dataset::rows::population(&states[&h]), &beside, h).unwrap()
+    };
+    let parts = |model: &widget_breakdown::BreakdownModel| -> Vec<String> {
+        let parent = model.rows.column(col::PARENT).unwrap();
+        model.rows.rows().iter().enumerate().filter(|&(at, _)| matches!(model.rows.cell(at, parent), Cell::Empty)).map(|(_, row)| row.key.as_str().to_owned()).collect()
+    };
+
+    let ger = run(40, "Z07");
+    assert_eq!(parts(&ger), ["own:20.0"], "Z07's own war overview places its relation with Z09 in two wars, and it stays in the war it was first placed in");
+    assert_eq!(ger.spec.0.whole, Value::known(Fixed::from(5 * 40)));
+    assert_eq!(value_of(&ger, &child_key("own:20.0", "Z09#9")), Some(Value::known(Fixed::from(3 * 40))));
+    assert_eq!(name_of(&ger, "own:20.0").as_deref(), Some("War With Zland 9 And Zland 8"), "named by its enemies, the costliest first");
+
+    let sov = run(40, "Z09");
+    assert_eq!(sov.spec.0.whole, Value::known(Fixed::from(13 * 40)));
+    assert_eq!(value_of(&sov, "own:20.0"), Some(Value::known(Fixed::from(7 * 40))), "the war with Z07 and Z10 keeps both, though the overview also places them beside Z11");
+    assert_eq!(value_of(&sov, "own:25.0"), Some(Value::known(Fixed::from(6 * 40))), "Z11 joined later as its own war");
+    assert_eq!(name_of(&sov, "own:25.0").as_deref(), Some("War With Zland 11"));
+
+    let jap = run(72, "Z11");
+    assert_eq!(jap.spec.0.whole, Value::known(Fixed::from(4 * 72 + 10)), "every casualty is counted");
+    assert_eq!(value_of(&jap, "own:25.0"), Some(Value::known(Fixed::from(4 * 72))), "a war placed before the war tables went unread keeps its relations");
+    assert_eq!(name_of(&jap, WAR_NOT_READ).as_deref(), Some("Not Recorded"));
+    assert_eq!(value_of(&jap, &child_key(WAR_NOT_READ, "Z08#8")), Some(Value::known(Fixed::from(10))));
+    let note = note_of(&jap, WAR_NOT_READ).unwrap();
+    assert!(note.contains(&widget_core::date::format_day(68)) && note.contains(&widget_core::date::format_day(72)), "the hours the war was not read are named: {note}");
 }
 
 #[test]
@@ -441,6 +496,6 @@ fn a_war_naming_a_country_by_another_id_of_its_slot_still_groups_its_casualties(
         let war = cell(&aliased[&h], "Z00#0/10.0", dataset::parts::VALUE);
         assert_eq!(war, cell(&plain[&h], "Z00#0/10.0", dataset::parts::VALUE), "hour {h}: the war tables name Z02 by a link of its slot, as the game names the Spanish Republic, and its casualties are still the war's");
         assert!(war.is_some(), "hour {h}: the war holds Z02's casualties");
-        assert_eq!(cell(&aliased[&h], &format!("Z00#0/{WAR_NONE}"), dataset::parts::VALUE), None, "hour {h}: nothing is left ungrouped");
+        assert_eq!(cell(&aliased[&h], &format!("Z00#0/{WAR_NOT_READ}"), dataset::parts::VALUE), None, "hour {h}: nothing is left ungrouped");
     }
 }
