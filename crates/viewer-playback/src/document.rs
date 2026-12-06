@@ -46,7 +46,6 @@ use std::{
 
 use content_reader_layers::ResolveOptions;
 use content_reader_map::map;
-use replay::campaign::SeekResult;
 use replay_data::{BranchId, rows::tables as row_tables};
 use replay_frame::frame::DecodedFrame;
 
@@ -87,7 +86,6 @@ pub struct InitialHour {
     pub branch: Option<BranchId>,
     pub hour: Option<replay_data::Hour>,
     pub hour_fraction: f32,
-    pub map_seed: bool,
 }
 
 pub struct Document {
@@ -1606,7 +1604,7 @@ impl Content {
 
 impl Document {
     pub fn capture_mode(&self) -> replay_data::scope::CaptureMode {
-        self.playback.recording().capture_mode()
+        self.playback.recording().recorded().capture_mode
     }
 
     pub fn load(
@@ -2324,7 +2322,7 @@ impl Document {
             });
             let h_initial = dag.add(&[], || {
                 let _stage = viewer_runtime::load_record::stage("wave1.initial");
-                Self::initial_playback(crate::on_reader::Held::Reader(Arc::clone(opening)), initial).map(std::sync::Mutex::new)
+                Self::initial_playback(Arc::clone(opening), initial).map(std::sync::Mutex::new)
             });
             let h_initial_flags = {
                 let playback = h_initial.clone();
@@ -3274,13 +3272,10 @@ impl Document {
         }
     }
 
-    pub fn from_content(content: Arc<Content>, held: crate::on_reader::Held) -> io::Result<Self> {
+    pub fn from_content(content: Arc<Content>, reader: Arc<crate::on_reader::OnReader>) -> io::Result<Self> {
         Ok(Self {
             content,
-            playback: match held {
-                crate::on_reader::Held::Replay(replay) => Playback::unloaded(replay)?,
-                crate::on_reader::Held::Reader(on) => Playback::reading(on)?,
-            },
+            playback: Playback::reading(reader)?,
             hour_fraction: 0.0,
             demilitarized_override: BTreeSet::new(),
         })
@@ -3288,91 +3283,25 @@ impl Document {
 
     pub fn from_shared_content(
         content: Arc<Content>,
-        held: crate::on_reader::Held,
+        reader: Arc<crate::on_reader::OnReader>,
         initial: &InitialHour,
     ) -> io::Result<Self> {
         Ok(Self {
             content,
-            playback: Self::initial_playback(held, initial)?,
+            playback: Self::initial_playback(reader, initial)?,
             hour_fraction: initial.hour_fraction,
             demilitarized_override: BTreeSet::new(),
         })
     }
 
-    fn initial_playback(held: crate::on_reader::Held, initial: &InitialHour) -> io::Result<Playback> {
-        let replay = match held {
-            crate::on_reader::Held::Replay(replay) => replay,
-            crate::on_reader::Held::Reader(on) => {
-                let mut playback = Playback::reading(on)?;
-                let branch = initial.branch.unwrap_or_else(|| playback.branch());
-                let hour = match initial.hour {
-                    Some(hour) => hour,
-                    None => playback.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("unknown branch {branch}")))?.0,
-                };
-                playback.seek(branch, hour)?;
-                return Ok(playback);
-            }
+    fn initial_playback(reader: Arc<crate::on_reader::OnReader>, initial: &InitialHour) -> io::Result<Playback> {
+        let mut playback = Playback::reading(reader)?;
+        let branch = initial.branch.unwrap_or_else(|| playback.branch());
+        let hour = match initial.hour {
+            Some(hour) => hour,
+            None => playback.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("unknown branch {branch}")))?.0,
         };
-        let mut playback = if initial.map_seed {
-            Playback::unloaded(Arc::clone(&replay))?
-        } else {
-            Playback::shared(Arc::clone(&replay))?
-        };
-        if let Some(hour) = initial.hour {
-            let branch = if let Some(branch) = initial.branch {
-                branch
-            } else {
-                let mut candidates = Vec::new();
-                let main = replay.timelines().map(|timelines| timelines.main);
-                const CAMPAIGN: &[replay_data::rows::TableId] = &[replay_data::rows::TableId::Campaign];
-                let tables = initial.map_seed.then_some(CAMPAIGN);
-                if let Some(main) = main
-                    && matches!(
-                        replay.seek_selected(main, hour, tables)?,
-                        SeekResult::Frame(_)
-                    )
-                {
-                    candidates.push(main);
-                }
-                for branch in &replay.branches {
-                    if Some(branch.id) == main || candidates.first() == main.as_ref() {
-                        continue;
-                    }
-                    if matches!(
-                        replay.seek_selected(branch.id, hour, tables)?,
-                        SeekResult::Frame(_)
-                    ) {
-                        candidates.push(branch.id);
-                    }
-                }
-                match candidates.as_slice() {
-                    [branch] => *branch,
-                    [] => {
-                        return Err(invalid(format!(
-                            "no recorded frame at hour {hour}; pass --branch to inspect a gap"
-                        )));
-                    }
-                    _ => {
-                        return Err(invalid(format!(
-                            "hour {hour} occurs on branches {candidates:?}; pass --branch"
-                        )));
-                    }
-                }
-            };
-            if initial.map_seed {
-                playback.seek_map_seed(branch, hour)?;
-            } else {
-                playback.seek(branch, hour)?;
-            }
-        } else if initial.map_seed {
-            let branch = initial.branch.unwrap_or_else(|| playback.branch());
-            let (hour, _) = playback
-                .range(branch)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("unknown branch {branch}")))?;
-            playback.seek_map_seed(branch, hour)?;
-        } else if let Some(branch) = initial.branch {
-            playback.select_branch(branch)?;
-        }
+        playback.seek(branch, hour)?;
         Ok(playback)
     }
 
@@ -5288,7 +5217,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 const _: fn() = || {
     fn shared<T: Send + Sync>() {}
     shared::<Content>();
-    shared::<replay::campaign::Replay>();
+    shared::<crate::on_reader::OnReader>();
     shared::<replay_frame::frame::DecodedFrame>();
 };
 
@@ -5422,31 +5351,6 @@ fn load_rivers(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn map_bootstrap_reads_only_the_seed_and_an_explicit_seek_reads_the_full_frame() {
-        let replay = Arc::new(
-            crate::playback::tests::fixture()
-                .into_timelines(&Default::default())
-                .unwrap(),
-        );
-        let initial = InitialHour {
-            branch: None,
-            hour: Some(105),
-            hour_fraction: 0.0,
-            map_seed: true,
-        };
-        let mut playback = Document::initial_playback(crate::on_reader::Held::Replay(replay), &initial).unwrap();
-        let frame = playback.frame().unwrap();
-        assert_eq!((frame.branch, frame.hour), (1, 105));
-        assert_eq!(frame.tables.iter().filter(|view| !view.is_not_selected()).count(), 8);
-        assert!(frame.complete::<replay_data::rows::tables::Countries>().is_ok());
-        assert!(frame.tables[replay_data::rows::TableId::Provinces.index()].is_not_selected());
-        assert!(!playback.holds_source());
-
-        playback.seek(1, 105).unwrap();
-        assert!(playback.frame().unwrap().complete::<replay_data::rows::tables::Provinces>().is_ok());
-    }
 
     #[test]
     fn overlay_air_reuses_camera_independent_products_for_the_exact_selection() {

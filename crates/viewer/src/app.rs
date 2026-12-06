@@ -2640,9 +2640,10 @@ impl Viewer {
         self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
     }
 
-    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<Option<(recording::Revision, Option<recording::LineId>)>> {
+    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
         let document = self.document.as_ref()?;
-        Some(document.playback.recording().reading().map(|on| (on.reader().revision(), on.line(branch).map(|line| line.id))))
+        let on = document.playback.recording();
+        Some((on.reader().revision(), on.line(branch).map(|line| line.id)))
     }
 
     pub(crate) fn export_side(&self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
@@ -2700,7 +2701,7 @@ impl Viewer {
             return Some(failure.to_owned());
         }
         let clock = self.playhead?;
-        document.playback.recording().gap_reason(clock.branch, clock.hour)
+        (!document.playback.recording().records(clock.branch, clock.hour)).then(|| viewer_playback::on_reader::UNRECORDED.to_owned())
     }
 
     fn follow_continuity(&mut self, gaps: &[replay_frame::branches::Gap]) -> Option<(Continuity, viewer_runtime::presentation::UnitRestart)> {
@@ -2761,13 +2762,10 @@ impl Viewer {
         Some((continuity, restart))
     }
 
-    pub(crate) fn battle_source(&self) -> Option<(Arc<crate::document::Content>, viewer_playback::on_reader::Held)> {
+    pub(crate) fn battle_source(&self) -> Option<(Arc<crate::document::Content>, Arc<viewer_playback::on_reader::OnReader>)> {
         self.document.as_ref().map(|document| (Arc::clone(&document.content), document.playback.recording().clone()))
     }
 
-    pub(crate) fn battle_frames(&self) -> Option<viewer_playback::reader_frames::Frames> {
-        self.document.as_ref().and_then(|document| document.playback.frames())
-    }
 
     pub(crate) fn reported_error(&self) -> Option<&str> {
         self.error
@@ -2949,7 +2947,6 @@ impl Viewer {
         self.options.replay = Some(path.clone());
         let options = self.options.clone();
         let harness_map = self.harness_map();
-        let map_seed = self.uses_map_seed();
         let verify_revision = harness_map.is_some();
         let config = self.config.clone();
         let mut content = Vec::new();
@@ -2983,7 +2980,6 @@ impl Viewer {
                 );
                 drop(startup_content);
                 let initial = InitialHour {
-                    map_seed,
                     branch: options.branch,
                     hour: options.hour,
                     hour_fraction: options.hour_fraction,
@@ -3051,7 +3047,7 @@ impl Viewer {
                                 viewer_runtime::load_record::count("content reused", 1, 0);
                                 Document::from_shared_content(
                                     Arc::clone(content),
-                                    viewer_playback::on_reader::Held::Reader(Arc::clone(&source.reader)),
+                                    Arc::clone(&source.reader),
                                     &initial,
                                 )
                             }
@@ -4266,7 +4262,6 @@ impl Viewer {
             }));
             let content = Arc::clone(&document.content);
             self.combat.set_navy_sources_of(Arc::new(move |frame, ours, region| content.naval_dominance_sources(frame, ours, region)));
-            self.combat.set_battle_title_source(crate::battle_title_source(document));
         }
         let combat_ask = self.combat.asking(&document.combat, &document.playback.roster_sampler(), &self.perspective, self.counter_view.settings.nato);
         self.overlay_asked = overlay_ask.as_ref().map(|ask| ask.shown(&document.content.counters.defines));
@@ -4355,7 +4350,7 @@ impl Viewer {
                 hosted.opening = hosted.followed.map(|sample| sample.generation);
             }
             let ctx = ui.ctx().clone();
-            let opened = crate::playhead_host::open_document(document, Some(at), self.private_playhead, self.orders_policy(), move || ctx.request_repaint());
+            let opened = crate::playhead_host::open_document(document, Some(at), self.orders_policy(), move || ctx.request_repaint());
             match opened {
                 Ok(opening) => self.playhead_opening = Some(opening),
                 Err(error) => self.playhead_refused = Some(refusal(&error)),
@@ -4374,11 +4369,6 @@ impl Viewer {
                 }
                 Ok(side) => {
                     self.head_rows.open_clicks(side.views());
-                    if let Some(entry) = side.playhead_entry() {
-                        document.playback.read_rosters_of(entry);
-                    }
-                    let released = document.playback.release_source();
-                    self.retire(released);
                     self.presented.reopened = true;
                     self.playhead_refused = None;
                     self.side_opened(side);
@@ -7064,8 +7054,8 @@ impl Viewer {
                     }
                     if diagnostics {
                         let warning = ui.visuals().warn_fg_color;
-                        partial_notice(ui, document.playback.recording().partial());
-                        capture_mode_notice(ui, document.playback.recording().capture_mode());
+                        partial_notice(ui, document.playback.recording().recorded().partial());
+                        capture_mode_notice(ui, document.capture_mode());
                         if software {
                             ui.colored_label(warning, SOFTWARE_RENDERER_NOTICE);
                         }

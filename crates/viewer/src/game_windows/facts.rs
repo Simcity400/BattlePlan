@@ -235,8 +235,7 @@ pub fn context_of<'a>(service: &Service, art: &'a Art, facts: &'a Facts) -> Resu
     let mut extra_warnings = art.warnings.clone();
     extra_warnings.extend(facts.notes().iter().cloned());
     Ok(super::equipment_designer::RenderContext {
-        source: None,
-        frames: Some(frames),
+        frames,
         content: &art.content,
         layers: &art.layers,
         resolve: &art.resolve,
@@ -245,7 +244,7 @@ pub fn context_of<'a>(service: &Service, art: &'a Art, facts: &'a Facts) -> Resu
         decode: art.decode,
         admitted_gen: service.capture_generation(&facts.asked().recording),
         extra_warnings,
-        intelligence: Some(&art.intelligence),
+        intelligence: &art.intelligence,
     })
 }
 

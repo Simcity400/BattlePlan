@@ -11,8 +11,6 @@ doctest = false
 
 [features]
 test-support = [
-    "dep:replay-capture-spool",
-    "dep:recorder-derive",
     "content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support",
     "content-reader-country-names/test-support",
     "content-reader-gfx/test-support",
@@ -79,7 +77,6 @@ replay-derive.workspace = true
 viewer-counter-kit.workspace = true
 viewer-counters-land.workspace = true
 viewer-counters-naval.workspace = true
-recorder-derive = { workspace = true, optional = true }
 content-reader-country-names = { workspace = true }
 content-reader-gfx = { workspace = true }
 content-reader-image = { workspace = true }
@@ -106,7 +103,6 @@ pollster = { workspace = true }
 recording.workspace = true
 replay = { workspace = true, features = ["recorded"] }
 replay-settings.workspace = true
-replay-capture-spool = { workspace = true, optional = true }
 replay-recording.workspace = true
 replay-columnar = { workspace = true }
 replay-data = { workspace = true }

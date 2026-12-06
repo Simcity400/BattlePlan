@@ -253,48 +253,6 @@ fn a_mirror_from_a_reset_equals_the_lane_and_stays_equal_over_steps() {
     }
 }
 
-fn read_whole(recording: Arc<Recording>) -> super::units::Read {
-    let kinds = Arc::new(recording.kinds.clone());
-    let pages: Arc<dyn Pages> = recording;
-    super::units::Read { pages, kinds, branches: Arc::from(Vec::new()) }
-}
-
-#[test]
-fn callers_asking_for_one_recordings_units_at_once_share_one_build() {
-    use std::sync::{atomic::{AtomicUsize, Ordering}, mpsc};
-    let (recording, _) = record(1, BLOCK, busy);
-    let builds = Arc::new(AtomicUsize::new(0));
-    let (started, building) = mpsc::channel();
-    let (release, released) = mpsc::channel::<()>();
-    let first = {
-        let (recording, builds) = (Arc::clone(&recording), Arc::clone(&builds));
-        std::thread::spawn(move || {
-            super::units::shared("one build", || {
-                builds.fetch_add(1, Ordering::SeqCst);
-                started.send(()).unwrap();
-                released.recv().unwrap();
-                Ok(read_whole(recording))
-            })
-            .unwrap()
-        })
-    };
-    building.recv().unwrap();
-    let second = {
-        let (recording, builds) = (Arc::clone(&recording), Arc::clone(&builds));
-        std::thread::spawn(move || {
-            super::units::shared("one build", || {
-                builds.fetch_add(1, Ordering::SeqCst);
-                Ok(read_whole(recording))
-            })
-            .unwrap()
-        })
-    };
-    release.send(()).unwrap();
-    let (first, second) = (first.join().unwrap(), second.join().unwrap());
-    assert_eq!(builds.load(Ordering::SeqCst), 1, "the map and follow opening one recording build its units once");
-    assert!(Arc::ptr_eq(&first.pages, &second.pages), "and read the same pages");
-}
-
 fn frames_until(side: &mut MapSide, done: impl FnMut(&MapSide, &super::Frame) -> bool) {
     crate::test_support::recorded::frames_until(side, done);
 }

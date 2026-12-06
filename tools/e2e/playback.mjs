@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
 import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { FAIL, PARTIAL, dashboardRows, floorOf, floorRows, pacedRows, passed, proofRows, spread, table, wholeHarness, wholeProof } from './playbackVerdicts.mjs';
+import { FAIL, PARTIAL, dashboardRows, floorOf, floorRows, pacedRows, passed, spread, table, wholeHarness } from './playbackVerdicts.mjs';
 
-const ROLES = ['floor', 'layers', 'layers-seeks', 'proof'];
+const ROLES = ['floor', 'layers', 'layers-seeks'];
 const readJSON = async file => (existsSync(file) ? JSON.parse((await readFile(file, 'utf8')).replace(/^﻿/, '')) : null);
 
 async function readLines(file) {
@@ -21,12 +21,12 @@ async function load(folder) {
   const run = await readJSON(path.join(folder, 'run.json'));
   if (!run) return null;
   const out = path.join(folder, 'harness');
-  return { folder, run, report: await readJSON(path.join(out, 'report.json')), summary: await readJSON(path.join(out, 'summary.json')),
+  return { folder, run, report: await readJSON(path.join(out, 'report.json')),
     frames: await readLines(path.join(out, 'frames.jsonl')) };
 }
 
 function whole(entry, acceptReconciliation = false) {
-  return entry.run.kind === 'proof' ? wholeProof(entry.run, entry.summary, entry.frames) : wholeHarness(entry.run, entry.report, entry.frames, { acceptReconciliation });
+  return wholeHarness(entry.run, entry.report, entry.frames, { acceptReconciliation });
 }
 
 const pct = value => (Number.isFinite(value) ? `${value.toFixed(0)}%` : '?');
@@ -53,9 +53,7 @@ async function judgeMap(phase, acceptReconciliation = false) {
   }
   for (const entry of runs.filter(entry => entry.run.role !== 'floor')) {
     const floor = floors.get(`${entry.run.page}\u0000${entry.run.repeat}`) ?? [...floors.entries()].find(([key]) => key.startsWith(`${entry.run.page}\u0000`))?.[1] ?? null;
-    const made = entry.run.kind === 'proof'
-      ? proofRows({ page: entry.run.page, label: entry.run.label, run: entry.run, summary: entry.summary, frames: entry.frames })
-      : pacedRows({ page: entry.run.page, label: entry.run.label, run: entry.run, report: entry.report, frames: entry.frames, floor, acceptReconciliation });
+    const made = pacedRows({ page: entry.run.page, label: entry.run.label, run: entry.run, report: entry.report, frames: entry.frames, floor, acceptReconciliation });
     rows.push(...made.map(row => ({ ...row, repeat: entry.run.repeat, role: entry.run.role })));
   }
   for (const missing of (await readJSON(path.join(phase, 'phase.json')))?.unmeasurable ?? [])

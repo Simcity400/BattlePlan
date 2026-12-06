@@ -103,28 +103,6 @@ export function wholeHarness(run, report, frames, { acceptReconciliation = false
   return { whole: reasons.length === 0, reasons, accepted: reasons.length === 0 && acceptReconciliation && reconciliation ? `judged with exit 1 from the harness's CPU reconciliation only (${off}): not a result under the rule` : null };
 }
 
-export function wholeProof(run, summary, frames) {
-  const reasons = machineReasons(run);
-  if (run.stopped) reasons.push(`stopped by the runner: ${run.stopped}`);
-  if (run.exit !== 0) reasons.push(`exit ${run.exit ?? 'not recorded'}`);
-  if (!summary) reasons.push('no summary.json');
-  if (!frames) reasons.push('no frames.jsonl');
-  else if (frames.cut) reasons.push('frames.jsonl ends in a cut line');
-  if (!summary) return { whole: false, reasons };
-  const reached = summary.flat?.last ?? null;
-  if (reached === null || reached < summary.last) reasons.push(`flat play reached ${reached} of ${summary.last}`);
-  const seekTo = arg(run.args, '--seek-to');
-  const seeks = seekTo === null ? num(run.args, '--seeks') ?? 20 : seekTo.split(',').length;
-  if ((summary.resets ?? []).length < seeks) reasons.push(`${(summary.resets ?? []).length} of ${seeks} seeks`);
-  if (!summary.frames?.count) reasons.push('no frames recorded');
-  if (!summary.timing) {
-    const samples = (summary.compared ?? []).map(entry => entry.samples);
-    if (!samples.length || Math.min(...samples) === 0) reasons.push(`samples compared ${JSON.stringify(samples)}`);
-    if (summary.skipped_samples) reasons.push(`${summary.skipped_samples} samples skipped`);
-  }
-  return { whole: reasons.length === 0, reasons };
-}
-
 const row = (fields) => ({ worst: null, today: '', note: '', values: {}, ...fields });
 
 function partialRows(page, label, bars, reasons) {
@@ -132,7 +110,7 @@ function partialRows(page, label, bars, reasons) {
 }
 
 const PACED_BARS = ['window-thread CPU a frame', 'presented frame interval', 'late frames against the floor', 'content lag', 'new pictures a second',
-  'each layer: apply, settle and upload', 'playhead step time', 'playhead stalls', 'playhead held()', 'process peak memory'];
+  'each layer: apply, settle and upload', 'playhead step time', 'map memory', 'process peak memory'];
 
 const presented = frame => frame.start_us + frame.wall_us;
 
@@ -229,27 +207,25 @@ export function pacedRows({ page = 'map', label, run, report, frames, floor = nu
       note: 'the frame without vision\'s apply, settle and upload, whose expensive part is moving to a worker: what the CPU row becomes when it lands', values: { p99, worst: ms(most.us) } }));
   }
 
-  const stepper = report.stepper;
   const stepMs = report.layers?.step_ms;
-  if (stepper && stepMs) {
+  if (stepMs) {
     const perStep = measured.filter(frame => frame.layers?.steps > 0).map(frame => ({ frame, ms: frame.layers.step_ms / frame.layers.steps }));
     const p99 = rank(perStep.map(entry => entry.ms), 0.99), most = worstOf(perStep, entry => entry.ms);
     rows.push(row({ page, run: label, bar: 'playhead step time', measured: `p50 ${fixed(rank(perStep.map(entry => entry.ms), 0.5), 2)} / p99 ${fixed(p99, 2)} / worst ${fixed(most?.ms, 2)} ms a step over ${perStep.length} frames that stepped`,
       limit: 'p99 5 / worst 10 ms, at most three threads', verdict: most && p99 <= 5 && most.ms <= 10 ? PASS : FAIL, worst: at(most?.frame), today: TODAY.step,
-      note: `${stepper.steps} steps, ${stepper.catch_ups ?? 0} catch-ups, ${stepper.split_steps ?? 0} split; the threads it ran on are not reported`, values: { p99, worst: most?.ms ?? null } }));
-    rows.push(row({ page, run: label, bar: 'playhead stalls', measured: `${stepper.stalls} stalls, ${stepper.stalled_steps} steps holding one, ${stepper.piece_waits ?? 0} piece waits`,
-      limit: 'none', verdict: stepper.stalls === 0 && stepper.stalled_steps === 0 ? PASS : FAIL, today: TODAY.step, values: { stalls: stepper.stalls } }));
-    const bytes = stepper.playhead_bytes ?? {};
-    rows.push(row({ page, run: label, bar: 'playhead held()', measured: `peak ${fixed(bytes.peak / 1e6, 1)} MB (ring ${fixed(bytes.ring_peak / 1e6, 1)}, states ${fixed(bytes.states_peak / 1e6, 1)}); the map's side ${fixed(stepper.host_bytes?.total / 1e6, 1)} MB at the end`,
-      limit: `at most ${MAP.heldPeakBytes / 1e6} MB (section 6)`, verdict: bytes.peak <= MAP.heldPeakBytes ? PASS : FAIL, today: TODAY.memory, values: { peakMb: bytes.peak / 1e6 } }));
+      values: { p99, worst: most?.ms ?? null } }));
   } else {
     rows.push(row({ page, run: label, bar: 'playhead step time', measured: '–', limit: 'p99 5 / worst 10 ms, at most three threads; no stall', verdict: UNMEASURABLE,
-      today: TODAY.step, note: 'this viewer\'s report carries no stepper section' }));
+      today: TODAY.step, note: 'the run contains no step timings' }));
   }
+
+  const held = report.map_host?.bytes;
+  rows.push(row({ page, run: label, bar: 'map memory', measured: `${fixed(held / 1e6, 1)} MB`,
+    limit: 'reported at the end of playback', verdict: Number.isFinite(held) ? REPORTED : UNMEASURABLE, values: { bytes: held } }));
 
   const memory = report.memory ?? {};
   rows.push(row({ page, run: label, bar: 'process peak memory', measured: `working set ${fixed(memory.working_set_peak_bytes / 2 ** 20, 0)} MB, private ${fixed(memory.private_peak_bytes / 2 ** 20, 0)} MB`,
-    limit: 'reported beside the playhead\'s held()', verdict: REPORTED, today: TODAY.memory, note: memory.scope ?? '',
+    limit: 'reported beside map memory', verdict: REPORTED, today: TODAY.memory, note: memory.scope ?? '',
     values: { workingSetMb: memory.working_set_peak_bytes / 2 ** 20 } }));
 
   if (num(run.args, '--seeks')) {
@@ -286,28 +262,6 @@ export function floorRows({ page = 'map', label, floor, run }) {
   return [row({ page, run: label, bar: 'the floor: late frames paused, the camera panning', measured: `${floor.late} of ${floor.frames} (${fixed(floor.rate * 1000, 2)} per 1,000)`,
     limit: 'the machine\'s own floor for the late-frame bar', verdict: REPORTED, worst: floor.worst ? { frame: floor.worst.frame, hour: floor.worst.head_hour } : null,
     note: `${floor.accepted ? `${floor.accepted}; ` : ''}paced at the held hour, ${arg(run.args, '--pan')} map units a frame`, values: { per1000: floor.rate * 1000 } })];
-}
-
-export function proofRows({ page = 'map', label, run, summary, frames }) {
-  const whole = wholeProof(run, summary, frames);
-  const bars = ['playhead stalls', 'playhead held()', 'seek: sought hour composed (proof, flat play)'];
-  if (!whole.whole) return partialRows(page, label, bars, whole.reasons);
-  const rows = [];
-  rows.push(row({ page, run: label, bar: 'playhead stalls', measured: `${summary.stalls} over ${summary.steps} steps`, limit: 'none', verdict: summary.stalls === 0 ? PASS : FAIL,
-    today: TODAY.step, values: { stalls: summary.stalls } }));
-  const series = summary.held_series ?? [];
-  const peakAt = worstOf(series, entry => entry.playhead);
-  const half = series.slice(0, Math.max(1, series.length >> 1)), later = series.slice(series.length >> 1);
-  const grew = later.length && half.length ? Math.max(...later.map(entry => entry.playhead)) / Math.max(...half.map(entry => entry.playhead)) : null;
-  rows.push(row({ page, run: label, bar: 'playhead held()', measured: `peak ${fixed(summary.playhead_held_peak / 1e6, 1)} MB; second half's peak ${fixed(grew, 2)}× the first's`,
-    limit: `at most ${MAP.heldPeakBytes / 1e6} MB (section 6)`, verdict: summary.playhead_held_peak <= MAP.heldPeakBytes ? PASS : FAIL,
-    worst: peakAt ? { frame: null, hour: peakAt.hour } : null, today: TODAY.memory, values: { peakMb: summary.playhead_held_peak / 1e6 } }));
-  const shown = (summary.seeks ?? []).map(seek => seek.shown_ms);
-  const slowest = worstOf(summary.seeks ?? [], seek => seek.shown_ms);
-  rows.push(row({ page, run: label, bar: 'seek: sought hour composed (proof, flat play)', measured: `median ${fixed(rank(shown, 0.5), 0)} / worst ${fixed(slowest?.shown_ms, 0)} ms over ${shown.length}`,
-    limit: `median ${MAP.seekMedianMs} / worst ${MAP.seekWorstMs} ms (judged on the paced run)`, verdict: REPORTED, worst: slowest ? { frame: null, hour: slowest.target } : null,
-    today: TODAY.seek, note: 'the proof plays flat, without the window: beside the paced seek row', values: { median: rank(shown, 0.5), worst: slowest?.shown_ms ?? null } }));
-  return rows;
 }
 
 export function spread(rows) {

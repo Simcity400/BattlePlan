@@ -304,11 +304,6 @@ fn precise_wait(left: Duration) {
     std::thread::sleep(left);
 }
 
-pub(crate) fn hold_at_step(entry: &crate::playhead_host::Entry, start: replay_data::Hour, speed: f64) {
-    entry.anchor(start, true, speed, false);
-    entry.anchor(start, false, speed, false);
-}
-
 fn warm_up_state(side: &crate::playhead_host::MapSide) -> String {
     let on = side.on_screen();
     let shown: Vec<_> = side.layer_states().into_iter().zip(&side.last_frame().layers).map(|((name, drawn, upload_left), part)| (name, drawn, part.shown, upload_left)).collect();
@@ -655,11 +650,8 @@ pub(crate) fn measure(
     let policy = viewer.orders_policy();
     let side = viewer_playback::map_open::for_document_at(&document, Some(at), policy).map_err(io::Error::other)?;
     viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).map_err(io::Error::other)?);
-    if let Some(side) = &viewer.playhead_map {
-        document.playback.read_rosters_of(side.older_playhead()?);
-    }
     viewer.playhead_opened = true;
-    let mut extras = extra_maps::Extras::open(&document, viewer.playhead_map.as_ref(), schedule.paced.unwrap_or(1440.0), policy)?;
+    let mut extras = extra_maps::Extras::open(&document, viewer.playhead_map.as_ref(), schedule.paced.unwrap_or(1440.0), policy, &viewer)?;
     let hovered = super::hover_rows::Family::from_env()?;
     if hovered.is_some() {
         viewer.hover_rows.time();
@@ -755,7 +747,7 @@ pub(crate) fn measure(
         let rate = crate::playhead_host::settings().rate;
         match schedule.paced {
             Some(speed) => side.anchor(start, !schedule.paused, speed, false),
-            None => hold_at_step(side.older_playhead()?, start, f64::from(schedule.step.max(1)) * rate),
+            None => side.anchor(start, false, f64::from(schedule.step.max(1)) * rate, false),
         }
     }
     let mut sought = 0u32;
@@ -1312,22 +1304,11 @@ pub(crate) fn measure(
         }
     }
     if let Some(side) = &viewer.playhead_map {
-        let (now, peak, counters) = side.older_playhead()?.playhead().held();
         let (host, readers) = side.with_side(|side| (side.held(), side.readers()));
-        report["stepper"] = json!({
-            "steps": counters.steps, "stalls": counters.stalls, "stalled_steps": counters.stalled_steps, "piece_waits": counters.piece_waits,
-            "pieces_crossed": counters.pieces_crossed, "crossed_tables": counters.crossed_tables, "crossed_resets": counters.crossed_resets,
-            "crossed_rows": counters.crossed_rows, "crossed_cells": counters.crossed_cells,
-            "cross_ms": counters.cross_ns as f64 / 1e6, "cross_most_ms": counters.cross_most_ns as f64 / 1e6,
-            "seeks": counters.seeks, "joins": counters.joins, "join_holds": counters.join_holds, "catch_ups": counters.catch_ups, "split_steps": counters.split_steps,
-            "landings": counters.landings, "landed_behind": counters.landed_behind, "landing_rebuild_ms": counters.landing_rebuild_ns as f64 / 1e6, "caught_up": counters.caught_up, "resteps": counters.resteps,
-            "behind_the_head_ms": {"room": counters.room_held_ns as f64 / 1e6, "joins": counters.join_held_ns as f64 / 1e6, "scope": "Time the stepper was behind the head and built nothing: for want of ring room (the ring's size of steps no consumer had taken), and while a join it had reached waited for its lane."},
-            "idle_ms": {"ring_full_ahead": counters.idle_ns[0] as f64 / 1e6, "ring_full_behind": counters.idle_ns[1] as f64 / 1e6, "fetch": counters.idle_ns[2] as f64 / 1e6, "end": counters.idle_ns[3] as f64 / 1e6, "other": counters.idle_ns[4] as f64 / 1e6, "scope": "Time the stepper waited with nothing to build, by why its last build stopped: the ring full ahead of the head (waiting for the frames to take its steps), the ring full behind it, a lane's part not fetched yet, the recording's end, anything else."},
-            "playhead_bytes": {"now": now.total, "peak": peak.total, "ring_peak": peak.ring_bytes, "states_peak": peak.state_bytes, "preparing_peak": peak.preparing},
-            "host_bytes": {"mirrors": host.mirrors.iter().map(|(_, bytes)| bytes).sum::<usize>(), "layers": host.layers, "pending_steps": host.pending, "states": host.states, "playhead": host.playhead, "total": host.total()},
+        report["map_host"] = json!({
+            "bytes": host.total(),
+            "layers": host.layers,
             "mirrors": readers.into_iter().map(|(table, columns, keyed, layers)| json!({"table": format!("{table:?}"), "columns": columns, "keyed": keyed, "layers": layers, "bytes": host.mirrors.iter().find(|(held, _)| *held == table).map(|(_, bytes)| *bytes)})).collect::<Vec<_>>(),
-            "piece_checks": {"tables": crate::playhead_host::piece::counted().0, "differing": crate::playhead_host::piece::counted().1, "on": crate::playhead_host::piece::on()},
-            "scope": "The playhead's counters since it opened (steps built, table steps stalled at a part not fetched and the steps holding any, seeks, joins, and the landings: consumers the ring parked for holding more steps than the lanes' cells, each landed with every table whole, which the map answers by composing every layer), the piece boundaries crossed as a step with the tables they carried over, the tables reset in them because no change set carries a log over a session's handover, and the rows and cells the crossings named; the judge of those crossings (BATTLEPLAN_VIEWER_CHECK_PIECE) compares every table's mirror after one with the mirror a rebuild of the new piece's lane makes; its held bytes now and at their peaks, and what the map's side holds at the end. Per frame, the steps' build time is layers.step_ms and frames.jsonl's layers.step_ms.",
         });
     }
     {
