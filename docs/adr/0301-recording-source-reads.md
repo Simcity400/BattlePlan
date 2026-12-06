@@ -1,31 +1,5 @@
 # 0301. Recording source reads
 
-How the dashboard's shared product contract reads recording sources and blocks, and how branch metadata and read dates derive from them.
-
-## Keep shared dashboard product contracts at source boundaries
-
-The base layer keeps recording sources, content access, and product helpers used by the dashboard products. The dashboard owns the registry and service and re-exports the old paths. Tests use the viewer’s allocator, and higher layers use opt-in fixture builders. A source’s latest value is retained per branch, while superseded values remain available only as long as a reader holds them. Products distinguish damaged frames from other recording gaps so the former retain storage diagnostics and the latter can say which data was unavailable.
-
 Keep map-recording table selection alongside the native and shared authored readers that need it. Selection includes data used by both the deployed and career experience views, and the trigger and effect operands needed by hover text across map modes. The source census follows Rust’s module graph and checks named table reads and typed schemas in macro tokens. Comments and string literals do not count as reads. Viewer table IDs also declare selection, while helper catalogs can contain unrelated families and are checked through typed operand uses. This keeps future reader inputs from silently dropping out of map recording selection.
 
-The shared core contract names no product. Metadata preserves the recorded campaign key across recordings and keeps coverage separate from capture status. Branch bounds include missing leading or trailing hours. Report capture gaps independently of recovered frames, and keep intervals of missed events separate from frame gaps. Join evidence identifies whether counters, process continuity or a user choice decides a lineage. Unconfirmed joins expose alternatives. The country catalogue starts from each branch’s first complete observation instead of claiming membership for all hours. If no such table is readable, mark that membership unknown. Build warnings are calculated when metadata is served, since the installation can change while recordings stay open. Use the recorder’s content witness for recording verification. Diagnostic identity excludes inventory samples and counts so equivalent findings can be aggregated.
-
-[Shared base](../../crates/dashboard-base/src/lib.rs) · [Branch-local latest values](../../crates/dashboard-base/src/latest.rs) · [Map table selection](../../crates/dashboard-base/src/map_tables.rs) · [Coverage census](../../crates/dashboard-base/src/map_tables/tests.rs)
-
-## Read blocks ahead in order
-
-Read blocks ahead to overlap decode and scan work without reordering what the callback receives. All concurrent scans share one core budget. A decode walk joins consecutive blocks in a segment and includes the campaign table. If the walk meets damage, preserve the error for the reached block and the segment’s lost remainder, then begin a new walk at the next segment. A scan that stops reading one block can move on without incorporating its remaining hours; reading that block afterwards, or after the scan has ended, is an error rather than a finished block. Cancellation or a finished scan ends the walk, even while the callback still holds a block. Charge decode timing to the scan that requested it.
-
-[Block read-ahead](../../crates/dashboard-core/src/blocks.rs)
-
-## Keep recording metadata and supplying-read dates tied to recorded evidence
-
-Opening reads only the frames needed to establish a branch's first complete country catalogue. Incremental refresh reads only new blocks and leaves earlier country catalogues untouched. A table can fail later when playback reaches it without invalidating a healthy catalogue, unrelated values, or the whole hour. The branch's recorded run or block index supplies its frame extent. Gaps and declared branch starts widen the presentation extent, with touching gaps merged. An unknown failed hour can leave terminal metadata without a gap. The first branch is the main history and alternatives name where they part from it, including when another one loaded first.
-
-Raw country link ids resolve through their canonical slots. The first row with a matching tag and resolvable link identifies a country. An absent tag and an unresolved identity are distinct. Equal tag strings do not merge canonical countries. The raw-link tag cache projects slots and tags separately from changing balances. It can reuse that projection when a consecutive recorded delta proves every identity field unchanged, while snapshot and identity edits compare normally. Table identity does not retain an allocation, so later writes can update the underlying table in place. Incomplete inputs leave the held projection present and invalidate reuse. A persisted projection resumes those same comparisons. Tag intervals extend only across authenticated consecutive hours with the same country. An observed gap, missing holder or new holder ends the interval.
-
-Use cadence from the format that wrote the recording. A formerly daily table retains the old slot for its supplying read, even after newer formats make it hourly. A daily table's nominal refresh slot or timing of a table in that slot can establish its read. Full captures can read off slot. A shared copy can be charged to an hourly anchor outside the daily table's slot, so lack of timing on the slot hour does not cancel its expected read. CountryIntel can be deferred and read on its own. Its timing never dates its slot mates, and theirs never dates it. A failed read leaves the table incomplete, which consumers check before relying on its date. Other hours carry the last complete read. Readers sharing the same timed table evidence can share one supplying-read result.
-
-Warnings describe the installed build once known, including a supported or unrecognized build mismatch and withheld tables. If the warning collector cannot allocate distinct messages, it stores overflow identities on disk to count them without additional retained heap growth. On Windows the spill opens with delete-on-close so cleanup under allocation failure does not need a second path allocation. This overflow is separate from mandatory metadata allocations.
-
-[Metadata](../../crates/dashboard-text/src/metadata.rs) · [Metadata tests](../../crates/dashboard-text/src/metadata/tests.rs) · [Warnings](../../crates/dashboard-text/src/metadata/warnings.rs)
+[Map table selection](../../crates/dashboard-base/src/map_tables.rs)

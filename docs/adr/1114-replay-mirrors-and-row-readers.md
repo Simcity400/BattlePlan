@@ -54,7 +54,7 @@ The find view keys its index by the presented branch, hour and viewing country. 
 
 The hover proof runs the same jobs as the window and pairs each result with a same-hour full reference read. It exercises the overlay's modes and visible targets, including naval regions identified in the recording. It separates a roster request earlier than the open reader's coverage and can replay learned table declarations. The timed path reports shown text age as well as request handoff cost, and compares with a run that has no readers. Time spent on a worker and time spent on the frame remain separate.
 
-[Held clicks](../../crates/viewer/src/app/held_clicks.rs) · [Head readers](../../crates/viewer/src/app/head_rows.rs) · [Combat readers](../../crates/viewer/src/app/combat_rows.rs) · [Hover readers](../../crates/viewer/src/app/hover_rows.rs) · [Hover proof](../../crates/viewer/src/app/hover_rows/proof.rs) · [Find view](../../crates/viewer/src/app/find_view.rs)
+[Held clicks](../../crates/viewer/src/app/held_clicks.rs) · [Head readers](../../crates/viewer/src/app/head_rows.rs) · [Combat readers](../../crates/viewer/src/app/combat_rows.rs) · [Hover readers](../../crates/viewer/src/app/hover_rows.rs) · [Find view](../../crates/viewer/src/app/find_view.rs)
 
 ## Read live rows visible at the head
 

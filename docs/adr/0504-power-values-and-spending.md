@@ -14,4 +14,4 @@ Timeline gaps use inclusive hour cells within the clock bounds of the branch. Th
 
 Raid widgets can share the episode history and cut it at the shown hour. Catalogue requests only establish availability and content types. At an unread hour, a raid can show its last known phase, but preparation hours require an exact observation. Join a phase's start across a gap only when both observations name the same phase. Tally launches and successes inside recorded spans as ADR 1403 sets out. Keep unattributed events apart. A known zero during observed hours differs from a missing tally in a gap. Rank ties with the service's tag order after the first eligible event.
 
-[Peace deals](../../crates/dashboard-wars/src/products/peace/tail.rs)
+[Peace log](../../crates/native-diplomacy/src/peace_log.rs)
