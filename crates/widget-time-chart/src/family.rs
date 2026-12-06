@@ -585,6 +585,7 @@ fn part_rows(model: &TimeChartModel, key: &RowKey, hour: i32, (count, other): (u
 }
 
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
+pub const MONTH_PART_UNREAD: &str = "Nothing recorded for this month.";
 
 fn unread(why: &'static str) -> Value {
     Value::NotRecorded(widget_core::value::Reason::new(why).expect("fixed reason"))
@@ -617,6 +618,12 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
         total = last.total();
     } else {
         for key in model.keys() {
+            if model.answer(key, at).is_some_and(|answer| months::earlier(&answer, last.last)) {
+                total = None;
+                let name = crate::facts::name_of(model.name(key)).drawn;
+                rows.push(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)).swatch(model.paint(key)).art(model.art(key).cloned()));
+                continue;
+            }
             let Some(said) = said_at(model, key, at) else { continue };
             match said.measured {
                 Some(v) => total = total.and_then(|sum| sum.checked_add(v).ok()),
