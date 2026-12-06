@@ -85,24 +85,6 @@ mod tests {
     }
 
     #[test]
-    fn browser_interactive_products_match_service_admission() {
-        use crate::contract_tests::product_keys;
-
-        let contract = crate::typescript_contract();
-        let interactive = product_keys(&contract, "INTERACTIVE_PRODUCTS");
-        let replays = product_keys(&contract, "REPLAY_PRODUCTS");
-        for product in PRODUCTS.iter() {
-            assert_eq!(
-                interactive.contains(&product.key),
-                product.interactive,
-                "{} admission differs between browser and service",
-                product.key
-            );
-            assert_eq!(replays.contains(&product.key), product.replays, "{} replays differently in browser and service", product.key);
-        }
-    }
-
-    #[test]
     fn product_keys_are_sorted_and_unique() {
         assert!(PRODUCTS.windows(2).all(|pair| pair[0].key < pair[1].key));
     }

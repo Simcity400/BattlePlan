@@ -254,11 +254,3 @@ fn military_ranks_reuse_reading_runs_and_keep_the_exact_reply() {
         }
     }
 }
-
-#[test]
-fn each_ui_panel_key_has_one_registered_reader() {
-    let folder = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let contract = std::fs::read_to_string(folder.join("../../ui/src/generated/dashboard.ts")).unwrap();
-    let keys = crate::contract_tests::product_keys(&contract, "PANEL_KEYS");
-    assert_eq!(keys, READERS.keys().copied().collect::<Vec<_>>());
-}

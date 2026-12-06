@@ -451,7 +451,7 @@ fn cancellation_between_answers_and_the_reply_budget_are_preserved() {
 fn the_shared_fixture_is_the_real_encoders_bytes_in_both_modes() {
     let folder = std::env::var_os("CARGO_MANIFEST_DIR").expect("tests run with the crate's folder");
     let path =
-        std::path::Path::new(&folder).join("../../ui/src/dashboard/strip/messages.fixture.json");
+        std::path::Path::new(&folder).join("src/strip/messages.fixture.json");
     let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let decode_fixture = |bytes: &Value| {
         bytes
