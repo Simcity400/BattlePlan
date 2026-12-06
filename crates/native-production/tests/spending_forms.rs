@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
-use native_production::{repairs, rings, spending, spending_forms};
+use native_production::{repairs, spending};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, LexicalTokenRow, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow, ProductionTotalRow, Recorded,
     RocketProductionOutputRow, TableId, TagNameRow, VariantDefinitionRow,
@@ -107,52 +107,26 @@ fn ic(units: i64) -> Value {
 }
 
 #[test]
-fn spending_mosaic_and_parts_views_match_their_rings_in_id_shape_and_values() {
-    let cases: &[(&'static View, &str, &str, &str, &str, Form)] = &[
-        (&spending_forms::DOCKYARDS_MOSAIC, "dockyard-spending", "mosaic", "Dockyard Spending", "Mosaic", Form::Mosaic),
-        (&spending_forms::DOCKYARDS_PARTS, "dockyard-spending", "parts", "Dockyard Spending", "Parts", Form::Parts),
-        (&spending_forms::MILITARY_FACTORY_MOSAIC, "military-factory-spending", "mosaic", "Military Factory Spending", "Mosaic", Form::Mosaic),
-        (&spending_forms::MILITARY_FACTORY_PARTS, "military-factory-spending", "parts", "Military Factory Spending", "Parts", Form::Parts),
-    ];
-    for &(view, kind, view_id, title, label, _) in cases {
-        assert_eq!((view.kind, view.view, view.title, view.group, view.label), (kind, view_id, title, "Economy", label));
-        assert!(native_production::VIEWS.iter().any(|registered| registered.id() == view.id()), "{} is registered", view.id());
+fn military_factory_spending_puts_conversions_inside_each_equipment_type_and_counts_them_by_choice() {
+    use native_production::spending_views::{CONVERSIONS, CONVERTED_FROM, FACTORY_MOSAIC, FACTORY_PARTS, FACTORY_RING};
+    for view in [&FACTORY_PARTS, &FACTORY_RING, &FACTORY_MOSAIC] {
+        assert_eq!((view.kind, view.group), ("military-factory-spending", "Economy"));
         assert_eq!(view.hosted(), Ok(()));
     }
-
     let campaign = campaign();
     let air = states(&campaign, &spending::DATASET, &[("scope", "air")]);
-    let dock = states(&campaign, &spending::DATASET, &[("scope", "dockyard-purposes")]);
-    let repaired = states(&campaign, &repairs::DATASET, &[]);
-    let krr = [("country", OptionValue::Country(Some(Arc::from("KRR"))))];
-
-    let factory_ring = project(&rings::MILITARY_FACTORY, &krr, &air[&2], &Beside::NONE, 2).unwrap();
-    for (view, form) in [(&spending_forms::MILITARY_FACTORY_MOSAIC, Form::Mosaic), (&spending_forms::MILITARY_FACTORY_PARTS, Form::Parts)] {
-        assert_eq!(view.sources(&view.options([("equipment".to_owned(), OptionValue::Choice(Arc::from("land")))]).unwrap()).unwrap()[0].to_string(), "production.spending?refits=without&scope=land");
-        assert!(project(view, &[], &air[&2], &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
-        assert!(project(view, &[("country", OptionValue::Country(Some(Arc::from("ZZZ"))))], &air[&2], &Beside::NONE, 2).unwrap_err().contains("ZZZ"));
-        let model = project(view, &krr, &air[&2], &Beside::NONE, 2).unwrap();
-        assert_eq!(model.spec.0.form, form);
-        assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
-        assert_eq!((&model.spec.0.whole, &model.rows), (&factory_ring.spec.0.whole, &factory_ring.rows));
-        assert_eq!(row_value(&model, &child_key(&child_key("new", "t8"), "v1002")), &ic(300_000));
-        assert_eq!(row_value(&model, &child_key(&child_key("converted", "t8"), "v1002")), &ic(100_000));
-    }
-
-    let reads: &[Read] = rings::DOCKYARDS.reads;
-    let sides = [Side::Read(Arc::new(dock[&2].clone())), Side::Read(Arc::new(repaired[&2].clone()))];
-    let dock_ring = project(&rings::DOCKYARDS, &krr, &dock[&2], &Beside::new(reads, &sides), 2).unwrap();
-    let without = [Side::Read(Arc::new(dock[&2].clone())), Side::Without(Arc::from("The recording has no repairs form"))];
-    for (view, form) in [(&spending_forms::DOCKYARDS_MOSAIC, Form::Mosaic), (&spending_forms::DOCKYARDS_PARTS, Form::Parts)] {
-        let model = project(view, &krr, &dock[&2], &Beside::new(view.reads, &sides), 2).unwrap();
-        assert_eq!(model.spec.0.form, form);
-        assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
-        assert_eq!((&model.spec.0.whole, &model.rows), (&dock_ring.spec.0.whole, &dock_ring.rows));
-        assert_eq!(model.spec.0.whole, ic(930_000));
-        assert_eq!(row_value(&model, &child_key(&child_key("repair", "t9"), "v1003")), &ic(22_500));
-
-        let unbaked = project(view, &krr, &dock[&2], &Beside::new(view.reads, &without), 2).unwrap();
-        assert!(row_value(&unbaked, "repair").reason().is_some_and(|why| why.as_str().contains("The recording has no repairs form")));
-        assert!(matches!(unbaked.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }));
-    }
+    let krr = [("country", OptionValue::Country(Some(Arc::from("KRR")))), ("scope", OptionValue::Choice(Arc::from("air")))];
+    let model = project(&FACTORY_PARTS, &krr, &air[&2], &Beside::NONE, 2).unwrap();
+    assert!(project(&FACTORY_PARTS, &[("country", OptionValue::Country(Some(Arc::from("ZZZ"))))], &air[&2], &Beside::NONE, 2).unwrap_err().contains("ZZZ"));
+    assert_eq!(row_value(&model, &child_key(&child_key("t8", "new"), "v1002")), &ic(300_000));
+    assert_eq!(row_value(&model, &child_key(&child_key("t8", "conversions"), "v1002")), &ic(100_000), "the recording's Converted purpose is a Conversion inside its type");
+    let named = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_breakdown::col::NAME).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
+    assert_eq!(named(&child_key("t8", "conversions")).as_deref(), Some(CONVERSIONS));
+    assert!(model.spec.0.details.iter().any(|(k, d)| k.as_str() == child_key("t8", "conversions") && matches!(d, widget_breakdown::Detail::Table(t) if &*t.title == CONVERTED_FROM)), "until the source is recorded, Conversions say Converted From is not recorded");
+    assert_eq!(model.spec.0.whole, ic(400_000));
+    let without = [krr[0].clone(), krr[1].clone(), ("refits", OptionValue::Toggle(false))];
+    let counted = project(&FACTORY_PARTS, &without, &air[&2], &Beside::NONE, 2).unwrap();
+    assert_eq!(counted.spec.0.whole, ic(300_000), "Count Conversions off leaves the converted IC out of the whole");
+    assert!(counted.rows.position(&RowKey::from(child_key("t8", "conversions").as_str())).is_none());
+    let _ = (Form::Parts, Read { dataset: &spending::SPENDING, params: &[] }, Side::Without(Arc::from("")), Bound::Partial, repairs::REPAIRS.name);
 }

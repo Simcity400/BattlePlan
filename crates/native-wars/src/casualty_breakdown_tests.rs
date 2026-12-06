@@ -15,7 +15,7 @@ use widget_breakdown::{Form, child_key, col};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::casualty_breakdown::{self, DEFAULT, WAR_NOT_READ};
+use crate::casualty_breakdown::{self, MOSAIC, PARTS, RING, WAR_NOT_READ};
 use crate::casualties_tests::{TWINS, Variant, cell, defaults, known, twin, twin_factor};
 use crate::war_history;
 
@@ -339,24 +339,25 @@ fn note_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<String
 
 #[test]
 fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departed_identities() {
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.label, DEFAULT.group), ("casualties-breakdown", "default", "Casualties Breakdown", "Ring", "Army"));
-    assert_eq!(DEFAULT.hosted(), Ok(()));
-    assert!(DEFAULT.unbound(&DEFAULT.options(Vec::new()).unwrap()).is_some(), "view asks for a country first");
-
-    let Program::Breakdown(project) = DEFAULT.program else { panic!("casualties-breakdown is Breakdown") };
+    for (view, name, label) in [(&PARTS, "parts", "Parts"), (&RING, "ring", "Ring"), (&MOSAIC, "mosaic", "Mosaic")] {
+        assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("casualties-breakdown", name, "Casualties Breakdown", label, "Army"));
+        assert_eq!(view.hosted(), Ok(()));
+        assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "view asks for a country first");
+    }
     let states = breakdown_states(ORDINARY);
     let labels = label_states(ORDINARY);
 
     let run = |h: i32, country: &str, form: &str| {
+        let view = match form {
+            "parts" => &PARTS,
+            "mosaic" => &MOSAIC,
+            _ => &RING,
+        };
+        let Program::Breakdown(project) = view.program else { panic!("casualties-breakdown is Breakdown") };
         let state = &states[&h];
         let sides = [Side::Read(Arc::new(labels[&h].clone()))];
-        let beside = views::Beside::new(DEFAULT.beside(), &sides);
-        let options = DEFAULT
-            .options([
-                ("country".to_owned(), OptionValue::Country(Some(Arc::from(country)))),
-                ("form".to_owned(), OptionValue::Choice(Arc::from(form))),
-            ])
-            .unwrap();
+        let beside = views::Beside::new(view.beside(), &sides);
+        let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
         project(&options, state, &dataset::rows::population(state), &beside, h)
     };
 
@@ -417,8 +418,9 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
     );
 
     let without_labels = [Side::Without(Arc::from("War labels not loaded"))];
-    let beside_none = views::Beside::new(DEFAULT.beside(), &without_labels);
-    let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("Z00"))))]).unwrap();
+    let beside_none = views::Beside::new(RING.beside(), &without_labels);
+    let options = RING.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("Z00"))))]).unwrap();
+    let Program::Breakdown(project) = RING.program else { panic!("casualties-breakdown is Breakdown") };
     let m_no_labels = project(&options, &states[&25], &dataset::rows::population(&states[&25]), &beside_none, 25).unwrap();
     let war_pos = m_no_labels.rows.position(&RowKey::from("10.0")).unwrap();
     let name_col = m_no_labels.rows.column(col::NAME).unwrap();
@@ -452,13 +454,13 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_broken_down_in_iden
 
 #[test]
 fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_hours() {
-    let Program::Breakdown(project) = DEFAULT.program else { panic!("casualties-breakdown is Breakdown") };
+    let Program::Breakdown(project) = RING.program else { panic!("casualties-breakdown is Breakdown") };
     let states = breakdown_states(ORDINARY);
     let labels = label_states(ORDINARY);
     let run = |h: i32, country: &str| {
         let sides = [Side::Read(Arc::new(labels[&h].clone()))];
-        let beside = views::Beside::new(DEFAULT.beside(), &sides);
-        let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
+        let beside = views::Beside::new(RING.beside(), &sides);
+        let options = RING.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
         project(&options, &states[&h], &dataset::rows::population(&states[&h]), &beside, h).unwrap()
     };
     let parts = |model: &widget_breakdown::BreakdownModel| -> Vec<String> {

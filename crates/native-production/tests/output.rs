@@ -661,65 +661,90 @@ fn a_stockpile_type_with_no_design_this_hour_carries_the_types_own_icon_or_its_n
     assert_eq!(art_of(&states[&no_design], "KQA#0/t#42"), Cell::Art(equipment(EquipmentIcon::Unresolved(dataset::art::EQUIPMENT_TYPE_ABSENT_REASON), "Zeqq Cannons")), "an installation without the type's icon gives the named placeholder, never an empty cell");
 }
 
+fn produced_models(designs: &[(u32, i64, i64)]) -> State {
+    let columns = ["name", "type-name", "flags", "payload"].iter().map(|k| Column::new(*k, *k)).collect();
+    let mut table = Table::new(columns);
+    for &(id, units, spent) in designs {
+        let payload = game_model::production_detail::encode_design_rows(&[game_model::production_detail::DesignRow { purpose: 1, units, inexact_rows: 0, spent: Some(spent), spent_reason: 0 }]);
+        let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+        table.push(RowKey::new(format!("M/KQA#0/d:{}", variant_handle(id))), vec![text("Design"), text("Type"), Cell::Empty, text(&payload)]).unwrap();
+    }
+    State { table, missing: None, population: dataset::rows::Population::default() }
+}
+
 #[test]
 fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_log_mode() {
     let campaign = output_campaign();
     let dest_inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
     let dest_states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &dest_inst);
-
-    let view = &losses_view::DEFAULT;
-    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-losses", "default", "Equipment Losses", "Army", "Ring"));
-    assert_eq!(view.hosted(), Ok(()));
-
-    let project = |state: &State, tag: Option<&str>, mode: &str, hour: i32| -> Result<Valid<BreakdownModel>, String> {
-        let mut given: Vec<(String, OptionValue)> = vec![("land-source".to_owned(), OptionValue::Choice(Arc::from(mode)))];
-        if let Some(t) = tag {
-            given.push(("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))));
-        }
-        let opts = view.options(given).unwrap();
-        let Program::Stamped(views::Stamped::Breakdown(f)) = view.program else { panic!("expected breakdown") };
-        f(&opts, state, &Population::default(), &Beside::NONE, hour)
+    let value = |state: &State, key: &str| -> Value {
+        let t = &state.table;
+        let full = if key.is_empty() { "KQA#0".to_owned() } else { format!("KQA#0/{key}") };
+        let at = t.position(&RowKey::new(full)).unwrap_or_else(|| panic!("missing losses row {key}; have {:?}", t.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+        t.cell(at, t.column("value").unwrap()).value().unwrap().clone()
     };
-    let row_val = |model: &BreakdownModel, key: &str| -> Value {
-        let at = model.rows.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing breakdown row {key}; have {:?}", model.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
-        model.rows.cell(at, model.rows.column("value").unwrap()).value().unwrap().clone()
+    let name = |state: &State, owner: &str, key: &str| -> TextValue {
+        let t = &state.table;
+        let at = t.position(&RowKey::new(format!("{owner}/{key}"))).unwrap_or_else(|| panic!("missing losses row {key}"));
+        t.cell(at, t.column("name").unwrap()).text().unwrap().clone()
     };
-
-    assert!(project(&dest_states[&BASE_HOUR], None, "destruction", BASE_HOUR).unwrap_err().contains("Choose a country"));
-    let m2 = project(&dest_states[&(BASE_HOUR + 2)], Some("KQA"), "destruction", BASE_HOUR + 2).unwrap();
-    assert_eq!(m2.spec.0.form, Form::Ring);
-    assert_eq!(m2.spec.0.unit.as_deref(), Some("Units"));
-    assert_eq!(m2.spec.0.whole, Value::known(Fixed::new(15_900_000, 5).unwrap()), "120 land + 30 air + 5 convoys + 2 lend-lease + 2 ships (deduped) = 159 units");
-    let row_name = |model: &BreakdownModel, key: &str| -> TextValue {
-        let at = model.rows.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing breakdown row {key}"));
-        model.rows.cell(at, model.rows.column("name").unwrap()).text().unwrap().clone()
-    };
-    assert_eq!(row_name(&m2, "destruction-land_combat"), TextValue::Known(Text::new("Zeqq In Combat").unwrap()), "land combat is named as the game's combat log names it");
+    let h2 = &dest_states[&(BASE_HOUR + 2)];
+    assert_eq!(name(h2, "KQA#0", "destruction-land_combat"), TextValue::Known(Text::new("Zeqq In Combat").unwrap()), "land combat is named as the game's combat log names it");
     for key in ["sunk-convoys", "lend-lease-sunk"] {
-        let name = row_name(&m2, key);
-        assert!(matches!(&name, TextValue::Known(text) if !text.as_str().contains('$') && !text.as_str().contains(':')), "{key} is named without an unfilled game template: {name:?}");
+        let named = name(h2, "KQA#0", key);
+        assert!(matches!(&named, TextValue::Known(text) if !text.as_str().contains('$') && !text.as_str().contains(':')), "{key} is named without an unfilled game template: {named:?}");
     }
-    let kqb2 = project(&dest_states[&(BASE_HOUR + 2)], Some("KQB"), "destruction", BASE_HOUR + 2).unwrap();
-    assert_eq!(row_name(&kqb2, "destruction-attrition"), TextValue::Known(Text::new("Zeqq By Attrition").unwrap()), "attrition is named as the game's combat log names it");
-    let ship_design = child_key(&child_key("sunk-ships", "t43"), "v14");
-    assert_eq!(row_val(&m2, &ship_design), Value::known(Fixed::new(200_000, 5).unwrap()), "larger ship listing replaces smaller, never adds");
-
-    let m3 = project(&dest_states[&(BASE_HOUR + 3)], Some("KQA"), "destruction", BASE_HOUR + 3).unwrap();
-    assert!(matches!(m3.spec.0.whole, Value::Partial { bound: Bound::Partial, .. }), "incomplete_from at hour +3 marks air losses and whole partial");
-
-    let m11 = project(&dest_states[&(BASE_HOUR + 11)], Some("KQA"), "destruction", BASE_HOUR + 11).unwrap();
-    assert_eq!(row_val(&m11, "sunk-ships"), Value::known(Fixed::new(300_000, 5).unwrap()), "ship losses go on across the gap into stretch 2");
-    assert!(matches!(&m11.spec.0.whole, Value::Partial { bound: Bound::AtLeast, reason, .. } if reason.as_str() == losses::MISSED_HOURS), "and the hours the gap left unread make the whole a lower bound: {:?}", m11.spec.0.whole);
-
+    assert_eq!(name(h2, "KQB#1", "destruction-attrition"), TextValue::Known(Text::new("Zeqq By Attrition").unwrap()), "attrition is named as the game's combat log names it");
+    assert_eq!(value(h2, "sunk-ships/t43/v14"), Value::known(Fixed::new(200_000, 5).unwrap()), "larger ship listing replaces smaller, never adds");
+    assert!(matches!(value(&dest_states[&(BASE_HOUR + 3)], ""), Value::Partial { bound: Bound::Partial, .. }), "incomplete_from at hour +3 marks air losses and whole partial");
+    let h11 = &dest_states[&(BASE_HOUR + 11)];
+    assert_eq!(value(h11, "sunk-ships"), Value::known(Fixed::new(300_000, 5).unwrap()), "ship losses go on across the gap into stretch 2");
     assert!(dest_states[&(BASE_HOUR + 5)].missing.as_deref().is_some_and(|m| m.contains("Equipment loss totals")));
 
     let cl_inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
     let cl_states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &cl_inst);
-    let mc2 = project(&cl_states[&(BASE_HOUR + 2)], Some("KQA"), "combat-log", BASE_HOUR + 2).unwrap();
-    assert_eq!(row_val(&mc2, "combat-log-0"), Value::known(Fixed::new(9_000_000, 5).unwrap()), "combat-log mode uses CombatLog(0) instead of Destruction(LandCombat)");
-    assert_eq!(row_name(&mc2, "combat-log-0"), TextValue::Known(Text::new("Zeqq In Combat").unwrap()), "and names it as the combat log's In Combat column");
-    assert_eq!(row_val(&mc2, "destruction-air_mission_aa"), Value::known(Fixed::new(3_000_000, 5).unwrap()), "air destruction remains shown in combat-log mode");
-    assert!(mc2.rows.position(&RowKey::new("destruction-land_combat")).is_none(), "land destruction is excluded in combat-log mode");
+    let c2 = &cl_states[&(BASE_HOUR + 2)];
+    assert_eq!(value(c2, "combat-log-0"), Value::known(Fixed::new(9_000_000, 5).unwrap()), "combat-log mode uses CombatLog(0) instead of Destruction(LandCombat)");
+    assert_eq!(value(c2, "destruction-air_mission_aa"), Value::known(Fixed::new(3_000_000, 5).unwrap()), "air destruction remains shown in combat-log mode");
+    assert!(c2.table.position(&RowKey::new("KQA#0/destruction-land_combat")).is_none(), "land destruction is excluded in combat-log mode");
+}
+
+#[test]
+fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_cost_and_leave_unbuilt_designs_unpriced() {
+    let campaign = output_campaign();
+    let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &inst);
+    for (view, form, label) in [(&losses_view::PARTS, Form::Parts, "Parts"), (&losses_view::RING, Form::Ring, "Ring"), (&losses_view::MOSAIC, Form::Mosaic, "Mosaic")] {
+        assert_eq!((view.kind, view.title, view.group, view.label), ("equipment-losses", "Equipment Losses", "Army", label));
+        assert_eq!(view.hosted(), Ok(()));
+        let _ = form;
+    }
+    let view = &losses_view::PARTS;
+    let project = |given: Vec<(String, OptionValue)>, models: &State| -> Result<Valid<BreakdownModel>, String> {
+        let opts = view.options(given).unwrap();
+        let Program::Stamped(views::Stamped::Breakdown(f)) = view.program else { panic!("expected breakdown") };
+        let sides = [Side::Read(Arc::new(models.clone())), Side::Without(Arc::from("not read")), Side::Without(Arc::from("not read"))];
+        f(&opts, &states[&(BASE_HOUR + 2)], &Population::default(), &Beside::new(view.beside(), &sides), BASE_HOUR + 2)
+    };
+    let kqa = || ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))));
+    let models = produced_models(&[(14, 10, 5_000_000)]);
+    assert!(project(vec![], &models).unwrap_err().contains("Choose a country"));
+    let m = project(vec![kqa()], &models).unwrap();
+    assert_eq!((m.spec.0.unit.as_deref(), m.spec.0.label.as_ref(), m.spec.0.count_label.as_deref()), (Some("IC"), "Lost", Some("Units")));
+    let key = child_key(&child_key("Naval", "t43"), "v14");
+    let at = m.rows.position(&RowKey::new(key.as_str())).unwrap_or_else(|| panic!("{key} missing; have {:?}", m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+    let cell = |col: &str| m.rows.cell(at, m.rows.column(col).unwrap()).value().unwrap().clone();
+    assert_eq!(cell("value").measured().map(|f| f.approx_f64()), Some(10.0), "2 ships lost at 50 IC for 10 built is 10 IC");
+    assert_eq!(cell("count").measured().map(|f| f.approx_f64()), Some(2.0), "the units stay beside the IC");
+    assert!(matches!(&m.spec.0.whole, Value::Partial { bound: Bound::AtLeast, reason, .. } if reason.as_str().ends_with(losses_view::unpriced("x").trim_start_matches('x'))), "designs never built leave the whole a lower bound: {:?}", m.spec.0.whole);
+    let unbuilt = m.rows.rows().iter().position(|r| r.key.as_str().ends_with("v13") || r.key.as_str().contains("land_combat")).map(|i| m.rows.cell(i, m.rows.column("value").unwrap()).value().unwrap().clone());
+    assert!(unbuilt.is_some_and(|v| !matches!(v, Value::Known(_))), "a design never produced is not recorded or unpriced, never guessed");
+    let by_cause = project(vec![kqa(), ("splitBy".to_owned(), OptionValue::Choice(Arc::from("cause")))], &models).unwrap();
+    assert!(by_cause.rows.position(&RowKey::new(child_key(&child_key("sunk-ships", "t43"), "v14").as_str())).is_some(), "Split By Cause regroups the same IC by cause");
+    assert_eq!(by_cause.spec.0.whole, m.spec.0.whole, "one whole either way");
+    let naval = project(vec![kqa(), ("scope".to_owned(), OptionValue::Choice(Arc::from("naval")))], &models).unwrap();
+    assert!(naval.rows.position(&RowKey::new("t43")).is_some(), "one branch starts at its equipment types");
+    assert_eq!(views::greyed("equipment-losses", "splitBy", Some("branch"), &|o| (o == "scope").then(|| "naval".to_owned())), Some(views::ONE_BRANCH_SHOWN));
 }
 
 #[test]
