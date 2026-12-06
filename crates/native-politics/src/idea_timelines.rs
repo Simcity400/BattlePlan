@@ -12,6 +12,8 @@ use widget_core::value::Reason;
 use widget_core::{Art, Text, TextValue};
 use widget_timeline::{Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
+pub const ALL_CATEGORIES: &str = "All Categories";
+
 use crate::ideas::{
     CAT_NAME_AT, CAT_ORDER_AT, CAT_PARENT_AT, CAT_SEATS_AT, CAT_SLOT_AT, CAT_SLOT_NAME_AT, CATEGORIES, IDEAS, KIND_AT, NAME_AT, NAMES, NAMES_ART_AT, NAMES_CATEGORY_KEY_AT, NAMES_SLOT_KEY_AT,
     advisor_character_id, is_spirit, run_idea, run_slot,
@@ -36,25 +38,7 @@ pub const ENDED: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("shown", "Shown"), ("hidden", "Hidden")], default: "shown" },
 };
 
-pub const ICONS: OptionSpec = OptionSpec { name: "iconsOnBars", label: "Icons on Bars", kind: OptionKind::Toggle { default: true } };
-
-fn first_category(_country: &str, state: &State) -> Result<views::Followed<String>, String> {
-    let mut best: Option<(i64, usize, &str)> = None;
-    for (idx, row) in state.table.rows().iter().enumerate() {
-        if matches!(row.cells.get(CAT_NAME_AT), None | Some(Cell::Empty)) {
-            continue;
-        }
-        let order = match row.cells.get(CAT_ORDER_AT) {
-            Some(Cell::Value(v)) => v.exact().and_then(|f| i64::try_from(f.trunc()).ok()).unwrap_or(i64::MAX),
-            _ => i64::MAX,
-        };
-        let candidate = (order, idx, row.key.as_str());
-        if best.is_none_or(|cur| candidate < cur) {
-            best = Some(candidate);
-        }
-    }
-    best.map(|(_, _, key)| views::Followed::Row(key.to_owned())).ok_or_else(|| NO_IDEAS.to_owned())
-}
+pub const ICONS: OptionSpec = OptionSpec { name: views::chart::ICONS_ON_BARS, label: "Icons On Bars", kind: OptionKind::Toggle { default: true } };
 
 pub static CATEGORY_CHOICES: Choices = Choices {
     dataset: &CATEGORIES,
@@ -62,22 +46,22 @@ pub static CATEGORY_CHOICES: Choices = Choices {
     label: "name",
     art: None,
     group: None,
-    choose: "Choose an idea category",
-    find: "Find a category",
-    every: None,
-    unset: Unset::Follow(first_category),
+    choose: "Choose Idea Categories",
+    find: "Find A Category",
+    every: Some((ALL_CATEGORIES, ALL_CATEGORIES)),
+    unset: Unset::Every,
 };
 
-pub const CATEGORY: OptionSpec = OptionSpec {
-    name: "category",
+pub const CATEGORIES_OPTION: OptionSpec = OptionSpec {
+    name: "categories",
     label: "Category",
-    kind: OptionKind::Row(&CATEGORY_CHOICES),
+    kind: OptionKind::Rows(&CATEGORY_CHOICES),
 };
 
-const SPIRIT_OPTIONS: &[OptionSpec] = &[COUNTRY, ENDED, ICONS];
+const SPIRIT_OPTIONS: &[OptionSpec] = &[COUNTRY, ENDED, ICONS, views::chart::WINDOW];
 const SPIRIT_READS: &[Read] = &[Read { dataset: &IDEAS, params: &[] }, HOLDERS, Read { dataset: &NAMES, params: &[] }];
 
-const IDEA_OPTIONS: &[OptionSpec] = &[COUNTRY, CATEGORY, ICONS];
+const IDEA_OPTIONS: &[OptionSpec] = &[COUNTRY, CATEGORIES_OPTION, ICONS, views::chart::WINDOW];
 const IDEA_READS: &[Read] = &[Read { dataset: &IDEAS, params: &[] }, HOLDERS, Read { dataset: &NAMES, params: &[] }, Read { dataset: &CATEGORIES, params: &[] }];
 
 fn reason(text: &str) -> Reason {
@@ -223,6 +207,7 @@ pub(crate) fn replay(slice: &Slice, hour: i32) -> (Vec<Run>, Vec<Gap>) {
     (history.shown(slice.window.first).runs, gaps)
 }
 
+#[derive(Clone)]
 struct Held {
     idea: u32,
     character: Option<u32>,
@@ -317,6 +302,9 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
     let merged_gaps = merged(gaps.into_iter().chain(unheld(&stints, first, hour, tag)).collect(), first);
     let dark_now = merged_gaps.iter().any(|g| g.first <= hour && g.last.is_none_or(|l| l >= hour));
     let mut b = TimelineBuilder::new(hour, first);
+    if let Some(hours) = views::chart::trailing(options) {
+        b.trailing(hours);
+    }
     for g in merged_gaps {
         b.gap(g.first, g.last, g.kind, g.reason);
     }
@@ -332,8 +320,11 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
             }
         }
         Shown::Slotted => {
-            let picked = views::choices::one(options, beside, &CATEGORY)?;
-            let count = slot_lanes(&mut b, &names, tag, &picked, held, dark_now, options.toggle(ICONS.name));
+            let picks = views::choices::any(options, beside, &CATEGORIES_OPTION)?;
+            let mut count = 0;
+            for (key, name) in categories(&picks) {
+                count += slot_lanes(&mut b, &names, tag, (picks.state, &key, name), &held, dark_now, options.toggle(ICONS.name));
+            }
             if count == 0 {
                 b.empty(Text::new(NO_IDEAS).map_err(|e| e.to_string())?);
             }
@@ -411,11 +402,36 @@ struct CategorySlot {
     order: i64,
 }
 
-fn category_slots(picked: &views::choices::Picked<'_>) -> Vec<CategorySlot> {
+fn order_of(cell: Option<&Cell>) -> i64 {
+    match cell {
+        Some(Cell::Value(v)) => v.exact().and_then(|f| i64::try_from(f.trunc()).ok()).unwrap_or(i64::MAX),
+        _ => i64::MAX,
+    }
+}
+
+fn categories(picks: &views::choices::Picks<'_>) -> Vec<(String, TextValue)> {
+    let table = &picks.state.table;
+    let mut out: Vec<(i64, usize, String, TextValue)> = picks
+        .rows
+        .iter()
+        .filter_map(|&at| {
+            let row = table.rows().get(at)?;
+            let name = match row.cells.get(CAT_NAME_AT) {
+                Some(Cell::Text(text)) => text.clone(),
+                _ => return None,
+            };
+            Some((order_of(row.cells.get(CAT_ORDER_AT)), at, row.key.as_str().to_owned(), name))
+        })
+        .collect();
+    out.sort_by_key(|(order, at, ..)| (*order, *at));
+    out.into_iter().map(|(_, _, key, name)| (key, name)).collect()
+}
+
+fn category_slots(state: &State, category: &str) -> Vec<CategorySlot> {
     let mut raw = Vec::new();
-    for row in picked.state.table.rows() {
+    for row in state.table.rows() {
         let Some(Cell::Text(TextValue::Known(parent))) = row.cells.get(CAT_PARENT_AT) else { continue };
-        if parent.as_str() != picked.key {
+        if parent.as_str() != category {
             continue;
         }
         let Some(Cell::Text(TextValue::Known(token))) = row.cells.get(CAT_SLOT_AT) else { continue };
@@ -427,10 +443,7 @@ fn category_slots(picked: &views::choices::Picked<'_>) -> Vec<CategorySlot> {
             Some(Cell::Value(v)) => v.exact().and_then(|f| usize::try_from(f.trunc()).ok()).unwrap_or(1).max(1),
             _ => 1,
         };
-        let order = match row.cells.get(CAT_ORDER_AT) {
-            Some(Cell::Value(v)) => v.exact().and_then(|f| i64::try_from(f.trunc()).ok()).unwrap_or(i64::MAX),
-            _ => i64::MAX,
-        };
+        let order = order_of(row.cells.get(CAT_ORDER_AT));
         raw.push(CategorySlot { token: token.as_str().to_owned(), name, seats, order });
     }
     raw.sort_by_key(|s| s.order);
@@ -445,19 +458,19 @@ fn category_slots(picked: &views::choices::Picked<'_>) -> Vec<CategorySlot> {
     slots
 }
 
-fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &views::choices::Picked<'_>, held: Vec<Held>, dark_now: bool, icons: bool) -> usize {
-    let slots = category_slots(picked);
+fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, (state, category, label): (&State, &str, TextValue), held: &[Held], dark_now: bool, icons: bool) -> usize {
+    let slots = category_slots(state, category);
     if slots.is_empty() {
         return 0;
     }
-    let group = format!("category:{}", picked.key);
-    b.group(&group, picked.label(&CATEGORY_CHOICES)).opens(true);
+    let group = format!("category:{category}");
+    b.group(&group, label).opens(true);
     let mut by_slot: BTreeMap<String, Vec<Held>> = BTreeMap::new();
     for h in held {
         let Some(slot_key) = names.key_text(tag, h.idea, h.character, NAMES_SLOT_KEY_AT) else { continue };
-        let in_cat = slots.iter().any(|s| s.token == slot_key) || names.key_text(tag, h.idea, h.character, NAMES_CATEGORY_KEY_AT) == Some(picked.key.as_str());
+        let in_cat = slots.iter().any(|s| s.token == slot_key) || names.key_text(tag, h.idea, h.character, NAMES_CATEGORY_KEY_AT) == Some(category);
         if in_cat {
-            by_slot.entry(slot_key.to_owned()).or_default().push(h);
+            by_slot.entry(slot_key.to_owned()).or_default().push(h.clone());
         }
     }
     let mut total_lanes = 0;
@@ -480,12 +493,12 @@ fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &vi
             }
         }
         for (n, (_, _, seat_runs)) in seats.into_iter().enumerate() {
-            let key = format!("slot:{}/{}#{n}", picked.key, slot.token);
+            let key = format!("slot:{category}/{}#{n}", slot.token);
             let mut lane = b.lane(&key, slot.name.clone()).within(&group).blank(known_text(EMPTY));
             if let Some(current) = seat_runs.last().filter(|h| h.end.is_none()) {
                 lane = lane.sub(names.text(tag, current.idea, current.character, NAME_AT));
                 if let Some(art) = names.art(tag, current.idea, current.character) {
-                    lane = lane.icon(art);
+                    lane = lane.sub_icon(art);
                 }
             } else if dark_now {
                 lane = lane.sub(TextValue::NotRecorded(reason("Not recorded at this date")));
@@ -555,7 +568,7 @@ pub static SPIRIT_HISTORY: View = View {
     reads: SPIRIT_READS,
     options: SPIRIT_OPTIONS,
     choose: Some(Choose { option: "country", prompt: SPIRITS_CHOOSE }),
-    program: Program::Timeline(Stepping { project: project_spirits, step: step_spirits, trailing: |_| None }),
+    program: Program::Timeline(Stepping { project: project_spirits, step: step_spirits, trailing: views::chart::trailing }),
 };
 
 pub static IDEA_TIMELINE: View = View {
@@ -568,5 +581,5 @@ pub static IDEA_TIMELINE: View = View {
     reads: IDEA_READS,
     options: IDEA_OPTIONS,
     choose: Some(Choose { option: "country", prompt: IDEAS_CHOOSE }),
-    program: Program::Timeline(Stepping { project: project_ideas, step: step_ideas, trailing: |_| None }),
+    program: Program::Timeline(Stepping { project: project_ideas, step: step_ideas, trailing: views::chart::trailing }),
 };

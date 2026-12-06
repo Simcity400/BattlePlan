@@ -59,6 +59,24 @@ pub fn measure(view: &ViewRef) -> Option<&'static views::OptionSpec> {
     find(view)?.measure()
 }
 
+pub fn header_rows(view: &ViewRef) -> Option<(&'static views::OptionSpec, &'static str)> {
+    find(view)?.header_rows()
+}
+
+pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>, name_of: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let (spec, many) = header_rows(view)?;
+    let choices = spec.kind.choices()?;
+    let chosen: Vec<&str> = match options.get(spec.name) {
+        Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    };
+    Some(match chosen.as_slice() {
+        [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
+        [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
+        keys => format!("{} {many}", keys.len()),
+    })
+}
+
 pub fn unoffered(view: &ViewRef, measure: &str) -> Option<&'static str> {
     find(view).and_then(|found| views::unoffered(found, measure))
 }
@@ -629,9 +647,11 @@ mod tests {
         let built = super::build();
         let lines: Vec<_> = built.views.iter().filter(|entry| entry.options.iter().any(|option| option.name == views::chart::WINDOW.name)).collect();
         let kinds: std::collections::BTreeSet<&str> = lines.iter().map(|entry| entry.view.kind.as_str()).collect();
-        assert_eq!(kinds, ["air-force-size", "army-size", "factories", "territory"].into(), "the line views offer the Live windows");
+        let lined = ["air-force-size", "army-size", "factories", "territory"];
+        let areas = ["ruling-party", "supply-health", "world-tension"];
+        let timelines = ["factions", "idea-timeline", "research", "spirit-history", "wars"];
+        assert_eq!(kinds, lined.into_iter().chain(areas).chain(timelines).collect(), "the line views, the area charts and the signed-off timelines offer the Live windows");
         for entry in &lines {
-            assert_eq!(entry.view.view, "lines");
             assert_eq!(entry.times, [TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range], "{:?}: Live windows, then Whole Campaign, Up To A Date and Date Range", entry.view);
             let window = entry.options.iter().find(|option| option.name == views::chart::WINDOW.name).unwrap();
             assert_eq!(window.kind, OptionKind::Choice { choices: ["start", "year", "quarter", "month"].map(str::to_owned).to_vec(), default: "start".into() }, "{:?}: a new line chart grows from the campaign start", entry.view);
