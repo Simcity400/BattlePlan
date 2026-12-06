@@ -34,16 +34,30 @@ pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<
     });
 }
 
+pub const STAMP_ROLE: TypeRole = TypeRole::FigureStrong;
+
+pub fn stamp_slots(hour: i32, cx: &Ctx<'_>) -> Option<crate::date::DateSlots> {
+    let width = |text: &str| cx.shape(text, STAMP_ROLE, None).width;
+    let gap = width("0 0") - width("00");
+    crate::date::date_slots(hour, true, gap, |_, text| width(text))
+}
+
 pub fn date_stamp<T: Hash + Clone>(hour: i32, frame: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let label = crate::date::format_date_time(hour);
-    let t = cx.shape(&label, TypeRole::BodyStrong, None);
-    let line = cx.ty(TypeRole::BodyStrong).line_height;
+    let line = cx.ty(STAMP_ROLE).line_height;
     let inset = cx.space(SpaceRole::Lg);
-    let plate = Rect::new(frame.x1 - inset - t.width - f.plate_pad - f.plate_pad, frame.y1 - inset - line - f.plate_pad - f.plate_pad, frame.x1 - inset, frame.y1 - inset).round();
-    let key = Key::of(("date stamp", hour));
+    let slots = stamp_slots(hour, cx);
+    let width = slots.as_ref().map_or_else(|| cx.shape(&label, STAMP_ROLE, None).width, |s| s.width).ceil();
+    let plate = Rect::new(frame.x1 - inset - width - f.plate_pad - f.plate_pad, frame.y1 - inset - line - f.plate_pad - f.plate_pad, frame.x1 - inset, frame.y1 - inset).round();
+    let key = Key::of("date stamp");
+    let ink = cx.ink(f.state_title_ink);
     out.b.rect(key.child("plate"), plate, &RectStyle::fill(cx.ink(f.state_plate)).radius(cx.radius(RadiusRole::Control)));
-    out.b.text(key.child("date"), Point::new(plate.x0 + f.plate_pad, baseline(plate.y0 + f.plate_pad, line, &t)), &t, cx.ink(f.state_title_ink));
+    let parts = slots.map_or_else(|| vec![crate::date::PlacedPart { part: crate::date::Part::Day, text: label.clone(), x: 0.0 }], |s| s.parts);
+    for (i, part) in parts.iter().enumerate() {
+        let t = cx.shape(&part.text, STAMP_ROLE, None);
+        out.b.text(key.child(("part", i)), Point::new((plate.x0 + f.plate_pad + part.x).round(), baseline(plate.y0 + f.plate_pad, line, &t)), &t, ink);
+    }
     out.node(Node::new(key, Role::Status, plate).name(label));
 }
 

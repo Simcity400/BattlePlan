@@ -885,9 +885,9 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
 }
 
 #[test]
-fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_without_a_cue() {
+fn ranked_rows_all_glide_to_their_places_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
     use crate::out::Ranked;
-    use crate::pose::{Lift, Travel, cue_opacity, jumped, seconds};
+    use crate::pose::{cue_opacity, jumped, seconds};
     use scene_marks::{Color, Key, RectStyle};
     let k = kit();
     let cue = k.tokens.followers.rank_cue;
@@ -897,13 +897,14 @@ fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_wi
     assert!(jumped(Some(500), Some(10), cue.jump_hour_count) && !jumped(None, Some(10), cue.jump_hour_count), "a seek back is a jump; a first reading is not");
     assert_eq!([cue_opacity(0.0, show, fade), cue_opacity(fade, show, fade), cue_opacity(show, show, fade), cue_opacity(show + fade, show, fade)], [0.0, 1.0, 1.0, 0.0]);
     let row = |name: &'static str| Key::of(("row", name));
-    let rows = |hour: i32, places: &[(&'static str, u32)], slide: Option<f32>| {
+    let rows = |hour: i32, places: &[(&'static str, u32)], below: bool| {
         let mut out: Out<()> = Out::new();
         out.clock(hour);
+        let slide = below.then(|| places.len() as f32 * 20.0);
         for &(name, place) in places {
             let key = row(name);
-            let (lift, up, down) = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, reach: 20.0, lift: key.child("lift"), up: key.child("up"), down: key.child("down") });
-            for slot in [lift, up, down] {
+            let (up, down) = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down") });
+            for slot in [up, down] {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
             }
@@ -916,110 +917,204 @@ fn a_ranked_row_cues_its_change_of_place_slides_in_and_out_and_a_jump_settles_wi
     let mut scene = Scene::new();
     let mut pose = Pose::new();
     let shown = |scene: &mut Scene, pose: &mut Pose, hour: i32, places: &[(&'static str, u32)], clock: &Clock, fades: Fades| {
-        let (b, p) = rows(hour, places, Some(100.0));
+        let (b, p) = rows(hour, places, true);
         scene.reconcile(b, fades);
         pose.apply(&p, clock, &k.tokens, scene);
         p
     };
     let y = |scene: &Scene, name: &'static str| scene.transform(row(name)).unwrap().translate.y;
     let opacity = |scene: &Scene, key: Key| scene.transform(key).map_or(0.0, |t| t.opacity);
+    let names = ["a", "b", "c", "d"];
 
-    shown(&mut scene, &mut pose, 10, &[("a", 0), ("b", 1)], &Clock::still(0.0), Fades::NONE);
+    shown(&mut scene, &mut pose, 10, &[("a", 0), ("b", 1), ("c", 2), ("d", 3)], &Clock::still(0.0), Fades::NONE);
     assert_eq!((pose.cue(row("a")), pose.cue(row("b"))), (None, None), "the first ranking shown cues nothing");
 
-    let swapped = shown(&mut scene, &mut pose, 11, &[("a", 1), ("b", 0)], &tick, Fades::NONE);
+    let order = [("a", 2), ("b", 0), ("c", 3), ("d", 1)];
+    let reversed = shown(&mut scene, &mut pose, 11, &order, &tick, Fades::NONE);
     assert_eq!(pose.cue(row("b")).map(|c| c.up), Some(true), "b rose");
     assert_eq!(pose.cue(row("a")).map(|c| c.up), Some(false), "a fell");
-    for _ in 0..6 {
-        pose.apply(&swapped, &tick, &k.tokens, &mut scene);
+    for _ in 0..4 {
+        pose.apply(&reversed, &tick, &k.tokens, &mut scene);
     }
+    let early = names.map(|name| y(&scene, name));
+    assert!(early.iter().zip([0.0, 20.0, 40.0, 60.0]).all(|(now, from)| (now - from).abs() > 0.0), "all four rows set off together, none waits for another: {early:?}");
+    let mut piled = 0;
+    for _ in 0..120 {
+        pose.apply(&reversed, &tick, &k.tokens, &mut scene);
+        let at = names.map(|name| y(&scene, name));
+        for (i, (name, place)) in order.into_iter().enumerate() {
+            assert_eq!(opacity(&scene, row(name)), 1.0, "{name} is drawn in full the whole way: no row hides behind another");
+            let (from, to) = (i as f32 * 20.0, place as f32 * 20.0);
+            assert!(at[i] >= from.min(to) - 0.5 && at[i] <= from.max(to) + 0.5, "{name} moves only between where it was and its place: {}", at[i]);
+        }
+        let mut sorted = at;
+        sorted.sort_by(f32::total_cmp);
+        piled += usize::from(sorted.windows(3).any(|w| w[2] - w[0] < 2.0));
+    }
+    assert_eq!(piled, 0, "every row moves at once toward its own place: two rows crossing pass each other, but rows never collapse onto one place");
+    assert!(order.iter().all(|&(name, place)| (y(&scene, name) - place as f32 * 20.0).abs() < 1.0), "and all land on their places");
     assert!(opacity(&scene, row("b").child("up")) > 0.0 && opacity(&scene, row("b").child("down")) == 0.0, "b shows only its up cue");
-    assert!(opacity(&scene, row("a").child("down")) > 0.0 && opacity(&scene, row("a").child("up")) == 0.0, "a shows only its down cue");
-    assert_eq!([opacity(&scene, row("b").child("lift")), opacity(&scene, row("a").child("lift"))], [1.0, 1.0], "both crossing rows ride on opaque plates, so neither prints over the other");
-    assert!(pose.due() == Some(0.0), "a cue fading in needs the next frame");
     let mut held = 0.0;
-    while held < show {
-        pose.apply(&swapped, &tick, &k.tokens, &mut scene);
+    while held < show + fade + tick.dt {
+        pose.apply(&reversed, &tick, &k.tokens, &mut scene);
         held += tick.dt;
     }
-    assert!((y(&scene, "b") - 0.0).abs() < 1.0 && opacity(&scene, row("b").child("lift")) < 0.1, "the row has arrived and its plate is down");
-    for _ in 0..((fade / tick.dt).ceil() as usize + 2) {
-        pose.apply(&swapped, &tick, &k.tokens, &mut scene);
-    }
     assert_eq!((pose.cue(row("a")), pose.cue(row("b"))), (None, None), "the cue fades out after its time");
-    assert_eq!(opacity(&scene, row("b").child("up")), 0.0);
 
     let fades = Fades { enter: 0.0, exit: 1.0 };
-    shown(&mut scene, &mut pose, 12, &[("b", 0), ("c", 1)], &tick, fades);
-    assert!(y(&scene, "c") > 20.0 + 1.0, "a row joining the ranking slides in from below: {}", y(&scene, "c"));
-    assert_eq!(pose.cue(row("c")), None, "a row joining is not cued");
-    let leaving = y(&scene, "a");
-    let mut behind = 0;
+    let joined = [("b", 0), ("d", 1), ("a", 2), ("e", 3)];
+    shown(&mut scene, &mut pose, 12, &joined, &tick, fades);
+    assert!(y(&scene, "e") > 60.0 && y(&scene, "e") <= 80.0, "a row joining the ranking starts just below the list, not from the bottom of the widget: {}", y(&scene, "e"));
+    assert_eq!(pose.cue(row("e")), None, "a row joining is not cued");
+    let leaving = y(&scene, "c");
+    let mut faded = 1.0_f32;
     for _ in 0..30 {
-        shown(&mut scene, &mut pose, 12, &[("b", 0), ("c", 1)], &tick, fades);
-        if (y(&scene, "a") - y(&scene, "c")).abs() < 20.0 {
-            behind += 1;
-            assert_eq!(opacity(&scene, row("a")), 0.0, "a row leaving hides while it passes a row of the ranking, so its fading text never prints over another");
-        }
+        shown(&mut scene, &mut pose, 12, &joined, &tick, fades);
+        let now = opacity(&scene, row("c"));
+        assert!(now <= faded, "a row leaving fades as it slides out: {now} after {faded}");
+        faded = now;
     }
-    assert!(behind > 0, "the leaving row crossed the joining one");
-    assert!(y(&scene, "a") > leaving + 1.0, "a row leaving the ranking slides out below: {} after {leaving}", y(&scene, "a"));
+    assert!(faded < 1.0, "the leaving row has faded");
+    assert!(y(&scene, "c") > leaving && y(&scene, "c") <= 80.0 + 0.5, "a row leaving slides down to just below the list, no further: {} after {leaving}", y(&scene, "c"));
+    assert!((y(&scene, "e") - 60.0).abs() < 1.0, "the joining row glided up into its place");
 
-    let still = shown(&mut scene, &mut pose, 12, &[("b", 0), ("c", 1)], &Clock::still(0.0), Fades::NONE);
+    let still = shown(&mut scene, &mut pose, 12, &joined, &Clock::still(0.0), Fades::NONE);
     pose.apply(&still, &Clock::still(0.0), &k.tokens, &mut scene);
-    let jumped_to = shown(&mut scene, &mut pose, 13 + hours, &[("b", 1), ("c", 0)], &tick, Fades::NONE);
-    assert_eq!((pose.cue(row("b")), pose.cue(row("c"))), (None, None), "a jump changes places without a cue");
-    assert_eq!(opacity(&scene, row("c").child("lift")), 1.0, "but its rows still move on their plates");
+    let jumped_to = shown(&mut scene, &mut pose, 13 + hours, &[("d", 0), ("b", 1), ("a", 2), ("e", 3)], &tick, Fades::NONE);
+    assert_eq!((pose.cue(row("d")), pose.cue(row("b"))), (None, None), "a jump changes places without a cue");
     let mut settled = 0.0;
     while settled < quick + tick.dt {
         pose.apply(&jumped_to, &tick, &k.tokens, &mut scene);
         settled += tick.dt;
     }
-    assert!((y(&scene, "b") - 20.0).abs() < 1.0 && (y(&scene, "c") - 0.0).abs() < 1.0, "after a jump the rows settle within the jump time: {} {}", y(&scene, "b"), y(&scene, "c"));
+    assert!((y(&scene, "b") - 20.0).abs() < 1.0 && (y(&scene, "d") - 0.0).abs() < 1.0, "after a jump the rows settle within the jump time: {} {}", y(&scene, "b"), y(&scene, "d"));
 
-    let (b, p) = rows(14 + hours, &[("b", 1), ("c", 0), ("d", 2)], None);
+    let (b, p) = rows(14 + hours, &[("d", 0), ("b", 1), ("a", 2), ("e", 3), ("f", 4)], false);
     scene.reconcile(b, Fades::NONE);
     pose.apply(&p, &tick, &k.tokens, &mut scene);
-    assert_eq!(y(&scene, "d"), 40.0, "in a list too long to show whole, a row scrolled into view does not slide in");
-    let (b, p) = rows(15 + hours, &[("d", 0), ("b", 1)], None);
-    scene.reconcile(b, Fades { enter: 0.0, exit: 1.0 });
-    let mut passed = 0;
-    for _ in 0..30 {
-        pose.apply(&p, &tick, &k.tokens, &mut scene);
-        assert_eq!(y(&scene, "c"), 0.0, "a row gone from view fades where it was");
-        if y(&scene, "d") < 20.0 {
-            passed += 1;
-            assert_eq!(opacity(&scene, row("c")), 0.0, "and hides while a row of the list passes it");
-        }
-    }
-    assert!(passed > 0);
+    assert_eq!(y(&scene, "f"), 80.0, "in a list too long to show whole, a row scrolled into view does not slide in");
+}
 
+#[test]
+fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
+    use crate::out::Ranked;
+    use scene_marks::Key;
+    let k = kit();
+    let row = |name: &'static str| Key::of(("row", name));
+    let rows = |a_first: bool| {
+        let mut out: Out<()> = Out::new();
+        out.clock(10);
+        for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
+            let key = row(name);
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down") });
+            out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
     let mut scene = Scene::new();
     let mut pose = Pose::new();
-    shown(&mut scene, &mut pose, 20, &[("x", 0), ("y", 1), ("z", 2)], &Clock::still(0.0), Fades::NONE);
-    let crossing = shown(&mut scene, &mut pose, 21, &[("z", 0), ("y", 1), ("x", 2), ("p", 3), ("q", 4)], &tick, Fades::NONE);
-    assert_eq!([opacity(&scene, row("p")), opacity(&scene, row("q"))], [0.0, 1.0], "of two rows joining together from below, the one drawn beneath hides while they overlap");
-    for _ in 0..6 {
-        pose.apply(&crossing, &tick, &k.tokens, &mut scene);
+    let (b, p) = rows(true);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    let y = |scene: &Scene, name: &'static str| scene.transform(row(name)).unwrap().translate.y;
+    let (mut run, mut longest, mut apart) = (0, 0, 0);
+    for frame in 0..240 {
+        let (b, p) = rows(frame % 2 == 1);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        let gap = (y(&scene, "a") - y(&scene, "b")).abs();
+        run = if gap < 10.0 { run + 1 } else { 0 };
+        longest = longest.max(run);
+        apart += usize::from(gap >= 15.0);
     }
-    assert_eq!(opacity(&scene, row("y").child("lift")), 1.0, "a row that keeps its place is lifted while others cross it");
-    let lift = |pose: &Pose, name: &'static str| pose.standings().find(|(key, _)| *key == row(name)).map(|(_, s)| s.lift);
-    let moving = |places, rising| Some(Lift::Moving(Travel { places, rising }));
-    assert_eq!([lift(&pose, "x"), lift(&pose, "y"), lift(&pose, "z"), lift(&pose, "p")], [moving(2, false), Some(Lift::Still), moving(2, true), Some(Lift::Entering)]);
-    let mut out: Out<()> = Out::new();
-    out.stand(pose.standings());
-    let mut drawn = [("z", 0), ("y", 1), ("x", 2), ("p", 3)];
-    drawn.sort_by_key(|&(name, place)| out.lift(row(name), place));
-    assert_eq!(drawn.map(|(name, _)| name), ["p", "y", "x", "z"], "a joining row draws beneath the still rows, the movers above them, a riser over a faller of the same distance");
-    assert_eq!(out.lift(row("y"), 0), Lift::Moving(Travel { places: 1, rising: true }), "a row about to move lifts before its first frame");
-    assert_eq!(out.lift(row("new"), 5), Lift::Entering, "a row new to the ranking joins it");
-    let mut settled = 0.0;
-    while settled < show {
-        pose.apply(&crossing, &tick, &k.tokens, &mut scene);
-        settled += tick.dt;
+    assert!(longest <= 20, "rows whose order flips every frame pass each other quickly, never sitting on top of each other: {longest} frames together");
+    assert!(apart >= 100, "between passes they sit near their own places: {apart} of 240 frames apart");
+}
+
+#[test]
+fn a_bar_eases_its_drawn_length_while_its_reading_and_axis_hold_the_recorded_value() {
+    use crate::pose::seconds;
+    let k = kit();
+    let key = scene_marks::Key::of("bar");
+    let axis = AxisKey(scene_marks::Key::of("axis"));
+    let build = |value: f32| {
+        let mut out: Out<()> = Out::new();
+        out.axis(Axis { key: axis, span: 200.0, target: 100.0, data: Tween::from(value) });
+        out.moving(Moving { key, x: 10.0, y: 0.0, offset: 0.0, glide: false, axis: Some((axis, 1.0)), opacity: 1.0 });
+        out.length(key, Tween::from(value));
+        out.b.rect(key.child("rect"), Rect::new(0.0, 0.0, value, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let drawn = |scene: &Scene, value: f32| scene.transform(key).unwrap().scale.x * value;
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = build(40.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert!((drawn(&scene, 40.0) - 80.0).abs() < 0.01, "at rest the bar is drawn at its value: 40 of 100 over 200 px");
+    let (b, p) = build(90.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &tick, &k.tokens, &mut scene);
+    let first = drawn(&scene, 90.0);
+    assert!(first > 80.0 && first < 180.0, "the next frame draws the bar part of the way to 90: {first} px");
+    assert_eq!(p.lengths[0].length.at(0.0), 90.0, "the reading itself still says 90; only the drawing trails");
+    let settle = seconds(k.tokens.followers.bar_follower.settle_ms);
+    let mut t = tick.dt;
+    while t < settle + tick.dt {
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        t += tick.dt;
     }
-    assert_eq!([lift(&pose, "x"), lift(&pose, "z"), lift(&pose, "p")], [Some(Lift::Still); 3], "a row that has arrived is still again");
-    assert_eq!(["x", "y", "z"].map(|name| opacity(&scene, row(name).child("lift"))), [0.0; 3], "and every plate is down");
+    assert!((drawn(&scene, 90.0) - 180.0).abs() < 2.0, "within the settle time the bar has caught up to within 2% of its step: {}", drawn(&scene, 90.0));
+    let (b, p) = build(30.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &tick, &k.tokens, &mut scene);
+    let eased = pose.length(key).unwrap();
+    assert!(eased > 30.0, "a falling bar eases down too: {eased}");
+    assert!(pose.shown(axis).unwrap() >= eased, "the axis never cuts an eased bar short: shown {:?}, bar {eased}", pose.shown(axis));
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert!((drawn(&scene, 30.0) - 60.0).abs() < 0.01, "a seek or pause draws the recorded length at once");
+}
+
+#[test]
+fn axis_tick_labels_never_overlap_while_the_axis_eases() {
+    use crate::out::{TickLabel, Ticks};
+    let labels: Vec<TickLabel> = (0..=8).map(|i| TickLabel { key: scene_marks::Key::of(("tick", i)), at: i as f32 * 250_000.0, width: 60.0 }).collect();
+    let ticks = Ticks { axis: AxisKey(scene_marks::Key::of("axis")), origin: 100.0, sign: 1.0, gap: 6.0, labels, opacity: 1.0 };
+    for shown in [1_000_000.0_f32, 1_100_000.0, 1_400_000.0, 2_000_000.0, 3_000_000.0, 6_000_000.0] {
+        let scale = 500.0 / shown;
+        let placed: Vec<(f32, f32)> = ticks.placed(scale, shown).into_iter().zip(&ticks.labels).filter_map(|(left, l)| left.map(|x| (x, x + l.width))).collect();
+        assert!(!placed.is_empty(), "the zero label always fits");
+        for w in placed.windows(2) {
+            assert!(w[1].0 >= w[0].1 + ticks.gap - 0.5, "at {shown} shown, labels {:?} and {:?} overlap", w[0], w[1]);
+        }
+        assert!(placed.iter().all(|&(l, r)| l >= 100.0 - 0.5 && r <= 600.0 + 0.5), "labels stay within the axis: {placed:?}");
+    }
+}
+
+#[test]
+fn the_date_stamp_slot_keeps_one_width_and_its_parts_hold_still_as_the_date_changes() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let first = crate::date::first_hour_of_month(1936, 1).expect("1 Jan 1936");
+    let slots: Vec<crate::date::DateSlots> = (0..crate::date::DAYS_PER_YEAR * 24).step_by(7).filter_map(|h| crate::states::stamp_slots(first + h, &cx)).collect();
+    assert!(slots.len() > 1000);
+    let width = slots[0].width;
+    assert!(slots.iter().all(|s| (s.width - width).abs() < 0.01), "one width for every date and hour, sized for the widest");
+    let x_of = |s: &crate::date::DateSlots, part: crate::date::Part| s.parts.iter().find(|p| p.part == part).map(|p| p.x);
+    for part in [crate::date::Part::Month, crate::date::Part::Year, crate::date::Part::Time] {
+        let x = x_of(&slots[0], part);
+        assert!(slots.iter().all(|s| x_of(s, part) == x), "{part:?} starts at the same place for every date");
+    }
+    let day_end = |s: &crate::date::DateSlots| {
+        let day = s.parts.iter().find(|p| p.part == crate::date::Part::Day).unwrap();
+        day.x + cx.shape(&day.text, crate::states::STAMP_ROLE, None).width
+    };
+    assert!(slots.iter().all(|s| (day_end(s) - day_end(&slots[0])).abs() < 0.01), "the day is right-aligned in its slot");
+    let wide = crate::date::date_slots(first, true, 4.0, |_, t| t.chars().count() as f32 * 8.0).unwrap();
+    assert_eq!(wide.width, 2.0 * 8.0 + 4.0 + 3.0 * 8.0 + 4.0 + 4.0 * 8.0 + 4.0 + 7.0 * 8.0, "day, month, year and '· 23:00' slots, each a gap apart");
 }
 
 #[test]
@@ -1102,7 +1197,12 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
         ("ranked", |out| {
-            out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), reach: 20.0, lift: Key::of("lift"), up: Key::of("up"), down: Key::of("down") });
+            out.ranked(crate::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down") });
+        }),
+        ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
+        ("ticks", |out| {
+            let labels = vec![crate::out::TickLabel { key: Key::of("tick"), at: 25.0, width: 20.0 }];
+            out.ticks(crate::out::Ticks { axis: AxisKey(Key::of("x")), origin: 0.0, sign: 1.0, gap: 4.0, labels, opacity: 1.0 }, 4.0, 50.0);
         }),
     ]
 }
@@ -1158,6 +1258,8 @@ fn every_declaration_through_out_survives_a_kept_group() {
     assert_eq!(a.stacks, b.stacks, "stack");
     assert_eq!(a.wants, b.wants, "want_art, wake_after");
     assert_eq!(a.ranked, b.ranked, "ranked");
+    assert_eq!(a.lengths, b.lengths, "length");
+    assert_eq!(a.ticks, b.ticks, "ticks");
     assert_eq!(a.hour, b.hour, "clock");
     scene.reconcile_from(&mut kept.b, Fades::NONE);
     assert_eq!(scene.last_reconcile().groups_kept, 1);
@@ -1168,7 +1270,7 @@ fn every_declaration_through_out_survives_a_kept_group() {
     let (mut pk, mut pf) = (Pose::new(), Pose::new());
     pk.apply(kept.picture(), &Clock::still(1.0), &tokens, &mut scene);
     pf.apply(fresh.picture(), &Clock::still(1.0), &tokens, &mut full);
-    for key in ["m", "p", "series", "label"] {
+    for key in ["m", "p", "series", "label", "tick"] {
         assert_eq!(scene.transform(Key::of(key)), full.transform(Key::of(key)), "slot {key}");
     }
     assert!(scene.transform(Key::of("m")).is_some_and(|t| t.scale.x > 0.0), "the axis-scaled slot keeps its scale");

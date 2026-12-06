@@ -3,6 +3,7 @@ use std::sync::Arc;
 use scene_marks::{ArtSize, Build, ClipId, Color, GlassSource, Hatch, Key, LensGlass, LensId, Point, Rect, RectStyle, Shadow, ShapedText, Through};
 use scene_style::{ChromeStyle, ColourRole, GlassSurface, GlassTier, LensFaceRole, ShadowLayer, TypeRole};
 use widget_core::Ctx;
+use widget_core::date::Part;
 use widget_core::out::Out;
 
 use super::layout::{Face, Hover, Ink, Kind, Laid, Placed, Zone};
@@ -581,15 +582,19 @@ impl Painter<'_> {
         }
         let ink = self.ink(Ink::Tint);
         let hour = timeline.position.floor() as i32;
-        let Some(parts) = widget_core::date::date_parts(hour) else { return };
-        let (day, year) = (self.shape(&parts.day_month, c.line_day_font, None), self.shape(&parts.year, c.line_year_font, None));
+        let font = |part: Part| if part == Part::Year { c.line_year_font } else { c.line_day_font };
+        let space = self.shape("0 0", c.line_day_font, None).width - self.shape("00", c.line_day_font, None).width;
+        let Some(slots) = widget_core::date::date_slots(hour, false, space, |part, text| self.shape(text, font(part), None).width) else { return };
         let r = self.r(rect);
-        let gap = c.line_date_gap * self.s;
-        let total = day.width + gap + year.width;
+        let gap = c.line_date_gap * self.s - space;
+        let total = slots.width + gap;
         let x = half(r.x0 + r.x1 - total).round();
-        let baseline = (mid(r.y0, r.y1) + half(day.ascent - day.descent)).round();
-        out.b.text(Key::of("knob-day"), Point::new(x, baseline), &day, ink);
-        out.b.text(Key::of("knob-year"), Point::new((x + day.width + gap).round(), baseline), &year, faded(ink, c.line_year_opacity));
+        for placed in &slots.parts {
+            let t = self.shape(&placed.text, font(placed.part), None);
+            let (at, ink) = if placed.part == Part::Year { (placed.x + gap, faded(ink, c.line_year_opacity)) } else { (placed.x, ink) };
+            let baseline = (mid(r.y0, r.y1) + half(t.ascent - t.descent)).round();
+            out.b.text(Key::of(("knob-date", placed.part as u8)), Point::new((x + at).round(), baseline), &t, ink);
+        }
         if let Some(hx) = self.look.line_hover.filter(|_| !self.look.scrubbing) {
             let tip_x = hx.clamp(geometry.left, geometry.right);
             if (tip_x - geometry.knob).abs() > half(c.line_knob_width) + c.line_tip_gap {

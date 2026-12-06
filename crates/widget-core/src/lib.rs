@@ -36,7 +36,7 @@ pub use frame::{BackChip, CountryChip, FrameContent, FrameControl, StaticTime, T
 pub use icons::Icon;
 pub use model::{Cell, Codec, Column, Model, Paint, Refusal, RowKey, Scalars, Spec, Table, Valid};
 pub use list::{ListEvent, ListRules, ListState, Rows};
-pub use out::{Axis, AxisKey, Moving, Out, Picture, Pulse, Ranked, Target, Wants};
+pub use out::{Axis, AxisKey, Length, Moving, Out, Picture, Pulse, Ranked, Target, TickLabel, Ticks, Wants};
 pub use panel::Panel;
 pub use pose::{Clock, Pose};
 pub use project::{Domain, Fade, Leader, Projection, Stack, StackItem, Window, capacity, decollide};
