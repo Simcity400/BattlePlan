@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{ArtSize, Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+use scene_marks::{ArtSize, BandEdges, Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
@@ -71,6 +71,37 @@ pub struct Length {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eased {
+    pub key: Key,
+    pub within: Key,
+    pub to: Tween<[f32; 4]>,
+    pub shade: Tween<f32>,
+}
+
+impl Eased {
+    pub fn rect(key: Key, within: Key, rect: Tween<Rect>) -> Self {
+        Self { key, within, to: rect.map(Rect::to_array), shade: Tween::from(0.0) }
+    }
+
+    pub fn sector(key: Key, within: Key, radii: (f32, f32), angles: Tween<(f32, f32)>) -> Self {
+        Self { key, within, to: angles.map(|(a0, a1)| [radii.0, radii.1, a0, a1]), shade: Tween::from(0.0) }
+    }
+
+    pub fn band(key: Key, within: Key, edges: Tween<BandEdges>) -> Self {
+        Self { key, within, to: edges.map(|e| [e.a0, e.a1, e.b0, e.b1]), shade: Tween::from(0.0) }
+    }
+
+    pub fn shade(key: Key, within: Key, t: Tween<f32>) -> Self {
+        Self { key, within, to: Tween::from([0.0; 4]), shade: t }
+    }
+
+    pub fn at(&self, fraction: f32) -> ([f32; 4], f32) {
+        let lerp = |a: f32, b: f32| a + (b - a) * fraction;
+        (std::array::from_fn(|i| lerp(self.to.from[i], self.to.to[i])), lerp(self.shade.from, self.shade.to))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TickLabel {
     pub key: Key,
     pub at: f32,
@@ -133,6 +164,7 @@ pub struct Picture<T> {
     pub targets: HashMap<Key, Target<T>>,
     pub moving: Vec<Moving>,
     pub lengths: Vec<Length>,
+    pub eased: Vec<Eased>,
     pub ticks: Vec<Ticks>,
     pub ranked: Vec<Ranked>,
     pub axes: Vec<Axis>,
@@ -150,6 +182,7 @@ impl<T> Default for Picture<T> {
             targets: HashMap::new(),
             moving: Vec::new(),
             lengths: Vec::new(),
+            eased: Vec::new(),
             ticks: Vec::new(),
             ranked: Vec::new(),
             axes: Vec::new(),
@@ -173,6 +206,7 @@ impl<T: Clone> Picture<T> {
 enum Declaration {
     Moving(Moving),
     Length(Length),
+    Eased(Eased),
     Ticks(Ticks),
     Ranked(Ranked),
     Pulse(Pulse),
@@ -190,6 +224,7 @@ impl<T> Picture<T> {
         match d {
             Declaration::Moving(m) => self.moving.push(Moving { opacity: m.opacity * dim, ..m }),
             Declaration::Length(l) => self.lengths.push(l),
+            Declaration::Eased(e) => self.eased.push(e),
             Declaration::Ticks(t) => self.ticks.push(Ticks { opacity: t.opacity * dim, ..t }),
             Declaration::Ranked(r) => self.ranked.push(r),
             Declaration::Pulse(p) => self.pulses.push(Pulse { low: p.low * dim, high: p.high * dim, ..p }),
@@ -217,6 +252,7 @@ impl<T> Picture<T> {
         Mark {
             moving: self.moving.len(),
             lengths: self.lengths.len(),
+            eased: self.eased.len(),
             ticks: self.ticks.len(),
             ranked: self.ranked.len(),
             pulses: self.pulses.len(),
@@ -231,6 +267,7 @@ impl<T> Picture<T> {
     fn undo(&mut self, mark: &Mark, replaced: impl Iterator<Item = Replaced<T>>) {
         self.moving.truncate(mark.moving);
         self.lengths.truncate(mark.lengths);
+        self.eased.truncate(mark.eased);
         self.ticks.truncate(mark.ticks);
         self.ranked.truncate(mark.ranked);
         self.hour = mark.hour;
@@ -270,6 +307,7 @@ impl<T> Picture<T> {
 struct Mark {
     moving: usize,
     lengths: usize,
+    eased: usize,
     ticks: usize,
     ranked: usize,
     pulses: usize,
@@ -337,6 +375,7 @@ impl<T: Hash + Clone> Out<T> {
         let p = &mut self.picture;
         p.moving.clear();
         p.lengths.clear();
+        p.eased.clear();
         p.ticks.clear();
         p.ranked.clear();
         p.hour = None;
@@ -520,6 +559,14 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn length(&mut self, key: Key, length: Tween<f32>) {
         self.record(Declaration::Length(Length { key, length }));
+    }
+
+    pub fn eased(&mut self, eased: Eased) -> SlotId {
+        self.record(Declaration::Eased(eased));
+        let at_rest = self.b.slot_transform(eased.within).unwrap_or(Transform::IDENTITY);
+        let slot = self.b.slot(eased.key, at_rest);
+        self.b.set_slot(slot);
+        slot
     }
 
     pub fn ticks(&mut self, ticks: Ticks, scale: f32, shown: f32) -> Vec<SlotId> {
