@@ -431,7 +431,7 @@ fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, add: impl FnOnce
 
 pub(crate) fn row_label(m: &mut Menu<'_>, title: &str, hint: Option<&str>) {
     let c = m.kit.c;
-    let style = Style { max_size: taffy::Size { width: length(c.settings_hint_max_width), height: auto() }, ..build::grow(build::column(c.popover_compact_pad)) };
+    let style = Style { max_size: taffy::Size { width: length(c.settings_hint_max_width), height: auto() }, min_size: taffy::Size { width: auto(), height: auto() }, ..build::grow(build::column(c.popover_compact_pad)) };
     m.boxed(style, |m| {
         m.wrapped(title, TypeRole::BodyStrong, c.overlay_ink);
         if let Some(hint) = hint {
@@ -442,7 +442,7 @@ pub(crate) fn row_label(m: &mut Menu<'_>, title: &str, hint: Option<&str>) {
 
 fn trailing(m: &mut Menu<'_>, control: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
-    m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 1.0, ..build::row(c.button_gap) }, control);
+    m.boxed(Style { justify_content: JustifyContent::FLEX_END, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(c.button_gap) }, control);
 }
 
 fn row(m: &mut Menu<'_>, target_id: &str, first: bool, title: &str, control: impl FnOnce(&mut Menu<'_>)) {
