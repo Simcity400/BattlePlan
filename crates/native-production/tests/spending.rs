@@ -7,15 +7,14 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{COMPOSITION, Facts, Identities, Identity, Names, Registration, State};
 use native_production::construction;
 use native_production::repairs;
-use native_production::rings;
 use native_production::spending;
 use replay_data::rows::{
     ConstructionSpendRow, CountryAppearanceRow, CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, LexicalTokenRow, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow,
     ProductionTotalRow, Recorded, RocketProductionOutputRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
 };
 use timeline::Span;
-use views::{Beside, OptionValue, Population, Program, Read, Side, View};
-use widget_breakdown::{BreakdownModel, Form, child_key};
+use views::{Beside, OptionValue, Population, Program, Side, View};
+use widget_breakdown::{BreakdownModel, child_key};
 use widget_core::model::{Cell, Paint, RowKey, Valid};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -456,72 +455,83 @@ fn row_value<'m>(model: &'m BreakdownModel, key: &str) -> &'m Value {
     rows.cell(at, rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()
 }
 
+fn model_keys(model: &BreakdownModel) -> Vec<String> {
+    model.rows.rows().iter().map(|r| r.key.as_str().replace(widget_breakdown::PATH, "/")).collect()
+}
+
+fn title(model: &BreakdownModel, key: &str) -> Option<String> {
+    let rows = &model.rows;
+    let at = rows.position(&RowKey::from(key))?;
+    rows.cell(at, rows.column(widget_breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned())
+}
+
 #[test]
-fn the_four_rings_are_separate_widgets_with_three_levels_in_ic() {
-    let four = [&rings::MILITARY_PRODUCTION, &rings::MILITARY_FACTORY, &rings::DOCKYARDS, &rings::CONSTRUCTION_SPENDING];
-    for view in four {
+fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
+    use native_production::spending_views::{BUILDING_MOSAIC, BUILDING_PARTS, BUILDING_RING, DOCKYARD_MOSAIC, DOCKYARD_PARTS, DOCKYARD_RING, FACTORY_MOSAIC, FACTORY_PARTS, FACTORY_RING};
+    let nine = [&FACTORY_PARTS, &FACTORY_RING, &FACTORY_MOSAIC, &DOCKYARD_PARTS, &DOCKYARD_RING, &DOCKYARD_MOSAIC, &BUILDING_PARTS, &BUILDING_RING, &BUILDING_MOSAIC];
+    for view in nine {
         assert!(native_production::VIEWS.iter().any(|v| v.id() == view.id()), "{} is registered", view.id());
     }
-    let ids: Vec<String> = four.iter().map(|v| v.id()).collect();
-    assert_eq!(ids, ["production-spending/default", "military-factory-spending/ring", "dockyard-spending/ring", "construction-spending/default"]);
-    let titles: Vec<&str> = four.iter().map(|v| v.title).collect();
-    assert_eq!(titles, ["Military Production Spending", "Military Factory Spending", "Dockyard Spending", "Construction Spending"]);
-    assert!(four.iter().all(|v| v.group == "Economy" && v.label == "Ring"));
-    assert_eq!(rings::MILITARY_PRODUCTION.sources(&options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards")))])).unwrap()[0].to_string(), "production.spending?refits=without&scope=dockyards");
-    assert_eq!(rings::MILITARY_FACTORY.sources(&options(&rings::MILITARY_FACTORY, &[])).unwrap()[0].to_string(), "production.spending?refits=without&scope=air");
-    let refitted = options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards"))), ("refits", OptionValue::Toggle(true))]);
-    assert_eq!(rings::MILITARY_PRODUCTION.sources(&refitted).unwrap()[0].to_string(), "production.spending?refits=with&scope=dockyards", "Count refitted ships reads the spending with refits");
+    let ids: Vec<String> = nine.iter().map(|v| v.id()).collect();
+    assert_eq!(ids, ["military-factory-spending/parts", "military-factory-spending/ring", "military-factory-spending/mosaic", "dockyard-spending/parts", "dockyard-spending/ring", "dockyard-spending/mosaic", "construction-spending/parts", "construction-spending/ring", "construction-spending/mosaic"]);
+    assert!(!native_production::VIEWS.iter().any(|v| v.kind == "production-spending"), "Military Production Spending folds into Military Factory Spending");
+    assert_eq!(FACTORY_PARTS.sources(&options(&FACTORY_PARTS, &[])).unwrap()[0].to_string(), "production.spending?refits=without&scope=land", "scope All reads land first and air beside it");
+    assert_eq!(FACTORY_PARTS.sources(&options(&FACTORY_PARTS, &[("scope", OptionValue::Choice(Arc::from("air")))])).unwrap()[0].to_string(), "production.spending?refits=without&scope=air");
 
     let campaign = campaign();
-    let military = scope(&campaign, "military");
-    let view = &rings::MILITARY_PRODUCTION;
-    assert!(project(view, &options(view, &[]), &military[&2], &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
-    let model = project(view, &options(view, &[country("KRR")]), &military[&2], &Beside::NONE, 2).unwrap();
-    assert_eq!(model.spec.0.form, Form::Ring);
-    assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
-    assert_eq!(model.spec.0.whole, ic(1_040_000), "the whole is what military factories spent on land and air designs; the recorded rocket site spending is not theirs");
-    let design = child_key(&child_key("land", "t7"), "v1001");
-    assert_eq!(row_value(&model, &design), &ic(640_000), "a design is the third level, under its type");
-    assert_eq!((model.spec.0.names_in_ring, model.spec.0.format.clone()), (true, widget_core::Format::Number(widget_core::NumberFormat::new(0))), "names in the ring and whole IC by default, as the old app showed");
-    let chosen = project(view, &options(view, &[country("KRR"), ("namesInRing", OptionValue::Toggle(false)), ("icDecimals", OptionValue::Count(Some(3)))]), &military[&2], &Beside::NONE, 2).unwrap();
-    assert_eq!((chosen.spec.0.names_in_ring, chosen.spec.0.format.clone()), (false, widget_core::Format::Number(widget_core::NumberFormat::new(3))));
-    assert_eq!(chosen.spec.0.whole, model.spec.0.whole, "decimals change how IC is printed, never the amount");
-    for (laid, form) in [(&native_production::spending_forms::PRODUCTION_PARTS, Form::Parts), (&native_production::spending_forms::PRODUCTION_MOSAIC, Form::Mosaic)] {
-        assert!(native_production::VIEWS.iter().any(|v| v.id() == laid.id()), "{} is registered", laid.id());
-        let other = project(laid, &options(laid, &[country("KRR")]), &military[&2], &Beside::NONE, 2).unwrap();
-        assert_eq!((other.spec.0.form, &other.spec.0.whole), (form, &model.spec.0.whole), "{}: the same reading laid out as {form:?}", laid.id());
+    let land = scope(&campaign, "land");
+    let air = scope(&campaign, "air");
+    let view = &FACTORY_PARTS;
+    assert!(project(view, &options(view, &[]), &land[&2], &Beside::NONE, 2).unwrap_err().contains("Choose a country"));
+    let only_land = project(view, &options(view, &[country("KRR"), ("scope", OptionValue::Choice(Arc::from("land")))]), &land[&2], &Beside::NONE, 2).unwrap();
+    let got = model_keys(&only_land);
+    let leaf = got.iter().find(|k| k.ends_with("/t7/new/v1001")).unwrap_or_else(|| panic!("a category, then the equipment type, then the purpose, then the design: {got:?}"));
+    let category = leaf.split('/').next().unwrap().to_owned();
+    assert_eq!(title(&only_land, &child_key(&category, "t7")).as_deref().map(|t| t.ends_with(" Spending")), Some(true));
+    assert_eq!(title(&only_land, &child_key(&child_key(&category, "t7"), "new")).as_deref().map(|t| t.ends_with(" New Production")), Some(true));
+
+    let sides = [Side::Read(Arc::new(air[&2].clone()))];
+    let all = project(view, &options(view, &[country("KRR")]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
+    let got = model_keys(&all);
+    assert!(got.iter().any(|k| k.ends_with("/t7/new/v1001")), "scope All holds land equipment: {got:?}");
+    assert!(got.iter().any(|k| k.ends_with("/t8/new/v1002")), "and air equipment: {got:?}");
+    let tops: Vec<&Value> = all.rows.rows().iter().enumerate().filter(|(i, _)| all.rows.cell(*i, all.rows.column(widget_breakdown::col::PARENT).unwrap()).key().is_none()).map(|(i, _)| all.rows.cell(i, all.rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()).collect();
+    assert_eq!(all.spec.0.whole, Value::sum(tops).unwrap(), "the whole is every category together");
+    assert_eq!(all.spec.0.unit.as_deref(), Some("IC"));
+    assert_eq!(all.spec.0.format, widget_core::Format::Number(widget_core::NumberFormat::new(0)), "whole IC by default");
+    let decimals = project(view, &options(view, &[country("KRR"), ("icDecimals", OptionValue::Count(Some(3)))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
+    assert_eq!((decimals.spec.0.format.clone(), decimals.spec.0.whole.clone()), (widget_core::Format::Number(widget_core::NumberFormat::new(3)), all.spec.0.whole.clone()), "decimals change how IC is printed, never the amount");
+    let without = project(view, &options(view, &[country("KRR"), ("refits", OptionValue::Toggle(false))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
+    assert!(!model_keys(&without).iter().any(|k| k.ends_with("/conversions")), "Count Conversions off leaves conversions out");
+    for laid in [&FACTORY_RING, &FACTORY_MOSAIC] {
+        let other = project(laid, &options(laid, &[country("KRR")]), &land[&2], &Beside::new(laid.beside(), &sides), 2).unwrap();
+        assert_eq!(other.spec.0.whole, all.spec.0.whole, "{}: the same reading in another view", laid.id());
     }
 
     let construction = states(&campaign, &construction::DATASET, &[]);
-    let view = &rings::CONSTRUCTION_SPENDING;
-    let model = project(view, &options(view, &[country("KRR")]), &construction[&2], &Beside::NONE, 2).unwrap();
-    assert_eq!(row_value(&model, &child_key("repair", "b11")), &ic(50_000));
-    for (laid, form) in [(&native_production::spending_forms::CONSTRUCTION_PARTS, Form::Parts), (&native_production::spending_forms::CONSTRUCTION_MOSAIC, Form::Mosaic)] {
-        let other = project(laid, &options(laid, &[country("KRR")]), &construction[&2], &Beside::NONE, 2).unwrap();
-        assert_eq!((other.spec.0.form, row_value(&other, &child_key("repair", "b11"))), (form, &ic(50_000)), "{}", laid.id());
+    for laid in [&BUILDING_PARTS, &BUILDING_RING, &BUILDING_MOSAIC] {
+        let model = project(laid, &options(laid, &[country("KRR")]), &construction[&2], &Beside::NONE, 2).unwrap();
+        assert_eq!(row_value(&model, &child_key("repair", "b11")), &ic(50_000), "{}", laid.id());
+        assert!(title(&model, "repair").is_some_and(|t| t.ends_with(" Construction")), "{}", laid.id());
     }
 }
 
 #[test]
-fn dockyard_spending_adds_repairs_read_beside_and_says_when_they_are_not_baked() {
+fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() {
+    use native_production::spending_views::DOCKYARD_PARTS as view;
     let campaign = campaign();
     let built = scope(&campaign, "dockyard-purposes");
     let repaired = states(&campaign, &repairs::DATASET, &[]);
-    let view = &rings::DOCKYARDS;
-    let options = options(view, &[country("KRR")]);
-    let reads: &[Read] = view.reads;
-    let sides = [Side::Read(Arc::new(built[&2].clone())), Side::Read(Arc::new(repaired[&2].clone()))];
-    let model = project(view, &options, &built[&2], &Beside::new(reads, &sides), 2).unwrap();
+    let options = options(&view, &[country("KRR")]);
+    let sides = [Side::Read(Arc::new(repaired[&2].clone()))];
+    let model = project(&view, &options, &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert_eq!(model.spec.0.whole, ic(930_000), "new ships, refits and repairs make the whole");
-    assert_eq!(row_value(&model, "repair"), &ic(30_000));
-    assert_eq!(row_value(&model, &child_key(&child_key("repair", "t9"), "v1003")), &ic(22_500));
-    let order: Vec<&str> = model.rows.rows().iter().filter(|r| !r.key.as_str().contains(widget_breakdown::PATH)).map(|r| r.key.as_str()).collect();
-    assert_eq!(order, ["new", "refit", "repair"]);
-
-    let without = [Side::Read(Arc::new(built[&2].clone())), Side::Without(Arc::from("The recording has no repairs form"))];
-    let model = project(view, &options, &built[&2], &Beside::new(reads, &without), 2).unwrap();
-    assert!(says(row_value(&model, "repair"), "The recording has no repairs form"));
-    assert!(matches!(model.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }), "unbaked repairs make the whole a lower bound");
+    let got = model_keys(&model);
+    let leaf = got.iter().find(|k| k.ends_with("/t9/repairs/v1003")).unwrap_or_else(|| panic!("repairs sit inside the ship type, under its category: {got:?}"));
+    assert_eq!(row_value(&model, &leaf.replace('/', &widget_breakdown::PATH.to_string())), &ic(22_500));
+    assert!(model.rows.rows().iter().all(|r| !["new", "refit", "repair"].contains(&r.key.as_str())), "the purpose is never the first level");
+    let without = project(&view, &view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("refits".to_owned(), OptionValue::Toggle(false))]).unwrap(), &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
+    assert!(!model_keys(&without).iter().any(|k| k.ends_with("/refits")), "Count Refits off leaves refits out");
 }
 
 #[test]

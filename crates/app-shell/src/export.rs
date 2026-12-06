@@ -241,6 +241,7 @@ pub fn presented<'f, 'g>(
                 editing,
                 time_static,
                 table: Some(crate::table_choices::saved(&placement.table)),
+                exported: None,
             },
         );
     }
@@ -313,7 +314,11 @@ fn drawn_page(inputs: &Inputs, page: app_state::layout::PageId, native: &crate::
     let followed = move |_: &Placement| follow.followed();
     let memberships = inputs.placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| native.memberships(job.branch));
     let groups = |placement: &Placement| (memberships.as_ref(), crate::groups::shown_hour(placement.time, start, job.extent));
-    let (effective_options, presentations, unavailable, waiting) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, &groups, false);
+    let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, &inputs.placements, &followed, player.as_deref(), &lookup, &groups, false);
+    let header = widget_core::Exported { title: config.header.title, country: config.header.country };
+    for presentation in presentations.values_mut() {
+        presentation.exported = Some(header);
+    }
     let (rects, scale) = match &job.target {
         Target::Widget(..) => (inputs.placements.iter().map(|placement| (placement.id, Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32))).collect(), 1.0),
         _ => {
@@ -578,6 +583,11 @@ struct Page {
     live: Arc<Live>,
     target: RenderTarget,
     layout: DrawLayout,
+    header: app_state::export::Header,
+}
+
+pub fn withheld(header: &app_state::export::Header) -> Vec<&'static str> {
+    [(!header.path).then_some(widget_core::frame::FOOT_PATH), (!header.total).then_some(widget_core::frame::FOOT_TOTAL)].into_iter().flatten().collect()
 }
 
 pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens, backdrop: Option<scene_render::BackdropImage>) -> Result<Renderer, String> {
@@ -608,7 +618,7 @@ impl Page {
         }
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
-        Ok(Page { page, renderer, tokens, styles, art, loader: run.art.clone(), live, target, layout })
+        Ok(Page { page, renderer, tokens, styles, art, loader: run.art.clone(), live, target, layout, header: run.recipe.inputs.job.config.header })
     }
 
     fn ask(&mut self, questions: Vec<Question>, generation: u64, control: &Control) -> Result<(), Stopped> {
@@ -652,7 +662,8 @@ impl Page {
         let mut last: Vec<Waiting> = Vec::new();
         loop {
             control.check()?;
-            let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, 1).with_art(&self.art);
+            let withheld = withheld(&self.header);
+            let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, 1).with_art(&self.art).withholding(&withheld);
             match self.page.ready(&frame.key, &cx, &mut self.renderer) {
                 Readiness::Ready(_) => return Ok(()),
                 Readiness::Failed(failed) => return Err(Stopped::failed(failed.iter().map(|failed| failed.name.clone()).collect::<Vec<_>>().join("; "))),

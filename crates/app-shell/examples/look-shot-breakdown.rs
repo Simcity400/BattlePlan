@@ -7,7 +7,7 @@ use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use serde::Deserialize;
-use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Tint, Who};
+use widget_breakdown::{Breakdown, BreakdownBuilder, BreakdownModel, Form, Who};
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Valid};
 use widget_core::value::{Bound, Reason};
@@ -134,15 +134,7 @@ fn model(hour: i32, shape: &Shape, missing: bool) -> Result<Valid<BreakdownModel
     if let Some(u) = &shape.unit {
         b.unit(u);
     }
-    if let Some(p) = &shape.period {
-        b.period(text_value(p)?);
-    }
-    if missing && let Some(u) = &shape.missing_unrecorded {
-        b.unrecorded(u);
-    }
-    if let Some(c) = &shape.comparison {
-        b.comparison(&c.label, whole(c.value), c.note.as_deref());
-    }
+    b.title(&shape.label);
     let extra: &[Part] = if missing { &shape.missing_parts } else { &[] };
     for p in shape.parts.iter().chain(extra) {
         let name = text_value(&p.name)?;
@@ -152,7 +144,7 @@ fn model(hour: i32, shape: &Shape, missing: bool) -> Result<Valid<BreakdownModel
         };
         b.part(&p.key, who, p.value.map_or_else(|| Value::NotRecorded(reason("Not recorded.")), whole));
         for c in &p.children {
-            b.child(&p.key, &c.key, Who::unpainted(text_value(&c.name)?), Tint::Of(c.tint), whole(c.value));
+            b.child(&p.key, &c.key, Who::unpainted(text_value(&c.name)?), whole(c.value));
         }
     }
     b.build().map_err(|e| format!("{e:?}"))
