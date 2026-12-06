@@ -1767,12 +1767,10 @@ fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, ch
     if expanded {
         let chosen: Vec<&str> = fixed.into_iter().collect();
         let (pending, error) = picker::countries_status(&ctx);
-        let mut entries = Vec::with_capacity(chooser.list.len() + 2);
-        entries.push(picker::unset_entry(FOLLOWED_COUNTRY, Icon::Target, following));
-        entries.push(picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, current == Some(&OptionValue::NoCountry)));
-        for country in chooser.list {
-            entries.push(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
-        }
+        let entries: Vec<_> = [picker::unset_entry(FOLLOWED_COUNTRY, Icon::Target, following), picker::pinned_entry(NONE_KEY, NONE, Icon::Minus, current == Some(&OptionValue::NoCountry))]
+            .into_iter()
+            .chain(chooser.list.iter().map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))))
+            .collect();
         let config = country_picker_config(Id::new(("widget follow picker", placement.id.0)), c.picker_follow_list_max_height, false, pending && chooser.list.is_empty(), error.as_deref(), &[], false, true);
         let action = picker::picker(m, config, &entries);
         if let Some(action) = action.filter(|action| !retried(action, acts)) {
