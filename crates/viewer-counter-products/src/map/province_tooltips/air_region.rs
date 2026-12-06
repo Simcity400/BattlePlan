@@ -906,9 +906,10 @@ pub(super) mod tests {
         let held = samples.hours.lock().unwrap();
         assert!(held.len() >= 6, "{}", held.len());
         assert_eq!(samples.distinct.lock().unwrap().len(), 2);
-        let first = held[&(1, 23)].as_ref().unwrap();
-        let later = held[&(1, 48)].as_ref().unwrap();
-        assert!(Arc::ptr_eq(first, later));
+        let at = |hour: Hour| held[&(1, hour)].as_ref().unwrap();
+        assert!(Arc::ptr_eq(at(71), at(72)), "the eligible roster before hour 80 is one snapshot");
+        assert!(Arc::ptr_eq(at(95), at(120)), "the listed-only roster after it is another");
+        assert!(!Arc::ptr_eq(at(72), at(95)));
     }
 
     #[test]

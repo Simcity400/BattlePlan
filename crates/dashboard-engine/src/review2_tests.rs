@@ -72,7 +72,7 @@ impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
 }
 
 fn race_page() -> Page {
-    let race = ::catalogue::view("army-size", "race").unwrap();
+    let race = crate::tests::view("army-size", "race");
     Page::new(vec![Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap()
 }
 
@@ -93,7 +93,7 @@ fn factories(tags: &[&str]) -> Arc<State> {
 #[test]
 fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_recorded() {
     let kit = Kit::new();
-    let view = ::catalogue::view("factories", "country").unwrap();
+    let view = crate::tests::view("factories", "country");
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))]).unwrap();
     let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 480.0, 300.0) }], timeline::Span::new(0, 1_000_000).unwrap()).unwrap();
     let without = factories(&["AAA"]);
@@ -106,7 +106,7 @@ fn item_4_a_held_state_that_cannot_be_projected_waits_instead_of_claiming_not_re
 }
 
 #[test]
-fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
+fn item_5_a_seek_into_a_refusal_fades_the_old_rows_out_with_an_interactive_callers_fades() {
     let kit = Kit::new();
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     let held = Arc::clone(&refused);
@@ -124,7 +124,14 @@ fn item_5_a_seek_is_a_cut_even_with_an_interactive_callers_fades() {
     fresh.read(&mut other, &c);
     fresh.update(&kit.cx(), &c, 1.0 / 60.0, kit.fades(), |_, _| {});
     assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }));
-    assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "the old rows are still fading out over the refusal");
+    let clean = fresh.panel(0).scene().draw_list().len();
+    assert!(page.panel(0).scene().draw_list().len() > clean, "a picture that knows its hour settles into the new generation, so the old rows fade over the refusal");
+    let mut waited = 0.0;
+    while waited <= kit.fades().exit + 1.0 / 60.0 {
+        page.update(&kit.cx(), &c, 1.0 / 60.0, kit.fades(), |_, _| {});
+        waited += 1.0 / 60.0;
+    }
+    assert_eq!(page.panel(0).scene().draw_list().len(), clean, "once the fade has run the refusal stands alone");
 }
 
 #[test]
@@ -146,7 +153,7 @@ fn item_7_the_last_hour_of_a_branch_is_read_and_shown_as_current() {
 #[test]
 fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current() {
     let kit = Kit::new();
-    let race = ::catalogue::view("army-size", "race").unwrap();
+    let race = crate::tests::view("army-size", "race");
     let placement = Placement { key: 0, view: race, options: race.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 480.0, 300.0) };
     let mut page = Page::new(vec![placement], Span::new(0, 121).unwrap()).unwrap();
     let mut store = Scripted { answer: |r: &Request| Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(state(r.hour)) } };

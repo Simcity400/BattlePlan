@@ -69,12 +69,12 @@ fn page_of(view: &'static View, options: views::Options) -> Page {
 }
 
 fn race_page() -> Page {
-    let race = ::catalogue::view("army-size", "race").unwrap();
+    let race = crate::tests::view("army-size", "race");
     page_of(race, race.options(Vec::new()).unwrap())
 }
 
 #[test]
-fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes() {
+fn r3_1_a_seek_into_a_late_refusal_fades_the_old_rows_out_like_playback() {
     for playing in [true, false] {
         let kit = Kit::new();
         let speed = if playing { 30.0 } else { 0.0 };
@@ -106,7 +106,14 @@ fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes(
         }
         fresh.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
         assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "playing {playing}: {:?}", page.panel(0).body());
-        assert_eq!(page.panel(0).scene().draw_list().len(), fresh.panel(0).scene().draw_list().len(), "playing {playing}: the old rows fade over the first reading of the new generation");
+        let clean = fresh.panel(0).scene().draw_list().len();
+        assert!(page.panel(0).scene().draw_list().len() > clean, "playing {playing}: a picture that knows its hour settles into the new generation, so the old rows fade over the refusal");
+        let mut waited = 0.0;
+        while waited <= kit.fades().exit + dt {
+            page.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
+            waited += dt;
+        }
+        assert_eq!(page.panel(0).scene().draw_list().len(), clean, "playing {playing}: once the fade has run the refusal stands alone");
     }
 }
 
@@ -198,7 +205,7 @@ fn factories(tags: &[&str]) -> Arc<State> {
 fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_says_so() {
     for drawn in [false, true] {
         let kit = Kit::new();
-        let view = ::catalogue::view("factories", "country").unwrap();
+        let view = crate::tests::view("factories", "country");
         let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA"))))]).unwrap();
         let mut page = page_of(view, options);
         let before = clock(23.0, 0.0, false, 0);
@@ -224,7 +231,7 @@ fn r3_6_a_held_reading_that_cannot_be_drawn_keeps_what_was_drawn_and_the_chip_sa
 #[test]
 fn r3_21_an_unbound_selection_asks_for_a_choice_instead_of_saying_not_recorded() {
     let kit = Kit::new();
-    let view = ::catalogue::view("factories", "country").unwrap();
+    let view = crate::tests::view("factories", "country");
     let mut page = page_of(view, view.options(Vec::new()).unwrap());
     let c = clock(48.0, 0.0, false, 0);
     for r in page.requests(&c) {

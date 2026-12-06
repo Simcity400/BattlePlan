@@ -848,7 +848,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 90]; 2] = [
         Source::Literal { srgb: Srgb8::new(24, 24, 27), alpha: 0.196, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, contrast: None } },
         Source::Ramp { ramp: RampKind::Sequential, step: 4 },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, contrast: None } },
-        Source::Literal { srgb: Srgb8::new(19, 156, 106), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
+        Source::Literal { srgb: Srgb8::new(19, 155, 105), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(185, 124, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(227, 73, 72), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },
         Source::Literal { srgb: Srgb8::new(138, 146, 158), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, contrast: None } },

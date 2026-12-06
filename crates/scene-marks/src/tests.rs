@@ -592,7 +592,8 @@ fn a_rank_glide_and_a_domain_change_are_slot_writes_only() {
     let p = scene.patch();
     assert!(p.records.is_empty() && p.order.is_empty());
     assert_eq!(p.slots.len(), 2);
-    assert!(p.bytes() < 128, "{}", p.bytes());
+    assert!(p.widget.is_some(), "the fraction is the widget's own state");
+    assert_eq!(p.bytes(), 2 * (8 + std::mem::size_of::<SlotRecord>()) + 8, "two slot records in their runs and the widget state, nothing else");
 }
 
 #[test]

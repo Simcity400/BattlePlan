@@ -319,7 +319,7 @@ fn what_is_only_painted_is_also_said() {
     assert!(head.name.contains("per day"), "the header's unit is said: {}", head.name);
     let parts = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Balance")).expect("the parts header");
     assert!(parts.value.as_ref().is_some_and(|v| v.spoken.starts_with("Short, Not recorded; Over") && !v.spoken.contains("Shortages unread")), "a header part that was not recorded is said as missing data, never by its reason: {:?}", parts.value);
-    assert!(nodes.iter().any(|n| n.name == "Counted at noon"), "the end note is said");
+    assert!(nodes.iter().any(|n| n.name == "Counted at noon, per day"), "the end note is said with the sorted column's unit");
     let cx = kit.cx();
     let zero = marks_of(placed(&d, "x"), 4).into_iter().find_map(|k| if let Mark::Text { ink, text, .. } = k { glyphs(text).contains('0').then_some(*ink) } else { None }).expect("a drawn zero");
     assert_eq!(zero, cx.ink(cx.styles.table.tertiary_ink), "a recorded zero in a shaded column is drawn in the muted ink");

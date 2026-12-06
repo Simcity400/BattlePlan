@@ -2651,7 +2651,7 @@ mod tests {
 
         let mut gui_fps = base_req();
         gui_fps.profile = ValidationProfile::Gui;
-        gui_fps.schedule.fps = 24;
+        gui_fps.schedule.fps = 25;
         assert!(matches!(FramePlan::build_video(gui_fps), Err(PlanError::InvalidFps { .. })));
 
         let mut gui_cut_low = base_req();

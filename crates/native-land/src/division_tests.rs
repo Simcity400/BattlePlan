@@ -661,7 +661,7 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let tips = |row: usize| model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect::<Vec<_>>();
     let endless = tips(0);
     let labels: Vec<&str> = endless.iter().map(|(l, _)| l.as_str()).collect();
-    assert_eq!(labels, ["Parallel divisions in training", "Serial Waves Remaining", "Location", "Equipment priority", "Government In Exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
+    assert_eq!(labels, ["Parallel divisions in training", "Serial waves remaining", "Location", "Equipment priority", "Government in exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
     assert!(matches!(&endless[1].1, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
     assert_eq!(tips(2).len(), 4, "an open order for no exile names neither");
     assert!(matches!(&tips(2)[2], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Location" && t.as_str() == "Vorn Crossing"));

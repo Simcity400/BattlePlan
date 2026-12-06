@@ -245,7 +245,7 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
     let model = program(&view.options(Vec::new()).unwrap(), &scores_state(), &views::Population::default(), &beside, 9).unwrap();
     let tips = &model.rows().info(row_of(&model, "KAA#3")).tips;
     let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
-    assert_eq!(labels, ["Faction", "Total score multiplier", "Army multiplier", "Navy multiplier", "Air multiplier", "Industry multiplier", "Land multiplier"], "the row tip gives the faction and the recorded multipliers, as the old tooltip did");
+    assert_eq!(labels, ["Faction", "Total Score multiplier", "Army multiplier", "Navy multiplier", "Air multiplier", "Industry multiplier", "Land multiplier"], "the row tip gives the faction and the recorded multipliers, as the old tooltip did");
     assert!(tips[0].divider && tips[1].divider && !tips[2].divider);
     assert_eq!(tips[0].figure, widget_table::TipFigure::Text(TextValue::from_option(Some("Northern Pact"), Reason::new("not recorded").unwrap())), "the faction at the hour");
     let values: Vec<Option<Fixed>> = tips[1..].iter().map(|line| match &line.figure { widget_table::TipFigure::Value(value, _) => value.measured(), widget_table::TipFigure::Text(_) => None }).collect();

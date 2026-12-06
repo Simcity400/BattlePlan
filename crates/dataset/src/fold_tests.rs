@@ -1189,7 +1189,7 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     assert_eq!(keys(&states[7]).len(), 6, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
     let unread = Facts { identities: facts.identities, ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &unread, &[], 2, &[]);
-    assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not read")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
+    assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not recorded")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
 }
 
 #[test]
