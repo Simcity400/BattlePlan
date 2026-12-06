@@ -411,7 +411,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     }
     let mut hover_owner: Option<Ctl> = None;
     for (ctl, response) in responses {
-        let opened = (ctl == Ctl::More && kit_ui::popover_is_open(&ctx, more_id())) || (ctl == Ctl::Aircraft && model.bar.aircraft.as_ref().is_some_and(|chip| chip.open));
+        let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
+        let opened = (ctl == Ctl::More && (kit_ui::popover_is_open(&ctx, more_id()) || (laid.aircraft_folded && flying))) || (ctl == Ctl::Aircraft && flying);
         let tip = if ctl == Ctl::Aircraft { model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()) } else { tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label) }.filter(|_| !opened);
         let response = match tip {
             Some(tip) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
@@ -590,12 +591,16 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             if clicked {
                 kit_ui::popover_toggle(&ctx, more_id(), Some(response.id));
             }
+            let aircraft = model.bar.aircraft.as_ref().filter(|_| laid.aircraft_folded);
+            if let Some(chip) = aircraft {
+                crate::details::aircraft::anchor_at(&ctx, response.rect, chip.open, response.id);
+            }
             if kit_ui::popover_is_open(&ctx, more_id()) {
-                more_menu(&ctx, kit, model, shown, &laid.folded, response, acts);
+                more_menu(&ctx, kit, model, shown, (&laid.folded, aircraft), response, acts);
             }
         }
         Ctl::Aircraft => {
-            crate::details::aircraft::anchor_at(&ctx, response.rect, model.bar.aircraft.as_ref().is_some_and(|chip| chip.open));
+            crate::details::aircraft::anchor_at(&ctx, response.rect, model.bar.aircraft.as_ref().is_some_and(|chip| chip.open), response.id);
             if clicked {
                 acts.push(Act::Aircraft(crate::details::aircraft::Action::Toggle));
             }
@@ -636,14 +641,15 @@ fn done_menu(ctx: &egui::Context, kit: &Kit, anchor: egui::Rect, acts: &mut Vec<
     }
 }
 
-fn more_menu(ctx: &egui::Context, kit: &Kit, model: &Model, shown: &Shown<'_>, folded: &[Tool], opener: &egui::Response, acts: &mut Vec<Act>) {
+fn more_menu(ctx: &egui::Context, kit: &Kit, model: &Model, shown: &Shown<'_>, (folded, aircraft): (&[Tool], Option<&super::AircraftChip>), opener: &egui::Response, acts: &mut Vec<Act>) {
     use crate::components::{MenuItem, PopoverAlign, PopoverConfig};
     let id = more_id();
     let kit = kit.compact();
     let config = PopoverConfig::new(id, AnchorRect::of(opener.rect), MORE_TOOLS).align(PopoverAlign::End).padding(egui::Vec2::splat(kit.c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let mut gear = false;
     let out = crate::menu::popover(ctx, &kit, config, |m| {
-        let ids: Vec<egui::Id> = folded.iter().map(|tool| id.with(*tool)).collect();
+        let mut ids: Vec<egui::Id> = folded.iter().map(|tool| id.with(*tool)).collect();
+        ids.extend(aircraft.map(|_| id.with("aircraft")));
         for (at, &tool) in folded.iter().enumerate() {
             let selected = model.bar.tools.as_ref().is_some_and(|tools| tools.selected(tool));
             let muted = tool == Tool::Mute && model.bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true));
@@ -659,6 +665,16 @@ fn more_menu(ctx: &egui::Context, kit: &Kit, model: &Model, shown: &Shown<'_>, f
                 } else {
                     run_tool(shown, tool, acts);
                 }
+                m.scope.close();
+            }
+        }
+        if let Some(chip) = aircraft {
+            let response = m.item_as(id.with("aircraft"), &MenuItem::new(&chip.title).icon(crate::icons::Icon::Plane));
+            if folded.is_empty() {
+                m.scope.autofocus(&response);
+            }
+            if response.clicked() {
+                acts.push(Act::Aircraft(crate::details::aircraft::Action::Toggle));
                 m.scope.close();
             }
         }
