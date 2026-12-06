@@ -185,7 +185,37 @@ struct FactionEntry {
     ongoing: bool,
     held_before: bool,
     unseen: bool,
+    leader: Option<(TextValue, Option<widget_core::Art>)>,
     members: Vec<MemberLane>,
+}
+
+fn leader_of(members: &[MemberLane]) -> Option<(TextValue, Option<widget_core::Art>)> {
+    let leads = |lane: &&MemberLane| lane.runs.iter().filter(|run| run.id == 1).map(|run| run.end.map_or(i32::MAX, |end| end.max(run.start))).max();
+    members.iter().filter_map(|lane| Some((leads(&lane)?, lane))).max_by_key(|(last, _)| *last).map(|(_, lane)| (lane.name.clone(), lane.art.clone()))
+}
+
+fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, TextValue> {
+    let named = |entry: &FactionEntry| entry.name.text().map(|text| text.as_str().to_owned());
+    let mut by_name: BTreeMap<String, Vec<&FactionEntry>> = BTreeMap::new();
+    for entry in factions {
+        if let Some(name) = named(entry) {
+            by_name.entry(name).or_default().push(entry);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for same in by_name.into_values().filter(|same| same.len() > 1) {
+        let leader = |entry: &FactionEntry| entry.leader.as_ref().and_then(|(name, _)| name.text()).map(|text| text.as_str().to_owned());
+        let leaders: BTreeSet<Option<String>> = same.iter().map(|entry| leader(entry)).collect();
+        let distinct = leaders.len() == same.len();
+        for entry in same {
+            let said = match leader(entry).filter(|_| distinct) {
+                Some(leader) => format!("Led by {leader}"),
+                None => format!("Founded {}", widget_core::date::format_day(entry.first)),
+            };
+            out.insert(entry.id, TextValue::Known(Text::new(said).expect("a short line")));
+        }
+    }
+    out
 }
 
 fn split_by_holder(countries: &Labels, run: &Run, through: i32) -> Vec<(String, Option<usize>, TextValue, Option<Paint>, Option<widget_core::Art>, Run)> {
@@ -316,7 +346,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
             TextValue::NotRecorded(_) if fac_missing.is_none() => TextValue::NotRecorded(reason(UNNAMED_FACTION)),
             other => other,
         };
-        factions.push(FactionEntry { id: faction_id, name, active, changes, first: fac_first, last: fac_last, ongoing, held_before, unseen, members });
+        let leader = leader_of(&members);
+        factions.push(FactionEntry { id: faction_id, name, active, changes, first: fac_first, last: fac_last, ongoing, held_before, unseen, leader, members });
     }
 
     match options.choice(ORDER.name) {
@@ -341,6 +372,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
+    let apart = told_apart(&factions);
 
     for entry in factions {
         let fac_key = format!("fac:{}", entry.id);
@@ -348,12 +380,15 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let fac_paint = Paint::Series((entry.id % 20) as u8);
         let fac_name = entry.name;
         let active_count = entry.active;
-        let sub = if entry.ongoing {
-            TextValue::Known(Text::new(format!("{active_count} {}", if active_count == 1 { "Member" } else { "Members" })).expect("a fixed count"))
-        } else {
-            TextValue::Known(Text::new("Dissolved").expect("a fixed status"))
+        let status = if entry.ongoing { format!("{active_count} {}", if active_count == 1 { "Member" } else { "Members" }) } else { "Dissolved".to_owned() };
+        let sub = match apart.get(&entry.id).and_then(TextValue::text) {
+            Some(apart) => format!("{} \u{00b7} {status}", apart.as_str()),
+            None => status,
         };
-        b.group(&fac_key, fac_name.clone()).sub(sub).opens(entry.ongoing).detail(DETAIL, &fac_subject);
+        let group = b.group(&fac_key, fac_name.clone()).sub(TextValue::Known(Text::new(sub).expect("a short line"))).opens(entry.ongoing).detail(DETAIL, &fac_subject);
+        if let Some(art) = entry.leader.as_ref().and_then(|(_, art)| art.clone()) {
+            group.flag(art);
+        }
 
         let span_last = if entry.ongoing { hour.max(entry.first) } else { entry.last.max(entry.first) };
         let history = fac_runs
@@ -491,6 +526,10 @@ mod tests {
     }
 
     fn campaign(base: u32) -> Campaign {
+        campaign_named(base, b"Amber Ring")
+    }
+
+    fn campaign_named(base: u32, amber: &'static [u8]) -> Campaign {
         let recording = recording(1, |s, h| {
             let holders: Vec<_> = (0..5).map(|slot| holder(&tag(tag_of(slot, h)), tag_of(slot, h), slot, id(base, slot, h))).collect();
             snapshot(s, TableId::TagHolders, &holders);
@@ -501,7 +540,7 @@ mod tests {
             let cobalt_name = if h >= 38 { b"Cobalt Union".as_slice() } else { b"Cobalt Accord".as_slice() };
             let mut faction_rows = vec![FactionRow { id: COBALT, name: cobalt_name.to_vec(), ..Default::default() }];
             if h < 45 {
-                faction_rows.push(FactionRow { id: AMBER, name: b"Amber Ring".to_vec(), ..Default::default() });
+                faction_rows.push(FactionRow { id: AMBER, name: amber.to_vec(), ..Default::default() });
             }
             snapshot(s, TableId::Factions, &faction_rows);
             if !(60..63).contains(&h) {
@@ -524,39 +563,10 @@ mod tests {
         Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
     }
 
-    #[test]
-    fn faction_history_records_membership_leader_spans_gaps_and_is_pinned() {
-        let registration = Registration::Stream(&DATASET);
-        let instance = FACTION_HISTORY.instance(FACTION_HISTORY.defaults());
-        let ordinary = campaign(3000);
-        assert_eq!(
-            bake::testing::stored_digest(&campaign(7000), registration, &instance, &CUTS),
-            bake::testing::stored_digest(&ordinary, registration, &instance, &CUTS),
-            "members are keyed by canonical slot so other ids store identical bytes"
-        );
-        bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "1218 bytes a30d08da7b6a22c2e6eaafbb76a502eb7065b5d04c72da98254bae037b3755e7");
-    }
-
-    #[test]
-    fn factions_timeline_nests_members_respects_holder_changes_filters_and_steps() {
-        assert_eq!(DEFAULT.hosted(), Ok(()));
-        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("factions", "default", "Factions", "Diplomacy", "Timeline"));
-
-        let camp = campaign(3000);
-        let names_reg = Registration::Chain(&crate::factions::NAMES_DATASET);
-        let names_inst = FACTION_NAMES.instance(FACTION_NAMES.defaults());
-        bake::testing::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
-        bake::carried::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
-        bake::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
-        bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "1310 bytes ecbb037b52ce7a4020ad211b166bddb449f5a738bd26242d13dc6131ed2a80e8");
-        let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
-        let fac_names = bake::testing::states(&camp, names_reg, &names_inst);
-
+    fn history_gains() -> Vec<(i32, Gain)> {
         let mut out = HistoryOut::new();
         let mut decoder = Decoder::default();
-        let gains: Vec<(i32, Gain)> = (0..=70)
+        (0..=70)
             .map(|h| {
                 out.begin(h);
                 if (30..35).contains(&h) {
@@ -586,7 +596,67 @@ mod tests {
                 }
                 (h, Gain::History { hour: h, records: decoder.hour(h, &bytes).unwrap() })
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn faction_history_records_membership_leader_spans_gaps_and_is_pinned() {
+        let registration = Registration::Stream(&DATASET);
+        let instance = FACTION_HISTORY.instance(FACTION_HISTORY.defaults());
+        let ordinary = campaign(3000);
+        assert_eq!(
+            bake::testing::stored_digest(&campaign(7000), registration, &instance, &CUTS),
+            bake::testing::stored_digest(&ordinary, registration, &instance, &CUTS),
+            "members are keyed by canonical slot so other ids store identical bytes"
+        );
+        bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
+        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
+        bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "1218 bytes a30d08da7b6a22c2e6eaafbb76a502eb7065b5d04c72da98254bae037b3755e7");
+    }
+
+    #[test]
+    fn factions_with_the_same_name_are_told_apart_by_their_leader_and_each_carries_its_leaders_flag() {
+        let mut camp = campaign_named(3000, b"Cobalt Union");
+        let mut identities = dataset::Identities::default();
+        identities.known(0, i32::try_from(HOURS).unwrap());
+        for (n, name) in [(0u32, "Vardan Crown"), (1, "Velis March"), (2, "Varo League"), (5, "Vost Freehold")] {
+            let tag = tag(n);
+            identities.push(&tag, 0, dataset::Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(u8::try_from(n).unwrap()), art: Some(dataset::art::flag([tag.as_str()], tag.as_str())) });
+        }
+        camp.facts.identities = Arc::new(identities);
+        let names_inst = FACTION_NAMES.instance(FACTION_NAMES.defaults());
+        let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
+        let fac_names = bake::testing::states(&camp, Registration::Chain(&crate::factions::NAMES_DATASET), &names_inst);
+        let window = Window::new(Base::History { from: 0 }, 0, 70, history_gains());
+        let sides = [Side::Read(Arc::new(holders[&40].clone())), Side::Read(Arc::new(fac_names[&40].clone()))];
+        let beside = Beside::new(DEFAULT.beside(), &sides);
+        let model = project(&DEFAULT.options(Vec::new()).unwrap(), &Slice { window, through: 40 }, &beside, 40).unwrap();
+        let lane = |id: u64| model.lanes.position(&RowKey::from(format!("fac:{id}").as_str())).unwrap();
+        let text = |id: u64, at: L| model.lanes.cell(lane(id), at.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+        assert_eq!((text(COBALT, L::Name), text(AMBER, L::Name)), (Some("Cobalt Union".to_owned()), Some("Cobalt Union".to_owned())), "both factions carry the same recorded name");
+        assert_eq!(text(COBALT, L::Sub).as_deref(), Some("Led by Vardan Crown \u{00b7} 2 Members"), "a faction sharing its name says who leads it");
+        assert_eq!(text(AMBER, L::Sub).as_deref(), Some("Led by Varo League \u{00b7} 1 Member"));
+        for id in [COBALT, AMBER] {
+            assert!(model.lanes.cell(lane(id), L::Flag.at()).art().is_some(), "faction {id} shows its leader's flag");
+        }
+    }
+
+    #[test]
+    fn factions_timeline_nests_members_respects_holder_changes_filters_and_steps() {
+        assert_eq!(DEFAULT.hosted(), Ok(()));
+        assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("factions", "default", "Factions", "Diplomacy", "Timeline"));
+
+        let camp = campaign(3000);
+        let names_reg = Registration::Chain(&crate::factions::NAMES_DATASET);
+        let names_inst = FACTION_NAMES.instance(FACTION_NAMES.defaults());
+        bake::testing::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
+        bake::carried::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
+        bake::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
+        bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "1310 bytes ecbb037b52ce7a4020ad211b166bddb449f5a738bd26242d13dc6131ed2a80e8");
+        let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
+        let fac_names = bake::testing::states(&camp, names_reg, &names_inst);
+
+        let gains = history_gains();
         let mut replay = HistoryReplay::default();
         for (h, g) in &gains {
             if let Gain::History { records, .. } = g {
