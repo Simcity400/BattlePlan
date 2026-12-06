@@ -920,7 +920,8 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
         let (y_a, y_b) = (at(&scene, a), at(&scene, b));
         assert!((y_a - y_b).abs() >= 12.0 - 1e-3, "frame {frame}: the labels overlap as they trade places, at {y_a} and {y_b}");
     }
-    assert!((at(&scene, a) - 80.0).abs() < 1.0 && (at(&scene, b) - 30.0).abs() < 1.0, "each label settles at its own line");
+    assert_eq!((at(&scene, a), at(&scene, b)), (80.0, 30.0), "each label settles exactly at its own line");
+    assert!(!pose.apply(&picture, &clock, &k.tokens, &mut scene), "labels within half a pixel of their places rest there, rather than creeping closer every frame");
 }
 
 #[test]
