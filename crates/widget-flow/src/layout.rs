@@ -224,7 +224,13 @@ impl Columns {
                 Slot { min: 0.0, desired: 0.0, max: 0.0, priority: Priority::Primary, grow: false }
             }
         };
+        let budget = (total - ribbon_min).max(0.0);
         let rooms = |want_left: f32, want_right: f32| {
+            let (want_left, want_right) = match (left_indices.is_empty() || right_indices.is_empty(), want_left + want_right <= budget) {
+                (false, false) if want_left <= want_right => (want_left, want_right.min((budget - want_left).max(f32::midpoint(budget, 0.0)))),
+                (false, false) => (want_left.min((budget - want_right).max(f32::midpoint(budget, 0.0))), want_right),
+                _ => (want_left, want_right),
+            };
             let slots = [
                 side_slot(!left_indices.is_empty(), want_left),
                 Slot { min: ribbon_min, desired: ribbon_min, max: total, priority: Priority::Secondary, grow: true },
