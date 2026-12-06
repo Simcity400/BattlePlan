@@ -1366,36 +1366,6 @@ pub fn group(ui: &mut Ui, kit: &Kit, text: &str) -> Response {
     ui.label(kit.text(text, kit.c.group_font, kit.c.group_ink))
 }
 
-pub fn modal<R>(ctx: &egui::Context, kit: &Kit, id: &str, add: impl FnOnce(&mut Ui, &Kit) -> R) -> egui::ModalResponse<R> {
-    let c = &kit.c;
-    let frame = overlay_plate(kit, SurfaceLevel::Window).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
-    egui::Modal::new(egui::Id::new(id)).frame(egui::Frame::NONE).backdrop_color(kit.faded(c.scrim_band, c.scrim_opacity)).show(ctx, |ui| {
-        floating(ui, kit, frame, |ui, kit| {
-            ui.set_max_width(c.modal_width);
-            add(ui, kit)
-        })
-    })
-}
-
-pub fn modal_window<R>(ctx: &egui::Context, kit: &Kit, id: &str, label: &str, size: Vec2, add: impl FnOnce(&mut Ui, &Kit) -> R) -> egui::ModalResponse<R> {
-    let c = &kit.c;
-    let frame = overlay_plate(kit, SurfaceLevel::Window);
-    egui::Modal::new(egui::Id::new(id)).frame(egui::Frame::NONE).backdrop_color(kit.faded(c.scrim_band, c.scrim_opacity)).show(ctx, |ui| {
-        if !label.is_empty() {
-            ctx.accesskit_node_builder(ui.unique_id(), |node| {
-                node.set_role(egui::accesskit::Role::Dialog);
-                node.set_label(label);
-            });
-        }
-        floating(ui, kit, frame, |ui, kit| {
-            ui.set_width(size.x);
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            add(ui, kit)
-        })
-    })
-}
-
 pub fn notice(ui: &mut Ui, kit: &Kit, tone: Severity, text: &str, action: Option<&str>) -> bool {
     let c = &kit.c;
     let (band, ink) = match tone {
@@ -1418,23 +1388,6 @@ pub fn notice(ui: &mut Ui, kit: &Kit, tone: Severity, text: &str, action: Option
         });
     });
     pressed
-}
-
-pub fn accent_notice(ui: &mut Ui, kit: &Kit, icon: Icon, text: &str) {
-    let c = &kit.c;
-    egui::Frame::new()
-        .fill(kit.ink(c.placeholder_band))
-        .stroke(Stroke::new(c.control_stroke, kit.faded(c.guide_line, c.edit_line_opacity)))
-        .corner_radius(kit.radius(c.control_radius))
-        .inner_margin(Kit::margin(c.settings_row_pad_x, c.settings_row_pad_y))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = c.notice_gap;
-                icons::draw(ui, c.menu_icon_size, icon, kit.ink(c.guide_line));
-                ui.add(egui::Label::new(kit.text(text, TypeRole::Body, c.overlay_ink)).wrap());
-            });
-        });
 }
 
 #[derive(Clone, Copy, Debug)]

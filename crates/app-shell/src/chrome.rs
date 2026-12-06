@@ -179,6 +179,7 @@ pub struct Shown<'a> {
     pub detail: Option<&'a FailureDetail>,
     pub icon_menu: Option<&'a crate::popovers::IconMenu>,
     pub fonts: Option<&'a [scene_text::InstalledFamily]>,
+    pub inks: &'a [(egui::Rect, Vec<scene_marks::Color>)],
     pub pointer: Option<egui::Pos2>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
@@ -283,6 +284,7 @@ pub struct Chrome {
     model: Option<crate::frame::Model>,
     playhead: crate::frame::input::Playhead,
     menus: Vec<crate::menu::Sheet>,
+    outlines: Vec<scene_marks::Rect>,
     previews: Vec<crate::add_widgets::Preview>,
     measure: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     pub causes: Vec<String>,
@@ -328,6 +330,7 @@ impl Chrome {
             model: None,
             playhead: crate::frame::input::Playhead::default(),
             menus: Vec::new(),
+            outlines: Vec::new(),
             previews: Vec::new(),
             measure: None,
             causes: Vec::new(),
@@ -372,6 +375,10 @@ impl Chrome {
 
     pub fn menus(&self) -> &[crate::menu::Sheet] {
         &self.menus
+    }
+
+    pub fn outlines(&self) -> &[scene_marks::Rect] {
+        &self.outlines
     }
 
     pub fn frame(&self) -> (&crate::frame::Frame, Option<&crate::frame::Model>) {
@@ -623,12 +630,13 @@ impl Chrome {
                 }
                 Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
             }
-            crate::theme_editor::panel(&ctx, &kit, app, (shown.draft_refused, shown.fonts), &mut acts);
+            crate::theme_editor::panel(&ctx, &kit, app, (shown.draft_refused, shown.fonts, shown.inks), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
             crate::menu::host::cover(&ctx);
         });
         self.model = Some(model);
         self.menus = crate::menu::sheets(&self.ctx);
+        self.outlines = crate::menu::host::outlines(&self.ctx);
         self.previews = crate::add_widgets::previews(&self.ctx);
         let typing = match self.ctx.memory(|memory| memory.focused()) {
             Some(id) if id == search_id() => Some(app_state::input::Field::Search),
@@ -922,17 +930,8 @@ pub fn chrome_fill(kit: &Kit) -> egui::Color32 {
     crate::style::chrome_fill(&kit.tokens)
 }
 
-fn from_left(x: f32, middle: f32, size: egui::Vec2) -> egui::Rect {
-    egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(x, middle), size)
-}
-
 fn from_right(x: f32, middle: f32, size: egui::Vec2) -> egui::Rect {
     egui::Align2::RIGHT_CENTER.anchor_size(egui::pos2(x, middle), size)
-}
-
-fn icon_slot(kit: &Kit, x: f32, middle: f32) -> egui::Rect {
-    let slot = from_left(x, middle, egui::Vec2::splat(kit.c.nav_icon_size));
-    egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(kit.c.nav_glyph_size))
 }
 
 pub(crate) fn changed_settings(app: &App, change: impl FnOnce(&mut app_state::settings::Settings)) -> Act {
@@ -945,56 +944,8 @@ pub(crate) fn sidebar_shown(app: &App, shown: bool) -> Act {
     changed_settings(app, |settings| settings.sidebar.shown = shown)
 }
 
-fn label_galley(ui: &egui::Ui, kit: &Kit, text: &str, font: TypeRole, ink: egui::Color32, strong: bool, width: f32) -> Arc<egui::Galley> {
-    let spec = kit.tokens.type_scale.get(font);
-    let weight = if strong { kit.tokens.type_scale.get(kit.c.nav_strong_font).weight } else { spec.weight };
-    let rich = egui::RichText::new(text).font(kit.font(font)).color(ink).variation(b"wght", f32::from(weight)).extra_letter_spacing(spec.tracking);
-    egui::WidgetText::from(rich).into_galley(ui, Some(egui::TextWrapMode::Truncate), width.max(0.0), egui::TextStyle::Body)
-}
-
 fn focus_inset(ui: &egui::Ui, kit: &Kit, rect: egui::Rect, radius: egui::CornerRadius) {
     ui.painter().rect_stroke(rect, radius, egui::Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)), egui::StrokeKind::Inside);
-}
-
-fn row_band(kit: &Kit, response: &egui::Response, current: bool) -> Option<scene_style::ColourRole> {
-    let c = &kit.c;
-    if response.is_pointer_button_down_on() {
-        Some(c.button_press_band)
-    } else if current {
-        Some(c.row_selected_band)
-    } else if response.hovered() || response.has_focus() {
-        Some(c.row_hover_band)
-    } else {
-        None
-    }
-}
-
-pub(crate) fn nav_row(ui: &mut egui::Ui, kit: &Kit, icon: crate::icons::Icon, label: &str, current: bool) -> egui::Response {
-    let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.nav_row_height), egui::Sense::click());
-    response.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
-        info.selected = Some(current);
-        info
-    });
-    let radius = kit.radius(c.control_radius);
-    let band = row_band(kit, &response, current);
-    if let Some(band) = band {
-        ui.painter().rect_filled(rect, radius, kit.ink(band));
-    }
-    if current {
-        let bar = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + c.nav_bar_inset), egui::pos2(rect.left() + c.nav_bar_width, rect.bottom() - c.nav_bar_inset));
-        ui.painter().rect_filled(bar, kit.radius(c.round_radius), kit.ink(c.primary_band));
-    }
-    let ink = if band.is_some() { kit.ink(c.row_ink) } else { kit.ink(c.quiet_ink) };
-    crate::icons::paint(ui.painter(), icon_slot(kit, rect.left() + c.nav_row_pad_x, rect.center().y), icon, ink);
-    let x = rect.left() + c.nav_row_pad_x + c.nav_icon_size + c.nav_row_gap;
-    let galley = label_galley(ui, kit, label, c.nav_font, ink, current, rect.right() - c.nav_row_pad_x - x);
-    ui.painter().galley(from_left(x, rect.center().y, galley.size()).min, galley, ink);
-    if response.has_focus() {
-        focus_inset(ui, kit, rect, radius);
-    }
-    response
 }
 
 pub fn app_name() -> &'static str {
@@ -1964,21 +1915,24 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
 }
 
 fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail, bool), acts: &mut Vec<Act>) {
-    kit_ui::modal(ctx, kit, "failure details", |ui, kit| {
-        kit_ui::heading(ui, kit, &format!("{} · {FAILURE_DETAILS}", detail.title));
-        egui::ScrollArea::vertical().id_salt("failure details text").max_height(kit.c.picker_height).show(ui, |ui| {
-            crate::settings_page::report(ui, kit, wrap, &detail.detail, egui::Id::new("failure details report"));
+    let title = format!("{} · {FAILURE_DETAILS}", detail.title);
+    let out = crate::menu::modal::dialog(ctx, kit, egui::Id::new("failure details"), &title, |m| {
+        let height = m.kit.c.picker_height;
+        m.slot(egui::Id::new("failure details text"), |ui| {
+            egui::ScrollArea::vertical().id_salt("failure details text").max_height(height).show(ui, |ui| {
+                crate::settings_page::report(ui, kit, wrap, &detail.detail, egui::Id::new("failure details report"));
+            });
         });
-        ui.horizontal(|ui| {
-            if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, COPY_DETAILS).clicked() {
-                acts.push(Act::CopyText(detail.detail.clone()));
-            }
-            if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CLOSE_DETAILS).clicked() {
+        m.buttons(|m| {
+            if m.button(Kind::Secondary, Size::Regular, CLOSE_DETAILS).clicked() {
                 acts.push(Act::CloseDetail);
+            }
+            if m.button(Kind::Primary, Size::Regular, COPY_DETAILS).clicked() {
+                acts.push(Act::CopyText(detail.detail.clone()));
             }
         });
     });
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+    if out.dismissed {
         acts.push(Act::CloseDetail);
     }
 }
@@ -2045,6 +1999,7 @@ mod tests {
             detail: None,
             icon_menu: None,
             fonts: None,
+            inks: &[],
             pointer: None,
             announcement: None,
             map_access: None,

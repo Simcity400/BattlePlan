@@ -200,6 +200,76 @@ impl Sheeted<'_> {
         }
     }
 
+    fn wire(&self, b: &mut SceneBuilder, key: Key, rect: Rect, wire: &super::Wire) {
+        let c = self.p.c;
+        let s = self.p.s;
+        let ink = |colour: Color| faded(colour, self.opacity);
+        b.rect(key, rect, &RectStyle::fill(ink(wire.canvas)));
+        let side = Rect::new(rect.x0, rect.y0, rect.x0 + rect.width() * c.settings_wire_side_ratio, rect.y1);
+        b.rect(key.child("side"), side, &RectStyle::fill(ink(wire.side)));
+        let stroke = c.control_stroke * s;
+        b.rect(key.child("side line"), Rect::new(side.x1 - stroke, side.y0, side.x1, side.y1), &RectStyle::fill(ink(wire.line)));
+        let inset = rect.width() * c.settings_wire_inset_ratio;
+        let gap = c.settings_wire_gap * s;
+        let (left, right) = (side.x1 + inset, rect.x1 - inset);
+        let radius = self.radius(c.chip_radius);
+        let panel = |b: &mut SceneBuilder, at: &str, r: Rect| b.rect(key.child(at), r, &RectStyle::fill(ink(wire.panel)).radius(radius).stroke(stroke, ink(wire.line)));
+        let bar = Rect::new(left, rect.y0 + gap, right, rect.y0 + gap + c.settings_wire_bar_height * s);
+        panel(b, "bar", bar);
+        let top = bar.y1 + gap;
+        let middle = f32::midpoint(left, right);
+        let half = f32::midpoint(gap, 0.0);
+        let tall = Rect::new(left, top, middle - half, rect.y1 - gap);
+        let upper = Rect::new(middle + half, top, right, f32::midpoint(top, rect.y1) - half);
+        let lower = Rect::new(upper.x0, upper.y1 + gap, right, rect.y1 - gap);
+        for (at, r) in [("tall", tall), ("upper", upper), ("lower", lower)] {
+            panel(b, at, r);
+        }
+        let mark = Rect::new(tall.x0 + gap, tall.y0 + gap, (tall.x0 + gap + (tall.width() - gap - gap) * (1.0 - c.settings_wire_side_ratio)).min(tall.x1), (tall.y0 + gap + c.settings_wire_bar_height * s).min(tall.y1));
+        b.rect(key.child("mark"), mark, &RectStyle::fill(ink(wire.accent)).radius(radius));
+    }
+
+    fn dot(&self, b: &mut SceneBuilder, key: Key, rect: Rect, base: Color, accent: Color) {
+        let c = self.p.c;
+        let radius = f32::midpoint(rect.width().min(rect.height()), 0.0);
+        let centre = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
+        b.rect(key, rect, &RectStyle::fill(faded(base, self.opacity)).radius(radius));
+        let start = -std::f32::consts::FRAC_PI_4;
+        b.sector(key.child("accent"), centre, (0.0, radius), (start, start + std::f32::consts::PI), 0.0, faded(accent, self.opacity));
+        b.rect(key.child("ring"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(c.control_stroke * self.p.s, self.ink(c.divider_line)));
+    }
+
+    fn spectrum(&self, b: &mut SceneBuilder, key: Key, rect: Rect, hue: Option<f32>) {
+        let c = self.p.c;
+        let colour = |h: f32, s: f32, v: f32, alpha: f32| {
+            let srgb = scene_style::Hsv { h, s, v }.srgb();
+            faded(Color::rgba(srgb.r, srgb.g, srgb.b, u8::MAX), alpha * self.opacity)
+        };
+        let radius = self.radius(c.control_radius);
+        let gradient = |from: Color, to: Color, horizontal: bool| scene_marks::GradientStyle::new(from, to, horizontal).radius(radius);
+        match hue {
+            Some(h) => {
+                b.rect(key, rect, &RectStyle::fill(colour(h, 1.0, 1.0, 1.0)).radius(radius));
+                b.gradient(key.child("white"), rect, &gradient(colour(0.0, 0.0, 1.0, 1.0), colour(0.0, 0.0, 1.0, 0.0), true));
+                b.gradient(key.child("black"), rect, &gradient(colour(0.0, 0.0, 0.0, 0.0), colour(0.0, 0.0, 0.0, 1.0), false));
+            }
+            None => {
+                let stops = 6;
+                for at in 0..stops {
+                    let (from, to) = (at as f32 / stops as f32, (at + 1) as f32 / stops as f32);
+                    let piece = Rect::new(rect.x0 + rect.width() * from, rect.y0, rect.x0 + rect.width() * to, rect.y1);
+                    let corners = match at {
+                        0 => scene_marks::Corners::ROUND_LEFT,
+                        last if last == stops - 1 => scene_marks::Corners::ROUND_RIGHT,
+                        _ => scene_marks::Corners::SQUARE,
+                    };
+                    b.gradient(key.child(("hue", at)), piece, &scene_marks::GradientStyle::new(colour(from, 1.0, 1.0, 1.0), colour(to, 1.0, 1.0, 1.0), true).radius(radius).corners(corners));
+                }
+            }
+        }
+        b.rect(key.child("edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(c.control_stroke * self.p.s, self.ink(c.divider_line)));
+    }
+
     fn switch(&self, b: &mut SceneBuilder, key: Key, rect: Rect, on: bool, live: Live) {
         let c = self.p.c;
         let s = self.p.s;
@@ -244,8 +314,14 @@ impl Sheeted<'_> {
 }
 
 impl Painter<'_> {
-    pub fn build(&self, sheets: &[Sheet]) -> (Build, Vec<(Arc<str>, ArtSize)>) {
+    pub fn build(&self, sheets: &[Sheet], outlines: &[Rect]) -> (Build, Vec<(Arc<str>, ArtSize)>) {
         let mut out: Out<()> = Out::new();
+        let (s, c) = (self.s, self.c);
+        let (gap, width, radius) = (c.builder_outline_gap * s, c.builder_outline_stroke * s, self.cx.radius(c.chip_radius));
+        for (n, rect) in outlines.iter().enumerate() {
+            let around = Rect::new(rect.x0 * s - gap - width, rect.y0 * s - gap - width, rect.x1 * s + gap + width, rect.y1 * s + gap + width);
+            out.b.rect(Key::of(("menu outline", n)), around, &RectStyle::fill(Color::TRANSPARENT).radius(radius + gap).stroke(width, self.cx.ink(c.focus_line)));
+        }
         for (n, sheet) in sheets.iter().enumerate() {
             let at = Sheeted { p: self, opacity: sheet.opacity, origin: sheet.origin, corner: sheet.radius, elevation: sheet.elevation };
             if let Some(scrim) = sheet.scrim {
@@ -301,6 +377,17 @@ impl Painter<'_> {
                     if *empty && !placeholder.is_empty() {
                         at.line(&mut out.b, key, placeholder, c.field_font, rect, at.ink(c.quiet_ink));
                     }
+                }
+                Kind::Wire(wire) => at.wire(&mut out.b, key, rect, wire),
+                Kind::Dot { base, accent } => at.dot(&mut out.b, key, rect, *base, *accent),
+                Kind::Spectrum { hue } => at.spectrum(&mut out.b, key, rect, *hue),
+                Kind::Plate { fill, line, width, radius } => {
+                    let style = RectStyle::fill(fill.map_or(Color::TRANSPARENT, |(role, opacity)| faded(at.ink(role), opacity))).radius(radius * self.s);
+                    let style = match line {
+                        Some((role, opacity)) => style.stroke(width * self.s, faded(at.ink(*role), *opacity)),
+                        None => style,
+                    };
+                    out.b.rect(key, rect, &style);
                 }
                 Kind::Swatch { colour, radius } => out.b.rect(key, rect, &RectStyle::fill(faded(*colour, at.opacity)).radius(radius * self.s)),
                 Kind::Span { from, to, height, role, round } => {

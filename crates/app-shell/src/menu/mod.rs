@@ -49,6 +49,15 @@ pub struct Live {
     pub dim: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wire {
+    pub canvas: scene_marks::Color,
+    pub side: scene_marks::Color,
+    pub panel: scene_marks::Color,
+    pub line: scene_marks::Color,
+    pub accent: scene_marks::Color,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Box,
@@ -64,6 +73,10 @@ pub enum Kind {
     Field { placeholder: String, empty: bool },
     Scroll { id: Id },
     Swatch { colour: scene_marks::Color, radius: f32 },
+    Wire(Wire),
+    Dot { base: scene_marks::Color, accent: scene_marks::Color },
+    Spectrum { hue: Option<f32> },
+    Plate { fill: Option<(ColourRole, f32)>, line: Option<(ColourRole, f32)>, width: f32, radius: f32 },
     Thumb { at: f32 },
     Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
 }

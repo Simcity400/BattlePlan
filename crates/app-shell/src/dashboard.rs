@@ -970,6 +970,20 @@ impl Dashboard {
         }
     }
 
+    pub fn inks(&self) -> Vec<(Rect, Vec<scene_marks::Color>)> {
+        let mut out = Vec::new();
+        for (at, widget) in self.widgets().iter().enumerate().filter(|(_, widget)| !widget.hidden) {
+            let scene = match &widget.drawn {
+                Drawn::Alone(panel) => Some(panel.scene()),
+                _ => self.hosted(at).map(|hosted| hosted.scene()),
+            };
+            let Some(scene) = scene else { continue };
+            let shown = self.shown_rect(widget);
+            out.extend(scene.inks().into_iter().map(|(rect, colours)| (rect.translate(shown.x0, shown.y0), colours)).filter(|(rect, _)| rect.x1 > shown.x0 && rect.x0 < shown.x1 && rect.y1 > shown.y0 && rect.y0 < shown.y1));
+        }
+        out
+    }
+
     pub fn faults(&self, at: usize) -> Option<String> {
         let faults = match &self.widgets.get(at)?.drawn {
             Drawn::Alone(panel) => panel.scene().faults(),
