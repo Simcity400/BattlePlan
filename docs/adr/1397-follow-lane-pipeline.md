@@ -37,7 +37,7 @@ Live migration of an already-mounted widget between lanes is intentionally not p
 
 Idle renderer prefetching ([ADR 1203](1203-widget-async-paint.md)) pauses whenever any playback clock is playing and resumes when playback pauses, while on-demand `loadWidgetRenderer(kind)` always loads immediately. It uses `requestIdleCallback` without a forced timeout, requires `!deadline.didTimeout && deadline.timeRemaining() >= 6` before starting a chunk, and serializes `<link rel="modulepreload">` tags from the Vite-emitted `meta[name="bp-widget-chunks"]` manifest by awaiting each link's `load`/`error` event before scheduling the next chunk or resolving `whenPreloadComplete()`.
 
-[Fact store](../../ui/src/dashboard/follow/facts.ts) · [Changed rows](../../ui/src/dashboard/follow/tables.ts) · [Lane split](../../ui/src/dashboard/follow/split.ts) · [Page install](../../ui/src/dashboard/follow/page.ts) · [Pipeline](../../ui/src/dashboard/follow/pipeline.ts) · [Drawing lane](../../ui/src/draw/lane.ts) · [Apart view](../../crates/viewer-layer-core/src/playhead_host/views/apart.rs) · [Follow host](../../crates/dashboard-follow/src/host.rs) · [Renderer loading](../../ui/src/widgets/rendererLoaders.ts)
+[Apart view](../../crates/viewer-layer-core/src/playhead_host/views/apart.rs) · [Follow host](../../crates/dashboard-follow/src/host.rs)
 
 ## Lane acknowledgement FIFO and speculative post-serve hand-over
 

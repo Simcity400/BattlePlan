@@ -8,4 +8,4 @@ The current focus progress is painted between structural updates. Compare readin
 
 National spirits are classified by the content's national-spirit type. A held idea that could not be classified prevents a complete empty result. An unrecorded stretch supplies neither a gain nor an ending. Starting a new country instance creates a new segment even when the tag is reused. A spirit fading out owns its exit timer, and showing a tooltip again after names arrive requires that its owner and recorded context still match. A spirit's effect targets use the hour that acquisition began.
 
-[Advisor seat allocation](../../ui/src/widgets/idea-timeline/ideaTimelineData.ts) · Focus timeline and progress · Dated focus artwork · Spirit grid
+Focus timeline and progress · Dated focus artwork · Spirit grid

@@ -10,4 +10,4 @@ The air mission panel renders when its regions, registered missions or theatres 
 
 Air superiority sorts looked-up regions independently of their painted live shares. Resizing repaints the labels at their new available width immediately. Its timeline reads historical cells on a fixed 256-day grid so a complete tile has a reusable request key. During playback the end of the view reaches to the end of the current tile, then follows the exact head while paused. Rankings remain visible while a replacement loads. Tiles retain regions already named in the view so reshuffling the ranking does not reread them. The current day reads all selected regions' live scores and paints those shown without a structural render. A missing cell is a gap and a not-yet-read tile is loading. A cell and its day's omissions both contribute to what is missing. Equal runs reuse a cell projection and each tile keeps its own sides.
 
-[Air mission data](../../ui/src/widgets/air-missions/airMissionsData.ts) · [Air statistics data](../../ui/src/widgets/air-statistics/airStatisticsData.ts) · Air superiority timeline · Active research
+Air superiority timeline · Active research

@@ -6,4 +6,4 @@ The land battle log asks for a bounded page of battles at the displayed hour. On
 
 Naval fleet details read at the start of each held run, and report pending or refused status until a detail is supplied. Merge each compact loss delta against its previous read. Raw equipment stays exact even where the display number would exceed safe integer precision. The course chart breaks on unread spans and scans for bounds without passing an unbounded read list as call arguments. Use exact equipment in the tooltip even when the visible label shows whole amounts.
 
-[Land battle log](../../crates/dashboard-land/src/products/land_battles/tail.rs) · [Battle course](../../ui/src/widgets/land-battles/landBattleCourse.ts) · [Naval battle log](../../ui/src/widgets/naval-battles/navalBattlesProjection.ts)
+[Land battle log](../../crates/dashboard-land/src/products/land_battles/tail.rs)
