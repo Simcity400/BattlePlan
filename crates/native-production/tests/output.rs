@@ -968,3 +968,44 @@ fn the_produced_total_carries_across_a_load() {
     let missed = dataset_fixtures::series(&loaded_production(true), reg, &produced_instance("units", "without", "total"));
     assert_eq!(missed.at(9, whole), Held::AtLeast(90 * produced::UNIT_SCALE, Arc::from(produced::MISSED_AT_LOAD)), "hours missed at the load make the carried total a lower bound");
 }
+
+fn loaded_types(missed: bool) -> Campaign {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |synthetic, run, ordinal| {
+        let from = if run == 0 { 0 } else { 5 };
+        let read = from + i32::try_from(ordinal).unwrap();
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KQA".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        let mut spelled = vec![LexicalTokenRow { token: 41, literal: b"zq_carbine_arch".to_vec() }];
+        if run == 0 {
+            spelled.push(LexicalTokenRow { token: 43, literal: b"zq_skiff_arch".to_vec() });
+        }
+        snapshot(synthetic, TableId::LexicalTokens, &spelled);
+        let made = Recorded::Value(i64::from(ordinal + 1) * 10);
+        let mut rows = vec![ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(from), as_of: Some(read), ..Default::default() }];
+        if run == 0 {
+            rows.push(ProducedValueRow { country: KQA, archetype: 43, units: made.clone(), units_without_refits: made.clone(), ..Default::default() });
+        }
+        rows.push(ProducedValueRow { country: KQA, archetype: 41, units: made.clone(), units_without_refits: made, ..Default::default() });
+        snapshot(synthetic, TableId::ProducedValues, &rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, 5, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn produced_types_carry_across_a_load() {
+    let reg = Registration::Chain(&produced_types::DATASET);
+    let instance = produced_types::TYPES.instance(produced_types::TYPES.defaults());
+    let units = |state: &State, row: &str| state.table.position(&RowKey::from(row)).map(|at| state.table.cell(at, state.table.column(produced_types::UNITS.key).unwrap()).clone());
+    let carried = dataset_fixtures::states(&loaded_types(false), reg, &instance);
+    let whole = |units: i64| Some(Cell::Value(Value::known(Fixed::new(i128::from(units * produced::UNIT_SCALE), 5).unwrap())));
+    assert_eq!([4, 9].map(|hour| units(&carried[&hour], "t#41")), [whole(50), whole(100)], "the recorder counts production again from zero after a load, and the branch's units so far are carried on");
+    assert_eq!(units(&carried[&9], "t#43"), whole(50), "a type the new run has not produced keeps the units the branch produced of it");
+    let name_col = carried[&9].table.column(NAME.key).unwrap();
+    let named = carried[&9].table.position(&RowKey::from("t#43")).map(|at| carried[&9].table.cell(at, name_col).clone());
+    assert_eq!(named.as_ref().and_then(Cell::text).and_then(TextValue::text).map(Text::as_str), Some("Zeqq Skiffs"), "a carried type keeps the name its spelling gave, though this run's lexical tokens no longer spell it");
+
+    let missed = dataset_fixtures::states(&loaded_types(true), reg, &instance);
+    let at_least = Value::partial(Fixed::new(i128::from(90 * produced::UNIT_SCALE), 5).unwrap(), dataset::rows::reason(produced_types::MISSED_AT_LOAD), Bound::AtLeast);
+    assert_eq!(units(&missed[&9], "t#41"), Some(Cell::Value(at_least)), "hours missed at the load make the carried units a lower bound");
+}

@@ -99,6 +99,10 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         }
     }
 
+    pub fn held(&self) -> impl Iterator<Item = (&K, &[i64; N])> + '_ {
+        self.held.iter()
+    }
+
     pub fn banked(&self, key: &K) -> Option<&[i64; N]> {
         self.banked.get(key)
     }
