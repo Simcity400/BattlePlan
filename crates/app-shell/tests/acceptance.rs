@@ -1682,7 +1682,7 @@ fn user_sequence(seed: u64, recordings: &[String], files: &Path, length: usize) 
             }
             9 => vec![app(json!({ "Playback": "Toggle" }))],
             10 => vec![app(json!({ "Playback": { "Seek": random.below(48) } }))],
-            11 => vec![json!({ "resize": [900 + random.below(800), 600 + random.below(400)] })],
+            11 => vec![json!({ "resize": [(900 + random.below(800)) / 2, (600 + random.below(400)) / 2] })],
             12 => vec![json!({ "fail-jobs": 1 + random.below(2) })],
             13 => vec![json!({ "scramble": random.next() })],
             14 => vec![app(json!({ "Files": { "Start": { "ImportTheme": { "from": files.join("missing-theme.json") } } } }))],
@@ -1728,7 +1728,7 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
         steps.push(json!("settle"));
         steps.push(json!({ "snapshot": run.path("settled.json") }));
         steps.push(frames(30));
-        let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--library", folder.to_str().unwrap()]);
+        let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--library", folder.to_str().unwrap(), "--size", "640x400", "--scale", "0.5"]);
         let said = said(&out);
         assert!(out.status.success() || said.trim_start_matches("battleplan: ").starts_with(app_shell::shell::NOT_SAVED), "seed {seed}: the run fails only by naming a last save that failed: {said}");
         let end = run.snapshot("end.json");
