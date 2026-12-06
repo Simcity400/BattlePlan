@@ -100,6 +100,10 @@ struct Drawn {
     pose: Pose,
 }
 
+fn glyphs(t: &scene_marks::ShapedText) -> String {
+    t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()
+}
+
 fn draw(kit: &Kit, m: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, w: f32, h: f32) -> Drawn {
     let cx = kit.cx();
     let layout = TimeChart::layout(m, next, state, Rect::new(0.0, 0.0, w, h), &cx);
@@ -230,7 +234,7 @@ fn a_line_that_has_not_changed_for_months_still_has_its_end_label() {
 }
 
 #[test]
-fn end_labels_print_compact_figures_keep_names_whole_or_drop_them_and_no_line_is_filled() {
+fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_and_no_line_is_filled() {
     let kit = Kit::new();
     let cx = kit.cx();
     let play = H1936 + 400 * 24;
@@ -247,13 +251,25 @@ fn end_labels_print_compact_figures_keep_names_whole_or_drop_them_and_no_line_is
         assert!(label("ITA").printed.contains("2,961,060"), "the spoken figure stays exact: {}", label("ITA").printed);
         for e in &d.layout.labels {
             if let Some(n) = &e.name {
-                assert_eq!(n.width, cx.shape(&e.full_name, kit.styles.time_chart.end_label_font, None).width, "at {width} px {} is named in full or not at all", e.full_name);
+                let said = glyphs(n);
+                let whole = said == e.full_name;
+                let cut = said.strip_suffix('\u{2026}').is_some_and(|head| e.full_name.starts_with(head) && e.full_name[head.len()..].starts_with(' '));
+                assert!(whole || cut, "at {width} px {} is named in full or cut after a whole word: {said}", e.full_name);
             }
         }
         assert!(d.layout.lines.iter().all(|l| !l.area), "lines are plain: even the followed country gets no fill under its line");
     }
-    let narrow = draw(&kit, &m, None, &ChartState::default(), 340.0, 320.0);
-    assert!(narrow.layout.labels.iter().any(|e| e.name.is_none()), "a name that does not fit at 340 px is dropped whole, leaving its swatch");
+    let cuts = (17..40).map(|step| draw(&kit, &m, None, &ChartState::default(), step as f32 * 20.0, 320.0)).filter(|d| d.layout.labels.iter().any(|e| e.name.as_ref().is_some_and(|n| glyphs(n) != e.full_name))).count();
+    assert!(cuts > 0, "between the widths where a name fits whole and where none fits, it is cut after a whole word");
+
+    let mut b = TimeChartBuilder::share(H1936, play, "Popularity", Format::Integer);
+    b.line("F", who("Fascist", 0)).reading(play, known(64));
+    b.line("N", who("Unaligned", 1)).reading(play, known(31));
+    let share = b.build().unwrap().into_model();
+    for width in [800.0, 340.0, 200.0] {
+        let d = draw(&kit, &share, None, &ChartState::default(), width, 320.0);
+        assert!(d.layout.labels.iter().all(|e| e.name.is_some() || e.art.is_some()), "at {width} px every area label names its band, or is left to the hover: {:?}", d.layout.labels.iter().map(|e| (&e.full_name, e.name.is_some())).collect::<Vec<_>>());
+    }
 }
 
 #[test]
