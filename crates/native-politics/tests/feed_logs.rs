@@ -459,7 +459,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     };
     assert_eq!(tip(&model, bridge, "Lifecycle").as_deref(), Some("30-day timer \u{b7} 30 days left"), "a running decision's lifecycle line");
     assert_eq!(tip(&model, bridge, "Content Identity").as_deref(), Some("synth_dec_bridge"));
-    assert_eq!(tip(&model, bridge, "Failure observed"), None);
+    assert_eq!(tip(&model, bridge, "Failure Observed"), None);
     let detail = model.rows().info(bridge).detail.clone().expect("a decision row opens the decision window");
     assert_eq!(&*detail.detail, native_politics::feed_log_views::DECISION_DETAIL);
     let position = page.rows.iter().find(|row| (row.occurrence.born, row.occurrence.id) == (1, 0)).unwrap().position;
@@ -468,7 +468,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
     assert_eq!(widget_table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
     assert_eq!(tip(&model, mission, "Lifecycle").as_deref(), Some("Failed \u{b7} Timed out the same day"), "a timed-out mission's lifecycle line");
-    assert_eq!(tip(&model, mission, "Failure observed"), Some(widget_core::date::format_date_time(2)), "the hour the failure was recorded");
+    assert_eq!(tip(&model, mission, "Failure Observed"), Some(widget_core::date::format_date_time(2)), "the hour the failure was recorded");
     let aborted = model.rows().position(&RowKey::from("2-3")).expect("the aborted mission's row");
     assert_eq!(widget_table::exact_text(&model, aborted, model.column("status").unwrap()), "Aborted");
 
