@@ -747,7 +747,7 @@ fn note_beside_transport(items: &mut Vec<Placed>, text: &str, (w, h): (f32, f32)
     } else {
         return;
     };
-    let y = (super::mid(j.y0, j.y1) - h / 2.0).round();
+    let y = (super::mid(j.y0, j.y1) - super::mid(0.0, h)).round();
     items.push(Placed { kind: Kind::Text { text: text.to_owned(), role, ink: Ink::Quiet }, rect: Rect::new(x.round(), y, x.round() + w, y + h), zone: Zone::Bar, owner: None, parent: Some(row_at), clip: None });
 }
 

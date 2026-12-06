@@ -1950,7 +1950,7 @@ impl Followers {
     pub(crate) fn scaled(self, ms: impl Fn(u32) -> u32) -> Self {
         Self {
             rank_follower: RankFollower { interval_count: self.rank_follower.interval_count, min_ms: ms(self.rank_follower.min_ms), max_ms: ms(self.rank_follower.max_ms) },
-            rank_cue: RankCue { show_ms: ms(self.rank_cue.show_ms), fade_ms: ms(self.rank_cue.fade_ms), jump_ms: ms(self.rank_cue.jump_ms), jump_hour_count: self.rank_cue.jump_hour_count },
+            rank_cue: RankCue { show_ms: ms(self.rank_cue.show_ms), fade_ms: ms(self.rank_cue.fade_ms), jump_ms: ms(self.rank_cue.jump_ms), jump_hour_count: self.rank_cue.jump_hour_count, lift_overlap: self.rank_cue.lift_overlap },
             axis_follower: AxisFollower { grow_ratio: self.axis_follower.grow_ratio, shrink_ratio: self.axis_follower.shrink_ratio, shrink_delay_ms: ms(self.axis_follower.shrink_delay_ms) },
             bar_follower: BarFollower { settle_ms: ms(self.bar_follower.settle_ms) },
         }
@@ -1959,7 +1959,7 @@ impl Followers {
 
 pub(crate) const FOLLOWERS: Followers = Followers {
     rank_follower: RankFollower { interval_count: 2, min_ms: 520, max_ms: 520 },
-    rank_cue: RankCue { show_ms: 2600, fade_ms: 220, jump_ms: 260, jump_hour_count: 96 },
+    rank_cue: RankCue { show_ms: 2600, fade_ms: 220, jump_ms: 260, jump_hour_count: 96, lift_overlap: 0.5 },
     axis_follower: AxisFollower { grow_ratio: 0.4, shrink_ratio: 0.18, shrink_delay_ms: 400 },
     bar_follower: BarFollower { settle_ms: 200 },
 };
@@ -1977,6 +1977,7 @@ pub struct RankCue {
     pub fade_ms: u32,
     pub jump_ms: u32,
     pub jump_hour_count: u32,
+    pub lift_overlap: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
