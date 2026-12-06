@@ -469,9 +469,9 @@ fn note(m: &mut Menu<'_>, text: &str) {
     m.wrapped(text, TypeRole::Label, ink);
 }
 
-fn path_field(m: &mut Menu<'_>, id: egui::Id, draft: &mut String, placeholder: &str) -> egui::Response {
+fn path_field(m: &mut Menu<'_>, id: egui::Id, draft: &mut String, name: &str, placeholder: &str) -> egui::Response {
     let width = m.kit.c.settings_path_width;
-    m.boxed(Style { size: taffy::Size { width: length(width), height: auto() }, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| m.field(id, draft, placeholder, placeholder, None))
+    m.boxed(Style { size: taffy::Size { width: length(width), height: auto() }, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| m.field(id, draft, name, placeholder, None))
 }
 
 fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &mut BTreeMap<Folder, String>, width: f32, acts: &mut Vec<Act>) {
@@ -518,7 +518,7 @@ fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: 
                 if !focused && *draft != saved {
                     draft.clone_from(&saved);
                 }
-                let response = path_field(m, id, draft, NONE_CHOSEN);
+                let response = path_field(m, id, draft, folder.label(), NONE_CHOSEN);
                 if response.lost_focus() && draft.trim() != saved {
                     let typed = draft.trim();
                     change(acts, folder.with(settings, (!typed.is_empty()).then(|| PathBuf::from(typed))));
@@ -956,7 +956,7 @@ fn about(m: &mut Menu<'_>, app: &App, settings: &Settings, inputs: &Inputs<'_>, 
                 let id = egui::Id::new("export ffmpeg path");
                 let ctx = m.ctx();
                 let mut draft = ctx.data(|data| data.get_temp::<(String, String)>(id)).filter(|(at, _)| *at == saved).map_or_else(|| saved.clone(), |(_, draft)| draft);
-                let response = path_field(m, id.with("field"), &mut draft, FOUND_ON_PATH);
+                let response = path_field(m, id.with("field"), &mut draft, FFMPEG_PATH, FOUND_ON_PATH);
                 if response.lost_focus() && draft.trim() != saved {
                     let typed = draft.trim();
                     let mut next = settings.clone();
