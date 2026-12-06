@@ -21,6 +21,7 @@ pub struct Col {
     pub country_who: bool,
     pub names: bool,
     pub set: bool,
+    pub compact: bool,
 }
 
 impl Col {
@@ -332,6 +333,19 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
             }
         }
     }
+    let mut compacted = Vec::new();
+    if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
+        let mut figures: Vec<usize> = (0..shown.len()).filter(|&i| model.look(shown[i].0).kind == Kind::Figure && set(shown[i].0).is_none()).collect();
+        figures.sort_by_key(|&i| (Some(shown[i].0) == sorted, std::cmp::Reverse(model.look(shown[i].0).priority), i));
+        for i in figures {
+            if total(&shown) <= width {
+                break;
+            }
+            let (c, w) = &mut shown[i];
+            *w = w.min(compact_width(model, *c, sorted, drawn, cx));
+            compacted.push(*c);
+        }
+    }
     let mut hidden = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {
         while total(&shown) > width {
@@ -352,13 +366,6 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         }
     }
     let mut sized: Vec<(usize, f32)> = shown;
-    if total(&sized) > width && model.spec().narrow == NarrowMode::Hide {
-        for (c, w) in &mut sized {
-            if model.look(*c).kind == Kind::Figure && set(*c).is_none() {
-                *w = w.min(compact_width(model, *c, sorted, drawn, cx));
-            }
-        }
-    }
     let over = total(&sized) - width;
     if over > 0.0 && model.spec().narrow == NarrowMode::Hide {
         let st_min = st.slim_width;
@@ -453,7 +460,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
             pinned_w = x + width;
         }
         let country_who = shown_who == Some(c);
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c), set: set(c).is_some() });
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: names(c), set: set(c).is_some(), compact: compacted.contains(&c) });
         x += width;
     }
     Fit { cols, rank_w, markers, content: x, pinned_w, hidden }
