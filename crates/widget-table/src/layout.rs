@@ -333,7 +333,7 @@ pub struct TableLayout {
     pub sort: Option<(u16, Direction)>,
     pub nav: Vec<(usize, usize)>,
     pub foot: Option<Foot>,
-    pub fresh: Option<(Rect, ShapedText)>,
+    pub fresh: Option<(Rect, ShapedText, Stamp)>,
     pub density: Density,
     pub chrome: Stamp,
     pub head_keys: Vec<Arc<str>>,
@@ -700,7 +700,9 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             let text = cx.shape(FRESH, TypeRole::Label, None);
             let (w, h) = (text.width + st.action_pad_x + st.action_pad_x, st.action_height);
             let x = (f32::midpoint(body.x0, body.x1) - f32::midpoint(w, 0.0)).round();
-            (Rect::from_size(x, rows_top + st.bar_gap, w, h), text)
+            let rect = Rect::from_size(x, rows_top + st.bar_gap, w, h);
+            let stamp = old.as_ref().and_then(|o| o.fresh.as_ref()).filter(|(was, ..)| *was == rect).map_or_else(Stamp::fresh, |&(.., stamp)| stamp);
+            (rect, text, stamp)
         });
     let mut nav = old.as_mut().map(|o| std::mem::take(&mut o.nav)).unwrap_or_default();
     nav.clear();
