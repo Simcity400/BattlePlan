@@ -1301,7 +1301,7 @@ fn a_reply_that_writes_while_a_restart_waits_is_kept_and_the_install_waits_for_i
     use crate::files::{FilesEffect, FilesEvent, ImageUse, Job};
     let mut app = start();
     downloaded(&mut app);
-    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    let [AppEffect::Files(FilesEffect::Store { token, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::SidebarIcon("library".into()) }))).effects()[..] else { panic!() };
     assert!(!installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()), "a file job is in flight, so the install waits");
     let stored = app.step(AppEvent::Files(FilesEvent::Stored { token, image: "img-1".into() }));
     let effects = stored.clone().effects();
@@ -1481,7 +1481,7 @@ fn discarding_failed_notes_does_not_discard_a_later_setting() {
     let notes = app.step(AppEvent::Note(crate::session::NoteEdit::Rename(crate::session::RecordingId("r".into()), "Plan Z".into()))).effects();
     let Some(token) = notes.iter().find_map(|e| match e { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{notes:?}") };
     app.step(AppEvent::NotesWrite(SaveEvent::NotWritten(token, "The disk is full.".into())));
-    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::Backdrop }))).effects()[..] else { panic!() };
+    let [AppEffect::Files(FilesEffect::Store { token: file, .. })] = app.step(AppEvent::Files(FilesEvent::Start(Job::StoreImage { from: "/images/sky.png".into(), use_for: ImageUse::SidebarIcon("library".into()) }))).effects()[..] else { panic!() };
     app.step(AppEvent::Leave(Leave::Close));
     app.step(AppEvent::Leaving(LeavingEvent::Discard));
     let stored = app.step(AppEvent::Files(FilesEvent::Stored { token: file, image: "img-1".into() })).effects();
