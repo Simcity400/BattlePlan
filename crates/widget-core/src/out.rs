@@ -114,13 +114,14 @@ pub struct Ticks {
     pub origin: f32,
     pub sign: f32,
     pub gap: f32,
+    pub reach: f32,
     pub labels: Vec<TickLabel>,
     pub opacity: f32,
 }
 
 impl Ticks {
     pub fn placed(&self, scale: f32, shown: f32) -> Vec<Option<f32>> {
-        let end = self.origin + self.sign * shown * scale;
+        let end = self.origin + self.sign * (shown * scale + self.reach.max(0.0));
         let (lo, hi) = (self.origin.min(end), self.origin.max(end));
         let mut free = f32::NEG_INFINITY;
         let mut out = vec![None; self.labels.len()];

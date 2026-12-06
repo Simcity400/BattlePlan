@@ -24,12 +24,7 @@ pub fn value_axis(data: Option<(f64, f64)>, rule: &AxisRule, format: &Format, sm
     let free_count = if small { st.small_tick_count } else { st.wide_tick_count };
     let (lo, hi, count) = match (min, max, full, data) {
         (Some(lo), Some(hi), _, _) if hi > lo => (lo, hi, fixed_count),
-        (None, None, Some(full), d) if full > 0.0 => {
-            let step = full / f64::from(st.full_axis_step_count.max(1));
-            let top = d.map_or(0.0, |d| d.1);
-            let hi = if top > full { (top / step).ceil() * step } else { full };
-            (0.0, hi, fixed_count)
-        }
+        (None, None, Some(full), d) if full > 0.0 => (0.0, d.map_or(full, |d| d.1.max(full)), fixed_count),
         (_, _, _, Some((dlo, dhi))) => {
             let auto_lo = min.unwrap_or(dlo.min(0.0));
             let span = (dhi - auto_lo.min(0.0)).abs();

@@ -30,8 +30,6 @@ pub const PERIOD: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("running", "Running Total"), ("month", "Per Month")], default: "running" },
 };
 
-pub const NOTE: &str = "Counted when the game lists a sinking; a country is named as it was when the sinking was read.";
-
 pub const SPLIT: OptionSpec = OptionSpec {
     name: "split",
     label: "Split Bars By Kind",
@@ -110,7 +108,6 @@ fn race_bind(options: &Options) -> Bind {
         ranks: true,
         label: Some(Arc::from(measure)),
         unit: Some(Arc::from(unit_of(kind))),
-        info: Some(Arc::from(NOTE)),
         ..countries(bind, options)
     }
 }
@@ -126,7 +123,6 @@ fn mix_bind(options: &Options) -> Bind {
     Bind {
         label: Some(Arc::from(measure)),
         unit: Some(Arc::from(unit_of(kind))),
-        info: Some(Arc::from(NOTE)),
         ..views::common::mixed(Bind::shares(whole, parts), options)
     }
 }

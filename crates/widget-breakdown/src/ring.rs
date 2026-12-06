@@ -511,7 +511,9 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f3
     let Some(i) = line.row else {
         let rest = c.whole.rest.clone().expect("a rest line has a rest");
         crate::layout::missing_swatch(k("swatch"), sw, st.swatch_radius, cx, &mut marks);
-        marks.push(text_mark(k("name"), name_x, 0.0, h, cx.fit_label(facts::REST, st.name_font, name_w), ink.secondary));
+        if let Some(name) = cx.fit_words(facts::REST, st.name_font, name_w) {
+            marks.push(text_mark(k("name"), name_x, 0.0, h, name, ink.secondary));
+        }
         legend_value(c, &rest, value_right, h, k("value"), st.value_font, ink.primary, &mut marks);
         shown_as(&mut marks, &Arc::from(""), "unaccounted", Shown::Missing);
         return (marks, rest_spoken(c, &rest));
@@ -531,7 +533,9 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f3
     let name = widget_core::format::name_or_tag(facts::name_of(it.name), facts::country_of(&c.model.rows, &c.cols, i));
     let font = if line.depth == 0 { st.name_font } else { st.item_font };
     let name_ink = if name.look.is_missing() || f.look.is_missing() || line.depth > 0 { ink.secondary } else { ink.primary };
-    marks.push(text_mark(k("name"), name_x, 0.0, h, cx.fit_label(&name.drawn, font, name_w), name_ink));
+    if let Some(shaped) = cx.fit_words(&name.drawn, font, name_w) {
+        marks.push(text_mark(k("name"), name_x, 0.0, h, shaped, name_ink));
+    }
     shown(&mut marks, &subject, "name", name.look);
     if f.look.is_missing() {
         let t = cx.shape(&f.drawn, st.share_font, Some((share_right - value_left).max(0.0)));

@@ -168,16 +168,23 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
             } else {
                 out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
-            let t = cx.fit_label(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0));
             let tx = sw.x1 + l.swatch_gap;
-            out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, ink);
-            x = tx + t.width + l.entry_gap;
+            x = match cx.fit_words(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0)) {
+                Some(t) => {
+                    out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, ink);
+                    tx + t.width + l.entry_gap
+                }
+                None => sw.x1 + l.entry_gap,
+            };
         }
         if r == 0
             && let Some(n) = note
         {
-            let t = cx.fit_label(n, l.font, rect.width() * l.unit_max_ratio);
-            out.b.text(key.child("note"), Point::new((rect.x1 - t.width).round(), baseline(top, row_h, &t)), &t, ink);
+            if let Some(t) = cx.fit_words(n, l.font, rect.width() * l.unit_max_ratio) {
+                let x = (rect.x1 - t.width).round();
+                out.b.text(key.child("note"), Point::new(x, baseline(top, row_h, &t)), &t, ink);
+                out.node(scene_marks::Node::new(key.child("note"), scene_marks::Role::Label, Rect::new(x, top, x + t.width, top + row_h)).name(n.to_owned()));
+            }
         }
     }
 }
@@ -185,6 +192,39 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
 pub fn tick_label(tick: Decimal, format: &Format) -> String {
     let fixed = Fixed::new(tick.units, tick.scale).unwrap_or(Fixed::ZERO);
     format_shown(fixed, format).unwrap_or_else(|_| fixed.to_string())
+}
+
+fn significant(text: &str) -> String {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    digits.trim_end_matches('0').to_owned()
+}
+
+pub fn tick_labels(ticks: &[Decimal], format: &Format) -> Vec<String> {
+    let compact: Option<Vec<String>> = ticks
+        .iter()
+        .map(|d| {
+            let fixed = Fixed::new(d.units, d.scale).ok()?;
+            let c = crate::format::format_compact(fixed, format).ok()?;
+            (!c.compacted || significant(&c.text) == significant(&d.units.to_string())).then_some(c.text)
+        })
+        .collect();
+    let labels = compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect());
+    whole_ticks(labels)
+}
+
+fn zero_decimals(label: &str) -> Option<(usize, usize)> {
+    let dot = label.find('.')?;
+    let digits = label[dot + 1..].chars().take_while(char::is_ascii_digit).count();
+    (digits > 0 && label[dot + 1..dot + 1 + digits].bytes().all(|b| b == b'0')).then_some((dot, dot + 1 + digits))
+}
+
+fn whole_ticks(labels: Vec<String>) -> Vec<String> {
+    let cut: Vec<Option<(usize, usize)>> = labels.iter().map(|l| zero_decimals(l)).collect();
+    let fractional = labels.iter().zip(&cut).any(|(l, c)| c.is_none() && l.contains('.'));
+    if fractional || cut.iter().all(Option::is_none) {
+        return labels;
+    }
+    labels.into_iter().zip(cut).map(|(l, c)| c.map_or_else(|| l.clone(), |(a, z)| format!("{}{}", &l[..a], &l[z..]))).collect()
 }
 
 pub fn text_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, text: &ShapedText, x: f32, row: (f32, f32), ink: Color) -> Rect {

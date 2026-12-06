@@ -1944,6 +1944,13 @@ fn normalized_gaps(gaps: &[(i32, Option<i32>, Darkness, Arc<str>)], first: i32, 
     out
 }
 
+pub fn empty_chart(look: &Look, slice: &Slice, hour: i32, why: &str) -> Result<Valid<TimeChartModel>, String> {
+    let origin = origin(read_of(slice)?);
+    let mut b = TimeChartBuilder::lines(origin, hour.min(slice.through).max(origin), look.measure, look.format.clone());
+    b.empty(why);
+    b.build().map_err(|e| e.to_string())
+}
+
 pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     chart_with(look, Axis::Fitted, lines, slice, hour)
 }
@@ -2010,7 +2017,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         Form::Stacked => TimeChartBuilder::stacked(origin, hour.max(origin), look.measure, look.format.clone()),
         Form::Share => TimeChartBuilder::share(origin, hour.max(origin), look.measure, look.format.clone()),
     };
-    if look.step {
+    if look.step && form != Form::Lines {
         b.step();
     }
     match axis {

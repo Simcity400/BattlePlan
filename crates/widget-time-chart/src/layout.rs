@@ -6,7 +6,7 @@ use scene_style::{TimeChartStyle, TypeRole};
 use widget_core::ctx::Ctx;
 use widget_core::model::series::{BLOCK_HOURS, MAX_SHIFT};
 use widget_core::model::{Paint, RowKey};
-use widget_core::paint::{LegendEntry, legend_rows, tick_label};
+use widget_core::paint::{LegendEntry, legend_rows, tick_labels};
 use widget_core::{Art, AxisKey, Domain, Previous, Shown, capacity, stamp};
 
 use crate::axis::{TimeTick, ValueAxis, log_axis, time_ticks, value_axis};
@@ -461,23 +461,6 @@ impl ChartLayout {
     }
 }
 
-fn significant(text: &str) -> String {
-    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-    digits.trim_end_matches('0').to_owned()
-}
-
-fn tick_labels(ticks: &[Decimal], format: &widget_core::Format) -> Vec<String> {
-    let compact: Option<Vec<String>> = ticks
-        .iter()
-        .map(|d| {
-            let fixed = widget_core::Fixed::new(d.units, d.scale).ok()?;
-            let c = widget_core::format::format_compact(fixed, format).ok()?;
-            (!c.compacted || significant(&c.text) == significant(&d.units.to_string())).then_some(c.text)
-        })
-        .collect();
-    compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect())
-}
-
 pub(crate) fn date_chip(hour: i32, x: f32, l: &ChartLayout, prior: Option<&DateChip>, cx: &Ctx<'_>) -> DateChip {
     let st = &cx.styles.time_chart;
     let label = widget_core::date::format_day(hour);
@@ -549,7 +532,7 @@ fn line_look(model: &TimeChartModel, key: &RowKey, state: &ChartState, cx: &Ctx<
     if state.focus.as_ref().is_some_and(|f| f != key) {
         opacity *= st.dim_opacity;
     }
-    let area = spec.area && (spec.followed.is_none() || followed) || spec.followed.as_ref() == Some(key);
+    let area = spec.area && (spec.followed.is_none() || followed);
     (colour, width, opacity, area)
 }
 
@@ -708,7 +691,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 Some(e) => (e.value.clone(), e.value_ink),
                 None => {
                     let negative = v < 0.0;
-                    (cx.shape(&printed, TypeRole::Data, None), cx.ink(if negative { st.negative_value_ink } else { st.value_ink }))
+                    let drawn = match &p {
+                        Some(Answer::At { value, .. }) if spec.form != Form::Share => widget_core::format::format_value(value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() }).map_or_else(|_| printed.clone(), |f| f.drawn),
+                        _ => printed.clone(),
+                    };
+                    (cx.shape(&drawn, TypeRole::Data, None), cx.ink(if negative { st.negative_value_ink } else { st.value_ink }))
                 }
             };
             let art = model.art(k).cloned();
@@ -716,10 +703,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let art_w = if art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
             let show_name = art.is_none() || (spec.form != Form::Lines && !small);
             let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
-            let name = show_name.then(|| named(before, &full_name, st.end_label_width).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, Some(st.end_label_width))));
+            let name = show_name.then(|| named(before, &full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&full_name, st.end_label_font, None)));
             let name_w = name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
             let colour = line_look(model, k, state, cx).0;
-            labels.push(EndLabel { key: k.clone(), colour, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: st.end_label_width, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            labels.push(EndLabel { key: k.clone(), colour, art, unshown, full_name, name, value, value_ink, anchor: Tween::new(anchor_now, next_v), width: art_w + name_w + 0.0, shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
         for l in &mut labels {
             l.width += l.value.width;
@@ -911,12 +898,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let budget = (body.x1 - label_x).max(0.0);
     for l in &mut labels {
         if l.width > budget
-            && let Some(n) = &l.name
+            && let Some(n) = l.name.take()
         {
-            let room = budget - (l.width - n.width);
-            let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| e.key == l.key));
-            l.name = (room > 0.0).then(|| named(before, &l.full_name, room).unwrap_or_else(|| cx.shape(&l.full_name, st.end_label_font, Some(room)))).filter(|n| !n.glyphs.is_empty());
-            l.name_room = room;
+            l.width -= n.width + st.end_label_inner_gap;
+            l.name_room = 0.0;
         }
         l.width = l.width.min(budget);
         if let Some(p) = prior.as_ref().filter(|_| !jump)
