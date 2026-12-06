@@ -215,6 +215,19 @@ fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
     assert_eq!(q.layout().unwrap().visible[0].done_stamp, before, "at sub-pixel zoom with a gap, an hour later the finished tiles clear of the playhead are the same group");
 }
 
+#[test]
+fn every_drawn_tile_eases_its_place_and_ramp_colour_on_the_shared_follower() {
+    let kit = Kit::new();
+    let d = draw::<HeatLanes>(&kit, &convoy(140), None, &LanesState::default(), body(720.0, 220.0));
+    let tiles: Vec<_> = d.layout.visible.iter().flat_map(|p| p.done.iter().chain(&p.live)).filter(|t| !matches!(t.look, TileLook::Track | TileLook::Nothing)).collect();
+    assert!(tiles.iter().any(|t| matches!(t.look, TileLook::Ramp { .. })), "the case draws ramp tiles");
+    for t in tiles {
+        let e = d.picture.eased.iter().find(|e| !e.shift && e.to == t.rect.map(Rect::to_array)).unwrap_or_else(|| panic!("{:?} eases its place", t.target));
+        let shade = if let TileLook::Ramp { t } = t.look { t } else { 0.0 };
+        assert_eq!(e.shade, scene_marks::Tween::from(shade), "{:?} eases its colour from its recorded shade", t.target);
+    }
+}
+
 fn big(n: usize) -> Valid<LanesModel> {
     let s = jan_1936();
     let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));

@@ -64,6 +64,7 @@ pub enum Mark {
     Line { from: Point, to: Point, width: f32, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
     Wedge { area: Area, ink: Color },
+    Flip(Option<(Point, f32)>),
     Meter(MeterRow),
     Shown { field: Field, shown: Shown },
 }
@@ -168,9 +169,11 @@ impl Pen<'_, '_> {
         let st = &self.cx.styles.card;
         let (w, h) = (st.triangle_width, st.triangle_height);
         let xm = x + f32::midpoint(w, 0.0);
-        let (flat, apex) = if up { (cy + f32::midpoint(h, 0.0), cy - f32::midpoint(h, 0.0)) } else { (cy - f32::midpoint(h, 0.0), cy + f32::midpoint(h, 0.0)) };
+        let (flat, apex) = (cy + f32::midpoint(h, 0.0), cy - f32::midpoint(h, 0.0));
+        self.marks.push(Mark::Flip(Some((Point::new(xm, cy), if up { 1.0 } else { -1.0 }))));
         self.marks.push(Mark::Wedge { area: Area { x0: x, x1: xm, top0: flat, top1: apex, bottom: flat }, ink });
         self.marks.push(Mark::Wedge { area: Area { x0: xm, x1: x + w, top0: apex, top1: flat, bottom: flat }, ink });
+        self.marks.push(Mark::Flip(None));
     }
 }
 

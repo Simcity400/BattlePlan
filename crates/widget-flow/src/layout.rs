@@ -52,6 +52,7 @@ pub enum Mark {
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
+    Follow(Option<Tween<Point>>),
     Shown { field: &'static str, shown: Shown },
 }
 
@@ -481,6 +482,9 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         }
     };
     let row = g.bar;
+    let anchor = |g: &NodeGeo| Point::new(0.0, if e.side == Side::Centre { g.bar.0 } else { g.bar.0 + f32::midpoint(g.bar.1, 0.0) });
+    let follows = c.then.map(|(t, _)| t.nodes[i]).filter(|_| glide.is_some());
+    pen.marks.push(Mark::Follow(Some(Tween::new(anchor(&g), anchor(&follows.unwrap_or(g))))));
     if e.side == Side::Centre {
         let room = (c.columns.right - c.columns.left - st.node_bar_width).max(0.0);
         let text = cx.fit_label(&name.drawn, st.name_font, room);
@@ -498,6 +502,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing() },
         );
     }
+    pen.marks.push(Mark::Follow(None));
     let slot = Rect::new(
         if e.side == Side::Right { x } else { c.columns.left - c.columns.left_label },
         g.slot.0,

@@ -1352,6 +1352,38 @@ fn a_gliding_flow_nodes_unaccounted_hatch_resolves_to_its_node() {
 }
 
 #[test]
+fn ribbons_and_bars_ease_on_the_shared_follower_and_each_label_follows_its_bar() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel((640.0, 260.0));
+    p.set_model(two_links(known(60), known(40), None), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(two_links(known(20), known(80), None), None);
+    p.rebuild(&cx, Fades::NONE);
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    p.pose(&cx, &tick);
+    let l = p.layout().unwrap();
+    let eased = &p.picture().eased;
+    let count = |ps: &[crate::Placed], f: fn(&Mark) -> bool| ps.iter().flat_map(|x| x.marks.iter()).filter(|m| f(m)).count();
+    let shapes = count(&l.links, |m| matches!(m, Mark::Band { .. })) + count(&l.nodes, |m| matches!(m, Mark::Rect { .. }));
+    assert_eq!(eased.iter().filter(|e| !e.shift).count(), shapes, "every ribbon and node bar is an eased mark");
+    assert_eq!(eased.iter().filter(|e| e.shift).count(), l.nodes.len(), "every node's label follows it");
+    let scene = p.scene();
+    let content = scene.transform(crate::marks::content_key()).unwrap();
+    let bar = bar_of(l, &node("B")).from;
+    let nudge = scene.draw_list().into_iter().find(|(r, _)| r.a == bar.to_array()).expect("B's bar is drawn").1.nudge;
+    let anchor = placed(l, &node("B")).marks.iter().find_map(|m| if let Mark::Follow(Some(at)) = m { Some(at.from) } else { None }).expect("B's label follows");
+    let key = eased.iter().find(|e| e.shift && e.to.from[1] == anchor.y).expect("B's label is eased").key;
+    let dy = scene.transform(key).unwrap().translate.y - content.translate.y;
+    let centre = f32::midpoint(nudge[1], nudge[3]);
+    assert!(centre.abs() > 0.5 && dy.abs() > 0.5 && dy.signum() == centre.signum(), "B moved, and its label trails with its bar instead of jumping ahead: bar {nudge:?}, label {dy}");
+    p.pose(&cx, &Clock { reduced: true, ..tick });
+    let dy = p.scene().transform(key).unwrap().translate.y - p.scene().transform(crate::marks::content_key()).unwrap().translate.y;
+    assert_eq!(dy, 0.0, "reduced motion puts the label where it is recorded at once");
+}
+
+#[test]
 fn a_gliding_flow_nodes_hatch_glides_with_its_bar() {
     let kit = Kit::new();
     let p = posed_panel(&kit, hatched_sources(60, 30, 40), hatched_sources(20, 10, 80), 0.75);

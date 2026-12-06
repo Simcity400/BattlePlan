@@ -339,6 +339,25 @@ fn a_hero_figure_keeps_its_state_and_a_change_it_cannot_prove_is_not_drawn_as_a_
 }
 
 #[test]
+fn a_change_wedge_is_drawn_upright_and_turned_by_its_eased_slot_so_a_reversal_turns_over_instead_of_snapping() {
+    let kit = Kit::new();
+    let wedge = |m: &CardModel| {
+        let d = draw(&kit, m, 640.0, 400.0);
+        let areas: Vec<scene_marks::Area> = hero_of(&d.layout, "div").drawn.marks.iter().filter_map(|mk| if let crate::Mark::Wedge { area, .. } = mk { Some(*area) } else { None }).collect();
+        let flips: Vec<_> = d.picture.eased.iter().filter(|e| e.shift).copied().collect();
+        assert_eq!(flips.len(), 1, "one wedge, one turning slot");
+        let turned = d.scene.transform(flips[0].key).unwrap().scale.y;
+        (areas, flips[0].to.from[3], turned)
+    };
+    let (up, up_turn, up_drawn) = wedge(&glance([known(412), known(1), known(2)], [known(400), known(1), known(2)]));
+    let (down, down_turn, down_drawn) = wedge(&glance([known(388), known(1), known(2)], [known(400), known(1), known(2)]));
+    assert_eq!(up.len(), 2);
+    assert_eq!(up, down, "both directions draw the same upright triangle");
+    assert_eq!((up_turn, down_turn), (1.0, -1.0), "the slot holds the direction, so the follower turns it over");
+    assert_eq!((up_drawn, down_drawn), (1.0, -1.0), "at rest a loss points down");
+}
+
+#[test]
 fn a_missing_figure_is_a_dash_in_the_drawing_and_keeps_its_typed_reason_in_the_tooltip() {
     let kit = Kit::new();
     let m = glance([unread(), known(1), known(2)], [known(400), known(1), known(2)]);
