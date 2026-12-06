@@ -36,7 +36,6 @@ pub fn idea_name(
     let Some(idea) = ideas.idea(token).map_err(|gap| gap.to_string())? else {
         return Ok(IdeaName::Key(token.to_owned()));
     };
-    let token = idea.token.as_str();
     if let Some(name) = idea.name.as_deref().filter(|name| !name.is_empty()) {
         return Ok(IdeaName::Key(name.to_owned()));
     }
@@ -46,16 +45,32 @@ pub fn idea_name(
             country.tag
         ));
     };
-    let civil_war = match (look.name_tag.is_empty(), look.civil_war) {
-        (true, _) => false,
-        (false, Ok(civil_war)) => civil_war,
+    match (look.name_tag.is_empty(), look.civil_war) {
+        (true, _) => named(ideas, names, localisation, idea, country, look, false),
+        (false, Ok(civil_war)) => named(ideas, names, localisation, idea, country, look, civil_war),
         (false, Err(reason)) => {
-            return Err(format!(
-                "{} is a dynamic country, and whether it is in civil war is not known: {reason}",
-                country.tag
-            ));
+            let at_peace = named(ideas, names, localisation, idea, country, look, false);
+            match named(ideas, names, localisation, idea, country, look, true) {
+                Ok(in_war) if at_peace.as_ref() == Ok(&in_war) => Ok(in_war),
+                _ => Err(format!(
+                    "{} is a dynamic country, and whether it is in civil war is not known: {reason}",
+                    country.tag
+                )),
+            }
         }
-    };
+    }
+}
+
+fn named(
+    ideas: &IdeaContent,
+    names: &NameLists,
+    localisation: &Localisation,
+    idea: &Idea,
+    country: IdeaCountry<'_>,
+    look: CountryLook<'_>,
+    civil_war: bool,
+) -> Result<IdeaName, String> {
+    let token = idea.token.as_str();
     if !civil_war {
         let own = format!("{}_{token}", country.tag);
         if localisation.get(&own).is_some() {
