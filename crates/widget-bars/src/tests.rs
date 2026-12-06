@@ -448,9 +448,10 @@ fn net_bars_show_the_in_out_pair_when_wide() {
     let m = b.build().unwrap();
     let wide = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 640.0, 240.0));
     assert!(wide.layout.geo.show_pair);
-    for fact in ["value", "caption", "in", "out"] {
+    for fact in ["value", "in", "out"] {
         assert_eq!(shown_as(&m, &wide.layout, "oil", fact), Some(Shown::Exact), "{fact}");
     }
+    assert_eq!(shown_as(&m, &wide.layout, "oil", "caption"), None, "a row's caption is read in its tooltip, not drawn on its line");
     assert_eq!(shown_as(&m, &wide.layout, "tungsten", "value"), Some(Shown::Withheld));
     let narrow = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 320.0, 220.0));
     assert!(!narrow.layout.geo.show_pair, "the in/out pair moves to the tooltip at minimum size");
