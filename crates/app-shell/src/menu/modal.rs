@@ -18,8 +18,9 @@ struct Session {
 pub struct Modal<'a> {
     pub id: Id,
     pub label: &'a str,
-    pub size: Vec2,
-    pub radius: RadiusRole,
+    pub width: f32,
+    pub height: Option<f32>,
+    pub radius: Option<RadiusRole>,
 }
 
 pub struct ModalResponse<R> {
@@ -79,17 +80,20 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
         }
     };
     let viewport = ctx.content_rect();
+    let typing = ctx.memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     let backdrop = egui::Area::new(modal.id.with("backdrop")).order(egui::Order::Middle).fixed_pos(viewport.min).constrain(false).show(ctx, |ui| ui.interact(viewport, modal.id.with("backdrop hit"), egui::Sense::click()));
     ctx.memory_mut(|memory| memory.set_modal_layer(backdrop.response.layer_id));
-    let size = modal.size;
-    let shape = Surface { id: modal.id, label: modal.label, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(size.x), min_width: size.x, max_height: Some(size.y), interactable: true, scrim: true, radius: modal.radius };
+    let width = modal.width;
+    let shape = Surface { id: modal.id, label: modal.label, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: modal.height, interactable: true, scrim: true, radius: modal.radius, elevation: Some(c.modal_elevation) };
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
-    let centred = egui::Align2::CENTER_CENTER.align_size_within_rect(size, viewport).min.round();
-    let place = |_: Vec2| egui::pos2(centred.x, centred.y + rise);
-    let Hosted { inner, rect, scope, laid, origin, .. } = surface(ctx, &kit, &shape, scope, opacity, place, |m| {
-        m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(size.y) }, ..super::build::column(0.0) }, add)
-    });
-    let escape = !scope.escape_consumed && ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    let place = |estimated: Vec2| {
+        let centred = egui::Align2::CENTER_CENTER.align_size_within_rect(Vec2::new(width, modal.height.unwrap_or(estimated.y)), viewport).min.round();
+        egui::pos2(centred.x, centred.y + rise)
+    };
+    let height = modal.height.map_or_else(taffy::prelude::auto, taffy::prelude::length);
+    let Hosted { inner, rect, scope, laid, origin, .. } = surface(ctx, &kit, &shape, scope, opacity, place, |m| m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height }, ..super::build::column(0.0) }, add));
+    let above = super::sheets(ctx).iter().skip_while(|sheet| sheet.id != modal.id).skip(1).any(|sheet| sheet.layer.order != egui::Order::Tooltip);
+    let escape = !scope.escape_consumed && !typing && !above && ctx.input(|input| input.key_pressed(egui::Key::Escape));
     let dismissed = escape || (!just_opened && !scope.keep_open && backdrop.inner.clicked());
     if dismissed {
         closed(ctx, modal.id);
@@ -102,4 +106,15 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
         ctx.data_mut(|data| data.insert_temp(session_key, Session { opened_at, last_frame: frame_nr, opener }));
     }
     ModalResponse { inner, rect, dismissed, laid, origin }
+}
+
+pub fn dialog<R>(ctx: &egui::Context, kit: &Kit, id: Id, title: &str, add: impl FnOnce(&mut Menu<'_>) -> R) -> ModalResponse<R> {
+    let c = kit.c;
+    let width = fitted(ctx, kit, Vec2::new(c.modal_width, c.popover_min_size)).x;
+    modal(ctx, kit, &Modal { id, label: title, width, height: None, radius: Some(c.overlay_radius) }, |m| {
+        m.boxed(taffy::Style { padding: super::build::pad(c.modal_pad_x, c.modal_pad_y), ..super::build::column(c.popover_gap) }, |m| {
+            m.wrapped(title, c.heading_font, c.overlay_ink);
+            add(m)
+        })
+    })
 }

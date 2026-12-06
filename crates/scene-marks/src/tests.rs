@@ -3865,3 +3865,27 @@ fn reach_span_extends_only_its_axis_and_later_mark_wins_on_overlap() {
     assert_eq!(scene.hit(Point::new(30.0, 102.0)), None);
     assert_eq!(scene.extent(Key::of("first")), Some(Rect::new(20.0, 200.0, 60.0, 230.0)));
 }
+
+#[test]
+fn inks_name_where_each_solid_colour_is_painted_through_slots_and_clips_and_skip_ramps() {
+    let (fill, line, other) = (Color::hex(0x3d8bf0), Color::hex(0xe0e4ea), Color::hex(0x101214));
+    let mut b = SceneBuilder::new();
+    let s = b.slot(Key::of("moved"), Transform::translate(30.0, 40.0));
+    b.set_slot(s);
+    b.rect(Key::of("framed"), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(fill).stroke(1.0, line));
+    b.set_slot(SlotId::NONE);
+    let clip = b.clip(Rect::new(0.0, 0.0, 15.0, 100.0));
+    b.set_clip(clip);
+    b.rect(Key::of("cut"), Rect::new(10.0, 0.0, 30.0, 10.0), &RectStyle::fill(other));
+    b.set_clip(ClipId::WIDGET);
+    b.rect(Key::of("unseen"), Rect::new(0.0, 60.0, 10.0, 70.0), &RectStyle::fill(Color::TRANSPARENT));
+    let mut scene = Scene::new();
+    scene.reconcile(b.finish(), Fades::NONE);
+    let inks = scene.inks();
+    let framed = inks.iter().find(|(_, colours)| colours.contains(&fill)).expect("the framed rect is listed");
+    assert_eq!(framed.0, Rect::new(30.0, 40.0, 50.0, 50.0), "bounds follow the slot's move");
+    assert!(framed.1.contains(&line), "a stroked rect names its stroke colour too");
+    let cut = inks.iter().find(|(_, colours)| colours.contains(&other)).expect("the clipped rect is listed");
+    assert_eq!(cut.0, Rect::new(10.0, 0.0, 15.0, 10.0), "bounds stop at the clip");
+    assert_eq!(inks.len(), 2, "a transparent mark paints nothing: {inks:?}");
+}

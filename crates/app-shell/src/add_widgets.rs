@@ -313,7 +313,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
         events.push(PagesEvent::Query(String::new()));
     }
 
-    let config = crate::menu::Modal { id, label: TITLE, size: shape.size, radius: kit.c.catalogue_radius };
+    let config = crate::menu::Modal { id, label: TITLE, width: shape.size.x, height: Some(shape.size.y), radius: Some(kit.c.catalogue_radius) };
     let whole = Style { align_items: AlignItems::STRETCH, ..grow(row(0.0)) };
     let preview_key = id.with("preview");
     let tile_key = |kind: &str| id.with(("tile", kind));

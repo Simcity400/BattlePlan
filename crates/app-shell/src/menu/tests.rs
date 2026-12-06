@@ -186,11 +186,10 @@ fn a_menu_widens_to_its_longest_one_line_row_while_a_long_note_wraps_inside_it()
     assert!(shown.height() > kit.tokens.type_scale.get(scene_style::TypeRole::Label).line_height * 1.5, "the note wraps: {shown:?}");
 }
 
-
 fn hovered_tip(modal_open: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
     let (ctx, kit) = (ctx(), kit());
     let ghost = Id::new("test ghost");
-    let shape = Modal { id: Id::new("test modal"), label: "Test Modal", size: egui::vec2(600.0, 400.0), radius: scene_style::RadiusRole::Overlay };
+    let shape = Modal { id: Id::new("test modal"), label: "Test Modal", width: 600.0, height: Some(400.0), radius: Some(scene_style::RadiusRole::Overlay) };
     let menu = Id::new("test menu");
     let frame = |time: f64, events: Vec<egui::Event>| {
         let mut button = egui::Rect::NOTHING;
@@ -219,56 +218,89 @@ fn hovered_tip(modal_open: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
 #[test]
 fn a_tooltip_inside_a_modal_sits_at_its_control_and_one_inside_a_menu_sits_beside_the_menu() {
     let (shown, button, modal) = hovered_tip(true);
-    let words = Mono.width("Add Bars", &kit().tokens.type_scale.get(scene_style::TypeRole::Label));
-    assert!(shown.width() >= words + 2.0 * kit().c.text_tooltip_pad_x - 0.5, "the tooltip is wide enough for its words: {shown:?} for {words}");
     assert!(shown.intersects(modal) && shown.right() < modal.right(), "inside a modal the tooltip is not pushed beside the modal: {shown:?} for {modal:?}");
     assert!((shown.center().x - button.center().x).abs() < 1.0 && shown.top() >= button.bottom(), "it sits under its button: {shown:?} for {button:?}");
     let (shown, _, menu) = hovered_tip(false);
     assert!(!shown.intersects(menu) && shown.left() >= menu.right(), "inside a menu the tooltip sits beside the menu: {shown:?} for {menu:?}");
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Over {
-    Nothing,
-    Menu,
-    Modal,
-}
-
-fn field_clip(over: Over) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
-    let (ctx, kit) = (ctx(), kit());
-    let field = egui::Rect::from_min_size(egui::pos2(20.0, 60.0), egui::vec2(300.0, 28.0));
-    let menu = Id::new("test menu");
-    let mut clip = egui::Rect::NOTHING;
-    for time in [0.0, 0.1, 0.2] {
-        ctx.run_ui(input(time, Vec::new()), |ui| {
-            clip = crate::components::uncovered_clip(ui, field);
-            match over {
-                Over::Nothing => {}
-                Over::Menu => {
-                    let opener = egui::Rect::from_min_size(egui::pos2(200.0, 20.0), egui::vec2(80.0, 24.0));
-                    let _ = popover(ui.ctx(), &kit, PopoverConfig::new(menu, AnchorRect::of(opener), "Test Menu"), |m| m.item_as(ids()[0], &MenuItem::new(LABELS[0])).clicked());
-                }
-                Over::Modal => {
-                    let shape = Modal { id: Id::new("test modal"), label: "Test Modal", size: egui::vec2(600.0, 400.0), radius: scene_style::RadiusRole::Overlay };
-                    let _ = modal(ui.ctx(), &kit, &shape, |m| {
-                        let ink = m.kit.c.overlay_ink;
-                        m.text("Body", scene_style::TypeRole::Body, ink);
-                    });
-                }
-            }
-        }).textures_delta.clear();
-    }
-    (field, clip, ctx.memory(|memory| memory.area_rect(menu)))
+#[test]
+fn a_field_under_an_overlay_keeps_only_the_band_the_overlay_leaves_whole_or_hides() {
+    let field = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(300.0, 130.0));
+    let at = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+    let left = |cover| host::uncovered(field, field, cover);
+    assert_eq!(left(at(400.0, 0.0, 500.0, 500.0)), field, "an overlay beside it leaves it whole");
+    assert!(!left(at(0.0, 0.0, 1000.0, 1000.0)).is_positive(), "a modal's scrim hides it");
+    assert_eq!(left(at(220.0, 50.0, 400.0, 300.0)), at(100.0, 100.0, 220.0, 130.0), "a menu over its right end leaves its left part");
+    assert_eq!(left(at(0.0, 50.0, 140.0, 300.0)), at(140.0, 100.0, 300.0, 130.0), "a menu over its left end leaves its right part");
+    assert_eq!(left(at(150.0, 50.0, 180.0, 300.0)), at(180.0, 100.0, 300.0, 130.0), "a menu across its middle leaves the larger side");
+    assert_eq!(left(at(50.0, 120.0, 400.0, 300.0)), at(100.0, 100.0, 300.0, 120.0), "a menu over its lower edge leaves the band above");
+    assert_eq!(left(at(250.0, 120.0, 400.0, 300.0)), at(100.0, 100.0, 250.0, 130.0), "a menu over one corner leaves the largest band clear of it");
+    let after_one = left(at(220.0, 50.0, 400.0, 300.0));
+    assert_eq!(host::uncovered(after_one, field, at(0.0, 50.0, 140.0, 300.0)), at(140.0, 100.0, 220.0, 130.0), "two menus each take their end");
 }
 
 #[test]
-fn an_egui_field_under_a_menu_is_clipped_to_its_uncovered_part_and_under_a_modal_is_hidden() {
-    let (field, clip, _) = field_clip(Over::Nothing);
-    assert_eq!(clip, field, "with no overlay open the field draws whole");
-    let (field, clip, menu) = field_clip(Over::Menu);
-    let menu = menu.expect("the menu is shown");
-    assert!(menu.intersects(field), "the menu opens over the field: {menu:?} {field:?}");
-    assert!(clip.is_positive() && !clip.intersect(menu).is_positive() && clip.left() == field.left(), "the field keeps only the part left of the menu: {clip:?} beside {menu:?}");
-    let (_, clip, _) = field_clip(Over::Modal);
-    assert!(!clip.is_positive(), "under a modal's scrim the field draws nothing: {clip:?}");
+fn a_tooltip_with_no_minimum_width_fits_its_short_text_and_wraps_long_text_at_its_cap() {
+    let kit = kit();
+    let text = Text { tokens: &kit.tokens, measure: &Mono };
+    let role = scene_style::TypeRole::Label;
+    let laid_for = |words: &str| {
+        let nodes = vec![
+            Node { key: Id::new("root"), parent: None, style: build::column(0.0), kind: Kind::Box },
+            Node { key: Id::new("cap"), parent: Some(0), style: taffy::Style { max_size: taffy::Size { width: taffy::prelude::length(200.0), height: taffy::prelude::auto() }, ..build::column(0.0) }, kind: Kind::Box },
+            Node { key: Id::new("tip"), parent: Some(1), style: taffy::Style { flex_shrink: 1.0, min_size: taffy::Size { width: taffy::prelude::length(0.0), height: taffy::prelude::auto() }, ..Default::default() }, kind: Kind::Text { text: words.to_owned(), role, ink: kit.c.overlay_ink, lines: Lines::Wrap(usize::MAX), dim: false } },
+        ];
+        lay_out(&nodes, Bounds { width: None, min_width: 0.0, max: (2000.0, 2000.0) }, &text, &|_| 0.0).get(Id::new("tip")).expect("the tip is laid out").rect
+    };
+    let short = "Text Primary";
+    let fits = laid_for(short);
+    assert!((fits.width() - Mono.width(short, &kit.tokens.type_scale.get(role)).ceil()).abs() < 0.5, "a short tip is as wide as its words: {fits:?}");
+    let long = laid_for("A tooltip long enough to run past the cap its surface sets, so it has to wrap.");
+    assert!(long.width() <= 200.5 && long.height() > kit.tokens.type_scale.get(role).line_height * 1.5, "a long tip wraps at the cap: {long:?}");
+}
+
+#[test]
+fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_disappears() {
+    let (ctx, kit) = (ctx(), kit());
+    let text_at = egui::pos2(60.0, 76.0);
+    let frame = |modal_open: bool| {
+        let out = ctx.run_ui(input(0.0, Vec::new()), |ui| {
+            ui.painter().text(text_at, egui::Align2::LEFT_TOP, "typed under the overlay and running well past its right edge", egui::FontId::proportional(14.0), egui::Color32::WHITE);
+            let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)));
+            let _ = popover(ui.ctx(), &kit, PopoverConfig::new(Id::new("cover menu"), anchor, "Cover Menu"), |m| {
+                m.item(&MenuItem::new("Over The Text"));
+            });
+            if modal_open {
+                let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("cover modal"), label: "Cover Modal", width: 200.0, height: Some(120.0), radius: None }, |m| m.space(10.0));
+            }
+            super::host::cover(ui.ctx());
+        });
+        let menu = sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("cover menu")).map(|sheet| egui_rect(sheet.rect())).expect("the menu is shown");
+        let text = out.shapes.into_iter().find(|clipped| matches!(clipped.shape, egui::Shape::Text(_))).expect("the text is painted");
+        (menu, text.clip_rect, text.shape.visual_bounding_rect())
+    };
+    frame(false);
+    let (menu, clip, bounds) = frame(false);
+    assert!(bounds.intersects(menu), "the test text lies under the menu: {bounds:?} {menu:?}");
+    assert!(!clip.intersects(menu), "the text is cut back clear of the menu: {clip:?} {menu:?}");
+    assert!(clip.intersect(bounds).is_positive(), "the uncovered side of the text still shows: {clip:?}");
+    frame(true);
+    let (_, clip, bounds) = frame(true);
+    assert!(!clip.intersect(bounds).is_positive(), "under a modal's scrim the text is hidden: {clip:?}");
+}
+
+#[test]
+fn a_modal_sheet_lifts_with_the_modal_elevation_and_a_full_window_one_has_square_corners() {
+    let (ctx, kit) = (ctx(), kit());
+    let run = |radius| {
+        let _ = ctx.run_ui(input(0.0, Vec::new()), |ui| {
+            let _ = super::modal(ui.ctx(), &kit, &Modal { id: Id::new("lift modal"), label: "Lift", width: 300.0, height: Some(200.0), radius }, |m| m.space(10.0));
+        });
+        sheets(&ctx).into_iter().find(|sheet| sheet.id == Id::new("lift modal")).expect("the modal is shown")
+    };
+    let sheet = run(Some(kit.c.overlay_radius));
+    assert_eq!(sheet.elevation, Some(kit.c.modal_elevation));
+    assert!(sheet.scrim.is_some());
+    assert_eq!(run(None).radius, None, "a full-window modal keeps square corners");
 }

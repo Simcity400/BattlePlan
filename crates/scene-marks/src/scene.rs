@@ -3,7 +3,7 @@ use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRang
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{BandEdges, Key, Nudge, Point, Rect, Transform, Tween, Wave};
+use crate::{BandEdges, Color, Key, Nudge, Point, Rect, Transform, Tween, Wave};
 
 fn fresh_epoch() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -1584,6 +1584,35 @@ impl Scene {
                 if !covered {
                     out.push((p, o.key));
                 }
+            }
+        }
+        out
+    }
+
+    pub fn inks(&self) -> Vec<(Rect, Vec<Color>)> {
+        use crate::record::{flag, kind};
+        let mut laid: std::collections::HashMap<u32, Rect> = std::collections::HashMap::new();
+        for st in self.marks.values() {
+            if let Some(rect) = st.laid {
+                laid.extend(st.pool.iter().map(|&i| (i, rect)));
+            }
+        }
+        let mut out = Vec::new();
+        for &i in &self.order {
+            let r = &self.pool[i as usize];
+            let colours: Vec<Color> = match r.kind {
+                _ if r.flags & flag::RAMP != 0 => continue,
+                kind::RECT if r.b[1] > 0.0 => vec![Color(r.color), Color(r.color2)],
+                kind::RECT => vec![Color(r.color)],
+                kind::GLYPH | kind::CAPSULE | kind::TRAPEZOID | kind::SECTOR | kind::HATCH | kind::BAND => vec![Color(r.color)],
+                _ => continue,
+            };
+            let colours: Vec<Color> = colours.into_iter().filter(|colour| colour.a() > 0).collect();
+            let t = self.slot_transform(r.slot);
+            let Some(rect) = crate::pick::bounds(r, &t, Some(self.fraction), laid.get(&i).copied(), crate::Reach::EXACT) else { continue };
+            let rect = clipped(rect, self.clip_rect(r.clip));
+            if !colours.is_empty() && !rect.is_empty() {
+                out.push((rect, colours));
             }
         }
         out

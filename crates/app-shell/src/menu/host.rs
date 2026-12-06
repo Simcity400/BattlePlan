@@ -56,6 +56,57 @@ pub fn sheets(ctx: &egui::Context) -> Vec<Sheet> {
     ctx.data(|data| data.get_temp::<Shown>(shown_id())).filter(|shown| shown.pass.saturating_add(1) >= pass).map(|shown| shown.sheets.into_iter().flatten().collect()).unwrap_or_default()
 }
 
+pub(super) fn uncovered(clip: egui::Rect, bounds: egui::Rect, cover: egui::Rect) -> egui::Rect {
+    let shown = bounds.intersect(clip);
+    if !shown.intersects(cover) {
+        return clip;
+    }
+    let sides = [
+        egui::Rect::from_min_max(clip.min, egui::pos2(clip.max.x.min(cover.min.x), clip.max.y)),
+        egui::Rect::from_min_max(egui::pos2(clip.min.x.max(cover.max.x), clip.min.y), clip.max),
+        egui::Rect::from_min_max(clip.min, egui::pos2(clip.max.x, clip.max.y.min(cover.min.y))),
+        egui::Rect::from_min_max(egui::pos2(clip.min.x, clip.min.y.max(cover.max.y)), clip.max),
+    ];
+    sides.into_iter().filter(|side| side.is_positive()).max_by(|a, b| a.intersect(shown).area().total_cmp(&b.intersect(shown).area())).filter(|side| side.intersect(shown).is_positive()).unwrap_or(egui::Rect::NOTHING)
+}
+
+pub fn cover(ctx: &egui::Context) {
+    let shown = sheets(ctx);
+    if shown.is_empty() {
+        return;
+    }
+    let viewport = ctx.content_rect();
+    let mut layers = vec![egui::LayerId::background()];
+    layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| *layer != egui::LayerId::background()).collect::<Vec<_>>()));
+    ctx.graphics_mut(|graphics| {
+        for (at, sheet) in shown.iter().enumerate() {
+            let over = if sheet.scrim.is_some() { viewport } else { super::egui_rect(sheet.rect()) };
+            let above: Vec<egui::LayerId> = shown[at..].iter().map(|later| later.layer).collect();
+            for layer in layers.iter().filter(|layer| layer.order <= sheet.layer.order && !above.contains(layer)) {
+                let Some(list) = graphics.get_mut(*layer) else { continue };
+                let clips: Vec<egui::Rect> = list.all_entries().map(|clipped| uncovered(clipped.clip_rect, clipped.shape.visual_bounding_rect(), over)).collect();
+                for (index, clip) in clips.into_iter().enumerate() {
+                    list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| clipped.clip_rect = clip);
+                }
+            }
+        }
+    });
+}
+
+fn outlines_id() -> Id {
+    Id::new("menu outlines")
+}
+
+pub fn outline(ctx: &egui::Context, rects: Vec<egui::Rect>) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(outlines_id(), (pass, rects)));
+}
+
+pub fn outlines(ctx: &egui::Context) -> Vec<scene_marks::Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<(u64, Vec<egui::Rect>)>(outlines_id())).filter(|(at, _)| at.saturating_add(1) >= pass).map(|(_, rects)| rects.into_iter().map(super::from_egui).collect()).unwrap_or_default()
+}
+
 pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
     ctx.data(|data| data.get_temp::<Arc<Laid>>(laid_id(id)))
 }
@@ -87,7 +138,8 @@ pub struct Surface<'a> {
     pub max_height: Option<f32>,
     pub interactable: bool,
     pub scrim: bool,
-    pub radius: RadiusRole,
+    pub radius: Option<RadiusRole>,
+    pub elevation: Option<scene_style::ElevationRole>,
 }
 
 pub struct Hosted<R> {
@@ -145,7 +197,7 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     let rect = egui::Rect::from_min_size(origin, Vec2::new(laid.size.0, laid.size.1));
     ctx.data_mut(|data| data.insert_temp(laid_id(surface.id), Arc::clone(&laid)));
     let scrim = surface.scrim.then(|| super::from_egui(viewport));
-    fill(ctx, slot, Sheet { id: surface.id, origin: (origin.x, origin.y), laid: Arc::clone(&laid), opacity, radius: surface.radius, scrim });
+    fill(ctx, slot, Sheet { id: surface.id, origin: (origin.x, origin.y), laid: Arc::clone(&laid), opacity, radius: surface.radius, elevation: surface.elevation, scrim, layer });
     kit_ui::record_active(ctx, surface.id, Some(if surface.scrim { kit_ui::Overlay::Modal } else { kit_ui::Overlay::Popover }));
     Hosted { inner, rect, scope, layer, laid, origin }
 }
@@ -185,7 +237,8 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         max_height: config.max_height,
         interactable: true,
         scrim: false,
-        radius: c.overlay_radius,
+        radius: Some(c.overlay_radius),
+        elevation: None,
     };
     let place = |estimated: Vec2| {
         let base = kit_ui::popover_placement(&c, config.anchor, estimated, viewport, config.align);
