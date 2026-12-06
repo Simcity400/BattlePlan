@@ -347,7 +347,7 @@ fn a_narrow_table_sizes_figures_to_the_numbers_they_hold_before_it_hides_a_colum
     let build = |value: i64| {
         let mut t = TableBuilder::new(1);
         let name = t.who("item", "Equipment").pinned().id();
-        let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("Column {i}"), Format::Integer).priority(i + 1).id()).collect();
+        let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("V{i}"), Format::Integer).priority(i + 1).id()).collect();
         t.sort(cols[0], Direction::Descending);
         let mut r = t.row("A").who(name, Who::named("Light Tank"));
         for c in &cols {
