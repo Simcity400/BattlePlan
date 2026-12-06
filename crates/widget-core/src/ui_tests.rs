@@ -1079,6 +1079,105 @@ fn a_bar_eases_its_drawn_length_while_its_reading_and_axis_hold_the_recorded_val
 }
 
 #[test]
+fn an_axis_fitted_to_the_largest_bar_grows_with_that_bar_so_the_others_never_shrink_at_once() {
+    let k = kit();
+    let axis = AxisKey(scene_marks::Key::of("axis"));
+    let (lead, other) = (scene_marks::Key::of("lead"), scene_marks::Key::of("other"));
+    let build = |top: f32| {
+        let mut out: Out<()> = Out::new();
+        out.axis(Axis { key: axis, span: 200.0, target: top, data: Tween::from(top) });
+        for (key, value) in [(lead, top), (other, 50.0)] {
+            out.moving(Moving { key, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: Some((axis, 1.0)), opacity: 1.0 });
+            out.length(key, Tween::from(value));
+            out.b.rect(key.child("rect"), Rect::new(0.0, 0.0, value, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let drawn = |scene: &Scene, key, value: f32| scene.transform(key).unwrap().scale.x * value;
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = build(100.0);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert!((drawn(&scene, other, 50.0) - 100.0).abs() < 0.01, "at rest 50 of 100 fills half the span");
+    let (b, p) = build(200.0);
+    scene.reconcile(b, Fades::NONE);
+    let mut least = f32::INFINITY;
+    for _ in 0..90 {
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        let (o, l) = (drawn(&scene, other, 50.0), drawn(&scene, lead, 200.0));
+        assert!(l <= 200.0 + 0.01, "the leading bar never runs past the span: {l}");
+        least = least.min(o);
+    }
+    let first = {
+        let (b, p) = build(100.0);
+        let (mut scene, mut pose) = (Scene::new(), Pose::new());
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+        let (b, p) = build(200.0);
+        scene.reconcile(b, Fades::NONE);
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        drawn(&scene, other, 50.0)
+    };
+    assert!(first > 75.0, "one frame after the leader doubles, the other bar is still near its old length, not halved at once: {first} px of 100");
+    assert!((least - 50.0).abs() < 1.0, "it settles on its new share: {least}");
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert!((drawn(&scene, other, 50.0) - 50.0).abs() < 0.01, "a seek draws the recorded scale at once");
+}
+
+#[test]
+fn an_eased_mark_rides_its_row_and_trails_its_recorded_shape_by_a_nudge_that_snaps_on_seek_and_reduced_motion() {
+    use crate::out::Eased;
+    use crate::pose::seconds;
+    let k = kit();
+    let (row, bar, cell) = (scene_marks::Key::of("row"), scene_marks::Key::of("bar"), scene_marks::Key::of("cell"));
+    let build = |y: f32, x1: f32, t: f32| {
+        let mut out: Out<()> = Out::new();
+        out.moving(Moving { key: row, x: 0.0, y, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+        let rect = Tween::from(Rect::new(10.0, 2.0, x1, 8.0));
+        out.eased(Eased::rect(bar, row, rect));
+        out.b.rect(bar.child("rect"), rect, &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.eased(Eased::shade(cell, row, Tween::from(t)));
+        out.b.rect(cell.child("rect"), Rect::new(0.0, 0.0, 5.0, 5.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
+        out.finish()
+    };
+    let drawn_at = |scene: &Scene, x0: f32| scene.draw_list().into_iter().find(|(r, _)| r.a[0] == x0).expect("the mark is drawn").1;
+    let slot = |scene: &Scene, _: scene_marks::Key| drawn_at(scene, 10.0);
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 360.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let (b, p) = build(0.0, 50.0, 0.2);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!(slot(&scene, bar).nudge, [0.0; 4], "at rest the mark is drawn as recorded");
+    let (b, p) = build(40.0, 150.0, 0.8);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &tick, &k.tokens, &mut scene);
+    let s = slot(&scene, bar);
+    assert!(s.nudge[2] < 0.0 && s.nudge[2] > -100.0, "the far edge starts on its way from 50 to 150: nudged by {}", s.nudge[2]);
+    assert_eq!((s.nudge[0], s.nudge[1], s.nudge[3]), (0.0, 0.0, 0.0), "edges that did not change stay put");
+    assert_eq!(scene.transform(bar), scene.transform(row), "it rides its row's glide");
+    let shade = drawn_at(&scene, 0.0).shade;
+    assert!(shade < 0.0 && shade > -0.6, "the shade eases from 0.2 toward 0.8: nudged by {shade}");
+    let settle = seconds(k.tokens.followers.bar_follower.settle_ms);
+    let mut t = tick.dt;
+    while t < settle + tick.dt {
+        pose.apply(&p, &tick, &k.tokens, &mut scene);
+        t += tick.dt;
+    }
+    assert!(slot(&scene, bar).nudge[2].abs() < 2.0, "within the settle time it has caught up: {}", slot(&scene, bar).nudge[2]);
+    let (b, p) = build(40.0, 60.0, 0.1);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock { reduced: true, ..tick }, &k.tokens, &mut scene);
+    assert_eq!(slot(&scene, bar).nudge, [0.0; 4], "reduced motion draws the recorded shape at once");
+    let (b, p) = build(40.0, 120.0, 0.9);
+    scene.reconcile(b, Fades::NONE);
+    pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
+    assert_eq!(slot(&scene, bar).nudge, [0.0; 4], "a seek draws the recorded shape at once");
+}
+
+#[test]
 fn axis_tick_labels_never_overlap_while_the_axis_eases() {
     use crate::out::{TickLabel, Ticks};
     let labels: Vec<TickLabel> = (0..=8).map(|i| TickLabel { key: scene_marks::Key::of(("tick", i)), at: i as f32 * 250_000.0, width: 60.0 }).collect();
