@@ -467,6 +467,11 @@ fn stacked_parts_carry_inline_labels() {
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 480.0, 120.0));
     let dark = kit.cx().ink(ColourRole::SurfaceCanvas);
     assert!(d.layout.visible[0].marks.iter().any(|m| matches!(m, Mark::Text { text, ink, .. } if glyph_string(text) == "72%" && *ink == dark)), "a segment shows its share alone");
+    let mut p = panel(&kit, (480.0, 120.0));
+    p.set_model(m, None);
+    assert!(p.rebuild(&kit.cx(), Fades::NONE));
+    assert_eq!(p.picture().eased.len(), 2, "each segment eases to its own share, so the boundary between them moves smoothly");
+    assert!(p.picture().lengths.is_empty(), "a segmented row is not also stretched as a whole");
 }
 
 #[test]
