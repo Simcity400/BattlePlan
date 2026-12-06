@@ -25,7 +25,7 @@ pub const CONTINUOUS: i64 = 2;
 
 pub static FOCUS: Descriptor = Descriptor {
     name: "politics.focus",
-    version: 1,
+    version: 2,
     title: "National focus",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /current for the focus in progress (or the continuous focus, or none) and /done/<ordinal> for each completed focus in the order the recording lists them; a country with no focus row has no rows",
@@ -133,18 +133,24 @@ fn focus_look(names: &Names, definitions: &Definitions, token: &str, continuous:
         Ok(Some(details)) => {
             let name = names.text(&details.name_key);
             let short = name.text().map(|t| t.as_str()).unwrap_or(token);
-            let art = details.icon.ok().flatten().map(|sprite| dataset::art::sprite(&sprite, short));
+            let art = match details.icon {
+                Ok(Some(sprite)) => Some(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite(&sprite, short))),
+                Ok(None) => Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, short)),
+                Err(why) => Some(widget_core::Art::missing(short, &why)),
+            };
             FocusLook { name, duration: details.duration_fixed5, art }
         }
-        Ok(None) => FocusLook { name: names.text(token), duration: Ok(None), art: None },
+        Ok(None) => FocusLook { name: names.text(token), duration: Ok(None), art: Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, token)) },
         Err(why) if !continuous && why == NOT_OPENED => {
             let name = match definitions.focus(token) {
                 Ok(Some(focus)) => names.text(&focus.name_key),
                 Ok(None) | Err(_) => names.text(token),
             };
-            FocusLook { name, duration: Ok(None), art: None }
+            let short = name.text().map_or(token, |t| t.as_str());
+            let art = Some(widget_core::Art::missing(short, &why));
+            FocusLook { name, duration: Ok(None), art }
         }
-        Err(why) => FocusLook { name: names.text(token), duration: Err(why), art: None },
+        Err(why) => FocusLook { name: names.text(token), art: Some(widget_core::Art::missing(token, &why)), duration: Err(why) },
     }
 }
 

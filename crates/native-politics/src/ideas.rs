@@ -82,7 +82,7 @@ pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Tex
 
 pub static NAMES: Descriptor = Descriptor {
     name: "politics.idea-names",
-    version: 3,
+    version: 4,
     title: "Idea names",
     shape: Shape::Table,
     key: "#<idea> for the canonical entry, plus <TAG>/<idea> or <TAG>/<idea>@<character> where the holding country's look, art or advisor character differs from the canonical row",
@@ -116,7 +116,7 @@ pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Val
 
 pub static ACTIVE: Descriptor = Descriptor {
     name: "politics.active-ideas",
-    version: 3,
+    version: 4,
     title: "Ideas held",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /<idea>, the deterministic hash of the idea's token that keys politics.idea-names: one row for every idea the country holds at the hour",
@@ -383,7 +383,7 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
             partial(token, ADVISOR_NAME)
         };
         let short = name.text().map(|t| t.as_str()).unwrap_or(token);
-        let art = definitions.idea_icon(token, script_token.as_deref(), tag).ok().flatten().map(|asset| asset.art(short));
+        let art = idea_art(definitions, token, script_token.as_deref(), tag, short);
         return Look { name, kind: known(ADVISOR), category, slot: names.text(seat_slot), art, category_key, slot_key: known(seat_slot), description };
     }
     match definitions.idea(token) {
@@ -452,7 +452,7 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
                 (TextValue::NotRecorded(reason(UNCATEGORISED)), category, category_key, slot, slot_key)
             };
             let short = name.text().map(|t| t.as_str()).unwrap_or(token);
-            let art = definitions.idea_icon(token, None, tag).ok().flatten().map(|asset| asset.art(short));
+            let art = idea_art(definitions, token, None, tag, short);
             Look { name, kind, category, slot, art, category_key, slot_key, description }
         }
         Ok(None) => Look {
@@ -460,7 +460,7 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
             kind: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
             category: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
             slot: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
-            art: None,
+            art: Some(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, token)),
             category_key: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
             slot_key: TextValue::NotRecorded(reason(NOT_IN_CONTENT)),
             description,
@@ -478,6 +478,14 @@ fn look_of(names: &Names, definitions: &Definitions, token: &str, seat: Option<&
                 description,
             }
         }
+    }
+}
+
+fn idea_art(definitions: &Definitions, token: &str, character: Option<&str>, tag: Option<&str>, short: &str) -> Option<widget_core::Art> {
+    match definitions.idea_icon(token, character, tag) {
+        Ok(Some(asset)) => Some(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, asset.art(short))),
+        Ok(None) => Some(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, short)),
+        Err(why) => Some(widget_core::Art::missing(short, &why)),
     }
 }
 

@@ -34,7 +34,7 @@ fn content() -> FrameContent {
         icon: Some(Art::new("icon:army", "A")),
         summary: Some("Ranked by divisions".into()),
         country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None }),
-        views: Some(ViewSwitch { label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
+        views: Some(ViewSwitch { icon: crate::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
         measure: None,
@@ -83,17 +83,41 @@ fn the_header_collapses_in_its_four_stages_as_it_narrows() {
 fn the_view_switch_is_one_chip_naming_the_current_view_for_any_number_of_views_and_absent_for_one() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
-    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
+    let with = |choices: &[&str]| FrameContent { views: Some(ViewSwitch { icon: crate::Icon::ChartLine, label: "Army size view".into(), choices: choices.iter().map(|c| (*c).to_owned()).collect(), current: 1 }), ..content() };
     let views = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().filter(|p| matches!(p.control, FrameControl::ViewMenu)).collect::<Vec<_>>();
     for choices in [&["Race", "Lines"][..], &["Race", "Lines", "Mix"], &["Race", "Lines", "Mix", "Table"]] {
-        for width in [900.0, 420.0] {
+        for width in [900.0, 420.0, 380.0] {
             let placed = views(&with(choices), width);
             assert_eq!(placed.len(), 1, "{} views at {width} px are one chip", choices.len());
             assert!(matches!(&placed[0].look, frame::Look::Chip { chevron: true, .. }), "the chip opens the view menu: {:?}", placed[0]);
             assert_eq!(placed[0].name, "Army size view: Lines", "the chip is named for the switch and the current view");
+            let narrow = width < k.styles.frame.compact_width;
+            assert_eq!(
+                matches!(&placed[0].look, frame::Look::Chip { text: None, glyph: Some((_, crate::Icon::ChartLine)), .. }),
+                narrow,
+                "below the compact width the chip is the view's icon alone, above it the view's name: {width} px {:?}",
+                placed[0].look
+            );
         }
     }
     assert!(views(&with(&["Race"]), 900.0).is_empty(), "a single view draws no switch");
+}
+
+#[test]
+fn below_the_compact_width_every_header_chip_is_an_icon() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let held = FrameContent { time: Some(TimeChip::Held { hour: 24 * 365 * 4 }), ..content() };
+    let absent = FrameContent { country: Some(CountryChip { label: "Arvenia · Not at this date".into(), art: None, count: None }), time: Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false }), ..content() };
+    for c in [content(), held, absent] {
+        let wide = frame::layout(&c, 900.0, 300.0, true, &cx);
+        assert!(wide.controls.iter().any(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. })), "wide, the chips are named");
+        let l = frame::layout(&c, 380.0, 300.0, true, &cx);
+        for p in l.controls.iter().filter(|p| p.control != FrameControl::Menu) {
+            assert!(matches!(&p.look, frame::Look::Chip { text: None, .. }), "{:?} at 380 px is an icon alone: {:?}", p.control, p.look);
+            assert!(matches!(&p.look, frame::Look::Chip { flag: Some(_), .. } | frame::Look::Chip { mark: Some(_), .. } | frame::Look::Chip { glyph: Some(_), .. }), "{:?} still shows an icon", p.control);
+        }
+    }
 }
 
 #[test]
@@ -1203,14 +1227,14 @@ fn every_frame_hit_has_a_node_and_the_selection_and_summary_are_spoken() {
 }
 
 #[test]
-fn a_compact_reading_chip_without_a_spinner_keeps_a_label() {
+fn a_narrow_reading_chip_without_a_spinner_still_shows_a_mark() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let mut c = content();
     c.time = Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false });
     let l = frame::layout(&c, 180.0, 300.0, true, &cx);
     let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
-    assert!(matches!(&chip.look, frame::Look::Chip { text: Some(_), .. } | frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
+    assert!(matches!(&chip.look, frame::Look::Chip { mark: Some(_), .. }), "{:?}", chip.look);
 }
 
 #[test]

@@ -1194,7 +1194,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         Popover::Settings => base.width(c.widget_settings_width),
         Popover::View => {
             let views = own_views(&placement.view.kind);
-            base.width(kit.menu_width(ctx, views.iter().map(|(_, label)| label.as_str()).chain([popover_name(popover)]), false))
+            base.width(kit.menu_width(ctx, views.iter().map(|(_, label, _)| label.as_str()).chain([popover_name(popover)]), true))
         }
         Popover::Countries => base.width(c.widget_countries_width),
         Popover::Time => match (placement.time, shown) {
@@ -1451,9 +1451,9 @@ fn view_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut PopoverS
     ui.spacing_mut().item_spacing.y = kit.c.menu_item_gap;
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
-    for (other, label) in own_views(&placement.view.kind) {
+    for (other, label, icon) in own_views(&placement.view.kind) {
         let checked = other == placement.view;
-        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(&label).checked(checked).reserve_icon_slot(false));
+        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(&label).icon(icon).checked(checked));
         enabled_ids.push(response.id);
         if focus_target.is_none() || checked {
             focus_target = Some(response.clone());

@@ -22,7 +22,6 @@ pub const INCLUDE_UNKNOWN: OptionSpec = OptionSpec {
 pub const OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES];
 pub const BUTTERFLY_OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES, views::chart::RATIO];
 pub const COUNTRY_HEAD: &str = "Country";
-pub const KNOWN_TAKEN: &str = "Casualties Taken From Known Attackers";
 const READS: &[Read] = &[Read { dataset: &CASUALTY_TOTALS, params: &[] }];
 const NO_ROW: &str = "The recording holds no reading for this country at this hour.";
 const NO_NAME: &str = "The recording holds no name for this row.";
@@ -114,7 +113,7 @@ fn open_lower_bounds(entries: &[Entry]) -> usize {
         .count()
 }
 
-fn read_entries(table: &Table, include_unknown: bool) -> Result<Vec<Entry>, String> {
+fn read_entries(table: &Table, include_unknown: bool, by_dealt: bool) -> Result<Vec<Entry>, String> {
     let col = |key: &str| table.column(key).ok_or_else(|| format!("wars.casualty-totals holds no {key} column"));
     let (taken_col, dealt_col, unknown_col) = (col(TAKEN.key)?, col(DEALT.key)?, col(UNKNOWN.key)?);
     let (name_col, paint_col, art_col, tag_col, last_col) = (table.column(NAME.key), table.column(PAINT.key), table.column(ART.key), table.column(TAG.key), table.column(LAST_HOUR.key));
@@ -129,7 +128,7 @@ fn read_entries(table: &Table, include_unknown: bool) -> Result<Vec<Entry>, Stri
         let raw_unknown = value_of(table.cell(i, unknown_col), UNKNOWN_NOT_RECORDED);
         let taken = combine_taken(&raw_taken, &raw_unknown, include_unknown);
         let dealt = value_of(table.cell(i, dealt_col), NOT_SUMMED);
-        let rank = raw_taken;
+        let rank = if by_dealt { dealt.clone() } else { raw_taken };
         entries.push(Entry { key: row.key.clone(), tag, base_name, paint, art, last_hour, taken, dealt, rank });
     }
     Ok(entries)
@@ -149,7 +148,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         return Err(why.to_string());
     }
     let include_unknown = options.toggle(INCLUDE_UNKNOWN.name);
-    let all = read_entries(&state.table, include_unknown)?;
+    let all = read_entries(&state.table, include_unknown, butterfly)?;
     let chosen = options.countries(COUNTRIES.name);
     let follow_opt = options.country(FOLLOW.name);
     let mut selected: Vec<Entry> = Vec::new();
@@ -274,13 +273,10 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         if options.toggle(views::chart::RATIO.name) {
             b.ratio(RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS);
         }
-        let ranked = if include_unknown { KNOWN_TAKEN } else { TAKEN.label };
-        if !include_unknown {
-            b.ordered_by(Head::Left);
-        }
+        b.ordered_by(Head::Right);
         match options.count(TOP.name).filter(|_| chosen.is_empty()) {
-            Some(n) => b.foot(&widget_bars::top_by(n, ranked)),
-            None => b.foot(&widget_bars::chosen_by(ranked)),
+            Some(n) => b.foot(&widget_bars::top_by(n, DEALT.label)),
+            None => b.foot(&widget_bars::chosen_by(DEALT.label)),
         };
         b
     } else {

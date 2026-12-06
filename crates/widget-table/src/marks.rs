@@ -29,12 +29,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
         Mark::Art { rect, art: a, radius } => {
             if a.handle.is_empty() {
-                out.b.rect(key, *rect, &RectStyle::fill(cx.ink(cx.styles.frame.art_band)).radius(*radius));
-                let label = cx.shape(&a.short, TypeRole::Micro, Some(rect.width()));
-                if !label.truncated {
-                    let x = (rect.centre().x - f32::midpoint(label.width, 0.0)).round();
-                    out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(cx.styles.frame.art_label_ink));
-                }
+                widget_core::art::not_recorded(out, key, *rect, cx);
             } else {
                 art(out, key, *rect, a, *radius, cx);
             }

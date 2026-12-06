@@ -24,7 +24,7 @@ const COLUMNS: [ColumnSpec; 8] = [NAME, ART, SIZE, FUNDS, TRAITS, POLICY, POINTS
 
 pub static ORGANISATIONS: Descriptor = Descriptor {
     name: "production.organisations",
-    version: 1,
+    version: 2,
     title: "Industrial organisations",
     shape: Shape::Table,
     key: "Owner tag, holder slot and organisation id (TAG#slot/id); one row for every industrial organisation held by a country at the hour",
@@ -210,6 +210,10 @@ pub(crate) fn organisation_identity(
     {
         art = Some(dataset::art::sprite(explicit, short.as_str()));
     }
+    let art = match art {
+        Some(art) => Some(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, art)),
+        None => (!definitions_err).then(|| dataset::art::sprite(dataset::art::IDEA_UNKNOWN, short.as_str())),
+    };
     OrgIdentity { name, art }
 }
 

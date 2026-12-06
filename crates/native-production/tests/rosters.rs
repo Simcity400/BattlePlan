@@ -334,7 +334,7 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert_eq!(cell(h0, &row_a, lines::PRIORITY.key), &Cell::Value(Value::known(Fixed::from(1))));
     assert_eq!(cell(h0, &row_a, lines::COST.key), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
     assert_eq!(cell(h0, &row_a, lines::MIO.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())));
-    assert_eq!(cell(h0, &row_a, lines::MIO_ART.key), &Cell::Art(dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry")));
+    assert_eq!(cell(h0, &row_a, lines::MIO_ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry"))));
 
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(h0, &row_b, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(100))));
@@ -432,7 +432,7 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     let orphan_key = format!("KQB#1/{MISSING_DETAILS_ORG}");
 
     assert_eq!(cell(h0, &foundry_key, NAME.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())));
-    assert_eq!(cell(h0, &foundry_key, ART.key), &Cell::Art(dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry")));
+    assert_eq!(cell(h0, &foundry_key, ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry"))));
     assert_eq!(cell(h0, &foundry_key, organisations::SIZE.key), &Cell::Value(Value::known(Fixed::from(7))));
     assert_eq!(cell(h0, &foundry_key, organisations::FUNDS.key), &Cell::Value(Value::known(Fixed::from(1_234))));
     assert_eq!(cell(h0, &foundry_key, organisations::TRAITS.key), &Cell::Value(Value::known(Fixed::from(3))));
@@ -441,7 +441,7 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     assert_eq!(cell(h0, &foundry_key, organisations::COOLDOWN.key), &Cell::Value(Value::known(Fixed::from(3))));
 
     assert_eq!(cell(h0, &guild_key, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa Marine Guild").unwrap())), "owner tag localisation takes precedence");
-    assert_eq!(cell(h0, &guild_key, ART.key), &Cell::Art(dataset::art::sprite("GFX_KQA_zq_dockyard_guild", "Keqqa Marine Guild")));
+    assert_eq!(cell(h0, &guild_key, ART.key), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_KQA_zq_dockyard_guild", "Keqqa Marine Guild"))));
     assert_eq!(cell(h0, &guild_key, organisations::FUNDS.key), &Cell::Value(Value::known(Fixed::ZERO)));
     assert_eq!(cell(h0, &guild_key, organisations::POLICY.key), &Cell::Text(TextValue::Known(Text::new("None").unwrap())));
     assert!(matches!(cell(h0, &guild_key, organisations::COOLDOWN.key), Cell::Value(Value::NotApplicable(_))));

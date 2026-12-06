@@ -43,7 +43,7 @@ pub const NAME_COLUMNS: [ColumnSpec; 3] = [NAME, KIND_COL, ART];
 
 pub static LEADER_COMMAND_NAMES: Descriptor = Descriptor {
     name: "land.leader-command-names",
-    version: 1,
+    version: 2,
     title: "Commander formation and trait names",
     shape: Shape::Table,
     key: "One row per formation ever commanded on the branch (c:<source>:<formation>) and per trait token ever gained (t:<token_id>)",
@@ -345,7 +345,7 @@ fn formation_name(key: &NameKey) -> Option<TextValue> {
 fn trait_cells(names: &Names, spelling: &NameKey) -> Option<(TextValue, Cell)> {
     Some(match spelling {
         NameKey::Bytes(bytes) => match std::str::from_utf8(bytes).ok().filter(|s| !s.is_empty()) {
-            Some(spelling) => (names.text(spelling), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{spelling}"), spelling))),
+            Some(spelling) => (names.text(spelling), Cell::Art(dataset::art::leader_trait(spelling))),
             None => (TextValue::NotRecorded(reason(BAD_TRAIT_TOKEN)), Cell::Empty),
         },
         NameKey::Code(NO_TEXT) => (TextValue::NotRecorded(reason(BAD_TRAIT_TOKEN)), Cell::Empty),

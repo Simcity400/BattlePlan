@@ -707,8 +707,8 @@ fn focus_trash(ui: &Ui, app: &App) {
     }
 }
 
-pub fn own_views(kind: &str) -> Vec<(ViewRef, String)> {
-    crate::catalogue::kin(kind).into_iter().map(|view| (crate::catalogue::view_ref(view), crate::catalogue::view_label(view).to_owned())).collect()
+pub fn own_views(kind: &str) -> Vec<(ViewRef, String, crate::icons::Icon)> {
+    crate::catalogue::kin(kind).into_iter().map(|view| (crate::catalogue::view_ref(view), crate::catalogue::view_label(view).to_owned(), crate::catalogue::view_icon(view))).collect()
 }
 
 pub fn view_name(entry: &ViewEntry) -> String {

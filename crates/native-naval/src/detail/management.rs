@@ -252,11 +252,7 @@ fn known(text: &str) -> TextValue {
 }
 
 pub fn localised(names: &Names, key: &str) -> TextValue {
-    match names.format(key, &[]) {
-        Ok(Some(text)) => known(&text),
-        Ok(None) => known(key),
-        Err(why) => TextValue::NotRecorded(reason(&why)),
-    }
+    names.text(key)
 }
 
 pub fn stored(bytes: Option<&[u8]>) -> TextValue {

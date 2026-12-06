@@ -700,7 +700,7 @@ fn names(source: &Source, context: &LoadContext, fold: &Fold, warnings: &mut Vec
 
 fn building_name(cat: &catalogue::Catalogue, content: &content_reader_key_names::buildings::Buildings, token: &str) -> Result<String, String> {
     let building = content.by_token(token).map_err(|error| error.to_string())?.ok_or_else(|| format!("Building {token} absent from the recorded stack"))?;
-    cat.localised(&building.name, catalogue::View::Plain).ok_or_else(|| format!("Building {token} name unsupported"))
+    Ok(cat.localised(&building.name, catalogue::View::Plain).unwrap_or_else(|| building.name.clone()))
 }
 
 fn included(dealt: bool, top: &MilitaryAirTop) -> bool {

@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use widget_core::format::{RationalOptions, format_rational};
+use widget_core::format::{RationalOptions, format_rational_nearest};
 use widget_core::value::{Direction, Reason};
 use widget_core::{Fixed, Value};
 
@@ -44,7 +44,7 @@ impl Ratio {
     pub fn text(&self, decimals: u8) -> String {
         let options = RationalOptions { max_decimals: decimals, fixed: true, ..RationalOptions::default() };
         match self {
-            Ratio::Of(ratio) => format_rational(ratio.numerator(), ratio.denominator(), options).unwrap_or_else(|_| widget_core::missing::DASH.to_owned()),
+            Ratio::Of(ratio) => format_rational_nearest(ratio.numerator(), ratio.denominator(), options).unwrap_or_else(|_| widget_core::missing::DASH.to_owned()),
             Ratio::Undivided | Ratio::Unknown(_) => widget_core::missing::DASH.to_owned(),
         }
     }
