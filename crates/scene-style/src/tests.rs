@@ -1257,7 +1257,7 @@ fn a_passing_joint_glass_request_is_preserved() {
     use crate::appearance::glaze;
     let base = Theme::dark();
     let mut colour = *base.colour();
-    colour.surface_canvas = Colour::opaque(hex("#202020"));
+    colour.surface_canvas = Colour::opaque(hex("#a0a0a0"));
     let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.3)];
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
