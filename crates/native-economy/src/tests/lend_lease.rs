@@ -38,10 +38,16 @@ fn agreement(country: u32, id: u64, receiver: u32, since: i32, last: i32, [month
 }
 
 fn campaign() -> Campaign {
+    campaign_with_links_gone_at(None)
+}
+
+fn campaign_with_links_gone_at(gone: Option<u32>) -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &tag_names());
         snapshot(synthetic, TableId::TagHolders, &holders(hour));
-        snapshot(synthetic, TableId::CountryLinks, &links());
+        if Some(hour) != gone {
+            snapshot(synthetic, TableId::CountryLinks, &links());
+        }
         snapshot(synthetic, TableId::LexicalTokens, &lexical());
         snapshot(synthetic, TableId::CountryAppearance, &appearance());
         snapshot(synthetic, TableId::VariantDefinitions, &variants(hour));
@@ -128,6 +134,20 @@ fn lend_lease_lists_each_agreements_equipment_and_fuel_with_schedule_deliveries_
     assert_eq!(cell(at(&states, HANDOVER), &rifle, "receiver"), &known("Qorr Commonwealth"));
     assert!(at(&states, 21).missing.is_some());
     assert_eq!(at(&states, 23).table.len(), 6);
+}
+
+#[test]
+fn an_hour_without_country_links_names_no_party_even_on_an_agreement_that_lists_nothing() {
+    const LINKS_GONE: u32 = 7;
+    let states = states(&campaign_with_links_gone_at(Some(LINKS_GONE)), &DATASET);
+    let bare = format!("{}:terms", key(PQQ, 0x32));
+    assert_eq!(cell(at(&states, LINKS_GONE - 1), &bare, "name"), &known("Peqq Freeholds"));
+    let gone = at(&states, LINKS_GONE);
+    for column in ["name", "receiver"] {
+        assert!(says(cell(gone, &bare, column), "Country links"), "{column} at the hour without country links: {:?}", cell(gone, &bare, column));
+    }
+    let back = at(&states, LINKS_GONE + 1);
+    assert_eq!((cell(back, &bare, "name"), cell(back, &bare, "receiver")), (&known("Peqq Freeholds"), &known("Korr Republic")));
 }
 
 #[test]
