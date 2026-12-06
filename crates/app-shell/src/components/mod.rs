@@ -1068,33 +1068,25 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
     let c = &kit.c;
     let state_key = id.with("context confirm");
     let mut state = ctx.data(|data| data.get_temp::<ContextConfirmState>(state_key)).unwrap_or_default();
-    let has_hints = items.iter().any(|item| item.hint.is_some());
-    let menu_width = if state.confirming.is_some() {
-        c.confirm_width + c.menu_pad + c.menu_pad
-    } else if has_hints {
-        c.context_menu_wide_width
-    } else {
-        c.context_menu_width
-    };
-    let config = PopoverConfig::new(id, anchor, label).align(PopoverAlign::Start).width(menu_width).padding(Vec2::splat(c.menu_pad)).opener(popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, label).align(PopoverAlign::Start).min_width(c.widget_menu_min_width).padding(Vec2::splat(c.widget_menu_pad)).opener(popover_opener(ctx, id));
     let mut chosen = None;
-    let out = popover(ctx, kit, config, |ui, scope, kit| {
-        if scope.just_opened {
+    let out = crate::menu::popover(ctx, kit, config, |m| {
+        if m.scope.just_opened {
             state = ContextConfirmState::default();
         }
         if let Some(at) = state.confirming
             && let Some(item) = items.get(at)
             && let Some(confirmation) = item.confirm
         {
-            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                scope.consume_escape();
+            if m.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {
+                m.scope.consume_escape();
                 state.confirming = None;
                 state.back_to = Some(at);
                 state.entered_this_frame = false;
                 return;
             }
             let just_entered = std::mem::take(&mut state.entered_this_frame);
-            match confirm_step(ui, kit, scope, confirmation, just_entered) {
+            match m.confirm(confirmation, just_entered) {
                 ConfirmChoice::Pending => {}
                 ConfirmChoice::Cancel => {
                     state.confirming = None;
@@ -1103,7 +1095,7 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
                 ConfirmChoice::Confirm => {
                     chosen = Some(at);
                     state.confirming = None;
-                    scope.close();
+                    m.scope.close();
                 }
             }
             return;
@@ -1111,12 +1103,11 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
         let mut enabled_ids = Vec::new();
         let mut first_response = None;
         let mut restore_response = None;
-        ui.spacing_mut().item_spacing.y = c.menu_item_gap;
         for (index, item) in items.iter().enumerate() {
             if item.danger && index > 0 && !items[index - 1].danger {
-                menu_separator(ui, kit);
+                m.separator();
             }
-            let response = menu_row(ui, kit, item);
+            let response = m.item_as(id.with(("row", index)), item);
             if !item.disabled {
                 enabled_ids.push(response.id);
                 if first_response.is_none() {
@@ -1132,7 +1123,7 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
                     state.entered_this_frame = true;
                 } else {
                     chosen = Some(index);
-                    scope.close();
+                    m.scope.close();
                 }
             }
         }
@@ -1140,7 +1131,7 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
             target.request_focus();
             state.back_to = None;
         } else if let Some(first) = first_response {
-            scope.autofocus(&first);
+            m.scope.autofocus(&first);
         }
         menu_keys(ctx, &enabled_ids);
     });

@@ -806,7 +806,7 @@ pub enum WindowAsk {
     Resize(winit::window::ResizeDirection),
 }
 
-pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, flags: &crate::components::ArtTextures, trigger: egui::Rect, acts: &mut Vec<Act>) {
+pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, trigger: egui::Rect, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
     use crate::components::picker::{self, PickerAction, PickerConfig};
     use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, SEARCH_COUNTRIES};
@@ -828,11 +828,9 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, fla
         .width(kit.c.header_picker_width)
         .padding(egui::Vec2::splat(kit.c.picker_pad))
         .opener(kit_ui::popover_opener(ctx, pop_id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
+    let out = crate::menu::popover(ctx, kit, config, |m| {
         let picked = picker::picker(
-            ui,
-            kit,
-            scope,
+            m,
             PickerConfig {
                 id: pop_id.with("list"),
                 search_label: FIND_COUNTRY,
@@ -849,7 +847,6 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, fla
                 retry: true,
             },
             &entries,
-            flags,
         );
         if let Some(action) = picked {
             match action {
@@ -861,7 +858,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, fla
                     }
                 }
             }
-            scope.close();
+            m.scope.close();
         }
     });
     if out.closed {
@@ -1456,65 +1453,82 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
     let notes: Vec<&Join> = branch.joins.iter().filter(|join| matches!(join.evidence, Evidence::Unconfirmed | Evidence::Unrecorded | Evidence::Chosen)).collect();
     let first = recording.branches.iter().map(|other| other.extent.first).min().unwrap_or(branch.extent.first);
     let last = recording.branches.iter().map(|other| other.extent.last).max().unwrap_or(branch.extent.last);
-    let config = kit_ui::PopoverConfig::new(id, anchor, HISTORY).align(kit_ui::PopoverAlign::Start).width(c.history_popover_width).opener(kit_ui::popover_opener(ctx, id));
-    let out = kit_ui::popover(ctx, kit, config, |ui, scope, kit| {
-        kit_ui::group(ui, kit, HISTORY);
-        ui.add(egui::Label::new(kit.text(HISTORY_NOTE, TypeRole::Label, c.quiet_ink)).wrap());
-        ui.add_space(c.popover_gap);
+    let config = kit_ui::PopoverConfig::new(id, anchor, HISTORY).align(kit_ui::PopoverAlign::Start).width(c.history_popover_width).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let out = crate::menu::popover(ctx, kit, config, |m| {
+        use crate::menu::build::{column, fixed, grow, pad, row};
+        let c = m.kit.c;
         let track_width = c.history_track_width;
+        m.boxed(taffy::Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..column(c.menu_item_gap) }, |m| {
+            m.group(HISTORY);
+            m.wrapped(HISTORY_NOTE, TypeRole::Label, c.quiet_ink);
+        });
+        let mut rows = Vec::new();
         for other in &recording.branches {
             let current = other.id == branch.id;
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.history_row_height), egui::Sense::click());
             let name = labels.get(&other.id).cloned().unwrap_or_default();
+            let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) };
+            let look = crate::menu::Look::Row { checked: current, danger: false };
+            let (response, ()) = m.hit(id.with(("branch", other.id)), look, egui::Sense::click(), style, |m, _| {
+                m.boxed(grow(column(0.0)), |m| {
+                    m.label(&name, TypeRole::BodyStrong, c.row_ink, false);
+                    m.label(&history_span(other), TypeRole::Label, c.quiet_ink, false);
+                });
+                m.boxed(fixed(track_width, c.history_row_height), |m| history_track(m, other, (first, last)));
+                if current {
+                    m.icon(crate::icons::Icon::Check, c.menu_icon_size, c.row_ink, false);
+                } else {
+                    m.add(fixed(c.menu_icon_size, c.menu_icon_size), crate::menu::Kind::Box);
+                }
+            });
             response.widget_info(|| {
                 let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str());
                 info.selected = Some(current);
                 info
             });
-            if let Some(band) = row_band(kit, &response, current) {
-                ui.painter().rect_filled(rect, kit.radius(c.control_radius), kit.ink(band));
-            }
-            let pad = c.menu_row_pad_x;
-            let track = egui::Rect::from_min_max(egui::pos2(rect.right() - pad - c.menu_icon_size - c.menu_row_gap - track_width, rect.top()), egui::pos2(rect.right() - pad - c.menu_icon_size - c.menu_row_gap, rect.bottom()));
-            let text_width = (track.left() - rect.left() - pad - pad).max(0.0);
-            let title = label_galley(ui, kit, &name, TypeRole::BodyStrong, kit.ink(c.row_ink), current, text_width);
-            let span = label_galley(ui, kit, &history_span(other), TypeRole::Label, kit.ink(c.quiet_ink), false, text_width);
-            let top = rect.center().y - f32::midpoint(title.size().y + span.size().y, 0.0);
-            ui.painter().galley(egui::pos2(rect.left() + pad, top), title.clone(), kit.ink(c.row_ink));
-            ui.painter().galley(egui::pos2(rect.left() + pad, top + title.size().y), span, kit.ink(c.quiet_ink));
-            history_track(ui, kit, track, other, (first, last));
+            rows.push(response.id);
             if current {
-                crate::icons::paint(ui.painter(), from_right(rect.right() - pad, rect.center().y, egui::Vec2::splat(c.menu_icon_size)), crate::icons::Icon::Check, kit.ink(c.row_ink));
-            }
-            if response.has_focus() {
-                focus_inset(ui, kit, rect, kit.radius(c.control_radius));
+                m.scope.autofocus(&response);
             }
             if response.clicked() {
                 if !current {
                     acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(other.id))));
                 }
-                scope.close();
+                m.scope.close();
             }
         }
-        history_years(ui, kit, track_width, (first, last));
-        for join in notes {
-            ui.add_space(c.popover_gap);
-            ui.label(kit.text(join_note(join), TypeRole::Body, c.quiet_ink));
+        m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_years_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) }, |m| {
+            m.filler();
+            m.boxed(fixed(track_width, c.history_years_height), |m| history_years(m, track_width, (first, last)));
+            m.add(fixed(c.menu_icon_size, c.menu_icon_size), crate::menu::Kind::Box);
+        });
+        for (at, join) in notes.iter().enumerate() {
+            m.boxed(taffy::Style { padding: pad(c.menu_row_pad_x, c.menu_row_pad_y), ..column(c.menu_item_gap) }, |m| {
+                m.wrapped(&join_note(join), TypeRole::Body, c.quiet_ink);
+                if join.choices.len() > 1 || join.evidence == Evidence::Chosen {
+                    m.wrapped(GOES_ON_FROM, TypeRole::Body, c.quiet_ink);
+                }
+            });
             if join.choices.len() <= 1 && join.evidence != Evidence::Chosen {
                 continue;
             }
-            ui.label(kit.text(GOES_ON_FROM, TypeRole::Body, c.quiet_ink));
-            for choice in &join.choices {
-                if kit_ui::row(ui, kit, join.parent == choice.segment, &choice_row(choice.extent.first, choice.extent.last)).clicked() {
+            for (k, choice) in join.choices.iter().enumerate() {
+                let response = m.row_choice(id.with(("join", at, k)), join.parent == choice.segment, &choice_row(choice.extent.first, choice.extent.last));
+                rows.push(response.id);
+                if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: Some(choice.segment.clone()) }));
-                    scope.close();
+                    m.scope.close();
                 }
             }
-            if join.evidence == Evidence::Chosen && kit_ui::row(ui, kit, false, AS_RECORDED).clicked() {
-                acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: None }));
-                scope.close();
+            if join.evidence == Evidence::Chosen {
+                let response = m.row_choice(id.with(("as recorded", at)), false, AS_RECORDED);
+                rows.push(response.id);
+                if response.clicked() {
+                    acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: None }));
+                    m.scope.close();
+                }
             }
         }
+        kit_ui::menu_keys(&m.ctx(), &rows);
     });
     if out.closed {
         kit_ui::popover_close(ctx, id, false);
@@ -1525,42 +1539,36 @@ fn history_span(branch: &Branch) -> String {
     format!("{} to {}", format_date_time(branch.extent.first), format_date_time(branch.extent.last))
 }
 
-fn history_track(ui: &egui::Ui, kit: &Kit, track: egui::Rect, branch: &Branch, (first, last): (i32, i32)) {
-    let c = &kit.c;
+fn history_track(m: &mut crate::menu::Menu<'_>, branch: &Branch, (first, last): (i32, i32)) {
+    let c = m.kit.c;
     let span = f64::from((last - first).max(1));
-    let x = |hour: i32| track.left() + (f64::from(hour - first) / span) as f32 * track.width();
-    let mid = track.center().y;
-    let thin = f32::midpoint(c.history_track_thin, 0.0);
-    let thick = f32::midpoint(c.history_track_thick, 0.0);
-    let round = kit.radius(c.round_radius);
+    let x = |hour: i32| (f64::from(hour - first) / span) as f32;
     let fork = branch.fork.unwrap_or(branch.extent.first);
     let start = if branch.main { branch.extent.first } else { fork };
     if !branch.main && fork > first {
-        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x(first), mid - thin), egui::pos2(x(fork), mid + thin)), round, kit.ink(c.history_shared_band));
+        m.span(x(first), x(fork), c.history_track_thin, c.history_shared_band, true);
     }
-    let own = egui::Rect::from_min_max(egui::pos2(x(start), mid - thick), egui::pos2(x(branch.extent.last).max(x(start) + c.history_track_thin), mid + thick));
-    ui.painter().rect_filled(own, round, kit.ink(if branch.main { c.history_main_band } else { c.history_own_band }));
+    m.span(x(start), x(branch.extent.last), c.history_track_thick, if branch.main { c.history_main_band } else { c.history_own_band }, true);
     if let Some(fork) = branch.fork.filter(|_| !branch.main) {
-        let tick = egui::Rect::from_center_size(egui::pos2(x(fork), mid), egui::vec2(c.history_track_thin, c.history_track_thick + c.history_track_thick));
-        ui.painter().rect_filled(tick, 0.0, kit.ink(c.history_fork_band));
+        let tick = c.history_track_thin / c.history_track_width;
+        m.span(x(fork) - tick, x(fork), c.history_track_thick + c.history_track_thick, c.history_fork_band, false);
     }
 }
 
-fn history_years(ui: &mut egui::Ui, kit: &Kit, track_width: f32, (first, last): (i32, i32)) {
-    let c = &kit.c;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.history_years_height), egui::Sense::hover());
-    let track = egui::Rect::from_min_max(egui::pos2(rect.right() - c.menu_row_pad_x - c.menu_icon_size - c.menu_row_gap - track_width, rect.top()), egui::pos2(rect.right() - c.menu_row_pad_x - c.menu_icon_size - c.menu_row_gap, rect.bottom()));
+fn history_years(m: &mut crate::menu::Menu<'_>, track_width: f32, (first, last): (i32, i32)) {
+    let c = m.kit.c;
     let span = f64::from((last - first).max(1));
     let (Some(a), Some(z)) = (game_date(first), game_date(last)) else { return };
     let mut right_edge = f32::NEG_INFINITY;
     for year in a.year + 1..=z.year {
         let Some(hour) = widget_core::date::first_hour_of_month(year, 1) else { continue };
-        let x = track.left() + (f64::from(hour - first) / span) as f32 * track.width();
-        let galley = ui.painter().layout_no_wrap(year.to_string(), kit.font(TypeRole::Label), kit.ink(c.quiet_ink));
-        let at = from_left(x - f32::midpoint(galley.size().x, 0.0), rect.center().y, galley.size());
-        if at.left() > right_edge + c.menu_row_gap {
-            right_edge = at.right();
-            ui.painter().galley(at.min, galley, kit.ink(c.quiet_ink));
+        let x = (f64::from(hour - first) / span) as f32 * track_width;
+        let text = year.to_string();
+        let width = m.width(&text, TypeRole::Label);
+        let left = x - f32::midpoint(width, 0.0);
+        if left > right_edge + c.menu_row_gap {
+            right_edge = left + width;
+            m.text_at(&text, TypeRole::Label, c.quiet_ink, left);
         }
     }
 }
@@ -1635,42 +1643,40 @@ pub fn details_label(count: usize) -> String {
     if count == 0 { RECORDING_DETAILS.to_owned() } else { format!("{RECORDING_DETAILS} · {count}") }
 }
 
-pub(crate) fn recording_details_body(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: Option<&crate::io::Reader>) {
+pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, notices: &[Notice], reader: Option<&crate::io::Reader>) {
+    let c = m.kit.c;
     let groups = detail_groups(notices);
-    let limit = kit.c.recording_details_names_count as usize;
-    let heading = |ui: &mut egui::Ui, text: String| {
-        ui.label(kit.text(text, TypeRole::BodyStrong, kit.c.row_ink));
-    };
-    let line = |ui: &mut egui::Ui, text: &str| {
-        ui.add(egui::Label::new(kit.text(text, TypeRole::Body, kit.c.quiet_ink)).wrap());
-    };
-    kit_ui::group(ui, kit, RECORDING_DETAILS);
-    for (title, lines) in &groups {
-        heading(ui, format!("{title} · {}", lines.len()));
-        for text in lines {
-            line(ui, text);
-        }
-    }
-    let unheld = reader.map(|reader| reader.unheld.groups()).unwrap_or_default();
-    if !unheld.is_empty() {
-        heading(ui, format!("{} · {}", crate::missing::DATA_MISSING, unheld.len()));
-        for group in &unheld {
-            line(ui, &unheld_title(group));
-            let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
-                Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
-                None => data.clone(),
-            }).collect();
-            for name in shown_names(&names, limit) {
-                line(ui, &format!("  {name}"));
+    let limit = c.recording_details_names_count as usize;
+    let style = taffy::Style { padding: crate::menu::build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..crate::menu::build::column(c.menu_item_gap) };
+    m.boxed(style, |m| {
+        m.group(RECORDING_DETAILS);
+        for (title, lines) in &groups {
+            m.wrapped(&format!("{title} · {}", lines.len()), TypeRole::BodyStrong, c.row_ink);
+            for text in lines {
+                m.wrapped(text, TypeRole::Body, c.quiet_ink);
             }
         }
-    }
-    if let Some(with) = reader.and_then(crate::io::Reader::recorded_with) {
-        heading(ui, RECORDED_WITH.to_owned());
-        for text in recorded_with_lines(&with, limit) {
-            line(ui, &text);
+        let unheld = reader.map(|reader| reader.unheld.groups()).unwrap_or_default();
+        if !unheld.is_empty() {
+            m.wrapped(&format!("{} · {}", crate::missing::DATA_MISSING, unheld.len()), TypeRole::BodyStrong, c.row_ink);
+            for group in &unheld {
+                m.wrapped(&unheld_title(group), TypeRole::Body, c.quiet_ink);
+                let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
+                    Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
+                    None => data.clone(),
+                }).collect();
+                for name in shown_names(&names, limit) {
+                    m.wrapped(&format!("  {name}"), TypeRole::Body, c.quiet_ink);
+                }
+            }
         }
-    }
+        if let Some(with) = reader.and_then(crate::io::Reader::recorded_with) {
+            m.wrapped(RECORDED_WITH, TypeRole::BodyStrong, c.row_ink);
+            for text in recorded_with_lines(&with, limit) {
+                m.wrapped(&text, TypeRole::Body, c.quiet_ink);
+            }
+        }
+    });
 }
 
 fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {

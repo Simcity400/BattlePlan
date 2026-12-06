@@ -19,6 +19,7 @@ pub struct Menu<'u> {
     prev: Arc<Laid>,
     origin: egui::Pos2,
     scrolls: Vec<Id>,
+    groups: Vec<egui::Ui>,
 }
 
 pub fn sq(w: f32, h: f32) -> Size<Dimension> {
@@ -52,7 +53,7 @@ fn centred(style: Style) -> Style {
 impl<'u> Menu<'u> {
     pub fn new(ui: &'u mut egui::Ui, kit: Kit, scope: PopoverScope, root: Id, style: Style, prev: Arc<Laid>, origin: egui::Pos2) -> Self {
         let node = Node { key: root, parent: None, style, kind: Kind::Box };
-        Self { ui, kit, scope, nodes: vec![node], stack: vec![0], counts: vec![0], prev, origin, scrolls: Vec::new() }
+        Self { ui, kit, scope, nodes: vec![node], stack: vec![0], counts: vec![0], prev, origin, scrolls: Vec::new(), groups: Vec::new() }
     }
 
     pub fn finish(self) -> (Vec<Node>, PopoverScope) {
@@ -124,10 +125,92 @@ impl<'u> Menu<'u> {
         self.prev.shown(key).map_or(egui::Rect::from_min_size(self.origin, Vec2::ZERO), |rect| super::egui_rect(rect.translate(self.origin.x, self.origin.y)))
     }
 
+    fn surface(&mut self) -> &mut egui::Ui {
+        match self.groups.last_mut() {
+            Some(group) => group,
+            None => self.ui,
+        }
+    }
+
     pub fn interact(&mut self, id: Id, sense: Sense) -> Response {
         let rect = self.shown_rect(id);
-        let response = self.ui.interact(rect, id, sense);
+        let response = self.surface().interact(rect, id, sense);
         self.reveal(&response);
+        response
+    }
+
+    pub fn named<R>(&mut self, id: Id, role: egui::accesskit::Role, label: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        let child = self.surface().new_child(egui::UiBuilder::new().id_salt(id));
+        child.ctx().accesskit_node_builder(child.unique_id(), |node| {
+            node.set_role(role);
+            node.set_label(label);
+        });
+        self.groups.push(child);
+        let inner = f(self);
+        self.groups.pop();
+        inner
+    }
+
+    pub fn slot<R>(&mut self, id: Id, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let ctx = self.ctx();
+        let size_key = id.with("slot size");
+        let held = ctx.data(|data| data.get_temp::<Vec2>(size_key)).unwrap_or(Vec2::ZERO);
+        let key = id.with("slot");
+        self.put(key, Style { size: Size { width: auto(), height: length(held.y) }, min_size: Size { width: length(held.x), height: auto() }, flex_shrink: 0.0, ..Default::default() }, Kind::Box);
+        let at = self.prev_rect(key).unwrap_or_else(|| egui::Rect::from_min_size(self.origin, Vec2::new(self.prev.size.0.max(held.x), held.y)));
+        let room = egui::Rect::from_min_size(at.min, Vec2::new(at.width(), f32::INFINITY));
+        let mut child = self.surface().new_child(egui::UiBuilder::new().id_salt(id).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
+        let inner = f(&mut child);
+        let used = child.min_rect().size();
+        if (used - held).length() > 0.5 {
+            ctx.data_mut(|data| data.insert_temp(size_key, used));
+            ctx.request_repaint();
+        }
+        inner
+    }
+
+    pub fn marker(&mut self, top: f32, height: f32, role: ColourRole) {
+        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(top), bottom: auto() }, size: Size { width: auto(), height: length(height) }, ..Default::default() }, Kind::Fill { role, radius: 0.0, opacity: 1.0 });
+    }
+
+    pub fn slider(&mut self, id: Id, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, width: f32, label: &str) -> Response {
+        let c = self.kit.c;
+        let (lo, hi) = (*range.start(), *range.end());
+        let span = (hi - lo).max(f64::EPSILON);
+        let thumb = c.bar_zoom_thumb_size;
+        let before = *value;
+        let (mut response, ()) = self.hit(id, Look::Slider, Sense::click_and_drag(), fixed(width, c.switch_height), |m, response| {
+            let snap = |v: f64| (lo + ((v - lo) / step).round() * step).clamp(lo, hi);
+            if (response.dragged() || response.clicked())
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                let rect = response.rect;
+                let fraction = f64::from(((at.x - rect.left() - f32::midpoint(thumb, 0.0)) / (rect.width() - thumb).max(1.0)).clamp(0.0, 1.0));
+                *value = snap(lo + fraction * span);
+                response.request_focus();
+            }
+            if response.has_focus() {
+                response.ctx.memory_mut(|memory| memory.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+                let keys = response.ctx.input(|input| (input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::ArrowDown), input.key_pressed(egui::Key::ArrowRight) || input.key_pressed(egui::Key::ArrowUp), input.key_pressed(egui::Key::Home), input.key_pressed(egui::Key::End)));
+                match keys {
+                    (true, ..) => *value = snap(*value - step),
+                    (_, true, ..) => *value = snap(*value + step),
+                    (.., true, _) => *value = lo,
+                    (.., true) => *value = hi,
+                    _ => {}
+                }
+            }
+            if let Some(stepped) = crate::access::stepped(m.surface(), response.id) {
+                *value = snap(*value + f64::from(stepped) * step);
+            }
+            let at = ((*value - lo) / span) as f32;
+            m.add(fixed(width, c.switch_height), Kind::Thumb { at });
+        });
+        if (*value - before).abs() > f64::EPSILON {
+            response.mark_changed();
+        }
+        let shown = *value;
+        response.widget_info(|| WidgetInfo::slider(true, shown, label));
         response
     }
 
@@ -192,6 +275,22 @@ impl<'u> Menu<'u> {
         self.add(fixed(w, h), Kind::Art { art, radius });
     }
 
+    pub fn width(&self, text: &str, role: TypeRole) -> f32 {
+        super::measure(self.ui.ctx()).width(text, &self.kit.tokens.type_scale.get(role)).ceil()
+    }
+
+    pub fn overlay<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.boxed(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, f)
+    }
+
+    pub fn span(&mut self, from: f32, to: f32, height: f32, role: ColourRole, round: bool) {
+        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Span { from, to, height, role, round });
+    }
+
+    pub fn text_at(&mut self, text: &str, role: TypeRole, ink: ColourRole, left: f32) {
+        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
+    }
+
     pub fn swatch(&mut self, colour: scene_marks::Color, size: f32, radius: f32) {
         self.add(fixed(size, size), Kind::Swatch { colour, radius });
     }
@@ -213,6 +312,16 @@ impl<'u> Menu<'u> {
         let c = &self.kit.c;
         let (role, ink) = (c.group_font, c.group_ink);
         self.text(text, role, ink);
+    }
+
+    pub fn auto_id(&mut self) -> Id {
+        self.next_key()
+    }
+
+    pub fn caption(&mut self, text: &str) {
+        let c = self.kit.c;
+        let style = Style { padding: taffy::Rect { left: length(c.menu_row_pad_x), right: length(c.menu_row_pad_x), top: length(c.menu_separator_pad_y), bottom: length(c.menu_item_gap) }, ..row(0.0) };
+        self.boxed(style, |m| m.group(text));
     }
 
     pub fn heading_text(&mut self, text: &str) {
@@ -320,10 +429,10 @@ impl<'u> Menu<'u> {
 
     pub fn button_with(&mut self, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str) -> Response {
         let id = self.next_key();
-        self.button_as(id, kind, size, icon, label)
+        self.button_as(id, kind, size, icon, label, true)
     }
 
-    pub fn button_as(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str) -> Response {
+    pub fn button_as(&mut self, id: Id, kind: ButtonKind, size: ButtonSize, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
         let c = self.kit.c;
         let (height, pad_x, glyph) = match size {
             ButtonSize::Regular => (c.button_height, c.button_pad_x, c.nav_action_glyph_size),
@@ -336,13 +445,14 @@ impl<'u> Menu<'u> {
             ButtonKind::Danger => c.danger_ink,
         };
         let style = centred(Style { size: Size { width: auto(), height: length(height) }, min_size: Size { width: length(height), height: auto() }, padding: pad(pad_x, 0.0), ..row(c.edit_button_gap) });
-        let (response, ()) = self.hit(id, Look::Button(kind), Sense::click(), style, |m, _| {
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let (response, ()) = self.hit(id, Look::Button(kind), sense, style, |m, _| {
             if let Some(icon) = icon {
-                m.icon(icon, glyph, ink, false);
+                m.icon(icon, glyph, ink, !enabled);
             }
-            m.text(label, c.button_font, ink);
+            m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: label.to_owned(), role: c.button_font, ink, lines: Lines::One, dim: !enabled });
         });
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
         response
     }
 
@@ -422,14 +532,14 @@ impl<'u> Menu<'u> {
     pub fn field(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, icon: Option<Icon>) -> Response {
         let c = self.kit.c;
         let hit = id.with("field");
-        let style = Style { size: Size { width: auto(), height: length(c.field_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.field_pad_x, 0.0), ..row(c.menu_row_gap) };
+        let style = Style { size: Size { width: auto(), height: length(c.field_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.field_pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(c.menu_row_gap) };
         let at = self.put(hit, style, Kind::Hit { id: hit, look: Look::Field, live: Live::default() });
         let font = self.kit.font(c.field_font);
         let ink = self.kit.ink(c.overlay_ink);
         let slot = id.with("slot");
         let rect = self.shown_rect(slot);
         let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0));
-        let response = self.ui.put(rect, edit);
+        let response = self.surface().put(rect, edit);
         response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
         self.reveal(&response);
         if let Kind::Hit { live, .. } = &mut self.nodes[at].kind {
@@ -446,7 +556,7 @@ impl<'u> Menu<'u> {
         response
     }
 
-    pub fn segments(&mut self, id: Id, labels: &[&str], selected: Option<usize>, full: bool) -> Option<usize> {
+    pub fn segments(&mut self, id: Id, labels: &[&str], tips: &[&str], selected: Option<usize>, full: bool) -> Option<usize> {
         let c = self.kit.c;
         let mut chosen = None;
         let track = Style { padding: pad(c.tab_track_pad, c.tab_track_pad), ..row(c.tab_gap) };
@@ -460,7 +570,15 @@ impl<'u> Menu<'u> {
                 let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
                     m.text(label, c.tab_font, if on { c.tab_selected_ink } else { c.tab_ink });
                 });
-                response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, *label));
+                response.widget_info(|| {
+                    let mut info = WidgetInfo::labeled(WidgetType::Button, true, *label);
+                    info.selected = on.then_some(true);
+                    info
+                });
+                let response = match tips.get(index) {
+                    Some(tip) => kit_ui::on_hover_tooltip(response, &m.kit, tip, false),
+                    None => response,
+                };
                 if response.clicked() {
                     chosen = Some(index);
                 }
@@ -491,7 +609,7 @@ impl<'u> Menu<'u> {
             m.wrapped(confirmation.title, TypeRole::BodyStrong, c.overlay_ink);
             m.wrapped(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink);
             m.boxed(Style { justify_content: JustifyContent::FLEX_END, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(c.popover_compact_pad), bottom: length(0.0) }, ..row(c.popover_gap) }, |m| {
-                let cancel = m.button_as(base.with("cancel"), ButtonKind::Quiet, ButtonSize::Small, None, crate::arrange::CANCEL);
+                let cancel = m.button_as(base.with("cancel"), ButtonKind::Quiet, ButtonSize::Small, None, crate::arrange::CANCEL, true);
                 if just_entered {
                     cancel.request_focus();
                 } else {
@@ -500,7 +618,7 @@ impl<'u> Menu<'u> {
                 if cancel.clicked() {
                     choice = ConfirmChoice::Cancel;
                 }
-                if m.button_as(base.with("confirm"), ButtonKind::Danger, ButtonSize::Small, None, confirmation.action).clicked() {
+                if m.button_as(base.with("confirm"), ButtonKind::Danger, ButtonSize::Small, None, confirmation.action, true).clicked() {
                     choice = ConfirmChoice::Confirm;
                 }
             });

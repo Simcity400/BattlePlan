@@ -31,6 +31,7 @@ pub enum Look {
     Ghost { danger: bool },
     Field,
     Cell { selected: bool, today: bool },
+    Slider,
     Bare,
 }
 
@@ -58,6 +59,7 @@ pub enum Kind {
     Scroll { id: Id },
     Swatch { colour: scene_marks::Color, radius: f32 },
     Thumb { at: f32 },
+    Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
 }
 
 impl Kind {
