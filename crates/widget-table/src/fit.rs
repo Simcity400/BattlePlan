@@ -45,6 +45,10 @@ pub(crate) fn country_tag<'m>(model: &'m TableModel, row: usize, who: &crate::mo
     who.art.as_ref().is_some_and(|art| &*art.short == tag).then_some(tag)
 }
 
+fn who_art(model: &TableModel, st: &TableStyle) -> f32 {
+    if model.spec().media { st.media_art_w } else { st.flag_w }
+}
+
 pub fn rank_width(model: &TableModel, choices: &Choices, st: &TableStyle) -> (f32, bool) {
     match choices.ranks(model) {
         Ranks::Off => (0.0, false),
@@ -121,6 +125,36 @@ fn widest_drawn(model: &TableModel, column: usize, drawn: Option<&[usize]>, cx: 
     (widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
+pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx: &Ctx<'_>) -> &'a str {
+    let label = &*model.columns()[column].label;
+    match model.look(column).short.as_deref() {
+        Some(short) if cx.text.width(label, &cx.ty(cx.styles.table.head_font)) > room => short,
+        _ => label,
+    }
+}
+
+fn compact_width(model: &TableModel, column: usize, sorted: Option<usize>, drawn: Option<&[usize]>, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let role = if sorted == Some(column) { TypeRole::FigureStrong } else { st.figure_font };
+    let figure = cx.ty(role);
+    let format = &model.columns()[column].format;
+    let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
+    let widest = rows
+        .iter()
+        .filter_map(|&row| {
+            let facts = crate::facts::compose(model, row, column, None);
+            let item = facts.item(crate::facts::Field::Value)?;
+            let shortest = item.value().and_then(widget_core::Value::measured).and_then(|v| widget_core::format::shorter_forms(v, format).pop());
+            Some(cx.text.width(shortest.as_deref().unwrap_or(&item.text().drawn), &figure))
+        })
+        .fold(0.0, f32::max);
+    let look = model.look(column);
+    let label = look.short.as_deref().unwrap_or(&model.columns()[column].label);
+    let arrow = if sorted == Some(column) { st.sort_arrow_width } else { 0.0 };
+    let head = cx.text.width(label, &cx.ty(st.head_font)) + arrow;
+    (widest.max(head) + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+
 fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let look = model.look(column);
@@ -129,7 +163,7 @@ fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let sampled = sampled_text_width(model, column, cx);
     let raw = hinted.max(sampled);
     match look.kind {
-        Kind::Who if raw > 0.0 => st.flag_w + st.flag_gap + raw,
+        Kind::Who if raw > 0.0 => who_art(model, st) + st.flag_gap + raw,
         Kind::Status if raw > 0.0 => st.status_dot + st.status_gap + raw,
         _ => raw,
     }
@@ -184,9 +218,9 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
             Some(w) => w.clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
             None => st.text_min_width - pad2,
         },
-        Kind::Who if !named => st.flag_w,
+        Kind::Who if !named => who_art(model, st),
         Kind::Who => match names() {
-            Some(w) => (st.flag_w + st.flag_gap + w).clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
+            Some(w) => (who_art(model, st) + st.flag_gap + w).clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
             None => st.text_min_width - pad2,
         },
         Kind::Flags if named => flag_names_width(model, column, cx).clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
@@ -297,6 +331,13 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
         }
     }
     let mut sized: Vec<(usize, f32)> = shown;
+    if total(&sized) > width && model.spec().narrow == NarrowMode::Hide {
+        for (c, w) in &mut sized {
+            if model.look(*c).kind == Kind::Figure && set(*c).is_none() {
+                *w = w.min(compact_width(model, *c, sorted, drawn, cx));
+            }
+        }
+    }
     let over = total(&sized) - width;
     if over > 0.0 && model.spec().narrow == NarrowMode::Hide {
         let st_min = st.slim_width;

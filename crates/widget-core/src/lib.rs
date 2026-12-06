@@ -23,7 +23,7 @@ pub mod testing;
 pub mod tooltip;
 pub mod value;
 
-pub use art::{Art, ArtAtlas, NoArt};
+pub use art::{Art, ArtAtlas, ArtLook, NoArt};
 pub use body::{Body, BodyFacts, Subject, decide, decision_table};
 pub use ctx::Ctx;
 pub use fact::{Drawn, Fact, Share, Shown};

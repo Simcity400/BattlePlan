@@ -1145,19 +1145,22 @@ fn row_height_bars_and_rank_follow_the_widgets_choices() {
     let with = |choices: Choices| draw(&kit, &m, None, &TableState { choices: std::sync::Arc::new(choices), ..TableState::default() }, body(900.0, 600.0)).layout;
     let plain = with(Choices::default());
     assert_eq!(plain.panes[0].geo.base, st.row_height.get(scene_style::Density::Normal));
-    assert!(plain.fit.rank_w > 0.0 && plain.fit.cols.iter().any(|c| c.bars), "the view's own defaults: ranked, bars on every column");
+    let bars: Vec<usize> = plain.fit.cols.iter().filter(|c| c.bars).map(|c| c.column).collect();
+    assert!(plain.fit.rank_w > 0.0 && !plain.fit.markers, "the view's own defaults: ranked, rank changes off");
+    assert_eq!(bars, [2], "by default only the sorted column draws its bars");
     let comfortable = with(Choices { density: Some(scene_style::Density::Comfortable), ..Choices::default() });
     assert_eq!(comfortable.panes[0].geo.base, st.row_height.get(scene_style::Density::Comfortable));
     assert_eq!(comfortable.density, scene_style::Density::Comfortable);
     let quiet = with(Choices { bars: Some(BarsMode::Off), rank: Some(false), ..Choices::default() });
-    assert!(quiet.fit.cols.iter().all(|c| !c.bars), "bars off draws no bar behind any figure");
-    assert_eq!(quiet.fit.rank_w, 0.0, "the rank column is hidden");
-    let sorted = with(Choices { bars: Some(BarsMode::Sorted), ..Choices::default() });
-    let bars: Vec<usize> = sorted.fit.cols.iter().filter(|c| c.bars).map(|c| c.column).collect();
-    assert_eq!(bars, [2], "only the sorted column keeps its bars");
+    assert!(quiet.fit.cols.iter().all(|c| !c.bars), "bars off draws no bar under any figure");
+    assert!(quiet.fit.rank_w > 0.0 && !quiet.fit.markers, "a ranked table keeps its rank without its changes");
+    let every = with(Choices { bars: Some(BarsMode::All), ..Choices::default() });
+    assert!(every.fit.cols.iter().filter(|c| c.bars).count() > 1, "every column with bars draws them");
+    let changes = with(Choices { rank: Some(true), ..Choices::default() });
+    assert!(changes.fit.markers, "rank changes on shows the rank triangles");
     let unranked = tree();
     let ranked = draw(&kit, &unranked, None, &TableState { choices: std::sync::Arc::new(Choices { rank: Some(true), ..Choices::default() }), ..TableState::default() }, body(600.0, 400.0)).layout;
-    assert!(ranked.fit.rank_w > 0.0, "a table the view leaves unranked shows its rank when chosen");
+    assert_eq!(ranked.fit.rank_w, 0.0, "a table the view leaves unranked is never ranked by the rank changes switch");
 }
 
 #[test]
@@ -1223,6 +1226,27 @@ fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_chang
     let back = Menu::of(&m, &TableState { choices: std::sync::Arc::new(moved), ..TableState::default() }).moved("n", 1);
     assert!(back.order.is_empty(), "moving a column back to the view's order stores no order");
     assert!(!Menu::of(&m, &TableState { choices: std::sync::Arc::new(back), ..TableState::default() }).order_changed);
+    assert_eq!(first.placed("n", 0).order.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["country", "n", "side"], "a column dragged to the top stays below the columns that are always shown");
+}
+
+#[test]
+fn an_optional_column_starts_hidden_and_shows_when_switched_on() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let total = t.figure("total", "Total Score", Format::Integer).short("Score").id();
+    let air = t.figure("air", "Air", Format::Integer).optional().id();
+    t.row("ITA").who(who, Who::named("Italy")).value(total, known(30)).value(air, known(4));
+    let m = t.build().unwrap().into_model();
+    let plain = TableState::default();
+    let menu = Menu::of(&m, &plain);
+    assert_eq!(menu.columns.iter().map(|c| (c.key.to_string(), c.shown, c.locked)).collect::<Vec<_>>(), [("country".to_owned(), true, true), ("total".to_owned(), true, false), ("air".to_owned(), false, false)], "the recording's optional column is listed, off");
+    let shown = |state: &TableState| draw(&kit, &m, None, state, body(900.0, 300.0)).layout.fit.cols.iter().map(|c| c.column).collect::<Vec<_>>();
+    assert_eq!(shown(&plain), [who.index(), total.index()]);
+    let on = TableState { choices: std::sync::Arc::new(menu.shown(&m.columns()[air.index()].key, true)), ..TableState::default() };
+    assert_eq!(shown(&on), [who.index(), total.index(), air.index()], "switched on, it is drawn");
+    let off = Menu::of(&m, &on).shown(&m.columns()[air.index()].key, false);
+    assert!(off.columns.is_empty(), "switched back off, nothing is stored");
 }
 
 fn copy_of(m: &TableModel, l: &TableLayout, state: &TableState, kit: &Kit) -> Vec<Intent> {
@@ -3258,4 +3282,34 @@ fn a_table_measures_and_draws_every_string_in_the_tables_family() {
     let seen: Vec<String> = text.seen.borrow().iter().cloned().collect();
     assert_eq!(seen, ["Tables"], "the table's names, figures, heads and notes all ask for the tables font");
     assert_eq!(cx.ty(scene_style::TypeRole::Body).family, scene_style::TypeFamily::Interface, "outside the table the context keeps its own family");
+}
+
+#[test]
+fn a_feed_scrolled_down_holds_still_when_newer_rows_arrive_and_offers_them_on_a_pill() {
+    let kit = Kit::new();
+    let feed = |newest: i32| {
+        let mut t = TableBuilder::log(newest, None);
+        let name = t.text("n", "Event").id();
+        for hour in 0..=newest {
+            t.row(&format!("e{hour}")).label(name, &format!("Event {hour}")).hour(hour);
+        }
+        t.build().unwrap().into_model()
+    };
+    let before = feed(40);
+    let mut state = TableState::default();
+    state.list.scroll = 200.0;
+    let first = draw(&kit, &before, None, &state, body(600.0, 300.0)).layout;
+    assert!(first.fresh.is_none(), "nothing new yet");
+    let settled = TableFamily::settle(&before, &first, &state);
+    let top = |l: &TableLayout, key: &str| l.placed(&RowKey::from(key)).map(|p| p.top - l.scroll);
+    let anchor = settled.anchor.as_ref().expect("a scrolled feed remembers the row at its top").key.clone();
+    let after = feed(42);
+    let second = draw(&kit, &after, None, &settled, body(600.0, 300.0)).layout;
+    assert_eq!(top(&second, anchor.as_str()), top(&first, anchor.as_str()), "the rows on screen hold still");
+    assert!(second.scroll > first.scroll && top(&first, anchor.as_str()).is_some(), "the list grew above the view");
+    assert!(second.fresh.is_some(), "a New Events pill offers the newer rows");
+    let mut back = TableFamily::settle(&after, &second, &settled);
+    back.list.scroll = 0.0;
+    let at_top = draw(&kit, &after, None, &back, body(600.0, 300.0)).layout;
+    assert!(at_top.fresh.is_none(), "at the top there is nothing to offer");
 }

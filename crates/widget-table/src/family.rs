@@ -135,6 +135,14 @@ fn settled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableStat
         s.cell = None;
     }
     s.scroll_x = s.scroll_x.clamp(0.0, l.max_scroll_x);
+    if model.spec().log.is_some() {
+        s.list.scroll = l.scroll;
+        let top = l.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row && p.top + p.height > l.scroll).min_by(|a, b| a.top.total_cmp(&b.top));
+        s.anchor = match top.filter(|_| l.scroll > 0.0) {
+            Some(p) => Some(crate::layout::Anchor { key: p.key.clone(), offset: l.scroll - p.top, scroll: l.scroll, newest: state.anchor.as_ref().map_or_else(|| crate::layout::newest(model), |a| a.newest) }),
+            None => None,
+        };
+    }
     s.seen = model.spec().paged.and(l.panes.first()).map(|pane| (s.list.scroll.max(0.0) / pane.geo.base.max(1.0)) as u64);
     s
 }
@@ -189,6 +197,10 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
         }
         TableTarget::Toggle(k) => toggle(model, s, k),
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
+        TableTarget::Fresh => {
+            s.list.scroll = 0.0;
+            s.anchor = None;
+        }
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
             let info = model.rows.info(row);
@@ -309,7 +321,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     let before = s.list.focus.clone();
     let (list, events) = s.list.reduce(input, &rows, &ListRules::of(cx));
     s.list = list;
-    if let Some(TableTarget::Head(_) | TableTarget::Edge(_)) = s.list.focus {
+    if let Some(TableTarget::Head(_) | TableTarget::Edge(_) | TableTarget::Fresh) = s.list.focus {
         s.list.focus = before.clone();
     }
     if s.list.focus != before

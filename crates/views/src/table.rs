@@ -45,6 +45,14 @@ pub struct Link {
     pub subject: Subject,
 }
 
+pub const EFFICIENCY_BAR: &str = "efficiencyBar";
+pub const LOOK: &[&str] = &[EFFICIENCY_BAR];
+pub const COUNTRY_EVENTS: &str = "countryEvents";
+pub const WORLD_NEWS: &str = "worldNews";
+pub const WAR_AND_PEACE: &str = "warAndPeace";
+pub const DIPLOMACY_AND_FACTIONS: &str = "diplomacyAndFactions";
+pub const SHOW: &[&str] = &[COUNTRY_EVENTS, WORLD_NEWS, WAR_AND_PEACE, DIPLOMACY_AND_FACTIONS];
+
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 enum Column {

@@ -145,6 +145,33 @@ pub(crate) fn ratio_encoded(a: Rgb, b: Rgb) -> f64 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+pub fn relative_luminance(colour: Srgb8) -> f32 {
+    luminance_encoded(colour.encoded()) as f32
+}
+
+pub fn art_luminance(rgba: &[u8]) -> Option<f32> {
+    let (sum, n) = rgba.chunks_exact(4).filter(|px| px[3] > 128).fold((0.0f64, 0u32), |(sum, n), px| (sum + luminance_encoded([px[0], px[1], px[2]].map(|c| f64::from(c) / 255.0)), n + 1));
+    (n > 0).then(|| (sum / f64::from(n)) as f32)
+}
+
+pub fn art_opaque(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).all(|px| px[3] == u8::MAX)
+}
+
+pub fn art_lift(art: f32, panel: f32, floor: f32) -> Option<f32> {
+    let (art, panel, floor) = (f64::from(art), f64::from(panel), f64::from(floor));
+    let ratio = (art.max(panel) + 0.05) / (art.min(panel) + 0.05);
+    if ratio >= floor {
+        return None;
+    }
+    let target = if panel < 0.2 { floor * (panel + 0.05) - 0.05 } else { (panel + 0.05) / floor - 0.05 };
+    Some((encode(target.clamp(0.0, 1.0)) / encode(art.max(0.001))).clamp(0.2, 4.0) as f32)
+}
+
+pub fn mark_floor() -> f32 {
+    crate::generated::GATE.marks as f32
+}
+
 pub fn contrast_ratio(a: Srgb8, b: Srgb8) -> f32 {
     ratio_encoded(a.encoded(), b.encoded()) as f32
 }
