@@ -12,7 +12,6 @@ Log pages and counts use the same declared facets. Supported country scopes filt
 
 Intel networks display the game's recorded daily coverage and strength summaries from one country toward another. Those cached values may lag state data. The reply keeps the recorded operands, projects the daily values through live cells, and distinguishes an absent network with complete summaries from an unavailable summary.
 
-[Groups](../../crates/dashboard-world/src/products/groups.rs) · [Identity](../../crates/dashboard-world/src/products/identities.rs) · [Land ownership](../../crates/dashboard-world/src/products/land_owners.rs) · [Logs](../../crates/dashboard-politics/src/products/logs.rs) · [Product registry](../../crates/dashboard/src/products/mod.rs) · [Intel coverage](../../crates/dashboard-intelligence/src/products/intel_coverage.rs)
 
 ## Infer war group continuity from dated observations
 

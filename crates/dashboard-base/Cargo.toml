@@ -124,7 +124,7 @@ workspace = true
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-base = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -149,7 +149,7 @@ unify-windows-core = { workspace = true }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
-dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
+dashboard-base = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

@@ -13,12 +13,11 @@ use super::{
 use content_reader_gui::gui::native::{self, Element};
 use content_reader_localisation::localisation::Localisation;
 use content_reader_military::intelligence::AgencyUpgrades;
-use dashboard_intelligence::products::intelligence::{
-    agencies::{self, Agency, Upgrades},
-    agency_content::{self, Shown},
-    espionage::{self, OperationUnderWay},
-    operative_content::{Art, OperativeContent},
-};
+mod content;
+mod rows;
+pub use content::AgencyContent;
+use content::Shown;
+use rows::{Agency, Tags, Upgrades};
 use dashboard_text::catalogue::View;
 use replay_data::rows::{TableId, tables};
 use serde::{Deserialize, Serialize};
@@ -164,33 +163,6 @@ pub fn branches(
         .collect()
 }
 
-fn operation(operation: &OperationUnderWay, content: Result<&OperativeContent, &str>) -> Operation {
-    let (name, sprite) = match (operation.operation.as_deref(), content) {
-        (None, _) => {
-            let why = "Not recorded: the operation's definition token has no recorded text.".to_owned();
-            (Err(why.clone()), Err(why))
-        }
-        (Some(_), Err(why)) => (Err(why.to_owned()), Err(why.to_owned())),
-        (Some(token), Ok(content)) => {
-            let (name, art) = content.operation_type(token);
-            let sprite = art.and_then(|art| match art {
-                Art::Sprite(sprite) => Ok(sprite),
-                other => Err(format!("Operation {token} is drawn with {other:?}, not an interface sprite")),
-            });
-            (name, sprite)
-        }
-    };
-    Operation {
-        token: operation.operation.clone(),
-        name,
-        sprite,
-        target: operation.target.tag.clone(),
-        required: operation.state.assigned_slots,
-        duration_days: operation.state.duration_days,
-        preparing: operation.state.preparation_ratio.is_some_and(|ratio| ratio < FULL_PREPARATION),
-    }
-}
-
 pub const SUBJECT: &str = "agency:";
 
 pub struct AgencyWindow;
@@ -212,37 +184,11 @@ pub fn compose(service: &Service, ctx: RenderContext<'_>, request: GameWindowReq
     made(service, ctx, request, cancel, Wanted::Panel)?.panel()
 }
 
-pub fn read_intelligence(content: &std::sync::Arc<content_reader_layers::content::ResolvedContent>, language: &str, decode: content_reader_image::native::Decode) -> Intelligence {
+fn read_intelligence(content: &content_reader_layers::content::ResolvedContent, language: &str) -> Intelligence {
     use content_reader_localisation::localisation;
-    use dashboard_base::products::politics_content::PoliticsContent;
-    use std::sync::Arc;
-    let catalogue = localisation::read_shared(&content.layers, language, |layers, language| localisation::read(layers, language).and_then(Localisation::packed))
-        .map_err(|error| format!("the recorded localisation could not be read: {error}"))
-        .and_then(|localisation| {
-            let sprites = content.layers.artwork("interface sprites", content_reader_gfx::gfx::read).map_err(|error| format!("the interface sprites could not be read: {error}"))?;
-            Ok(Arc::new(dashboard_base::catalogue::Catalogue::from_parts(
-                Arc::clone(content),
-                dashboard_core::presentation::Presentation::default(),
-                localisation,
-                sprites,
-                Vec::new(),
-                Vec::new(),
-                language.to_owned(),
-                Ok(decode),
-                Some(dashboard_effects::effect_describer),
-            )))
-        });
-    match catalogue {
-        Err(why) => (Err(why.clone()), Err(why)),
-        Ok(catalogue) => {
-            let agency = Ok(Arc::new(agency_content::AgencyContent::load(Arc::clone(&catalogue))));
-            let operatives = PoliticsContent::load(catalogue)
-                .and_then(|politics| OperativeContent::load(Arc::new(politics)))
-                .map(Arc::new)
-                .map_err(|error| error.to_string());
-            (agency, operatives)
-        }
-    }
+    let localisation = localisation::read_shared(&content.layers, language, localisation::read)
+        .map_err(|error| format!("the recorded localisation could not be read: {error}"))?;
+    Ok(AgencyContent::load(&content.layers, localisation))
 }
 
 fn made(
@@ -271,37 +217,28 @@ fn made(
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
     let frame = service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?;
-    let (content, operatives) = intelligence.get_or_init(|| read_intelligence(recorded, language, decode)).clone();
-    match &content {
+    let content = intelligence.get_or_init(|| read_intelligence(recorded, language)).as_ref().map_err(String::as_str);
+    match content {
         Ok(content) => extra_warnings.extend(content.warnings.iter().cloned()),
-        Err(why) => extra_warnings.push(why.clone()),
+        Err(why) => extra_warnings.push(why.to_owned()),
     }
-    let mut population_warnings = Vec::new();
-    let (listed, upgrades_missing) = agencies::agencies(&frame, true, content.as_deref().map_err(String::as_str), &mut population_warnings)
-        .map_err(|error| GameWindowError::refused(format!("The intelligence agency window cannot be shown at hour {}: {error}", request.hour)))?;
-    let agency = listed
-        .into_iter()
-        .find(|agency| agency.country.id == target.country)
-        .ok_or_else(|| GameWindowError::refused(format!("No intelligence agency is recorded for country {} at hour {}.", target.country, request.hour)))?;
-    if !agency.created {
-        return Err(GameWindowError::refused(format!(
-            "{} has not created its intelligence agency at hour {}.",
-            agency.country.tag.as_deref().unwrap_or("This country"),
-            request.hour
-        )));
-    }
+    let tags = Tags::read(&frame).map_err(|error| GameWindowError::refused(format!("The intelligence agency window cannot be shown at hour {}: {error}", request.hour)))?;
     let row = frame
         .complete::<tables::IntelligenceAgencies>()
         .map_err(|error| GameWindowError::refused(format!("Intelligence agencies are not recorded at hour {}: {error}", request.hour)))?
         .iter()
         .find(|row| row.country == target.country)
         .ok_or_else(|| GameWindowError::refused(format!("No intelligence agency is recorded for country {} at hour {}.", target.country, request.hour)))?;
+    if row.created == 0 {
+        return Err(GameWindowError::refused(format!("{} has not created its intelligence agency at hour {}.", tags.tag(target.country).as_deref().unwrap_or("This country"), request.hour)));
+    }
+    let agency = rows::agency(&frame, row, content.ok());
     let upgrade_progress = content_reader_parser::fixed5::fixed5_to_string(row.upgrade_progress_raw, 2);
 
     let branches = match &content {
         Err(why) => Err(format!("Not recorded: the agency upgrade definitions could not be read from the recorded mod stack ({why}).")),
         Ok(content) => content.upgrades().map(|upgrades| {
-            let recorded = agency.upgrades.as_ref().ok_or_else(|| upgrades_missing.clone().unwrap_or_else(|| "acquired upgrades are not recorded".to_owned()));
+            let recorded = agency.upgrades.as_ref().ok_or_else(|| rows::missing(&frame, TableId::AgencyUpgradeLevels).unwrap_or_else(|| "acquired upgrades are not recorded".to_owned()));
             for item in agency.upgrades.iter().flat_map(|held| &held.items) {
                 if let (Some(branch), Some(token)) = (item.branch.as_deref(), item.token.as_deref())
                     && upgrades.branch_upgrade(branch, token).is_ok_and(|found| found.is_none())
@@ -318,11 +255,7 @@ fn made(
         }),
     };
 
-    let operations = espionage::under_way(&frame, |tags, row| tags.slot(row.owner).is_some() && tags.slot(row.owner) == tags.slot(target.country))
-        .map(|(running, warnings)| {
-            extra_warnings.extend(warnings);
-            running.iter().map(|running| operation(running, operatives.as_deref().map_err(String::as_str))).collect()
-        })
+    let operations = rows::running(&frame, target.country, &tags, content, &mut extra_warnings)
         .map_err(|error| format!("Not recorded: the agency's operations are not recorded at this hour ({error})."));
 
     let samples: Vec<(TableId, i32)> = REQUIRED_TABLES

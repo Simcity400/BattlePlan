@@ -164,7 +164,6 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-wgpu = { version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "winit"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -190,7 +189,6 @@ content-reader-naval-combat-defines = { workspace = true, features = ["test-supp
 content-reader-naval-path = { workspace = true, features = ["test-support"] }
 content-reader-politics = { workspace = true, features = ["test-support"] }
 content-reader-weather = { workspace = true, features = ["test-support"] }
-dashboard-base = { workspace = true, features = ["export-types", "test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-wgpu = { version = "0.36.2", default-features = false, features = ["capture", "default", "fragile-send-sync-non-atomic-wasm", "macos-window-resize-jitter-fix", "wayland", "winit", "x11"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

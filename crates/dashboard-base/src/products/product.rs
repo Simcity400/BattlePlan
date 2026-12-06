@@ -110,7 +110,7 @@ pub trait Product: 'static {
         Ok(())
     }
 
-    #[cfg(feature = "export-types")]
+    #[cfg(any(test, feature = "export-types"))]
     fn types() -> Vec<String>
     where
         Self::Params: TS,

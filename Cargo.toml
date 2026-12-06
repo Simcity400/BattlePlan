@@ -290,12 +290,6 @@ collector-runtime = { path = "crates/collector-runtime", default-features = fals
 collector-workers = { path = "crates/collector-workers", default-features = false }
 blake3 = "1"
 bytemuck = "1"
-dashboard-battles = { path = "crates/dashboard-battles" }
-dashboard-world = { path = "crates/dashboard-world" }
-dashboard-players = { path = "crates/dashboard-players" }
-dashboard-naval-battles = { path = "crates/dashboard-naval-battles" }
-dashboard-land = { path = "crates/dashboard-land" }
-dashboard-intelligence = { path = "crates/dashboard-intelligence" }
 dashboard-core = { path = "crates/dashboard-core" }
 dashboard-declare = { path = "crates/dashboard-declare" }
 dashboard-query = { path = "crates/dashboard-query" }
