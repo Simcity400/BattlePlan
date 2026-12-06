@@ -314,7 +314,8 @@ fn rename_page_modal(ctx: &egui::Context, kit: &Kit, label: &str, acts: &mut Vec
         if response.changed() {
             acts.push(pages(PagesEvent::Name(text)));
         }
-        let (entered, escaped) = m.ctx().input(|input| (response.lost_focus() && input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
+        let (enter, escaped) = m.ctx().input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
+        let entered = enter && response.lost_focus();
         m.buttons(|m| {
             if m.button(Kind::Secondary, Size::Regular, CANCEL).clicked() {
                 acts.push(pages(PagesEvent::Back));
@@ -1887,6 +1888,30 @@ pub(crate) mod tests {
         assert_eq!(applied, Some(Speed::custom(2.5).unwrap()), "Enter applies a speed inside the range: {text:?}");
         assert_eq!(custom_text(Speed::custom(2.5).unwrap()), "2.5", "the field opens on the speed in use");
         assert_eq!(app_state::playback::custom_range(), "Between 0.25 and 1440 game hours per second");
+    }
+
+    #[test]
+    fn the_rename_dialog_takes_typing_saves_on_enter_and_steps_back_on_escape() {
+        let (styled, ctx) = kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let frame = |label: &str, events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| rename_page_modal(ui.ctx(), &kit, label, &mut acts));
+            out.textures_delta.clear();
+            acts
+        };
+        for _ in 0..3 {
+            assert!(frame("Overview", Vec::new()).is_empty(), "opening asks nothing of the pages");
+        }
+        assert!(ctx.memory(|memory| memory.focused()) == Some(Id::new("page name")), "the name field takes the keyboard when the dialog opens");
+        let typed = frame("Overview", vec![egui::Event::Text("s".to_owned())]);
+        assert!(["Overviews", "sOverview"].iter().any(|name| typed == [pages(PagesEvent::Name((*name).to_owned()))]), "typing renames as it goes: {typed:?}");
+        let saved = frame("Overviews", vec![key(egui::Key::Enter)]);
+        assert!(saved.contains(&pages(PagesEvent::Confirm)), "Enter saves: {saved:?}");
+        frame("Overviews", Vec::new());
+        let left = frame("Overviews", vec![key(egui::Key::Escape)]);
+        assert_eq!(left, [pages(PagesEvent::Back)], "Escape steps back once, even from the field");
     }
 
     #[test]

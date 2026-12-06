@@ -113,7 +113,7 @@ impl Text<'_> {
         let room = match available.width {
             AvailableSpace::Definite(w) => w,
             AvailableSpace::MinContent if matches!(lines, Lines::Wrap(_)) => text.split_whitespace().map(|word| self.width(word, role)).fold(0.0, f32::max),
-            AvailableSpace::MaxContent if matches!(lines, Lines::Wrap(_)) => full.min(wrap_at),
+            AvailableSpace::MaxContent if matches!(lines, Lines::Wrap(_)) && wrap_at > 0.0 => full.min(wrap_at),
             AvailableSpace::MinContent | AvailableSpace::MaxContent => full,
         };
         let width = known.width.unwrap_or_else(|| full.min(room.max(0.0)));

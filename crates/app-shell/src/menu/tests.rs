@@ -186,6 +186,26 @@ fn a_menu_widens_to_its_longest_one_line_row_while_a_long_note_wraps_inside_it()
     assert!(shown.height() > kit.tokens.type_scale.get(scene_style::TypeRole::Label).line_height * 1.5, "the note wraps: {shown:?}");
 }
 
+#[test]
+fn a_tooltip_with_no_minimum_width_fits_its_short_text_and_wraps_long_text_at_its_cap() {
+    let kit = kit();
+    let text = Text { tokens: &kit.tokens, measure: &Mono };
+    let role = scene_style::TypeRole::Label;
+    let laid_for = |words: &str| {
+        let nodes = vec![
+            Node { key: Id::new("root"), parent: None, style: build::column(0.0), kind: Kind::Box },
+            Node { key: Id::new("cap"), parent: Some(0), style: taffy::Style { max_size: taffy::Size { width: taffy::prelude::length(200.0), height: taffy::prelude::auto() }, ..build::column(0.0) }, kind: Kind::Box },
+            Node { key: Id::new("tip"), parent: Some(1), style: taffy::Style { flex_shrink: 1.0, min_size: taffy::Size { width: taffy::prelude::length(0.0), height: taffy::prelude::auto() }, ..Default::default() }, kind: Kind::Text { text: words.to_owned(), role, ink: kit.c.overlay_ink, lines: Lines::Wrap(usize::MAX), dim: false } },
+        ];
+        lay_out(&nodes, Bounds { width: None, min_width: 0.0, max: (2000.0, 2000.0) }, &text, &|_| 0.0).get(Id::new("tip")).expect("the tip is laid out").rect
+    };
+    let short = "Text Primary";
+    let fits = laid_for(short);
+    assert!((fits.width() - Mono.width(short, &kit.tokens.type_scale.get(role)).ceil()).abs() < 0.5, "a short tip is as wide as its words: {fits:?}");
+    let long = laid_for("A tooltip long enough to run past the cap its surface sets, so it has to wrap.");
+    assert!(long.width() <= 200.5 && long.height() > kit.tokens.type_scale.get(role).line_height * 1.5, "a long tip wraps at the cap: {long:?}");
+}
+
 
 #[test]
 fn egui_text_under_a_menu_is_cut_back_to_its_uncovered_side_and_under_a_scrim_disappears() {

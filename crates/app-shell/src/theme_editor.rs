@@ -165,8 +165,59 @@ fn same(a: scene_marks::Color, b: scene_marks::Color) -> bool {
     a.0 & 0x00ff_ffff == b.0 & 0x00ff_ffff
 }
 
+fn shape_colours(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| shape_colours(shape, out)),
+        egui::Shape::Circle(circle) => out.extend([circle.fill, circle.stroke.color]),
+        egui::Shape::Ellipse(ellipse) => out.extend([ellipse.fill, ellipse.stroke.color]),
+        egui::Shape::LineSegment { stroke, .. } => out.push(stroke.color),
+        egui::Shape::Path(path) => {
+            out.push(path.fill);
+            if let egui::epaint::ColorMode::Solid(colour) = path.stroke.color {
+                out.push(colour);
+            }
+        }
+        egui::Shape::Rect(rect) => out.extend([rect.fill, rect.stroke.color]),
+        egui::Shape::Text(text) => {
+            out.push(text.fallback_color);
+            out.extend(text.override_text_color);
+            out.extend(text.galley.job.sections.iter().map(|section| section.format.color));
+        }
+        egui::Shape::Mesh(mesh) => out.extend(mesh.vertices.first().map(|vertex| vertex.color)),
+        _ => {}
+    }
+}
+
+fn painted(ctx: &egui::Context, skip: &[egui::LayerId]) -> Vec<(Rect, Vec<scene_marks::Color>)> {
+    let mut layers = vec![egui::LayerId::background()];
+    layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| *layer != egui::LayerId::background()).collect::<Vec<_>>()));
+    ctx.graphics(|graphics| {
+        let mut out = Vec::new();
+        for list in layers.iter().filter(|layer| !skip.contains(layer)).filter_map(|layer| graphics.get(*layer)) {
+            for clipped in list.all_entries() {
+                let rect = clipped.shape.visual_bounding_rect().intersect(clipped.clip_rect);
+                let mut colours = Vec::new();
+                shape_colours(&clipped.shape, &mut colours);
+                let colours: Vec<scene_marks::Color> = colours.into_iter().filter(|colour| colour.a() > 0).map(|colour| scene_marks::Color::rgba(colour.r(), colour.g(), colour.b(), colour.a())).collect();
+                if rect.is_positive() && !colours.is_empty() {
+                    out.push((rect, colours));
+                }
+            }
+        }
+        out
+    })
+}
+
 pub fn uses(inks: &[(Rect, Vec<scene_marks::Color>)], colour: scene_marks::Color, skip: &[Rect]) -> Vec<Rect> {
-    inks.iter().filter(|(rect, colours)| !skip.iter().any(|own| own.contains_rect(*rect)) && colours.iter().any(|held| same(*held, colour))).map(|(rect, _)| *rect).collect()
+    let mut found: Vec<Rect> = inks.iter().filter(|(rect, colours)| !skip.iter().any(|own| own.contains_rect(*rect)) && colours.iter().any(|held| same(*held, colour))).map(|(rect, _)| *rect).collect();
+    found.sort_by(|a, b| b.area().total_cmp(&a.area()));
+    let mut outer: Vec<Rect> = Vec::with_capacity(found.len());
+    for rect in found {
+        if !outer.iter().any(|kept| kept.expand(1.0).contains_rect(rect)) {
+            outer.push(rect);
+        }
+    }
+    outer
 }
 
 pub fn role_at(kit: &Kit, inks: &[(Rect, Vec<scene_marks::Color>)], at: Pos2, skip: &[Rect]) -> Option<(ColourRole, Rect)> {
@@ -389,9 +440,17 @@ fn heading(m: &mut Menu<'_>, title: &str, detail: Option<&str>, trailing: impl F
 }
 
 fn labelled(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
+    lined(m, label, FlexWrap::NoWrap, add);
+}
+
+fn wrapping(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
+    lined(m, label, FlexWrap::Wrap, add);
+}
+
+fn lined(m: &mut Menu<'_>, label: &str, wrap: FlexWrap, add: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     let gap = m.kit.space(SpaceRole::Sm);
-    let style = Style { min_size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, flex_wrap: FlexWrap::Wrap, gap: taffy::Size { width: length(gap), height: length(m.kit.space(SpaceRole::Xs)) }, ..build::row(gap) };
+    let style = Style { min_size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, flex_wrap: wrap, gap: taffy::Size { width: length(gap), height: length(m.kit.space(SpaceRole::Xs)) }, ..build::row(gap) };
     m.boxed(style, |m| {
         m.boxed(Style { size: taffy::Size { width: length(c.builder_label_width), height: auto() }, ..build::row(0.0) }, |m| m.label(label, TypeRole::Body, c.quiet_ink, false));
         m.filler();
@@ -551,7 +610,7 @@ fn style(m: &mut Menu<'_>, theme: &Theme, acts: &mut Vec<Act>) {
         Backdrop::Image(_) => Kindof::Image,
         Backdrop::Clear => Kindof::Clear,
     };
-    labelled(m, BACKDROP, |m| {
+    wrapping(m, BACKDROP, |m| {
         choice(m, BACKDROP, backdrop, &[(Kindof::Ambient, "Ambient"), (Kindof::Solid, "Solid"), (Kindof::Image, "Image"), (Kindof::Clear, "Clear")], |picked| match picked {
             Kindof::Ambient => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
             Kindof::Solid => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
@@ -559,10 +618,10 @@ fn style(m: &mut Menu<'_>, theme: &Theme, acts: &mut Vec<Act>) {
             Kindof::Image => acts.push(Act::PickImage),
         });
     });
-    labelled(m, PATTERN, |m| {
+    wrapping(m, PATTERN, |m| {
         choice(m, PATTERN, s.pattern, &[(Pattern::None, "None"), (Pattern::Grid, "Grid"), (Pattern::Grain, "Grain"), (Pattern::Contours, "Contours"), (Pattern::Scanlines, "Scan")], |pattern| edit(acts, with(&|t| t.style.pattern = pattern)));
     });
-    labelled(m, PANELS, |m| {
+    wrapping(m, PANELS, |m| {
         choice(m, PANELS, s.panels, &[(Panels::Glass, "Glass"), (Panels::Flat, "Flat"), (Panels::Outlined, "Outlined")], |panels| edit(acts, with(&|t| t.style.panels = panels)));
     });
     labelled(m, GLASS, |m| {
@@ -677,6 +736,9 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, (refused, installed, ink
         Half::Dark => refused.dark.as_deref(),
         Half::Light => refused.light.as_deref(),
     };
+    let mut drawn_here = inks.to_vec();
+    drawn_here.extend(painted(ctx, &[egui::LayerId::new(egui::Order::Foreground, id), egui::LayerId::new(egui::Order::Foreground, id.with("inspect"))]));
+    let inks = drawn_here.as_slice();
     let mut outlines = Vec::new();
     if state.inspecting {
         let pointer = ctx.input(|input| input.pointer.hover_pos());

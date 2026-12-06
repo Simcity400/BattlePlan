@@ -145,6 +145,16 @@ impl<'u> Menu<'u> {
         }
     }
 
+    fn put_clipped(&mut self, slot: Id, widget: impl egui::Widget) -> Response {
+        let shown = self.shown_rect(slot);
+        let full = self.prev_rect(slot).unwrap_or(shown);
+        let surface = self.surface();
+        let clip = shown.intersect(surface.clip_rect());
+        let mut clipped = surface.new_child(egui::UiBuilder::new().max_rect(full));
+        clipped.set_clip_rect(if clip.is_positive() { clip } else { egui::Rect::NOTHING });
+        clipped.put(full, widget)
+    }
+
     pub fn interact(&mut self, id: Id, sense: Sense) -> Response {
         let rect = self.shown_rect(id);
         let response = self.surface().interact(rect, id, sense);
@@ -172,7 +182,11 @@ impl<'u> Menu<'u> {
         self.put(key, Style { size: Size { width: auto(), height: length(held.y) }, min_size: Size { width: length(held.x), height: auto() }, flex_shrink: 0.0, ..Default::default() }, Kind::Box);
         let at = self.prev_rect(key).unwrap_or_else(|| egui::Rect::from_min_size(self.origin, Vec2::new(self.prev.size.0.max(held.x), held.y)));
         let room = egui::Rect::from_min_size(at.min, Vec2::new(at.width(), f32::INFINITY));
-        let mut child = self.surface().new_child(egui::UiBuilder::new().id_salt(id).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
+        let shown = self.prev.shown(key).map(|rect| super::egui_rect(rect.translate(self.origin.x, self.origin.y)));
+        let surface = self.surface();
+        let clip = shown.map_or(surface.clip_rect(), |shown| shown.intersect(surface.clip_rect()));
+        let mut child = surface.new_child(egui::UiBuilder::new().id_salt(id).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(if clip.is_positive() { clip } else { egui::Rect::NOTHING });
         let inner = f(&mut child);
         let used = child.min_rect().size();
         if (used - held).length() >= 1.0 {
@@ -563,9 +577,9 @@ impl<'u> Menu<'u> {
         let font = self.kit.font(c.field_font);
         let ink = self.kit.ink(c.overlay_ink);
         let slot = id.with("slot");
-        let rect = self.shown_rect(slot);
-        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0)).interactive(self.quiet == 0);
-        let response = self.surface().put(rect, edit);
+        let width = self.prev_rect(slot).map_or(0.0, |rect| rect.width());
+        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(width.max(0.0)).interactive(self.quiet == 0);
+        let response = self.put_clipped(slot, edit);
         response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
         self.reveal(&response);
         if let Kind::Hit { live, .. } = &mut self.nodes[at].kind {
@@ -590,9 +604,9 @@ impl<'u> Menu<'u> {
         let at = self.put(hit, style, Kind::Hit { id: hit, look: Look::Search { holding }, live: Live::default() });
         let band = self.interact(hit, Sense::click());
         let slot = id.with("slot");
-        let rect = self.shown_rect(slot);
-        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(self.kit.font(c.field_font)).text_color(self.kit.ink(c.overlay_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width().max(0.0));
-        let field = self.surface().put(rect, edit);
+        let width = self.prev_rect(slot).map_or(0.0, |rect| rect.width());
+        let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(self.kit.font(c.field_font)).text_color(self.kit.ink(c.overlay_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(width.max(0.0));
+        let field = self.put_clipped(slot, edit);
         field.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
         if band.clicked() {
             field.request_focus();
