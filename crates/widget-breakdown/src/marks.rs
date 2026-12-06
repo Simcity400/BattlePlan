@@ -74,8 +74,10 @@ pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownStat
     }
     out.clock(model.hour);
     out.node(Node::new(list_key(), Role::List, l.body).name(model.spec.0.label.to_string()).clocked());
+    let picture = Key::of(("breakdown", "picture slot"));
+    out.moving(Moving { key: picture, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
     out.group(Key::of(("breakdown", "picture")), l.picture_stamp, |out| {
-        draw(&l.picture, Key::of("body"), cx, out);
+        draw(&l.picture, picture, cx, out);
         for e in &l.entries {
             if let Some((rect, spoken)) = &e.node {
                 let role = if e.piece == Piece::Whole { Role::Label } else { Role::ListItem };
