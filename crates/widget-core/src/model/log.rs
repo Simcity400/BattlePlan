@@ -120,7 +120,8 @@ impl<C> Log<C> {
         self.rows.get(row).and_then(|r| r.cells.get(column))
     }
 
-    pub fn append(&mut self, key: RowKey, cells: Vec<C>) -> Result<usize, AppendError> {
+    pub fn append(&mut self, key: RowKey, cells: impl Into<crate::model::RowCells<C>>) -> Result<usize, AppendError> {
+        let cells = cells.into();
         if cells.len() != self.columns.len() {
             return Err(AppendError::Width);
         }
@@ -138,12 +139,6 @@ impl<C> Log<C> {
             }
         }
         Ok(self.rows.len() - 1)
-    }
-
-    pub fn update(&mut self, key: &RowKey, column: usize, cell: C) {
-        if let Some(c) = self.position(key).and_then(|i| self.rows.get_mut(i)).and_then(|r| r.cells.get_mut(column)) {
-            *c = cell;
-        }
     }
 
     fn drop_front(&mut self) {
@@ -186,6 +181,17 @@ impl<C> Log<C> {
             }
         }
         Ok(())
+    }
+}
+
+impl<C: Clone> Log<C> {
+    pub fn update(&mut self, key: &RowKey, column: usize, cell: C) {
+        if let Some(i) = self.position(key)
+            && let Some(r) = self.rows.get_mut(i)
+            && column < r.cells.len()
+        {
+            r.cells.make_mut()[column] = cell;
+        }
     }
 }
 

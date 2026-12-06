@@ -1034,6 +1034,98 @@ impl ChangeRun {
     }
 }
 
+pub fn encode_snapshot_numbers(states: &[u8], number_at: impl Fn(usize) -> i64) -> Vec<u8> {
+    let keys = states.len();
+    let mut out = Out::new();
+    let chunks = keys.div_ceil(CHUNK);
+    out.varint(chunks as u64);
+    let mut parts = Vec::with_capacity(chunks);
+    let mut dense = Vec::with_capacity(CHUNK);
+    for chunk in 0..chunks {
+        let range = chunk * CHUNK..(chunk * CHUNK + CHUNK).min(keys);
+        let mut part = Out::new();
+        let plain = states[range.clone()].iter().all(|&state| state == VALUE);
+        if states[range.clone()].iter().all(|&state| state == ABSENT) {
+            part.u8(ALL_ABSENT);
+            out.varint(part.len() as u64);
+            parts.push(part);
+            continue;
+        }
+        part.u8(if plain { 0 } else { PLANE });
+        if !plain {
+            part.plane(&states[range.clone()]);
+        }
+        dense.clear();
+        for at in range {
+            if plain || carries(states[at]) {
+                dense.push(number_at(at));
+            }
+        }
+        part.pack_signed(&dense);
+        out.varint(part.len() as u64);
+        parts.push(part);
+    }
+    for part in parts {
+        out.raw(&part.bytes);
+    }
+    out.bytes
+}
+
+pub fn encode_snapshot_bytes(
+    states: &[u8],
+    spans: &[(u32, u32)],
+    heap: &[u8],
+    missing: &std::collections::HashMap<Ordinal, crate::ids::StringId>,
+) -> Vec<u8> {
+    let keys = states.len();
+    let mut out = Out::new();
+    let chunks = keys.div_ceil(CHUNK);
+    out.varint(chunks as u64);
+    let mut parts = Vec::with_capacity(chunks);
+    let mut lengths = Vec::with_capacity(CHUNK);
+    for chunk in 0..chunks {
+        let range = chunk * CHUNK..(chunk * CHUNK + CHUNK).min(keys);
+        let mut part = Out::new();
+        let plain = states[range.clone()].iter().all(|&state| state == VALUE);
+        if states[range.clone()].iter().all(|&state| state == ABSENT) {
+            part.u8(ALL_ABSENT);
+            out.varint(part.len() as u64);
+            parts.push(part);
+            continue;
+        }
+        part.u8(if plain { 0 } else { PLANE });
+        if !plain {
+            part.plane(&states[range.clone()]);
+        }
+        lengths.clear();
+        for at in range.clone() {
+            if plain || carries(states[at]) {
+                if states[at] == VALUE {
+                    lengths.push(i64::from(spans[at].1));
+                } else {
+                    lengths.push(missing.get(&(at as Ordinal)).map_or(0, |id| reason_slot(*id)));
+                }
+            }
+        }
+        part.pack_signed(&lengths);
+        for at in range {
+            if states[at] == VALUE {
+                let (offset, len) = spans[at];
+                if len > 0 {
+                    let start = offset as usize;
+                    part.raw(&heap[start..start + len as usize]);
+                }
+            }
+        }
+        out.varint(part.len() as u64);
+        parts.push(part);
+    }
+    for part in parts {
+        out.raw(&part.bytes);
+    }
+    out.bytes
+}
+
 pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values: &[Vec<u8>]) -> Vec<u8> {
     let keys = numbers.len();
     let mut out = Out::new();

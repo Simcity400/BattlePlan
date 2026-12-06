@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use dataset::stream::Kind;
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recorder_forms::back::{self, Asked, Assembled, Followed, Formed, Route, Rows, Work};
-use recording::{ColumnId, Interest, Keys, Line, Reader, RunId};
+use recorder_forms::back::{self, Asked, Assembled, Followed, Formed, FormedRead, Route, Rows, Work};
+use recording::{ColumnId, Interest, Keys, Line, Reader, Revision, RunId};
 
 use crate::live::{ANOTHER_LINE, Answer, Ask, At, Frontier, Generation, NOT_LIVE, Place, Refusal, UNREADABLE};
 
@@ -25,12 +25,25 @@ struct Counting {
     work: Mutex<Work>,
 }
 
-const FOLLOWED_BYTES: usize = 128 << 20;
+const FOLLOWED_BYTES: usize = 512 << 20;
+const FORMED_KEPT: usize = 128;
+
+struct KeptForm {
+    instance: Instance,
+    revision: Revision,
+    run: RunId,
+    hour: i32,
+    state: Arc<State>,
+    standing: crate::live::Standing,
+    countries: Option<Arc<State>>,
+    tick: u64,
+}
 
 #[derive(Default)]
 struct Kept {
     tick: u64,
     followed: Vec<(Followed, u64, usize)>,
+    formed: Vec<KeptForm>,
 }
 
 pub struct OnReader {
@@ -40,6 +53,7 @@ pub struct OnReader {
     asker: recording::Asker,
     tables: recording_facts::Scope,
     declared: Mutex<Vec<ColumnId>>,
+    standings: Mutex<Vec<((Revision, recording::TableId), Arc<recording::Standings>)>>,
     counting: Counting,
     walks: crate::walked::Walks,
     kept: Mutex<Kept>,
@@ -95,9 +109,39 @@ type Answered = (Result<Answer, Refusal>, Option<Arc<State>>);
 
 impl OnReader {
     pub fn new(reader: Reader, line: Line, facts: Facts) -> Self {
-        let asker = reader.asker();
+        let asker = reader.kept_asker();
         let tables = recording_facts::Scope::of(&reader);
-        Self { reader, line, facts, asker, tables, declared: Mutex::new(Vec::new()), counting: Counting::default(), walks: crate::walked::Walks::default(), kept: Mutex::new(Kept::default()) }
+        Self { reader, line, facts, asker, tables, declared: Mutex::new(Vec::new()), standings: Mutex::new(Vec::new()), counting: Counting::default(), walks: crate::walked::Walks::default(), kept: Mutex::new(Kept::default()) }
+    }
+
+    pub(crate) fn standings(&self, table: recording::TableId, from: i32, through: i32, generation: &Generation) -> Result<recording::Standings, recording::Refusal> {
+        let rev = self.reader.revision();
+        let full = {
+            let cache = self.standings.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.iter().find(|((r, t), _)| *r == rev && *t == table).map(|(_, s)| Arc::clone(s))
+        };
+        let full = match full {
+            Some(s) => s,
+            None => {
+                let Some(span) = self.span() else {
+                    return Ok(recording::Standings { table, runs: Vec::new() });
+                };
+                let mut batch = self.reader.batch(generation);
+                let slot = batch.standings(&self.line, table, span.first()..=span.last());
+                let fetched = Arc::new(batch.run(None).take(slot)?);
+                let mut cache = self.standings.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.retain(|((r, t), _)| *r == rev && *t != table);
+                cache.push(((rev, table), Arc::clone(&fetched)));
+                fetched
+            }
+        };
+        let runs = full
+            .runs
+            .iter()
+            .filter(|run| run.last >= from && run.first <= through)
+            .map(|run| recording::StandingRun { first: run.first.max(from), last: run.last.min(through), stood: run.stood.clone() })
+            .collect();
+        Ok(recording::Standings { table, runs })
     }
 
     pub fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
@@ -301,9 +345,9 @@ impl OnReader {
         self.declare(&registrations);
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
         let mut pre = self.reader.batch(asked);
-        pre.follow(recording::Follow::Capped);
+        pre.follow(recording::Follow::Own);
         let mut batch = self.reader.batch(asked);
-        batch.follow(recording::Follow::Capped);
+        batch.follow(recording::Follow::Own);
         let mut distinct: Vec<(Registration, &Instance)> = Vec::with_capacity(rows.len());
         let mut asked_at: Vec<usize> = Vec::with_capacity(rows.len());
         for &(registration, instance) in &rows {
@@ -320,10 +364,10 @@ impl OnReader {
             let asked_rows = distinct.iter().zip(kept).map(|((registration, instance), kept)| Asked { registration: *registration, instance: (*instance).clone(), kept }).collect();
             Rows::plan(&mut pre, &mut batch, asked_rows, &self.facts, run, before.as_ref(), &reading)
         });
-        let hours = planned.as_ref().map_or(1, |plan| plan.hours().max(1));
+        let hours_read = planned.as_ref().map_or(1, |plan| plan.hours().max(1));
         let mut work = Work::default();
         let planned = planned.map(|mut plan| {
-            if !plan.seeds() {
+            if !plan.has_seeds() {
                 return Ok(plan);
             }
             let mut seeds = pre.run(deadline);
@@ -339,7 +383,7 @@ impl OnReader {
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
-        self.counting.hours_read.fetch_add(hours, Ordering::Relaxed);
+        self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
         let mut answers = batch.run(deadline);
         let assembled = planned.map(|plan| {
             guarded(|| {
@@ -387,11 +431,86 @@ impl OnReader {
             }
             None => {}
         }
-        for (position, formed) in formed {
-            let instance = &asks[at[position]].instance;
-            out[position] = guarded(|| formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref(), &self.facts)).map_err(refusal)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+        let mut to_assemble: Vec<(usize, Instance, FormedRead)> = Vec::new();
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.formed.retain(|entry| entry.revision == reading.revision);
+            kept.tick += 1;
+            let tick = kept.tick;
+            for (position, formed) in formed {
+                let instance = &asks[at[position]].instance;
+                match formed.and_then(|formed| formed.take(&mut answers)) {
+                    Err(err) => out[position] = Err(refusal(err)),
+                    Ok(read) => {
+                        let standing = read.standing();
+                        let hit = kept.formed.iter_mut().find(|entry| {
+                            entry.instance == *instance
+                                && entry.run == run
+                                && entry.standing == standing
+                                && read.unchanged_since(entry.hour)
+                                && (!read.uses_identities() || !self.facts.identities.changes_in(entry.hour.min(hour), entry.hour.max(hour)))
+                                && (!read.needs_countries()
+                                    || match (&entry.countries, &countries_state) {
+                                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                                        (None, None) => true,
+                                        _ => false,
+                                    })
+                        });
+                        if let Some(entry) = hit {
+                            entry.hour = hour;
+                            entry.tick = tick;
+                            out[position] = Ok((Arc::clone(&entry.state), entry.standing.clone()));
+                        } else {
+                            to_assemble.push((position, instance.clone(), read));
+                        }
+                    }
+                }
+            }
         }
-        for (position, dataset) in walked {
+        if !to_assemble.is_empty() {
+            let tables = self.tables;
+            let countries_ref = countries_state.as_deref();
+            let results = self.reader.spread(to_assemble, |(position, instance, read)| {
+                let needs = read.needs_countries();
+                let res = tables.run(|| guarded(|| read.assemble(&self.reader, run, countries_ref, &self.facts).map_err(refusal))).unwrap_or_else(|said| Err(stopped(&instance, hour, &said)));
+                (position, instance, needs, res)
+            });
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.tick += 1;
+            let tick = kept.tick;
+            for (position, instance, needs, res) in results {
+                if let Ok((ref state, ref standing)) = res {
+                    let cached_countries = needs.then(|| countries_state.clone()).flatten();
+                    if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
+                        entry.revision = reading.revision;
+                        entry.run = run;
+                        entry.hour = hour;
+                        entry.state = Arc::clone(state);
+                        entry.standing = standing.clone();
+                        entry.countries = cached_countries;
+                        entry.tick = tick;
+                    } else {
+                        if kept.formed.len() >= FORMED_KEPT
+                            && let Some(oldest) = kept.formed.iter().enumerate().min_by_key(|(_, entry)| entry.tick).map(|(idx, _)| idx)
+                        {
+                            kept.formed.swap_remove(oldest);
+                        }
+                        kept.formed.push(KeptForm {
+                            instance,
+                            revision: reading.revision,
+                            run,
+                            hour,
+                            state: Arc::clone(state),
+                            standing: standing.clone(),
+                            countries: cached_countries,
+                            tick,
+                        });
+                    }
+                }
+                out[position] = res;
+            }
+        }
+        for &(position, dataset) in &walked {
             let instance = &asks[at[position]].instance;
             out[position] = guarded(|| self.walked(dataset, instance, hour)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
         }
@@ -417,8 +536,10 @@ impl OnReader {
         let mut plan = Rows::plan(&mut pre, &mut batch, asked_row, &self.facts, run, before, reading);
         let mut work = Work::default();
         let made = guarded(|| {
-            let mut seeds = pre.run(deadline);
-            plan.seed(&mut seeds, &self.reader, &self.facts, &mut work).map_err(refusal)?;
+            if plan.has_seeds() {
+                let mut seeds = pre.run(deadline);
+                plan.seed(&mut seeds, &self.reader, &self.facts, &mut work).map_err(refusal)?;
+            }
             let mut answers = batch.run(deadline);
             plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work).map_err(|(refused_here, _)| refusal(refused_here))
         });

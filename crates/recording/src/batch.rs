@@ -16,7 +16,7 @@ use crate::plane::{Plane, VALUE};
 use crate::reader::{Inner, unreadable};
 use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
 use crate::{
-    AliveAt, At, Births, CarriedAt, CellsAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
+    AliveAt, At, Births, CarriedAt, CarriedView, CellsAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
     Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Standings, Stretch, TableId, Upcoming,
 };
 
@@ -84,6 +84,7 @@ pub(crate) enum Ask {
     LineLog { at: At, table: TableId, stretch: usize, rows: Range<u64> },
     Spans { at: At, form: FormId, scope: Scope },
     Carried { at: At, form: FormId },
+    CarriedView { at: At, form: FormId },
     Appended { at: At, table: TableId },
     Sampled { at: At, table: TableId },
     Standings { line: Line, table: TableId, hours: RangeInclusive<Hour> },
@@ -101,6 +102,7 @@ impl Ask {
             | Ask::LineLog { at, .. }
             | Ask::Spans { at, .. }
             | Ask::Carried { at, .. }
+            | Ask::CarriedView { at, .. }
             | Ask::Appended { at, .. }
             | Ask::Sampled { at, .. }
             | Ask::Cells { at, .. } => [Some(at.line), None],
@@ -307,6 +309,10 @@ impl<'r> Batch<'r> {
 
     pub fn carried(&mut self, at: &At, form: FormId) -> Slot<CarriedAt> {
         self.ask(Ask::Carried { at: *at, form })
+    }
+
+    pub fn carried_view(&mut self, at: &At, form: FormId) -> Slot<CarriedView> {
+        self.ask(Ask::CarriedView { at: *at, form })
     }
 
     pub fn appended(&mut self, at: &At, table: TableId) -> Slot<LogAt> {
@@ -544,9 +550,13 @@ impl<'r> Ctx<'r> {
         result
     }
 
-    fn closing(&self, need: &Need, first: Hour) -> Option<Arc<Epoch>> {
+    fn closing_entry(&self, need: &Need, first: Hour) -> Option<EntryRef> {
         let (run, table) = self.table(need.run, need.table).ok()?;
-        let entry = self.entry(run, table, need.column, first).ok().filter(|entry| entry.first < first && entry.last == first)?;
+        self.entry(run, table, need.column, first).ok().filter(|entry| entry.first < first && entry.last == first)
+    }
+
+    fn closing(&self, need: &Need, first: Hour) -> Option<Arc<Epoch>> {
+        let entry = self.closing_entry(need, first)?;
         self.epoch_chunks(need.run, need.column, &entry, need.chunks).ok()
     }
 
@@ -677,12 +687,13 @@ impl<'r> Ctx<'r> {
                     Some(Ok(epoch)) => Some(epoch),
                     _ => None,
                 };
-                let open = |plane: Option<&mut Plane>, reuse| {
+                let open = |plane: &mut Plane, reuse, skip_snapshot| {
                     self.admit()?;
-                    self.inner.source.cursor(need.run, need.column, entry, plane, reuse).map_err(|error| unreadable(&error).into())
+                    self.inner.source.cursor(need.run, need.column, entry, plane, reuse, skip_snapshot).map_err(|error| unreadable(&error).into())
                 };
                 let via = (epoch.is_some() && lane.crossing(entry.first, self.follow)).then(|| self.closing(need, entry.first)).flatten();
-                let plane = lane.serve(need.kind, entry.first, entry.last, epoch, via.as_ref(), need.hour, need.events, self.follow, &self.inner.work, open);
+                let via_cursor = (epoch.is_none() && lane.crossing(entry.first, self.follow)).then(|| self.closing_entry(need, entry.first).map(|entry| entry.first)).flatten();
+                let plane = lane.serve(need.kind, entry.first, entry.last, epoch, via.as_ref(), via_cursor, need.hour, need.events, self.follow, &self.inner.work, open);
                 lane.served.push(plane);
             }
         };
@@ -715,7 +726,7 @@ impl<'r> Ctx<'r> {
     }
 
     fn prefetch(&self, moved: &[Moved]) {
-        if self.deadline.is_none() || moved.is_empty() {
+        if self.inner.source.cursors() || self.deadline.is_none() || moved.is_empty() {
             return;
         }
         let mut next: Vec<(RunId, ColumnId, Chunks, EntryRef)> = Vec::new();
@@ -838,7 +849,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let owner = owner_need(needs, run, table, scope, at.hour)?;
             Ok(Planned::Next { placed, alive, owner })
         }
-        Ask::Carried { at, form } => {
+        Ask::Carried { at, form } | Ask::CarriedView { at, form } => {
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
@@ -935,6 +946,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
             crate::scan::next(ctx, at, &placed, columns, scope, alive, owner).map(Answer::Next)
         }
         (Ask::Carried { at, .. }, Planned::Carried(plan)) => crate::carry::answer(ctx, at, plan, planes).map(Answer::Carried),
+        (Ask::CarriedView { at, .. }, Planned::Carried(plan)) => crate::carry::answer_view(ctx, at, plan, planes).map(Answer::CarriedView),
         (Ask::Changed { from, to, columns }, Planned::Later) => crate::scan::changed(ctx, from, to, columns).map(Answer::Changed),
         (Ask::Moves { from, to, column }, Planned::Later) => crate::scan::moves(ctx, from, to, *column).map(Answer::Moves),
         (Ask::History { line, column, key, hours }, Planned::Later) => crate::scan::history(ctx, line, *column, *key, hours.clone()).map(Answer::History),

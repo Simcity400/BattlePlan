@@ -1,0 +1,99 @@
+"""Tests for tools/agent_guard.py: python tools/agent_guard_test.py"""
+
+import io
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_guard
+
+
+def rules(command):
+    return [rule for rule, _ in agent_guard.check(command)]
+
+
+class Refusals(unittest.TestCase):
+    def test_killing_by_name_is_refused_and_by_captured_pid_is_not(self):
+        self.assertEqual(rules("Stop-Process -Name hoi4"), ["kill-by-name"])
+        self.assertEqual(rules("Get-Process recorder | Stop-Process -Force"), ["kill-by-name"])
+        self.assertEqual(rules("taskkill /F /IM recorder.exe"), ["kill-by-name"])
+        self.assertEqual(rules("pkill -f battleplan"), ["kill-by-name"])
+        self.assertEqual(rules("Stop-Process -Id $pid"), [])
+        self.assertEqual(rules("kill 4242"), [])
+        self.assertEqual(rules("taskkill /PID 4242"), [])
+
+    def test_only_tagged_or_addressed_stash_use_passes(self):
+        self.assertEqual(rules("git stash"), ["git-stash"])
+        self.assertEqual(rules("git stash pop"), ["git-stash"])
+        self.assertEqual(rules("git stash push -u"), ["git-stash"])
+        self.assertEqual(rules("git stash push -u -m audit-1"), [])
+        self.assertEqual(rules("git stash list --format='%H %gs'"), [])
+        self.assertEqual(rules("git stash apply 1a2b3c"), [])
+
+    def test_the_shared_cargo_cache_is_left_alone(self):
+        self.assertEqual(rules("cargo build --target-dir C:/t -p recorder"), ["cargo-target-dir"])
+        self.assertEqual(rules("CARGO_TARGET_DIR=x cargo build"), ["cargo-target-dir"])
+        self.assertEqual(rules("$env:CARGO_TARGET_DIR = 'x'; cargo build"), ["cargo-target-dir"])
+        self.assertEqual(rules("cargo clippy -j 4 -p a"), ["cargo-jobs"])
+        self.assertEqual(rules("cargo build --jobs=2"), ["cargo-jobs"])
+        self.assertEqual(rules("echo $CARGO_TARGET_DIR"), [])
+        self.assertEqual(rules("cargo build --release -p app-shell"), [])
+
+    def test_cargo_check_points_at_clippy(self):
+        self.assertEqual(rules("cargo check -p replay"), ["cargo-check"])
+        self.assertEqual(rules("cargo +nightly check"), ["cargo-check"])
+        self.assertEqual(rules("cargo clippy -p replay --all-targets --no-deps"), [])
+
+    def test_a_test_run_names_its_crate_and_its_test(self):
+        self.assertEqual(rules("cargo test"), ["test-suite"])
+        self.assertEqual(rules("cargo test -p replay"), ["test-suite"])
+        self.assertEqual(rules("cargo test --workspace -- spool"), ["test-suite"])
+        self.assertEqual(rules("cargo nextest run -p replay"), ["test-suite"])
+        self.assertEqual(rules("cargo test -p replay --test format"), ["test-suite"])
+        self.assertEqual(rules("cargo test -p replay -- spool_recovers"), [])
+        self.assertEqual(rules("cargo test -p replay spool_recovers"), [])
+        self.assertEqual(rules("cargo nextest run -p replay spool_recovers"), [])
+        self.assertEqual(rules("cargo test -p replay --features test-support -- spool"), [])
+
+    def test_the_recorder_needs_its_own_out(self):
+        self.assertEqual(rules("target/release/recorder.exe record --once"), ["recorder-out"])
+        self.assertEqual(rules("recorder.exe record --once --out D:/scratch/cap"), [])
+        self.assertEqual(rules("recorder.exe --help"), [])
+
+    def test_user_data_is_read_but_never_written(self):
+        self.assertEqual(rules(r"Remove-Item -Recurse $env:LOCALAPPDATA\BattlePlan\captures\x"), ["user-data"])
+        self.assertEqual(rules(r"rm -rf ~/AppData/Local/BattlePlan/cache"), ["user-data"])
+        self.assertEqual(rules(r"cp a.battleplan %LOCALAPPDATA%\BattlePlan\captures"), ["user-data"])
+        self.assertEqual(rules(r"cp %LOCALAPPDATA%\BattlePlan\captures\a.battleplan D:\scratch"), [])
+        self.assertEqual(rules(r"Get-ChildItem $env:LOCALAPPDATA\BattlePlan"), [])
+
+    def test_the_game_launches_only_under_the_lock(self):
+        self.assertEqual(rules(r"powershell -File tools\smoke.ps1 -Action Launch -ContinueLastSave"), ["game-lock"])
+        self.assertEqual(rules(r"python tools/dev.py run --game --label l -- powershell -File tools/smoke.ps1 -Action Launch -ContinueLastSave"), [])
+        self.assertEqual(rules(r"powershell -File tools\smoke.ps1 -Action Smoke"), [])
+
+    def test_each_segment_of_a_chain_is_checked(self):
+        self.assertEqual(rules("git status && git stash; cargo check"), ["git-stash", "cargo-check"])
+        self.assertEqual(rules('git commit -m "no git stash here; cargo check"'), [])
+
+
+class Hook(unittest.TestCase):
+    def run_hook(self, command):
+        stdin, stderr = sys.stdin, sys.stderr
+        sys.stdin, sys.stderr = io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})), io.StringIO()
+        try:
+            return agent_guard.main(["--hook"]), sys.stderr.getvalue()
+        finally:
+            sys.stdin, sys.stderr = stdin, stderr
+
+    def test_a_refusal_blocks_the_call_and_says_why(self):
+        code, said = self.run_hook("git stash")
+        self.assertEqual(code, 2)
+        self.assertIn("agent-guard git-stash:", said)
+        self.assertEqual(self.run_hook("git status"), (0, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

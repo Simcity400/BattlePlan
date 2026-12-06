@@ -1273,6 +1273,10 @@ impl Fold for TerritoryTransfers {
         self.shown.shown()
     }
 
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
         self.spans.export(SPANS_PART, out, put_span);

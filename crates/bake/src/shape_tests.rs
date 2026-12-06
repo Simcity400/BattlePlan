@@ -99,5 +99,6 @@ shapes! {
     a_recorded_shape_assembles_production_construction_log: "production.construction-log",
     a_recorded_shape_assembles_production_spending_months: "production.spending-months",
     a_recorded_shape_assembles_production_spending_month_totals: "production.spending-month-totals",
+    a_recorded_shape_assembles_production_produced: "production.produced",
     a_recorded_shape_assembles_world_threat_events: "world.threat-events",
 }

@@ -98,6 +98,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       PROFILE: ${{ needs.version.outputs.profile }}
       FEED: ${{ needs.version.outputs.feed }}
+      CARGO_PROFILE_RELEASE_LTO: 'false'
     defaults:
       run:
         shell: bash
@@ -193,6 +194,7 @@ jobs:
       PROFILE: ${{ needs.version.outputs.profile }}
       FEED: ${{ needs.version.outputs.feed }}
       COMMIT: ${{ needs.version.outputs.commit }}
+      CARGO_PROFILE_RELEASE_LTO: 'false'
     steps:
       - name: Checkout
         uses: actions/checkout@v7

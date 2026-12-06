@@ -10,4 +10,4 @@ Display settings apply to the desktop and do not change display modes or the gam
 
 Save operations reread preferences under the writer lock, send choice updates before releasing the lock, and attach a sequence to switch updates. The frontend accepts the highest sequence because events and replies can arrive in either order. Recovering an unreadable settings file can also discover a changed value for the other switch.
 
-[Dashboard pulls](../../crates/desktop/src/pull.rs) · [Served UI](../../crates/desktop/src/served_ui.rs) · [Recording actions](../../crates/desktop/src/recorder.rs) · [Library](../../crates/desktop/src/replay_library.rs) · [Display preferences](../../crates/desktop/src/video.rs)
+Dashboard pulls · Served UI · Recording actions · Library · Display preferences

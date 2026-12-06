@@ -276,8 +276,19 @@ pub fn ideology_frame(
     country_ids: &BTreeMap<u32, u32>,
     slot: u32,
 ) -> Result<Option<i32>, String> {
+    let wars = dashboard_text::identity::CivilWars::new(frame)?;
+    ideology_frame_with(frame, &wars, ideologies, country_ids, slot)
+}
+
+pub fn ideology_frame_with(
+    frame: &DecodedFrame,
+    wars: &dashboard_text::identity::CivilWars<'_>,
+    ideologies: &content_reader_key_names::ideologies::Ideologies,
+    country_ids: &BTreeMap<u32, u32>,
+    slot: u32,
+) -> Result<Option<i32>, String> {
     let hour = frame.hour;
-    if !dashboard_text::identity::civil_war(frame, slot)? {
+    if !wars.holds(slot)? {
         return Ok(None);
     }
     let raw = *country_ids
@@ -312,7 +323,7 @@ pub fn ideology_frame(
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct NavalTables {
     ship_inputs: Option<Arc<ShipTables>>,
     ship_task_forces: Arc<BTreeMap<u64, u64>>,

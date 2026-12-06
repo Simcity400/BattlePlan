@@ -159,7 +159,7 @@ fn partners(ends: &[End], read: &Pairs, labels: &Labels, meta: &HashMap<u64, (St
     sorted(found.into_iter().map(|slot| held(slot, labels, meta)).collect())
 }
 
-fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &Pairs, meta: &HashMap<u64, (String, Option<String>)>, traffic: Option<&HashMap<u64, f64>>) -> Result<Vec<End>, String> {
+fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labels, owners: &std::collections::BTreeMap<u64, Value>, meta: &HashMap<u64, (String, Option<String>)>, traffic: Option<&HashMap<u64, f64>>) -> Result<Vec<End>, String> {
     let chosen = options.countries(COUNTRIES.name);
     let mut slots: BTreeSet<u64> = BTreeSet::new();
     let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
@@ -170,7 +170,7 @@ fn axis(look: &MatrixLook, options: &Options, beside: &Beside<'_>, labels: &Labe
         held => slots.extend(held),
     };
     if chosen.is_empty() {
-        let mut candidates: Vec<u64> = owners.owners.keys().copied().collect();
+        let mut candidates: Vec<u64> = owners.keys().copied().collect();
         match (options.count(TOP.name), traffic, &look.rank) {
             (Some(limit), Some(totals), _) => {
                 let of = |slot: &u64| totals.get(slot).copied().unwrap_or(0.0);
@@ -199,20 +199,26 @@ pub fn matrix(look: &MatrixLook, options: &Options, state: &State, beside: &Besi
 }
 
 pub fn matrix_of(look: &MatrixLook, chosen: Chosen, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
-    let read = pairs::read(state, look.value, look.unread)?;
+    let picked = !options.countries(COUNTRIES.name).is_empty();
+    let fast_owners = if ranking == Ranking::Look && (chosen == Chosen::Both || !picked) {
+        pairs::indexed_owners(state, look.value, look.unread)?
+    } else {
+        None
+    };
+    let read = if fast_owners.is_none() { Some(pairs::read(state, look.value, look.unread)?) } else { None };
+    let owners = fast_owners.as_ref().map(|f| &f.owners).unwrap_or_else(|| &read.as_ref().unwrap().owners);
     let at = pairs::column(state, look.value)?;
     let labels = Labels::from(beside, look.names);
     let meta = meta(look, beside);
-    let traffic = (ranking == Ranking::Traffic).then(|| traffic(state, &read, at, look.unread));
-    let ends = axis(look, options, beside, &labels, &read, &meta, traffic.as_ref())?;
-    let picked = !options.countries(COUNTRIES.name).is_empty();
+    let traffic = (ranking == Ranking::Traffic).then(|| traffic(state, read.as_ref().unwrap(), at, look.unread));
+    let ends = axis(look, options, beside, &labels, owners, &meta, traffic.as_ref())?;
     let (rows, columns) = match (chosen, picked) {
         (Chosen::Rows, true) => {
-            let across = partners(&ends, &read, &labels, &meta, true);
+            let across = partners(&ends, read.as_ref().unwrap(), &labels, &meta, true);
             (ends, Some(across))
         }
         (Chosen::Columns, true) => {
-            let down = partners(&ends, &read, &labels, &meta, false);
+            let down = partners(&ends, read.as_ref().unwrap(), &labels, &meta, false);
             (down, Some(ends))
         }
         _ => (ends, None),
@@ -227,7 +233,7 @@ pub fn matrix_of(look: &MatrixLook, chosen: Chosen, ranking: Ranking, options: &
     for from in &rows {
         let mut row = b.row(&from.key, from.head.clone());
         let absent = match &from.axis {
-            Axis::Held(slot) => read.owners.get(slot).cloned().unwrap_or_else(|| Value::NotRecorded(reason(look.unread))),
+            Axis::Held(slot) => owners.get(slot).cloned().unwrap_or_else(|| Value::NotRecorded(reason(look.unread))),
             Axis::Unheld(_) => Value::NotRecorded(reason(look.unheld)),
         };
         row = row.absent(Entry::value(absent));
@@ -235,7 +241,12 @@ pub fn matrix_of(look: &MatrixLook, chosen: Chosen, ranking: Ranking, options: &
             match (&from.axis, &to.axis) {
                 (Axis::Held(_), Axis::Unheld(_)) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(look.unheld)))),
                 (Axis::Held(a), Axis::Held(z)) => {
-                    if let Some(&pair) = read.pairs.get(&(*a, *z)) {
+                    let pair = match (&read, &fast_owners) {
+                        (Some(read), _) => read.pairs.get(&(*a, *z)).copied(),
+                        (None, Some(fast)) => fast.pair(state, *a, *z),
+                        (None, None) => None,
+                    };
+                    if let Some(pair) = pair {
                         row = row.cell(&to.key, Entry::value(pairs::value(state, pair, at, look.unread)));
                         for &c in &facts {
                             let spec = &state.table.columns()[c];

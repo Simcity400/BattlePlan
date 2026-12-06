@@ -502,27 +502,44 @@ impl<'w, 'a> Launcher<'w, 'a> {
             .map(Prefetch::Reachable)
             .chain(first.into_iter().chain(rest).map(Prefetch::Prepare))
             .collect();
-        let ahead = |done: &dyn Fn() -> bool| moves.run_ahead(&leads, done);
+        let discovery = replay_frame::frame::Discovery::current();
+        let discovered: Vec<OnceLock<_>> = (0..tasks.len()).map(|_| OnceLock::new()).collect();
+        let ahead_discovered: OnceLock<_> = OnceLock::new();
+        let ahead = |done: &dyn Fn() -> bool| {
+            let ((), found) = discovery.run(|| moves.run_ahead(&leads, done));
+            let _ = ahead_discovered.set(found);
+        };
         let ahead: Option<&Beside<'_>> = (!leads.is_empty()).then_some(&ahead);
         workers.run_beside(
             tasks.len(),
-            &|at| match tasks[at] {
-                Prefetch::Reachable(exfiltrates) => moves.reachable(exfiltrates),
-                Prefetch::Prepare(kind) => {
-                    let local = self.local();
-                    let prepared = self.prepare(&local, kind);
-                    if prepared.bypass == Eval::False
-                        && !prepared.shared.pathless
-                        && let Some(Ok(sources)) = prepared.sources.cached()
-                    {
-                        prepared
-                            .recorded
-                            .get_or_init(|| self.recorded(&local, &prepared, sources));
+            &|at| {
+                let ((), found) = discovery.run(|| match tasks[at] {
+                    Prefetch::Reachable(exfiltrates) => moves.reachable(exfiltrates),
+                    Prefetch::Prepare(kind) => {
+                        let local = self.local();
+                        let prepared = self.prepare(&local, kind);
+                        if prepared.bypass == Eval::False
+                            && !prepared.shared.pathless
+                            && let Some(Ok(sources)) = prepared.sources.cached()
+                        {
+                            prepared
+                                .recorded
+                                .get_or_init(|| self.recorded(&local, &prepared, sources));
+                        }
                     }
-                }
+                });
+                let _ = discovered[at].set(found);
             },
             ahead,
         );
+        for slot in discovered {
+            if let Some(found) = slot.into_inner() {
+                replay_frame::frame::Discovery::credit(found);
+            }
+        }
+        if let Some(found) = ahead_discovered.into_inner() {
+            replay_frame::frame::Discovery::credit(found);
+        }
         tasks.len()
     }
 

@@ -30,6 +30,10 @@ impl CarryWriter {
         self.table
     }
 
+    pub(crate) fn is_blind(&self) -> bool {
+        self.blind
+    }
+
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, records: Option<Vec<(u128, Vec<u8>)>>) {
         let Some(mut records) = records else {
             if !self.blind {
@@ -120,6 +124,31 @@ pub fn parent_records(file: &RecordingFile, join: &Join, name: &str) -> Result<(
         }
     }
     Ok((out, hour))
+}
+
+pub fn open_records(file: &RecordingFile, table: u32, name: &str) -> Result<Vec<(u128, Vec<u8>)>, String> {
+    let refused = |why: Refused| format!("the open session's carried state for {name} does not read: {why}");
+    let open = file.root().open.first().ok_or_else(|| format!("{name}: no open run holds carried state"))?;
+    let dir = file.run_dir(open.run).map_err(refused)?;
+    let table = table as usize;
+    let spec = &dir.tables.get(table).ok_or_else(|| format!("{name}: carry table {table} is missing"))?.spec;
+    let column = spec.column(Field::Value(RECORD)).ok_or_else(|| "a carry table lacks its record".to_owned())?;
+    let hour = open.through;
+    let alive = column_at(file, &dir, table, 0, hour).map_err(refused)?.unwrap_or_default();
+    let records = column_at(file, &dir, table, column, hour).map_err(refused)?.unwrap_or_default();
+    let keys = file.keys(&dir.tables[table]).map_err(refused)?;
+    let mut out = Vec::new();
+    for (ordinal, living) in alive.iter().enumerate() {
+        if !matches!(living, OwnedCell::Number(_)) {
+            continue;
+        }
+        let key = keys.key(ordinal as u32).ok_or_else(|| "a carry table lacks a key".to_owned())?;
+        match records.get(ordinal) {
+            Some(OwnedCell::Bytes(record)) => out.push((key, record.clone())),
+            _ => return Err(format!("{name}'s carried record {key} is not recorded")),
+        }
+    }
+    Ok(out)
 }
 
 pub fn gaps(read: Hour, first: Hour) -> std::ops::Range<Hour> {

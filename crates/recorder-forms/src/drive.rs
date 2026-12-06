@@ -1,6 +1,8 @@
 use std::io;
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, Input};
 use dataset::source::{self, Listings, StoreInputs};
 use widget_core::model::{CodecError, Reader, Writer};
@@ -94,6 +96,7 @@ pub(crate) struct Driver {
     inputs: Option<StoreInputs>,
     before: Vec<Option<Status>>,
     held: Option<(Listings, Vec<Option<Status>>)>,
+    pool: Option<rayon::ThreadPool>,
 }
 
 impl Driver {
@@ -122,6 +125,10 @@ impl Driver {
         };
         let lends: Vec<bool> = registrations.iter().map(|registration| HOLDER_TABLES.iter().all(|holder| declares(registration, holder))).collect();
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]).filter(|_| lends.contains(&true));
+        let threads = std::thread::available_parallelism().map_or(1, usize::from).min(6);
+        let pool = (threads > 1 && registrations.len() >= 16).then(|| {
+            rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()
+        }).flatten();
         Driver {
             tables,
             maps,
@@ -134,6 +141,7 @@ impl Driver {
             inputs: None,
             before: Vec::new(),
             held: None,
+            pool,
         }
     }
 
@@ -174,6 +182,11 @@ impl Driver {
     }
 
     pub(crate) fn hour(&mut self, hour: i32, first: bool, store: &Store, folds: &mut [&mut Folding]) -> io::Result<()> {
+        self.hour_with(hour, first, store, folds, || ())?;
+        Ok(())
+    }
+
+    pub(crate) fn hour_with<R: Send>(&mut self, hour: i32, first: bool, store: &Store, folds: &mut [&mut Folding], extra: impl FnOnce() -> R + Send) -> io::Result<R> {
         let rebuilt = first || self.inputs.is_none();
         let mut resumed = false;
         if rebuilt {
@@ -190,7 +203,7 @@ impl Driver {
             self.inputs = Some(inputs);
         }
         let fresh = first;
-        let Some(inputs) = self.inputs.as_mut() else { return Ok(()) };
+        let Some(inputs) = self.inputs.as_mut() else { return Ok(extra()) };
         if resumed {
             inputs.resumed_hour(store)?;
         } else {
@@ -201,12 +214,40 @@ impl Driver {
             let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, &map, &self.before).projecting(&self.holder_fields), resumed);
             self.holders.update(&at.input(0), &at.input(1), hour, &self.identities);
         }
-        for (((fold, map), fields), &lends) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.lends) {
-            let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, map, &self.before).projecting(fields), resumed);
-            let at = if lends { at.lending(&self.holders) } else { at };
-            fold.hour(&at);
-        }
+        let out = if let Some(pool) = self.pool.as_ref().filter(|_| !fresh) {
+            let context = job_priority::context();
+            let inputs_slice = inputs.inputs();
+            let before = &self.before;
+            let holders = &self.holders;
+            pool.install(|| {
+                let (out, ()) = rayon::join(
+                    || job_priority::with_context(context, extra),
+                    || {
+                        folds
+                            .par_iter_mut()
+                            .zip(&self.maps)
+                            .zip(&self.fields)
+                            .zip(&self.lends)
+                            .for_each(|(((fold, map), fields), &lends)| {
+                                job_priority::with_context(context, || {
+                                    let at = resuming(Hour::stored(hour, fresh, inputs_slice, store, map, before).projecting(fields), resumed);
+                                    let at = if lends { at.lending(holders) } else { at };
+                                    fold.hour(&at);
+                                });
+                            });
+                    },
+                );
+                out
+            })
+        } else {
+            for (((fold, map), fields), &lends) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.lends) {
+                let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, map, &self.before).projecting(fields), resumed);
+                let at = if lends { at.lending(&self.holders) } else { at };
+                fold.hour(&at);
+            }
+            extra()
+        };
         inputs.statuses(store, &mut self.before);
-        Ok(())
+        Ok(out)
     }
 }

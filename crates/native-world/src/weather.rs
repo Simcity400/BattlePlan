@@ -263,6 +263,10 @@ impl Fold for RegionalWeather {
     fn shown(&self) -> &State {
         self.shown.shown()
     }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
+    }
 }
 
 pub const CODES: &[Code] = &[
@@ -648,7 +652,7 @@ mod tests {
         assert_eq!(naval_model.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>(), [key(1, 10).to_string()], "only the chosen region, for the chosen modifier");
         assert_eq!(naval_model.lanes.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"));
         assert_eq!(tile_at(&naval_model, key(1, 10), 3), Some(Tile::Level(Value::known(Fixed::from_i64(-5_000, 3).unwrap()))));
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "11565 bytes be950b4cc53a2da8dfe5c7e7040950db49becb7defccc5da7ffdf4903c19adba");
+        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "11715 bytes 0cac7eb48c9485227f40f57851fa370c7279ff225ea7976ec52a184593639598");
     }
 
     #[test]

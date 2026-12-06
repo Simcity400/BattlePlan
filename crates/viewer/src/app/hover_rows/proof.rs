@@ -501,7 +501,7 @@ fn all(family: Family, document: &Document, targets: &Targets, inputs: &Inputs) 
                     let (inputs, mode, selected, replay) = (inputs.clone(), mode.clone(), Arc::clone(&selected), Arc::clone(&replay));
                     let label = format!("province {province} {}", format!("{mode:?}").split('(').next().unwrap_or_default());
                     let key = inputs.key(What::Province { province, mode: mode.clone(), routes: Vec::new() }, [id(&selected), id(&replay)]);
-                    out.push((label, key, Box::new(move |caches| inputs.province(caches, province, mode.clone(), Vec::new(), Arc::clone(&selected), Arc::clone(&replay)))));
+                    out.push((label, key, Box::new(move |caches| inputs.province(caches, province, mode.clone(), None, Vec::new(), Arc::clone(&selected), Arc::clone(&replay)))));
                 }
             }
         }

@@ -175,6 +175,10 @@ impl<'a> Hour<'a> {
         self.holders.expect("a fold reads who holds what only when its dataset declares the holder tables (fold::HOLDER_TABLES) and it is opened through fold::lent")
     }
 
+    pub fn try_holders(&self) -> Option<&'a Holders> {
+        self.holders
+    }
+
     pub fn input(&self, at: usize) -> In<'a> {
         let shared = self.map[at];
         let src = match self.tables {
@@ -563,7 +567,7 @@ pub fn reason(text: &str) -> Reason {
     crate::rows::reason(text)
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Country {
     pub key: RowKey,
     pub cells: [Cell; 4],
@@ -584,8 +588,11 @@ impl Holders {
         let note = self.holding.unresolved();
         self.changed = self.holding.update(holders, names);
         self.whole = holders.whole;
-        self.renamed = self.holding.unresolved() != note || self.last.is_none_or(|last| identities.changes_in(last, hour));
+        let unresolved_changed = self.holding.unresolved() != note;
+        let first_hour = self.last.is_none();
+        let identity_changed = self.last.is_some_and(|last| identities.changes_in(last, hour));
         self.last = Some(hour);
+        self.renamed = unresolved_changed || first_hour;
         if self.renamed || self.whole {
             visit(self.holding.slot_tags.len());
             self.countries.clear();
@@ -593,6 +600,35 @@ impl Holders {
                 if let Some(country) = country(&self.holding, identities, slot, hour) {
                     self.countries.insert(slot, country);
                 }
+            }
+            return;
+        }
+        if identity_changed {
+            visit(self.holding.slot_tags.len());
+            let mut any = false;
+            for &slot in &self.changed {
+                if !self.holding.slot_tags.contains_key(&slot) && self.countries.remove(&slot).is_some() {
+                    any = true;
+                }
+            }
+            for &slot in self.holding.slot_tags.keys() {
+                let next = country(&self.holding, identities, slot, hour);
+                if self.countries.get(&slot) != next.as_ref() {
+                    match next {
+                        Some(country) => {
+                            self.countries.insert(slot, country);
+                        }
+                        None => {
+                            self.countries.remove(&slot);
+                        }
+                    }
+                    self.changed.insert(slot);
+                    any = true;
+                }
+            }
+            if any {
+                self.renamed = true;
+                self.holding.version += 1;
             }
             return;
         }

@@ -268,7 +268,9 @@ impl Fold for Repairs {
         self.designs.changes(at, holders.whole() || holders.renamed() || !holders.changed().is_empty());
         if at.fresh {
             self.held.clear();
+            self.kinds.forget();
         }
+        let _ = self.kinds.touched(&at.input(DEFINITIONS), &at.input(LEXICAL));
         if let Some(why) = holders.holding().refused() {
             let why = why.to_owned();
             gap_all(&mut self.held, &why);
@@ -289,6 +291,7 @@ impl Fold for Repairs {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.designs.forget();
+        self.kinds.forget();
         self.keyed.clear();
     }
 
@@ -318,6 +321,10 @@ impl Fold for Repairs {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

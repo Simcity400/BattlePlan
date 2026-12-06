@@ -846,7 +846,7 @@ impl Layer for Trains {
             let (send, made) = landed::channel();
             let due = self.fed.due();
             std::thread::Builder::new().name("trains plan".into()).spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Kept);
                 run(receive, send, due)
             })?;
             self.worker = Some((jobs, made));

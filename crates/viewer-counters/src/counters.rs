@@ -55,6 +55,7 @@ use viewer_counter_kit::Movements;
 use viewer_counter_kit::UiColors;
 use viewer_counter_kit::assign_union;
 use viewer_counter_kit::blend_flag_overlay;
+#[cfg(any(test, feature = "test-support"))]
 use viewer_counter_kit::combat_markers::Gaps;
 use viewer_counter_kit::combat_markers::LandCombatDefines;
 use viewer_counter_kit::combat_markers::LandMarkers;
@@ -896,6 +897,12 @@ impl HourTables {
         }))
     }
 
+    pub fn prepared_naval_dominance_sources(
+        &self,
+    ) -> Option<Arc<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap>> {
+        self.missions.naval_dominance_sources.clone()
+    }
+
     pub fn naval_dominance_sources(
         &self,
     ) -> Arc<viewer_unit_reads::naval_dominance_sources::RegionalDominanceSourcesMap> {
@@ -1352,7 +1359,11 @@ pub fn hour_tables_profiled(
         spans.measure("overlay.tables.counters.native_base_icons", |spans| {
             let native = spans
                 .measure("overlay.tables.counters.native_base_icons.native", |_| {
-                    NativeInputs::read(frame)
+                    if need.shown.units || need.shown.bases || need.shown.naval_missions {
+                        NativeInputs::read(frame)
+                    } else {
+                        Ok(NativeInputs::default())
+                    }
                 })?;
             let order = spans.measure("overlay.tables.counters.native_base_icons.order", |_| {
                 counter_order::RecordedOrder::read(frame)
@@ -1387,57 +1398,67 @@ pub fn hour_tables_profiled(
                 spans.measure("overlay.tables.counters.missions.build", |spans| {
                     let (forces, mut icons) =
                         spans.measure("overlay.tables.counters.missions.build.read", |_| {
+                            if !icons_shown {
+                                return Ok::<_, io::Error>((std::collections::HashMap::new(), MissionIcons::default()));
+                            }
                             let forces = table_access_rows::<tables::TaskForces>(frame)?
                                 .rows()
                                 .iter()
                                 .map(|row| (row.id, row))
                                 .collect();
-                            let icons = if icons_shown {
-                                MissionIcons::read(
-                                    frame,
-                                    &vision,
-                                    links,
-                                    country_ids,
-                                    &native,
-                                    &forces,
-                                )?
-                            } else {
-                                MissionIcons::default()
-                            };
+                            let icons = MissionIcons::read(
+                                frame,
+                                &vision,
+                                links,
+                                country_ids,
+                                &native,
+                                &forces,
+                            )?;
                             Ok::<_, io::Error>((forces, icons))
                         })?;
-                    icons.naval_dominance_sources = Some(Arc::new(Ok(BTreeMap::new())));
-                    if frame
-                        .complete::<tables::NavalMissionLedgers>()
-                        .map_or(true, |rows| !rows.is_empty())
-                    {
-                        let world =
-                            spans.measure("overlay.tables.counters.missions.build.world", |_| {
-                                dashboard_text::triggers::World::new(
+                    if icons_shown {
+                        icons.naval_dominance_sources = Some(Arc::new(Ok(BTreeMap::new())));
+                        if frame
+                            .complete::<tables::NavalMissionLedgers>()
+                            .map_or(true, |rows| !rows.is_empty())
+                        {
+                            let world = spans.measure(
+                                "overlay.tables.counters.missions.build.world",
+                                |_| {
+                                    dashboard_text::triggers::World::new(
+                                        frame,
+                                        reads.trigger_content.facts(),
+                                    )
+                                    .map_err(|error| error.to_string())
+                                },
+                            );
+                            let cells = viewer_unit_reads::movement_reads::Cells::default();
+                            let moves = world
+                                .as_ref()
+                                .map(|world| {
+                                    viewer_unit_reads::movement_reads::Moves::new(
+                                        world, reads, &cells,
+                                    )
+                                })
+                                .map_err(Clone::clone);
+                            naval_mission_inputs::decorate_profiled(&mut icons, spans, || {
+                                naval_mission_inputs::Hour::read(
                                     frame,
-                                    reads.trigger_content.facts(),
+                                    content,
+                                    &content.mission_content,
+                                    &native,
+                                    (links, country_ids),
+                                    forces,
+                                    (mission_topology, moves),
+                                    vision.ours(),
                                 )
-                                .map_err(|error| error.to_string())
                             });
-                        let cells = viewer_unit_reads::movement_reads::Cells::default();
-                        let moves = world
-                            .as_ref()
-                            .map(|world| {
-                                viewer_unit_reads::movement_reads::Moves::new(world, reads, &cells)
-                            })
-                            .map_err(Clone::clone);
-                        naval_mission_inputs::decorate_profiled(&mut icons, spans, || {
-                            naval_mission_inputs::Hour::read(
-                                frame,
-                                content,
-                                &content.mission_content,
-                                &native,
-                                (links, country_ids),
-                                forces,
-                                (mission_topology, moves),
-                                vision.ours(),
-                            )
-                        });
+                        }
+                    } else if matches!(
+                        &*frame.tables[replay_data::rows::TableId::NavalMissionLedgers.index()],
+                        replay_frame::frame::TableView::Complete(rows) if rows.is_empty()
+                    ) {
+                        icons.naval_dominance_sources = Some(Arc::new(Ok(BTreeMap::new())));
                     }
                     Ok::<_, io::Error>(Arc::new(icons))
                 })
@@ -1462,25 +1483,33 @@ pub fn hour_tables_profiled(
         let ideologies = spans.measure(
             "overlay.tables.counters.remaining_hour_base.ideologies",
             |_| {
+                if !(need.shown.units || need.shown.bases) {
+                    return Ok::<_, io::Error>(BTreeMap::new());
+                }
+                let slots: BTreeSet<u32> = rows::<tables::TaskForces>(frame)?
+                    .rows()
+                    .iter()
+                    .filter_map(|force| country_index.links().get(&force.logical_owner).copied())
+                    .collect();
+                if slots.is_empty() {
+                    return Ok::<_, io::Error>(BTreeMap::new());
+                }
+                let wars = dashboard_text::identity::CivilWars::new(frame);
                 Ok::<_, io::Error>(
-                    rows::<tables::TaskForces>(frame)?
-                        .rows()
-                        .iter()
-                        .filter_map(|force| {
-                            country_index.links().get(&force.logical_owner).copied()
-                        })
-                        .collect::<BTreeSet<_>>()
+                    slots
                         .into_iter()
                         .map(|slot| {
-                            (
-                                slot,
-                                naval::ideology_frame(
+                            let value = match &wars {
+                                Ok(wars) => naval::ideology_frame_with(
                                     frame,
+                                    wars,
                                     &content.ideologies,
                                     country_index.ids(),
                                     slot,
                                 ),
-                            )
+                                Err(error) => Err(error.clone()),
+                            };
+                            (slot, value)
                         })
                         .collect(),
                 )
@@ -1506,7 +1535,11 @@ pub fn hour_tables_profiled(
             divisions: BTreeMap::new(),
             ports: PortTables::default(),
             naval: spans.measure("overlay.tables.counters.remaining_hour_base.naval", |_| {
-                NavalTables::read(frame, &vision)
+                if need.shown.units || need.shown.bases {
+                    NavalTables::read(frame, &vision)
+                } else {
+                    Ok(NavalTables::default())
+                }
             })?,
             ideologies,
             bases: spans.measure(
@@ -1744,7 +1777,7 @@ fn prepare_with(
         });
     }
     drop(span);
-    let ideology = |slot: u32| tables.ideologies[&slot].clone();
+    let ideology = |slot: u32| tables.ideologies.get(&slot).cloned().unwrap_or(Ok(None));
     let sources = NavalSources {
         type_tints: &tables.type_tints,
         equipment: inputs.equipment,
@@ -1755,8 +1788,12 @@ fn prepare_with(
         ideology: &ideology,
     };
     let span = viewer_runtime::profiling::span("pc_naval_context");
-    let context = NavalContext::cached(frame, sources, &tables.naval)?;
-    let naval = units_shown(inputs, tables.peace_conference).then_some(&context);
+    let context = if units_shown(inputs, tables.peace_conference) {
+        Some(NavalContext::cached(frame, sources, &tables.naval)?)
+    } else {
+        None
+    };
+    let naval = context.as_ref();
     drop(span);
     if let Some(naval) = &naval {
         out.naval.forces = Some(naval_windows::Forces {
@@ -1845,13 +1882,17 @@ fn prepare_with(
         .as_deref()
         .map(|values| NavalMarkerTables::of_values(values, frame))
         .transpose()?;
+    let naval_arg = match &context {
+        Some(context) => Ok(context),
+        None => Err(sources),
+    };
     naval_markers::naval_markers(
         inputs,
         frame,
         &MarkerContext {
             vision: &tables.vision,
             owner: &owner,
-            naval: Ok(&context),
+            naval: naval_arg,
             countries: &tables.countries,
             flags: &tables.0.engaged,
         },
@@ -1864,7 +1905,7 @@ fn prepare_with(
         frame,
         &tables.vision,
         &owner,
-        Ok(&context),
+        naval_arg,
         &tables.countries,
         &mut out,
     )?;
@@ -1934,7 +1975,7 @@ pub struct PreparedCounters {
 struct DrawnCounters {
     batch: Batch,
     combats: Batch,
-    report: CounterReport,
+    report: Arc<CounterReport>,
     missing_owners: Vec<u32>,
     land_report: CounterReport,
     at_sea: Vec<AtSeaPlate>,
@@ -2036,6 +2077,7 @@ impl PreparedCounters {
             missing_owners,
             ..
         } = drawn;
+        let report = Arc::make_mut(report);
         fixed.pings.clear();
         fixed.bases.clear();
         fixed.combats.clear();
@@ -2189,6 +2231,7 @@ impl PreparedCounters {
             at_sea: drawn_at_sea,
             columns: drawn_columns,
         } = drawn;
+        let report = Arc::make_mut(report);
         fixed.pings.clear();
         fixed.bases.clear();
         fixed.combats.clear();
@@ -2413,6 +2456,10 @@ impl PreparedCounters {
     }
 
     pub fn drawn(&self) -> (&Batch, &CounterReport) {
+        (&self.drawn.batch, &self.drawn.report)
+    }
+
+    pub fn drawn_arc(&self) -> (&Batch, &Arc<CounterReport>) {
         (&self.drawn.batch, &self.drawn.report)
     }
 

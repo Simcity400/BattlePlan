@@ -1134,6 +1134,14 @@ fn a_column_moved_forward_hour_by_hour_through_its_epochs_decodes_each_change_on
                 let epoch = format.epoch(&entry, 0..u32::MAX).expect("a readable epoch");
                 let after = match served.get(&needed) {
                     Some(&(held, before)) if held == entry.first => before,
+                    Some(&(held, before)) if held < entry.first && before < entry.first => {
+                        entered += usize::from(needed == field);
+                        if let Some(closing) = format.epoch_entry(&dir, at_table, at_column, before).expect("a readable directory").filter(|prev| prev.first == held && prev.last == entry.first) {
+                            let closing_epoch = format.epoch(&closing, 0..u32::MAX).expect("a readable epoch");
+                            want += closing_epoch.changes.hours.iter().filter(|&&at| before < at && at <= entry.first).count() as u64;
+                        }
+                        entry.first
+                    }
                     _ => {
                         entered += usize::from(needed == field);
                         entry.first

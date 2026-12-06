@@ -1,7 +1,7 @@
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use app_harness::capture::{ReadbackSlot, RenderTarget};
+use app_capture::capture::{ReadbackSlot, RenderTarget};
 use app_state::map::{Camera, Kept};
 use scene_marks::{Fades, Rect, Scene};
 use scene_render::{BackdropSpec, GlassTier, Placement, Renderer, RendererOptions, WidgetId};
@@ -104,7 +104,7 @@ impl Map {
             map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
         }
         let [width, height] = run.recipe.size;
-        let view = embed::View { area: embed::Area { x: 0, y: 0, width, height }, pixels_per_point: 1.0, focused: false, sample: None };
+        let view = embed::View { area: embed::Area { x: 0, y: 0, width, height }, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false };
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
         card.set_backdrop(BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation, 8.0));

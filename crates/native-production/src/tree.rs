@@ -130,6 +130,10 @@ impl Part {
         let named = NameKey::List(vec![NameKey::Code(DESIGNED), query]);
         Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named) }
     }
+
+    pub(crate) fn designed_only(code: u64, key: String, design: Design) -> Part {
+        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: None }
+    }
 }
 
 pub(crate) fn part_cells(facts: &Facts, key: &NameKey) -> Option<Vec<Cell>> {

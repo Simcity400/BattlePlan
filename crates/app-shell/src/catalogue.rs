@@ -757,41 +757,27 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_heads_its_groups_in_the_default_pages_order_and_lists_every_view_of_a_widget_as_its_own_entry() {
+    fn the_catalogue_heads_its_groups_in_the_default_pages_order_and_lists_a_widgets_views_in_the_switchs_order() {
         let built = super::build();
         let pages: Vec<&str> = built.pages.iter().map(|page| page.label.as_str()).collect();
-        let heads = |query: &str| crate::arrange::picker_groups(&built, query).into_iter().map(|(group, _)| group).collect::<Vec<_>>();
-        assert_eq!(heads(""), pages, "the picker's headings follow the old app's category order, as the default pages do");
+        let all = crate::add_widgets::cards(&built);
+        let heads = |query: &str| crate::add_widgets::listing(&all, query, &crate::add_widgets::Filter::All, &[]).into_iter().map(|(group, _)| group).collect::<Vec<_>>();
+        assert_eq!(heads(""), pages, "the catalogue's headings follow the old app's category order, as the default pages do");
         let narrowed = heads("s");
         assert!(narrowed.len() < pages.len() || narrowed == pages);
         assert!(narrowed.iter().map(|group| pages.iter().position(|page| page == group).unwrap()).is_sorted(), "a search keeps that order: {narrowed:?}");
-        let listed: Vec<&app_state::layout::ViewRef> = crate::arrange::picker_groups(&built, "").into_iter().flat_map(|(_, entries)| entries.into_iter().map(|entry| &entry.view)).collect();
-        let mut kinds: Vec<&str> = catalogue::views().map(|view| view.kind).collect();
-        kinds.dedup();
-        let mut multi = 0;
-        for kind in kinds {
-            let kin = super::kin(kind);
-            if kin.len() > 1 {
-                multi += 1;
-                for view in kin {
-                    assert_eq!(listed.iter().filter(|listed| ***listed == super::view_ref(view)).count(), 1, "{} is its own picker entry", view.id());
-                }
-            }
-        }
-        assert!(multi > 0, "the catalogue holds widgets with more than one view");
+        let views_of = |kind: &str| all.iter().find(|card| card.kind == kind).map(|card| card.views.iter().map(|entry| entry.view.view.as_str()).collect::<Vec<_>>()).unwrap_or_default();
         for (kind, order) in VIEW_ORDER {
             let kin = super::kin(kind);
             let named: Vec<&str> = kin.iter().map(|view| view.view).filter(|view| order.contains(view)).collect();
             assert!(named.iter().map(|view| order.iter().position(|known| known == view)).is_sorted(), "{kind}: the views the old app had keep its order: {named:?}");
             assert!(kin.iter().skip(named.len()).all(|view| !order.contains(&view.view)), "{kind}: a view the old app did not have follows them");
-            let picked: Vec<&str> = listed.iter().filter(|listed| listed.kind == *kind).map(|listed| listed.view.as_str()).collect();
             let owned: Vec<String> = crate::arrange::own_views(kind).into_iter().map(|(view, _, _)| view.view).collect();
-            assert_eq!(picked, kin.iter().map(|view| view.view).collect::<Vec<_>>(), "{kind}: the picker lists the views in the switch's order");
-            assert_eq!(owned, picked, "{kind}: the View tab lists them in that order too");
+            assert_eq!(views_of(kind), kin.iter().map(|view| view.view).collect::<Vec<_>>(), "{kind}: the card lists its views in the switch's order");
+            assert_eq!(owned, views_of(kind), "{kind}: the View tab lists them in that order too");
         }
         let factories: Vec<&str> = super::kin("factories").iter().map(|view| view.view).collect();
         assert_eq!(factories, ["race", "lines", "mix", "country"], "Factories reads Race, Lines, Mix as the old app did, then the view it did not have");
-        assert_eq!(listed.len(), built.views.len(), "every view is listed once");
     }
 
     #[test]

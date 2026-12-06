@@ -365,6 +365,10 @@ impl Carried {
         self.shown.shown()
     }
 
+    pub fn state(&self) -> Arc<State> {
+        self.shown.state()
+    }
+
     pub fn keys(&self) -> &Keyed {
         &self.keyed
     }
@@ -571,5 +575,9 @@ impl Fold for MonthTotals {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(self.carried.keys_mut())
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.carried.state()
     }
 }

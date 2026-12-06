@@ -161,19 +161,39 @@ impl Walks {
                 }
                 Some((_, first, last)) => {
                     let end = last.min(through);
+                    let name = instance.to_string();
                     let mut walk = match held.take() {
-                        Some(fold) => Walk { name: instance.to_string(), stretch: (first, last), fold, at: first - 1 },
-                        None => self.opened(dataset, instance, facts, (first, last), hour - 1)?,
+                        Some(fold) => Walk { name, stretch: (first, last), fold, at: first - 1 },
+                        None => {
+                            let kept = {
+                                let mut walks = self.walks.lock().unwrap_or_else(PoisonError::into_inner);
+                                walks.iter().position(|walk| walk.name == name && walk.stretch == (first, last) && walk.at <= hour).map(|at| walks.remove(at))
+                            };
+                            match kept {
+                                Some(walk) => walk,
+                                None => self.opened(dataset, instance, facts, (first, last), hour - 1)?,
+                            }
+                        }
                     };
-                    self.walk_to(&mut walk, hour - 1);
+                    if walk.at < hour - 1 {
+                        self.walk_to(&mut walk, hour - 1);
+                    }
+                    if walk.at == hour {
+                        settle(walk.fold.as_mut(), walk.at, &mut bytes)?;
+                    }
                     while walk.at < end {
                         self.step(&mut walk);
                         settle(walk.fold.as_mut(), walk.at, &mut bytes)?;
+                        self.checkpoint(&walk);
                     }
                     if let Some(why) = walk.fold.fault() {
                         return Err(format!("{instance} could not be read at hour {}: {why}", walk.at));
                     }
-                    held = Some(walk.fold);
+                    if end == through {
+                        self.walks.lock().unwrap_or_else(PoisonError::into_inner).push(walk);
+                    } else {
+                        held = Some(walk.fold);
+                    }
                     hour = end.saturating_add(1);
                 }
             }

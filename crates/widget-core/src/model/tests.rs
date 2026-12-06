@@ -225,7 +225,7 @@ fn a_bounded_log_keeps_its_tail_and_counts_what_fell_off() {
     assert_eq!(c.change(&LogDelta { dropped: far, ..LogDelta::default() }), Err(DeltaError::Position), "an empty window refuses a drop at once");
     let mut last = Log::<Cell>::new(vec![Column::new("state", "State")]).starting_at(u64::MAX);
     assert_eq!(last.append(RowKey::new("one"), vec![Cell::Int(1)]), Err(AppendError::Overflow), "a log at the last position takes no row");
-    let row = |k: &str| Row { key: RowKey::new(k), cells: vec![Cell::Int(1)] };
+    let row = |k: &str| Row { key: RowKey::new(k), cells: vec![Cell::Int(1)].into() };
     let mut near = Log::<Cell>::new(vec![Column::new("state", "State")]).starting_at(u64::MAX - 1);
     let before = near.clone();
     assert_eq!(near.change(&LogDelta { appended: vec![row("a"), row("b")], ..LogDelta::default() }), Err(DeltaError::Overflow), "a delta past the last position is refused whole");
@@ -258,7 +258,7 @@ proptest! {
 #[test]
 fn a_delta_that_breaks_the_log_is_refused_and_leaves_it_unchanged() {
     let k = |key: &str| RowKey::new(key.to_owned());
-    let row = |key: &str, width: usize| Row { key: k(key), cells: vec![Cell::Empty; width] };
+    let row = |key: &str, width: usize| Row { key: k(key), cells: vec![Cell::Empty; width].into() };
     let a = log_of(3, 0..2);
     let bad = [
         LogDelta { appended: vec![row("E5", 2)], ..LogDelta::default() },
@@ -307,7 +307,7 @@ fn a_varint_whose_last_byte_overflows_128_bits_is_refused() {
 #[test]
 fn a_delta_that_breaks_the_table_is_refused_and_leaves_it_unchanged() {
     let k = |key: &str| RowKey::new(key.to_owned());
-    let row = |key: &str, width: usize| Row { key: k(key), cells: vec![Cell::Empty; width] };
+    let row = |key: &str, width: usize| Row { key: k(key), cells: vec![Cell::Empty; width].into() };
     let mut a = Table::new(columns());
     a.push(k("K1"), vec![Cell::Int(1); WIDTH]).unwrap();
     a.push(k("K2"), vec![Cell::Int(2); WIDTH]).unwrap();
@@ -346,7 +346,7 @@ fn a_delta_that_breaks_the_table_is_refused_and_leaves_it_unchanged() {
     }
     let mut c = a.clone();
     c.change(&TableDelta { removed: vec![k("K1")], inserted: vec![row("K1", WIDTH)], ..TableDelta::default() }).unwrap();
-    assert_eq!(c.row(&k("K1")).map(|r| r.cells.clone()), Some(vec![Cell::Empty; WIDTH]), "a removed key may come back");
+    assert_eq!(c.row(&k("K1")).map(|r| r.cells.to_vec()), Some(vec![Cell::Empty; WIDTH]), "a removed key may come back");
 }
 
 #[test]

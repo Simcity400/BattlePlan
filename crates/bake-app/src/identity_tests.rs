@@ -325,11 +325,11 @@ fn a_subject_relation_keeps_the_names_of_the_countries_that_held_its_slots_when_
     let page = shown(&mut seen, subjects, given, 40);
     let model = page.panel_of::<widget_timeline::Timeline>(0).and_then(|p| p.model()).expect("a timeline model");
     let lane = |key: &str| model.lanes.position(&RowKey::from(key)).map(|at| model.lanes.cell(at, widget_timeline::L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned()));
-    assert_eq!(lane("lane@KQB"), Some(Some("Bexmark".to_owned())), "the relation recorded while KQB held slot 3 stays in KQB's lane, named KQB");
-    assert_eq!(lane("lane@KQA"), Some(Some("Zedland".to_owned())), "and KQA's own relation from slot 3 is in KQA's lane");
+    assert_eq!(lane("o:c:KQB"), Some(Some("Bexmark".to_owned())), "the relation recorded while KQB held slot 3 stays in KQB's lane, named KQB");
+    assert_eq!(lane("o:c:KQA"), Some(Some("Zedland".to_owned())), "and KQA's own relation from slot 3 is in KQA's lane");
     let labels: Vec<(String, Option<String>)> = model.runs.rows().map(|r| (r.key.as_str().to_owned(), r.cells[widget_timeline::R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))).collect();
     assert!(labels.iter().all(|(_, name)| name.as_deref() == Some("Dravosk")), "each run is named by its subject's holder: {labels:?}");
-    assert!(labels.iter().any(|(key, _)| key.starts_with("lane@KQB")) && labels.iter().any(|(key, _)| key.starts_with("lane@KQA")), "{labels:?}");
+    assert!(labels.iter().any(|(key, _)| key.starts_with("o:c:KQB:")) && labels.iter().any(|(key, _)| key.starts_with("o:c:KQA:")), "{labels:?}");
 }
 
 #[test]

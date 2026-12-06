@@ -2494,7 +2494,7 @@ fn step_scaled_with(
                         return Err(ROLED.to_owned());
                     }
                     let (paint, stroke) = paint.map_or((colour, stroke), |paint| (paint, 0));
-                    looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(i64::from(stroke))] });
+                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(i64::from(stroke))]));
                 } else if lines.look(id).1.is_none() {
                     if model.paint(&row) != colour {
                         looks.cells.push((row.clone(), paint_column, Cell::Paint(colour)));

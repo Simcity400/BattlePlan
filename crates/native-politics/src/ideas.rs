@@ -1273,18 +1273,30 @@ impl IdeaTable {
         let ctx = held_tag(holders, id).map(|(slot, tag)| country_ctx(appearance, self.appearance_fields, id, slot, &tag));
         self.retag(id, ctx.as_ref().map(|ctx| ctx.tag.as_str()));
         let held: Vec<(String, Option<(Option<u32>, String)>)> = self.book.held(id).into_iter().map(|(t, s)| (t.to_owned(), s.map(|seat| (seat.character, seat.slot.to_owned())))).collect();
+        let mut reads = Reads::default();
         for (token, seat) in held {
+            if let Some((Some(character), _)) = &seat {
+                reads.characters.push(*character);
+                if let Some(tok) = read_character_token(aux, *character) {
+                    reads.tokens.push(tok);
+                }
+            }
             let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
             self.note(&token, seat_ref, ctx.as_ref(), aux);
         }
+        self.read(id, reads);
     }
 
-    fn names_hour(&mut self, holders: &fold::Holders, appearance: &In<'_>, aux: &Aux<'_>, changed: &Changed, all: bool) {
+    fn names_hour(&mut self, holders: &fold::Holders, appearance: &In<'_>, aux: &Aux<'_>, changed: &Changed, all: bool, reread: BTreeSet<u32>) {
         let mut countries: BTreeSet<u32> = if all { self.book.countries() } else { changed.countries.clone() };
         if all {
             self.tagged.clear();
             self.by_tag.clear();
+            self.reads.clear();
+            self.by_character.clear();
+            self.by_token.clear();
         } else {
+            countries.extend(reread);
             for token in &self.book.moved {
                 countries.extend(self.book.seated(token));
             }
@@ -1582,21 +1594,12 @@ impl Fold for IdeaTable {
         let characters_moved = characters.whole || aux_now[1] != self.aux_ready[1];
         let tokens_moved = tokens.whole || aux_now[2] != self.aux_ready[2];
         let mut reread: BTreeSet<u32> = BTreeSet::new();
-        match self.mode {
-            Mode::Names => {
-                if characters_moved || !character_keys.is_empty() || tokens_moved || !token_keys.is_empty() {
-                    changed.all = true;
-                }
-            }
-            Mode::Held => {
-                changed.all |= characters_moved || tokens_moved;
-                for character in &character_keys {
-                    reread.extend(self.by_character.get(character).into_iter().flatten().copied());
-                }
-                for token in &token_keys {
-                    reread.extend(self.by_token.get(token).into_iter().flatten().copied());
-                }
-            }
+        changed.all |= characters_moved || tokens_moved;
+        for character in &character_keys {
+            reread.extend(self.by_character.get(character).into_iter().flatten().copied());
+        }
+        for token in &token_keys {
+            reread.extend(self.by_token.get(token).into_iter().flatten().copied());
         }
         self.aux_ready = aux_now;
         let was_refused = self.refused.take().is_some();
@@ -1612,7 +1615,7 @@ impl Fold for IdeaTable {
         match self.mode {
             Mode::Names => {
                 let aux = Aux { characters: (&characters, self.character_fields), tokens: (&tokens, self.lexical_field) };
-                self.names_hour(holders, &appearance, &aux, &changed, changed.all || holders_changed);
+                self.names_hour(holders, &appearance, &aux, &changed, changed.all || holders_changed, reread);
             }
             Mode::Held => {
                 let whole = changed.all || was_refused || holders.renamed() || holders.whole();
@@ -1833,5 +1836,9 @@ impl Fold for IdeaCategoriesFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn state(&self) -> std::sync::Arc<State> {
+        self.shown.state()
     }
 }

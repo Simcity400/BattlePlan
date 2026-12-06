@@ -473,6 +473,7 @@ pub enum Published {
 
 pub struct Fed<P> {
     handed: Option<Hour>,
+    handed_step: Option<u64>,
     applied: Option<Hour>,
     composed: Option<Hour>,
     early: VecDeque<(Option<Hour>, viewer_runtime::landed::Landed<P>)>,
@@ -483,7 +484,7 @@ pub struct Fed<P> {
 
 impl<P> Default for Fed<P> {
     fn default() -> Self {
-        Self { handed: None, applied: None, composed: None, early: VecDeque::new(), taken: false, stamp: None, due: Due::default() }
+        Self { handed: None, handed_step: None, applied: None, composed: None, early: VecDeque::new(), taken: false, stamp: None, due: Due::default() }
     }
 }
 
@@ -493,7 +494,7 @@ impl<P> Fed<P> {
     }
 
     pub fn compose(&mut self, hour: Option<Hour>) {
-        (self.handed, self.applied, self.composed, self.taken, self.stamp) = (None, None, hour, false, None);
+        (self.handed, self.handed_step, self.applied, self.composed, self.taken, self.stamp) = (None, None, None, hour, false, None);
         self.early.clear();
         self.due.set(None);
     }
@@ -501,10 +502,13 @@ impl<P> Fed<P> {
     pub fn hand<'a>(&mut self, steps: &'a [Arc<Step>]) -> Vec<&'a Arc<Step>> {
         let mut out = Vec::with_capacity(steps.len());
         for step in steps {
-            if step.first() > step.last() {
-                out.push(step);
-            } else if self.handed.is_none_or(|handed| step.last() > handed) {
-                self.handed = Some(step.last());
+            let id = step.delivery_id();
+            let dup = self.handed_step == Some(id);
+            if step.first() > step.last() || (!dup && self.handed.is_none_or(|handed| step.last() >= handed)) {
+                if step.first() <= step.last() {
+                    self.handed = Some(step.last());
+                }
+                self.handed_step = Some(id);
                 out.push(step);
             }
         }
@@ -531,6 +535,7 @@ impl<P> Fed<P> {
         let through = self.through();
         self.early.retain(|(stamp, _)| *stamp <= through);
         self.handed = through;
+        self.handed_step = None;
     }
 
     pub fn applied_unpublished(&mut self, step: &Step) {

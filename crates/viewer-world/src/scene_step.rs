@@ -204,30 +204,38 @@ impl Presentation<'_> {
         if let (Some(pass), Some(ambient)) = (map_frame, ambient) {
             let _part = Part::new("map_frame");
             let _map_frame_span = viewer_runtime::profiling::span("step_map_frame");
-            let ambient_span = viewer_runtime::profiling::span("ambient_update");
-            let mut placed = ambient.update(camera, size, animation_time);
-            drop(ambient_span);
             let strike_span = viewer_runtime::profiling::span("strike_update");
             let (impacts, clocks) = strikes.update(camera, size, animation_time, |key| {
                 pass.root_play_position(key)
             });
             drop(strike_span);
-            let key = |(mesh, instance): &(usize, viewer_models::ModelInstance)| {
-                let (seed, identity) = instance.animation_key();
-                (*mesh, seed, identity)
-            };
-            let place_span = viewer_runtime::profiling::span("map_frame_place");
-            pass.set_hidden(hidden_map_frame_actors(
-                graphics,
-                placed.iter().map(key),
-                impacts
-                    .iter()
-                    .map(key)
-                    .map(|key| (key, strikes.effect(key))),
-            ));
-            placed.extend(impacts);
-            pass.update_placed(placed, 256.);
-            drop(place_span);
+            let ambient_span = viewer_runtime::profiling::span("ambient_update");
+            let placed = ambient.update_if_changed(
+                camera,
+                size,
+                animation_time,
+                graphics.map_table,
+                !impacts.is_empty(),
+            );
+            drop(ambient_span);
+            if let Some(mut placed) = placed {
+                let key = |(mesh, instance): &(usize, viewer_models::ModelInstance)| {
+                    let (seed, identity) = instance.animation_key();
+                    (*mesh, seed, identity)
+                };
+                let place_span = viewer_runtime::profiling::span("map_frame_place");
+                pass.set_hidden(hidden_map_frame_actors(
+                    graphics,
+                    placed.iter().map(key),
+                    impacts
+                        .iter()
+                        .map(key)
+                        .map(|key| (key, strikes.effect(key))),
+                ));
+                placed.extend(impacts);
+                pass.update_placed(placed, 256.);
+                drop(place_span);
+            }
             let clocks_span = viewer_runtime::profiling::span("map_frame_clocks");
             pass.set_clocks(clocks);
             drop(clocks_span);
