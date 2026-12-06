@@ -35,7 +35,7 @@ pub static MONTHS: Descriptor = Descriptor {
         ic("new", "New", "IC spent this game month on new equipment of the scope's kind: each design's recorded ProductionTotals.spent at the hour less its value at the last hour of the month before, five decimals"),
         ic("refit", "Refits", "IC spent this game month on refits, counted as the new part is"),
         ic("repair", "Repairs", "Dockyard IC spent on repairs this game month: each hour's recorded DockyardRepairRates total rate summed from the month's first hour (or the stretch's first hour), a twenty-fourth of the daily rate per hour, rounded to the nearest hundred-thousandth of an IC; dockyards only"),
-        ic("unrecorded", "Purpose not recorded", "IC spent this game month whose purpose the recording does not hold, counted as the new part is"),
+        ic("unrecorded", "Purpose Not Recorded", "IC spent this game month whose purpose the recording does not hold, counted as the new part is"),
         ic("converted", "Converted", "IC spent this game month on converting equipment, counted as the new part is"),
     ],
     cadence: Cadence::Hourly,

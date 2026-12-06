@@ -94,100 +94,84 @@ const SCOREBOARD_OPTIONS: &[OptionSpec] = &[
 
 struct ColumnDef {
     key: &'static str,
-    toggle: &'static str,
-    label: &'static str,
+    toggle: OptionSpec,
     hint: &'static str,
 }
 
 const COLUMNS: [ColumnDef; 15] = [
     ColumnDef {
         key: FACTORIES,
-        toggle: SHOW_FACTORIES.name,
-        label: "Factories",
+        toggle: SHOW_FACTORIES,
         hint: "Factories available after damage and other commitments.",
     },
     ColumnDef {
         key: MANPOWER.key,
-        toggle: SHOW_MANPOWER.name,
-        label: "Fielded manpower",
+        toggle: SHOW_MANPOWER,
         hint: "Manpower in the field, attributed to each division's owner, as in the Army size widget's default.",
     },
     ColumnDef {
         key: STATES.key,
-        toggle: SHOW_STATES.name,
-        label: "States",
+        toggle: SHOW_STATES,
         hint: "States owned by the country.",
     },
     ColumnDef {
         key: casualty_totals::DEALT.key,
-        toggle: SHOW_DEALT.name,
-        label: "Casualties dealt",
+        toggle: SHOW_DEALT,
         hint: "Recorded casualties dealt across land, naval and air.",
     },
     ColumnDef {
         key: casualty_totals::TAKEN.key,
-        toggle: SHOW_TAKEN.name,
-        label: "Casualties taken",
+        toggle: SHOW_TAKEN,
         hint: "Recorded casualties taken across land, naval and air with a known attacker, as in the Casualties widget's default. Losses without a recorded attacker are excluded.",
     },
     ColumnDef {
         key: PLANES.key,
-        toggle: SHOW_PLANES.name,
-        label: "Aircraft",
+        toggle: SHOW_PLANES,
         hint: "Aircraft on the country's roster.",
     },
     ColumnDef {
         key: SHIPS.key,
-        toggle: SHOW_SHIPS.name,
-        label: "Ships",
+        toggle: SHOW_SHIPS,
         hint: "Ships on the country's roster.",
     },
     ColumnDef {
         key: FACTORIES_BUILT,
-        toggle: SHOW_FACTORIES_BUILT.name,
-        label: "Factories built",
+        toggle: SHOW_FACTORIES_BUILT,
         hint: "Factories built across military, naval and civilian groups, damaged ones included.",
     },
     ColumnDef {
         key: FACTORIES_TOPBAR,
-        toggle: SHOW_FACTORIES_TOPBAR.name,
-        label: "Factories in top bar",
+        toggle: SHOW_FACTORIES_TOPBAR,
         hint: "Factories counted in the game's top bar: built less damaged and given away.",
     },
     ColumnDef {
         key: PRODUCED.key,
-        toggle: SHOW_PRODUCED.name,
-        label: "Equipment produced",
+        toggle: SHOW_PRODUCED,
         hint: "Equipment units produced since the recording began, refits excluded.",
     },
     ColumnDef {
         key: POLITICAL_POWER.key,
-        toggle: SHOW_POLITICAL_POWER.name,
-        label: "Political power",
+        toggle: SHOW_POLITICAL_POWER,
         hint: "The country's political power.",
     },
     ColumnDef {
         key: COMMAND_POWER.key,
-        toggle: SHOW_COMMAND_POWER.name,
-        label: "Command power",
+        toggle: SHOW_COMMAND_POWER,
         hint: "The country's command power.",
     },
     ColumnDef {
         key: STABILITY.key,
-        toggle: SHOW_STABILITY.name,
-        label: "Stability",
+        toggle: SHOW_STABILITY,
         hint: "The country's stability.",
     },
     ColumnDef {
         key: WAR_SUPPORT.key,
-        toggle: SHOW_WAR_SUPPORT.name,
-        label: "War support",
+        toggle: SHOW_WAR_SUPPORT,
         hint: "The country's war support.",
     },
     ColumnDef {
         key: NUKES.key,
-        toggle: SHOW_NUKES.name,
-        label: "Nukes",
+        toggle: SHOW_NUKES,
         hint: "Nuclear weapons the country holds.",
     },
 ];
@@ -306,7 +290,7 @@ fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art
 pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let joined = join(state, beside)?;
     let t = &joined.table;
-    let shown: Vec<&ColumnDef> = COLUMNS.iter().filter(|def| options.toggle(def.toggle)).collect();
+    let shown: Vec<&ColumnDef> = COLUMNS.iter().filter(|def| options.toggle(def.toggle.name)).collect();
     if shown.is_empty() {
         return Err(NO_COLUMNS.to_owned());
     }
@@ -321,7 +305,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     for def in &shown {
         let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
         let spec = &t.columns()[at];
-        let id = b.figure(def.key, def.label, spec.format.clone()).hint(def.hint).bars().absent(absent.clone()).id();
+        let id = b.figure(def.key, def.toggle.label, spec.format.clone()).hint(def.hint).bars().absent(absent.clone()).id();
         built.push((at, def.key, id));
     }
     let sort_col = match built.iter().find(|(_, k, _)| *k == rank_key).map(|(_, _, id)| *id) {
@@ -330,7 +314,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
             let def = COLUMNS.iter().find(|def| def.key == rank_key).ok_or_else(|| MISSING.to_owned())?;
             let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
             let spec = &t.columns()[at];
-            let id = b.figure(&format!("sort:{}", def.key), def.label, spec.format.clone()).hidden().keep().unsortable().absent(absent.clone()).id();
+            let id = b.figure(&format!("sort:{}", def.key), def.toggle.label, spec.format.clone()).hidden().keep().unsortable().absent(absent.clone()).id();
             built.push((at, def.key, id));
             id
         }
