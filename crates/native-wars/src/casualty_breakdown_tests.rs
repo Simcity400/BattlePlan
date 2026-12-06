@@ -26,6 +26,8 @@ const GAP: std::ops::Range<u32> = 50..55;
 const TOTALS_MISSING: std::ops::Range<u32> = 44..46;
 const LIFETIMES_MISSING: std::ops::Range<u32> = 65..67;
 const WAR_TABLES_MISSING: u32 = 68;
+const ALLY_FOUGHT: std::ops::RangeInclusive<u32> = 10..=45;
+const SECOND_WAR: std::ops::RangeInclusive<u32> = 58..=63;
 const GER: u32 = 7;
 const ENG: u32 = 8;
 const SOV: u32 = 9;
@@ -237,6 +239,8 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
 
         if h >= 10 {
             add_rel(0, 2, 10, 0, 0);
+        }
+        if ALLY_FOUGHT.contains(&h) {
             add_rel(1, 2, 10, 0, 1);
         }
         if (10..=20).contains(&h) {
@@ -245,6 +249,10 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
         if (30..=49).contains(&h) {
             add_rel(0, 3, 30, 2, 0);
             add_rel(3, 2, 30, 1, 2);
+        }
+        if SECOND_WAR.contains(&h) {
+            add_rel(0, 3, 58, 2, 0);
+            add_rel(3, 2, 58, 1, 2);
         }
         if (15..=34).contains(&h) {
             add_rel(4, 5, 15, 1, 0);
@@ -262,6 +270,8 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
             let n = i64::from(h);
             if h >= 10 {
                 lives.push(life(at(0), at(2), 10, 10 * n, 5 * n));
+            }
+            if ALLY_FOUGHT.contains(&h) {
                 lives.push(life(at(1), at(2), 10, 4 * n, 3 * n));
             }
             if (10..=20).contains(&h) {
@@ -270,6 +280,10 @@ fn campaign_with(variant: Variant, war_alias: bool) -> Campaign {
             if (30..=49).contains(&h) {
                 lives.push(life(at(0), at(3), 30, 100 + n, 50 + n));
                 lives.push(life(at(3), at(2), 30, 20, 30));
+            }
+            if SECOND_WAR.contains(&h) {
+                lives.push(life(at(0), at(3), 58, 0, n));
+                lives.push(life(at(3), at(2), 58, 0, 0));
             }
             if (15..=34).contains(&h) {
                 lives.push(life((4, old_four(variant)), at(5), 15, 7 * n, 9 * n));
@@ -450,21 +464,52 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_broken_down_in_iden
     }
 }
 
-#[test]
-fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_hours() {
+fn projected(states: &BTreeMap<i32, State>, labels: &BTreeMap<i32, State>, h: i32, country: &str) -> widget_breakdown::BreakdownModel {
     let Program::Breakdown(project) = DEFAULT.program else { panic!("casualties-breakdown is Breakdown") };
+    let sides = [Side::Read(Arc::new(labels[&h].clone()))];
+    let beside = views::Beside::new(DEFAULT.beside(), &sides);
+    let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
+    project(&options, &states[&h], &dataset::rows::population(&states[&h]), &beside, h).unwrap().into_model()
+}
+
+fn parts(model: &widget_breakdown::BreakdownModel) -> Vec<String> {
+    let parent = model.rows.column(col::PARENT).unwrap();
+    model.rows.rows().iter().enumerate().filter(|&(at, _)| matches!(model.rows.cell(at, parent), Cell::Empty)).map(|(_, row)| row.key.as_str().to_owned()).collect()
+}
+
+#[test]
+fn a_war_fought_across_a_load_is_one_war_and_a_later_war_of_the_same_name_is_another() {
     let states = breakdown_states(ORDINARY);
     let labels = label_states(ORDINARY);
-    let run = |h: i32, country: &str| {
-        let sides = [Side::Read(Arc::new(labels[&h].clone()))];
-        let beside = views::Beside::new(DEFAULT.beside(), &sides);
-        let options = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(country))))]).unwrap();
-        project(&options, &states[&h], &dataset::rows::population(&states[&h]), &beside, h).unwrap()
+    let run = |h: i32, country: &str| projected(&states, &labels, h, country);
+
+    let measured = |model: &widget_breakdown::BreakdownModel, row: &str| value_of(model, row).and_then(|value| value.measured());
+    let defender = run(60, "Z02");
+    assert_eq!(measured(&defender, &child_key("10.0", "Z00#0")), Some(Fixed::from(5 * 60)), "the relation fought on after the load stays in the war it began in");
+    assert_eq!(measured(&defender, &child_key("10.0", "Z01#1")), Some(Fixed::from(3 * 45)), "beside the relation that ended before the load");
+    assert!(parts(&defender).iter().all(|part| !part.starts_with("55.")), "the load starts no second part for the same war: {:?}", parts(&defender));
+    let named = |h: i32, label: &str| -> Vec<String> {
+        let t = &labels[&h].table;
+        let (label_col, war_col) = (t.column(war_history::LABEL.key).unwrap(), t.column(crate::contributions::WAR.key).unwrap());
+        (0..t.len())
+            .filter(|&row| t.cell(row, label_col).text().and_then(TextValue::text).is_some_and(|text| text.as_str() == label))
+            .filter_map(|row| t.cell(row, war_col).text().and_then(TextValue::text).map(|text| text.as_str().to_owned()))
+            .collect()
     };
-    let parts = |model: &widget_breakdown::BreakdownModel| -> Vec<String> {
-        let parent = model.rows.column(col::PARENT).unwrap();
-        model.rows.rows().iter().enumerate().filter(|&(at, _)| matches!(model.rows.cell(at, parent), Cell::Empty)).map(|(_, row)| row.key.as_str().to_owned()).collect()
-    };
+    assert_eq!(named(60, "Z00_ADJ-Z02_ADJ War"), ["10.0"], "wars.war-labels holds the war once across the load");
+
+    let again = run(62, "Z03");
+    assert_eq!(measured(&again, &child_key("30.0", "Z00#0")), Some(Fixed::from(50 + 49)), "the war that ended before the load keeps its casualties");
+    assert_eq!(measured(&again, &child_key("58.0", "Z00#0")), Some(Fixed::from(62)), "a war between the same countries begun after the load is another war");
+    assert_eq!((name_of(&again, "30.0"), name_of(&again, "58.0")), (Some("Z00_ADJ-Z03_ADJ War".to_owned()), Some("Z00_ADJ-Z03_ADJ War".to_owned())), "though the game gives both the same name");
+    assert_eq!(named(62, "Z00_ADJ-Z03_ADJ War"), ["30.0", "58.0"]);
+}
+
+#[test]
+fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_hours() {
+    let states = breakdown_states(ORDINARY);
+    let labels = label_states(ORDINARY);
+    let run = |h: i32, country: &str| projected(&states, &labels, h, country);
 
     let ger = run(40, "Z07");
     assert_eq!(parts(&ger), ["own:20.0"], "Z07's own war overview places its relation with Z09 in two wars, and it stays in the war it was first placed in");

@@ -45,7 +45,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("wars.contributions", Shape::Points, Carry::None),
     ("wars.faction-names", Shape::Log, Carry::None),
     ("wars.territory-transfers", Shape::Total, Carry::None),
-    ("wars.war-labels", Shape::Log, Carry::Union),
+    ("wars.war-labels", Shape::Log, Carry::None),
     ("land.division-choices", Shape::Log, Carry::None),
     ("land.leader-choices", Shape::Log, Carry::None),
     ("land.leader-career", Shape::Points, Carry::None),

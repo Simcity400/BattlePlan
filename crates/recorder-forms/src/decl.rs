@@ -38,7 +38,7 @@ pub const DECLS: &[Decl] = &[
     decl("wars.contributions", Shape::Points, Carry::None, &[]),
     decl("wars.faction-names", Shape::Log, Carry::None, &["faction-name"]),
     decl("wars.territory-transfers", Shape::Total, Carry::None, &[]),
-    decl("wars.war-labels", Shape::Log, Carry::Union, &["label"]),
+    decl("wars.war-labels", Shape::Log, Carry::None, &["label"]),
     decl("land.division-choices", Shape::Log, Carry::None, &["template", "level-name", "awards"]),
     decl("land.leader-choices", Shape::Log, Carry::None, &[]),
     decl("land.leader-career", Shape::Points, Carry::None, &["rank"]),
