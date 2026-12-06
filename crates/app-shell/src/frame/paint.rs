@@ -471,11 +471,6 @@ impl Painter<'_> {
                 let x1 = snap(scale.x(z).clamp(left, right)).max(x + c.line_mark_width);
                 out.b.rect(Key::of(("mark", si, k)), lr(x - half(c.line_mark_width), base - gap_half, x1 - half(c.line_mark_width), base + gap_half), &RectStyle::fill(quiet).radius(half(c.line_mark_width) * self.s));
             }
-            if let Some(prepared) = timeline.prepared.filter(|&p| p > 0.0 && p < 1.0) {
-                let x = left + (right - left) * prepared;
-                let y = base + thin + c.line_strip_height;
-                out.b.rect(Key::of(("prepared", si)), lr(left, y, x, y + c.line_strip_height), &RectStyle::fill(faded(self.colour(c.shell_accent_tint), c.line_prepared_opacity)).radius(c.line_strip_radius * self.s));
-            }
         }
         out.b.set_clip(ClipId::WIDGET);
         let ticks = out.b.clip(lr(left - 1.0, 0.0, right + 1.0, c.line_height - c.line_strip_inset - c.line_strip_height));

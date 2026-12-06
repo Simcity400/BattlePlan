@@ -5,7 +5,6 @@ use playback_clock::Sample;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bake::{BakeEffect, BakeEvent, Bakes, Chain, Holding, Order, Part, Wants};
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::details::{Details, DetailsEffect, DetailsEvent, Origin};
 use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
@@ -86,10 +85,6 @@ pub enum AppEvent {
     Open(PathBuf),
     Show(Role),
     Campaign(Role, CampaignEvent),
-    Bake(BakeEvent),
-    Missing { role: Role, revision: String, branch: u64, from: Option<i32>, wants: Wants },
-    RetryBake { role: Role, revision: String, branch: u64, from: Option<i32>, wants: Wants },
-    Damaged { role: Role, revision: String, branch: u64, part: Part },
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Header(Role, HeaderEvent),
     Map(MapSurface, MapEvent),
@@ -129,7 +124,6 @@ pub enum AppEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEffect {
     Campaign(Role, CampaignEffect),
-    Bake(BakeEffect),
     Header(Role, HeaderEffect),
     Map(MapSurface, MapEffect),
     PopOut(PopOutEffect),
@@ -151,7 +145,7 @@ impl AppEvent {
         use crate::machine::Event;
         match self {
             AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
-            AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } | AppEvent::FoldersChecked { .. } => true,
+            AppEvent::FoldersChecked { .. } => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
@@ -172,7 +166,6 @@ impl AppEvent {
         match self {
             AppEvent::Go(_) => "navigation",
             AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
-            AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => "bake",
             AppEvent::Header(..) => "header country",
             AppEvent::Map(..) | AppEvent::PopOut(_) | AppEvent::MapHere(_) => "map",
             AppEvent::Notice(_) => "notices",
@@ -212,7 +205,6 @@ pub const NOTHING_TO_POP_OUT: &str = "Open a campaign to pop out its map.";
 pub struct App {
     location: Location,
     campaigns: Campaigns,
-    bakes: Bakes,
     library: Library,
     edits: Edits,
     notes: Persisted<CampaignNotes>,
@@ -289,7 +281,6 @@ impl App {
         let mut app = App {
             location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
             campaigns: Campaigns::default(),
-            bakes: Bakes::default(),
             library: Library::default(),
             edits: Edits::default(),
             notes: Persisted::loaded(notes),
@@ -364,10 +355,6 @@ impl App {
 
     pub fn campaigns(&self) -> &Campaigns {
         &self.campaigns
-    }
-
-    pub fn bakes(&self) -> &Bakes {
-        &self.bakes
     }
 
     pub fn library(&self) -> &Library {
@@ -609,9 +596,6 @@ impl App {
             Exporting::Failed { .. } => Some(Item::Export { failed: true }),
             _ => None,
         });
-        if self.bakes.in_flight() {
-            items.insert(Item::Bake);
-        }
         Unsaved { items }
     }
 
@@ -672,7 +656,6 @@ impl App {
         loop {
             self.follow_layout_save(effects);
             self.follow_frames();
-            self.follow_bakes(effects);
             if !self.follow_leaving(effects) {
                 break;
             }
@@ -846,32 +829,6 @@ impl App {
                 out.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
                 Outcome::Applied(out)
             }
-            AppEvent::Bake(BakeEvent::Held { .. } | BakeEvent::Missing(_) | BakeEvent::Retry(_) | BakeEvent::Damaged { .. } | BakeEvent::Tick(_)) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Bake(event) => {
-                let outcome = self.bakes.step(event);
-                self.baked(outcome)
-            }
-            AppEvent::Missing { role, revision, branch, from, wants } => match self.bake_key(role, revision, branch) {
-                Some((chain, recording, path)) => {
-                    let outcome = self.bakes.step(BakeEvent::Missing(Order { chain, recording, path, from, wants }));
-                    self.baked(outcome)
-                }
-                None => Outcome::Ignored(Ignored::NotNow),
-            },
-            AppEvent::RetryBake { role, revision, branch, from, wants } => match self.bake_key(role, revision, branch) {
-                Some((chain, recording, path)) => {
-                    let outcome = self.bakes.step(BakeEvent::Retry(Order { chain, recording, path, from, wants }));
-                    self.baked(outcome)
-                }
-                None => Outcome::Ignored(Ignored::NotNow),
-            },
-            AppEvent::Damaged { role, revision, branch, part } => match self.bake_key(role, revision, branch) {
-                Some((chain, ..)) => {
-                    let outcome = self.bakes.step(BakeEvent::Damaged { chain, part });
-                    self.baked(outcome)
-                }
-                None => Outcome::Ignored(Ignored::NotNow),
-            },
             AppEvent::Header(_, HeaderEvent::At { .. } | HeaderEvent::Reset | HeaderEvent::Choose { .. }) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Header(role, HeaderEvent::Pick { tag, slot }) => {
                 let at = self.sample().filter(|_| self.campaigns.shown_role() == Some(role)).map(|sample| (sample.branch, sample.hour()));
@@ -1220,17 +1177,13 @@ impl App {
                     self.playback.step(PlaybackEvent::Tick(seconds)).map(|never| match never {}),
                     self.framed(FramesEvent::Tick(seconds)),
                     self.update.step(UpdateEvent::Tick(seconds)).map(AppEffect::Update),
-                    {
-                        let outcome = self.bakes.step(BakeEvent::Tick(seconds));
-                        self.baked(outcome)
-                    },
                     self.leave(LeavingEvent::Tick(seconds)),
                 ];
                 if !outcomes.iter().any(Outcome::applied) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 let effected = |outcome: &Outcome<AppEffect>| matches!(outcome, Outcome::Applied(effects) if !effects.is_empty());
-                self.changes.beside_clock = outcomes[1].applied() || outcomes[4].applied() || (outcomes[2].applied() && (self.update.kind() != update || effected(&outcomes[2]))) || effected(&outcomes[3]);
+                self.changes.beside_clock = outcomes[1].applied() || outcomes[3].applied() || (outcomes[2].applied() && (self.update.kind() != update || effected(&outcomes[2])));
                 Outcome::Applied(outcomes.into_iter().flat_map(Outcome::effects).collect())
             }
         }
@@ -1512,51 +1465,6 @@ impl App {
             }
         }
         out
-    }
-
-    fn bake_key(&self, role: Role, revision: String, branch: u64) -> Option<(Chain, RecordingId, PathBuf)> {
-        match self.campaigns.slot(role).and_then(Slot::followed) {
-            Some((recording, joins)) if recording.revision == revision && recording.branch(branch).is_some() => Some((Chain { revision, branch, joins: joins.clone() }, recording.id.clone(), recording.path.clone())),
-            _ => None,
-        }
-    }
-
-    pub fn holders<'a>(&'a self, chain: &'a Chain) -> impl Iterator<Item = Role> + 'a {
-        self.campaigns.roles().filter_map(move |(role, slot)| match slot.state() {
-            Campaign::Open { recording, joins, .. } if recording.revision == chain.revision && *joins == chain.joins && recording.branch(chain.branch).is_some() => Some(role),
-            _ => None,
-        })
-    }
-
-    fn baked(&mut self, outcome: Outcome<BakeEffect>) -> Outcome<AppEffect> {
-        let effects = match outcome.split() {
-            Ok(effects) => effects,
-            Err(outcome) => return outcome,
-        };
-        let mut out = Vec::new();
-        for effect in effects {
-            match effect {
-                BakeEffect::Tell { about, text } => {
-                    self.notices.step(NoticeEvent::Raise(Notice { about: crate::notice::About::Fact(about), text, dismissal: crate::notice::Dismissal::ByUser }));
-                }
-                effect => out.push(AppEffect::Bake(effect)),
-            }
-        }
-        Outcome::Applied(out)
-    }
-
-    fn follow_bakes(&mut self, effects: &mut Vec<AppEffect>) {
-        let held = self
-            .campaigns
-            .roles()
-            .filter_map(|(_, slot)| match slot.state() {
-                Campaign::Open { recording, joins, .. } => Some(Holding { revision: recording.revision.clone(), joins: joins.clone() }),
-                _ => None,
-            })
-            .collect();
-        let leaving = matches!(self.leaving, Leaving::Finishing { .. } | Leaving::Going { .. });
-        let outcome = self.bakes.step(BakeEvent::Held { held, leaving });
-        effects.extend(self.baked(outcome).effects());
     }
 
     fn released(&mut self, role: Role) {

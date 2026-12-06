@@ -108,8 +108,8 @@ fn device(gpu: &app_shell::shell::Gpu) -> Device {
     Device::of(gpu)
 }
 
-fn admit(path: &Path, dir: &Path) -> (Recording, app_shell::io::Reader) {
-    app_shell::io::admit(path, &dir.join("cache"), &app_state::session::Joins::new()).expect("a recording of the current format is admitted")
+fn admit(path: &Path) -> (Recording, app_shell::io::Reader) {
+    app_shell::io::open(path, &app_state::session::Joins::new()).expect("a recording of the current format is admitted")
 }
 
 fn video(from: i32, to: i32) -> ExportConfig {
@@ -243,7 +243,7 @@ fn two_pages_with_the_same_placement_number_resolve_distinctly() {
     let _serial = serial();
     let dir = Scratch::new("qualified");
     let path = dir.recording();
-    let (recording, reader) = admit(&path, &dir.0);
+    let (recording, reader) = admit(&path);
     let document = document();
     let out = dir.0.join("widget.png");
     let alpha = gui(&job(&recording, Target::Widget(PageId(ALPHA.into()), PlacementId(1)), picture(20.0), &out), &document, &recording, &reader).expect("alpha's widget 1 resolves");
@@ -277,7 +277,7 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
     let mut document = document();
     document.pages[0].layouts[0].placements[1].time = TimeMode::Pin(2);
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
-    let (recording, reader) = admit(&path, &dir.0);
+    let (recording, reader) = admit(&path);
     let data = dir.0.join("data");
     saved_profile(&data, &document);
     let (data_text, path_text) = (data.to_string_lossy().into_owned(), path.to_string_lossy().into_owned());
@@ -377,7 +377,7 @@ fn held_cancel(target: Target, stage: Stage, frame: u64, config: ExportConfig, n
     std::fs::write(&out, b"existing export bytes").unwrap();
     let document = document();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
-    let (recording, reader) = admit(&path, &dir.0);
+    let (recording, reader) = admit(&path);
     let recipe = gui(&job(&recording, target, config, &out), &document, &recording, &reader).unwrap();
     let control = Control::default();
     let shared = published(&path);
@@ -429,9 +429,9 @@ fn a_saved_revision_appended_mid_job_leaves_the_frozen_run_unchanged_on_one_read
     let document = document();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
     let opened_before = app_shell::native::readers_open();
-    let (recording, reader) = admit(&path, &dir.0);
+    let (recording, reader) = admit(&path);
     assert_eq!(app_shell::native::readers_open(), opened_before + 1, "the job's recording is read by one reader");
-    let frozen = reader.native().unwrap().reader().revision();
+    let frozen = reader.native().reader().revision();
     let config = picture(20.5);
     let first = dir.0.join("first.png");
     let shared = published(&path);
@@ -463,7 +463,7 @@ fn a_saved_revision_appended_mid_job_leaves_the_frozen_run_unchanged_on_one_read
     let (done, hashes) = grown;
     done.unwrap_or_else(|stopped| panic!("{}", stopped.why()));
     assert_eq!(hashes.hashes(), plain.hashes(), "the frozen run draws what it drew before the file grew");
-    assert_eq!(reader.native().unwrap().reader().revision(), frozen, "the job's reader keeps the saved revision it opened");
+    assert_eq!(reader.native().reader().revision(), frozen, "the job's reader keeps the saved revision it opened");
     assert_eq!(app_shell::native::readers_open(), opened_before + 1, "the job opened no second reader when the file grew");
     let newest = replay::campaign::file::newest(&path).unwrap().saved.expect("the file names its newest saved revision");
     assert!(newest.number > frozen.number, "the file holds a later saved revision ({} after {}) that the job did not follow", newest.number, frozen.number);
@@ -476,7 +476,7 @@ fn an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_se
     let dir = Scratch::new("old");
     let path = dir.0.join("old.battleplan");
     std::fs::write(&path, [b"H4COLUMN".as_slice(), &12u32.to_le_bytes()].concat()).unwrap();
-    let refused = app_shell::io::admit(&path, &dir.0.join("cache"), &app_state::session::Joins::new()).err().expect("an old-format recording is refused");
+    let refused = app_shell::io::open(&path, &app_state::session::Joins::new()).err().expect("an old-format recording is refused");
     assert!(refused.contains("BattlePlan recording format 12 is no longer supported."), "{refused}");
     let (data, out, path_text) = (dir.0.join("data").to_string_lossy().into_owned(), dir.0.join("old.mp4").to_string_lossy().into_owned(), path.to_string_lossy().into_owned());
     for args in [
@@ -522,7 +522,7 @@ fn a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_t
     let _serial = serial();
     let dir = Scratch::new("map-plan");
     let path = dir.recording();
-    let (recording, reader) = admit(&path, &dir.0);
+    let (recording, reader) = admit(&path);
     let document = document();
     let work = Work { job: 8, generation: 1 };
     for config in [video(10, 39), picture(20.5)] {
@@ -547,7 +547,7 @@ fn a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the
     let path = dir.recording();
     let document = document();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
-    let (recording, reader) = admit(&path, &dir.0);
+    let (recording, reader) = admit(&path);
     let out = dir.0.join("map.png");
     let recipe = gui(&job(&recording, Target::Map, picture(20.0), &out), &document, &recording, &reader).unwrap();
     let control = Control::default();

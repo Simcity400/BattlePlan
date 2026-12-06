@@ -1298,7 +1298,7 @@ pub fn bakeable_army_recording(path: &std::path::Path, campaign: &[u8], hours: i
 }
 
 fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame)) {
-    bakeable_sessions_as(path, campaign, sessions, names, extra, Written::Old, &[], &[], false);
+    bakeable_sessions_as(path, campaign, sessions, names, extra, Written::Native, &[], &[], false);
 }
 
 fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame), written: Written, more: &[(&str, &str)], mod_files: &[(&str, &str)], loads: bool) {

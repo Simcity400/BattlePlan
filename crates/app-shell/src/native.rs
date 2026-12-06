@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
@@ -13,18 +12,12 @@ static OPEN: Mutex<Vec<Weak<Recorded>>> = Mutex::new(Vec::new());
 
 pub const NO_CAMPAIGN: &str = "The recording names no campaign, so BattlePlan cannot tell which campaign it belongs to";
 pub const NOT_BAKED: &str = "This recording format is read directly, not through prepared tables, and what reads prepared tables is not read from it yet";
-pub const NO_BAKE: &str = "The background bake does not read this recording format: its dashboard reads the recording directly";
 pub const NO_HISTORY: &str = "The recording holds no history the map could show";
 
 pub fn readers_open() -> usize {
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     open.retain(|held| held.strong_count() > 0);
     open.len()
-}
-
-pub fn is_native(path: &Path) -> bool {
-    let mut header = [0; recording_format::header::HEADER_BYTES];
-    std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header)).is_ok() && recording_format::header::check(&header).is_ok()
 }
 
 pub fn campaign(path: &Path) -> Result<RecordingId, String> {

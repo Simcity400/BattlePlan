@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use app_state::details::{DetailId, Details, Fit, Origin, Owner, Read, ReadKey, Reads, Shown, Ticket, Window};
 use app_state::layout::{Countries, OptionValue, Placement, PlacementId, Reads as LayoutReads, TimeMode, ViewRef};
 use app_state::pages::Pages;
 use app_state::session::{Branch, Recording};
 use dashboard_engine::live::{Ask, Generation, Live, Refusal, WindowAsk};
-use dashboard_engine::store::{Read as _, Store};
 use native_land::detail::leaders::{
     AssignmentEntry, CommanderDossier, ExperienceRead, ServiceStartRead, TrainingRead, TraitsRead, build_dossier,
 };
@@ -45,7 +44,6 @@ pub const NEXT_NAME: &str = "Next Commander";
 pub const TRY_AGAIN: &str = "Try Again";
 
 pub const READING_DOSSIER: &str = BUSY;
-pub const NOT_BAKED: &str = "The commander’s dossier can’t be read until this campaign’s tables are built.";
 pub const OUTSIDE_BRANCH: &str = "This date is outside the shown history.";
 pub const NOT_ANSWERED: &str = "The recording’s reader gave no answer for this commander; try again.";
 pub const PIN_NO_CAMPAIGN: &str = "Open a campaign first: there is no recorded history to pin.";
@@ -182,55 +180,18 @@ pub struct Wanted {
 
 enum TableRead {
     Ready(Arc<dataset::State>),
-    NotBaked,
     Outside,
     Failed(String),
 }
 
 enum HistoryRead {
     Ready(views::Slice),
-    NotBaked,
     Outside,
     Failed(String),
 }
 
-pub enum Source<'a> {
-    Prepared(&'a Mutex<Store>),
-    Reader(&'a Live),
-}
-
 const TABLES: [&dataset::Descriptor; 3] = [&LEADER_CAREER, &LEADER_CHOICES, &LEADER_COMMAND_NAMES];
 const HISTORY: views::Scope = views::Scope { trailing: None, px: 0, zoom: None, log: None };
-
-fn read_table(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, hour: i32) -> TableRead {
-    let instance = descriptor.instance(descriptor.defaults());
-    let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: None };
-    let delivery = store.lock().unwrap_or_else(PoisonError::into_inner).read(&instance, &request);
-    match delivery.found {
-        dashboard_engine::Found::Reading { shows, quality, content: dashboard_engine::Content::Table(state) }
-            if shows == hour && quality == timeline::Quality::Exact =>
-        {
-            TableRead::Ready(state)
-        }
-        dashboard_engine::Found::Reading { .. } | dashboard_engine::Found::Nothing => TableRead::NotBaked,
-        dashboard_engine::Found::Outside => TableRead::Outside,
-        dashboard_engine::Found::Gap(gap) => TableRead::Failed(gap.reason.to_string()),
-        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::NotOverTime(why) | dashboard_engine::Found::NotShown(why) | dashboard_engine::Found::Damaged { why, .. } => TableRead::Failed(why),
-    }
-}
-
-fn read_history(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, hour: i32) -> HistoryRead {
-    let instance = descriptor.instance(descriptor.defaults());
-    let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: Some(HISTORY) };
-    let delivery = store.lock().unwrap_or_else(PoisonError::into_inner).read(&instance, &request);
-    match delivery.found {
-        dashboard_engine::Found::Reading { content: dashboard_engine::Content::Window(slice), .. } => HistoryRead::Ready(slice),
-        dashboard_engine::Found::Reading { .. } | dashboard_engine::Found::Nothing => HistoryRead::NotBaked,
-        dashboard_engine::Found::Outside => HistoryRead::Outside,
-        dashboard_engine::Found::Gap(gap) => HistoryRead::Failed(gap.reason.to_string()),
-        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::NotOverTime(why) | dashboard_engine::Found::NotShown(why) | dashboard_engine::Found::Damaged { why, .. } => HistoryRead::Failed(why),
-    }
-}
 
 fn refused(refusal: Refusal) -> Result<Arc<str>, TableRead> {
     match refusal {
@@ -258,40 +219,33 @@ fn on_reader(live: &Live, hour: i32) -> ([TableRead; 3], HistoryRead) {
             Ok(why) => HistoryRead::Failed(why.to_string()),
             Err(TableRead::Outside) => HistoryRead::Outside,
             Err(TableRead::Failed(why)) => HistoryRead::Failed(why),
-            Err(TableRead::Ready(_) | TableRead::NotBaked) => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
+            Err(TableRead::Ready(_)) => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
         },
         None => HistoryRead::Failed(NOT_ANSWERED.to_owned()),
     };
     (tables, history)
 }
 
-pub fn read_dossier(source: Source<'_>, subject: &str, hour: i32) -> Read<CommanderDossier> {
-    let ([career_read, choices_read, names_read], commands_read) = match source {
-        Source::Prepared(store) => (TABLES.map(|descriptor| read_table(store, descriptor, hour)), read_history(store, &LEADER_COMMANDS, hour)),
-        Source::Reader(live) => on_reader(live, hour),
-    };
+pub fn read_dossier(live: &Live, subject: &str, hour: i32) -> Read<CommanderDossier> {
+    let ([career_read, choices_read, names_read], commands_read) = on_reader(live, hour);
     let career_state = match career_read {
         TableRead::Ready(state) => state,
-        TableRead::NotBaked => return Read::Failed(NOT_BAKED.to_owned()),
         TableRead::Outside => return Read::Missing(OUTSIDE_BRANCH.to_owned()),
         TableRead::Failed(why) => return Read::Failed(why),
     };
 
     let choices_ref = match &choices_read {
         TableRead::Ready(state) => Some(Ok(state.as_ref())),
-        TableRead::NotBaked => Some(Err(NOT_BAKED)),
         TableRead::Outside => Some(Err(OUTSIDE_BRANCH)),
         TableRead::Failed(why) => Some(Err(why.as_str())),
     };
     let commands_ref = match &commands_read {
         HistoryRead::Ready(slice) => Some(Ok(slice)),
-        HistoryRead::NotBaked => Some(Err(NOT_BAKED)),
         HistoryRead::Outside => Some(Err(OUTSIDE_BRANCH)),
         HistoryRead::Failed(why) => Some(Err(why.as_str())),
     };
     let names_ref = match &names_read {
         TableRead::Ready(state) => Some(Ok(state.as_ref())),
-        TableRead::NotBaked => Some(Err(NOT_BAKED)),
         TableRead::Outside => Some(Err(OUTSIDE_BRANCH)),
         TableRead::Failed(why) => Some(Err(why.as_str())),
     };

@@ -34,12 +34,6 @@ impl Run {
         path.to_string_lossy().into_owned()
     }
 
-    fn baked(&self, recording: &str) {
-        let cache = self.data().join(platform::Layout::CURRENT.app_folder());
-        let status = Command::new(battleplan()).arg(app_shell::bake::WORKER).arg(recording).arg("--cache").arg(&cache).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap();
-        assert!(status.success(), "the bake of {recording} failed: {status}");
-    }
-
     fn attempt(&self, steps: Value, end: &Path, extra: &[&str]) -> std::process::Output {
         self.attempt_in(&self.data(), steps, end, extra)
     }
@@ -96,7 +90,7 @@ fn synthetic_hours(path: &Path, campaign: &[u8], hours: i32) {
     match bytes {
         Some(bytes) => std::fs::write(path, bytes).unwrap(),
         None => {
-            dashboard_base::test_fixtures::bakeable_recording(path, campaign, hours);
+            dashboard_base::test_fixtures::bakeable_native_recording(path, campaign, hours);
             let bytes = std::fs::read(path).unwrap();
             cache.lock().unwrap().insert(key, bytes);
         }
@@ -157,7 +151,6 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
     let run = Run::new("open");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    run.baked(&recording);
     let shot = run.path("dashboard.png");
     let end = run.play(script([opened(&recording), vec![json!({ "shot": shot })]]), &[]);
     assert_eq!(end["app"]["location"], "Analytics");
@@ -258,84 +251,42 @@ fn sorted(values: &[(String, String)]) -> Vec<(String, String)> {
     values
 }
 
-fn refusal(snapshot: &Value, at: usize) -> Option<String> {
-    snapshot["dashboard"]["widgets"][at]["semantics"].as_array()?.iter().filter_map(|node| node["name"].as_str()).find(|name| name.starts_with("Couldn’t load") || name.starts_with("This recording doesn’t hold")).map(str::to_owned)
-}
-
 #[test]
 fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_it_on_close() {
     let run = Run::new("native-open");
     fixture::install(&run);
-    let old = run.recording("old");
-    run.baked(&old);
     let native = native_recording(&run, "native");
-    run.play(script([opened(&old), vec![json!({ "snapshot": run.path("old.json") })]]), &[]);
-    let today = run.snapshot("old.json");
-    let (first, last) = extent(&today);
-    let far = last - 3;
+    let far = 44;
     let scrubbed = |name: &str| vec![app(json!({ "Playback": { "Seek": far } })), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path(name) })];
-    run.play(script([opened(&old), scrubbed("old-far.json")]), &[]);
     let on_the_map = |name: &str| vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(1)];
-    run.play(script([opened(&old), on_the_map("old-map.json")]), &[]);
     let steps = script([
         opened(&native),
         vec![json!({ "snapshot": run.path("native.json") })],
         scrubbed("native-far.json"),
         on_the_map("native-map.json"),
         vec![app(json!({ "Campaign": [0, "Close"] })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("closed.json") })],
-        opened(&old),
-        vec![json!({ "snapshot": run.path("beside.json") })],
     ]);
     run.play(steps, &[]);
     let opened_native = run.snapshot("native.json");
     assert_eq!(opened_native["app"]["campaigns"][0]["state"], "open", "{:#}", opened_native["app"]["campaigns"]);
-    assert_eq!(extent(&opened_native), (first, last), "the new format names the same hours as the old one of the same campaign");
     assert_eq!(opened_native["resources"]["readers"], 1);
     assert_eq!(opened_native["resources"]["recordingReaders"], 1, "one reader is open for the recording, shared by every surface");
-    assert!(opened_native["bakes"].as_array().unwrap().iter().all(|bake| bake["bake"]["state"] == "refused" && bake["bake"]["why"] == app_shell::native::NO_BAKE), "a recording of this format is never baked, and says why: {:#}", opened_native["bakes"]);
-    assert!(!notices(&opened_native).iter().any(|text| text == app_shell::native::NO_BAKE), "reading the recording directly is how this format is read, never a failure to show: {:#}", opened_native["app"]["notices"]);
     let native_far = run.snapshot("native-far.json");
     assert_eq!(native_far["app"]["playback"]["hour"], far);
-    for (shot, reference) in [(&opened_native, &today), (&native_far, &run.snapshot("old-far.json"))] {
-        let (ours, theirs) = (shown_values(shot), shown_values(reference));
-        assert_eq!(ours.len(), theirs.len());
-        let mut agreed = Vec::new();
-        for (at, ((view, body, values), (_, today_body, today_values))) in ours.iter().zip(&theirs).enumerate() {
-            match body.as_str() {
-                "loading" | "waiting" | "held" => panic!("{view} is still pending after the app settled: {body}"),
-                _ if body == today_body => {
-                    assert_eq!(sorted(values), sorted(today_values), "{view} shows the values and country names the recording holds, as the old format of the same campaign does");
-                    if body == "picture" {
-                        agreed.push((view.clone(), values.clone()));
-                    }
-                }
-                _ => assert!(refusal(shot, at).is_some_and(|why| why.contains(" is not read live ") || why.ends_with("over time, so it has no line yet.")), "{view} is refused by name where today's path draws it ({today_body}): {body} {:?}", refusal(shot, at)),
-            }
-        }
-        assert!(agreed.iter().any(|(view, values)| view.ends_with("/table") && values.iter().any(|(name, value)| [name, value].iter().any(|text| text.contains("Zedland")))), "a table widget shows the recording's values with its countries' names: {ours:#?}");
-        assert!(agreed.iter().any(|(view, _)| view.ends_with("/race")), "a chart widget shows the recording's values: {ours:#?}");
-        let countries = |shot: &Value| shot["countries"]["list"].clone();
-        assert!(countries(shot).as_array().is_some_and(|list| list.iter().any(|country| country["name"] == "Zedland")), "the header lists the countries by name: {:#}", shot["countries"]);
-        assert_eq!(countries(shot), countries(reference), "the header and the picker list the same countries, names and flags as the old format");
+    for shot in [&opened_native, &native_far] {
+        assert!(shown_values(shot).iter().any(|(view, body, values)| view.ends_with("/table") && body == "picture" && !values.is_empty()));
+        assert!(shot["countries"]["list"].as_array().unwrap().iter().any(|country| country["name"] == "Zedland"));
     }
     let race = |shot: &Value| shown_values(shot).into_iter().find(|(view, ..)| view == "factories/race").map(|(_, _, values)| values);
     assert_ne!(race(&opened_native), race(&native_far), "the hour scrubbed to shows that hour's values, not the first hour's");
-    let (map, old_map) = (run.snapshot("native-map.json"), run.snapshot("old-map.json"));
-    assert_eq!(map["map"]["opened"], 1, "the map page is made for the new format: {:#}", map["map"]);
-    for key in ["opened", "destroyed", "refused", "layersRefused", "showing"] {
-        assert_eq!(map["map"][key], old_map["map"][key], "the map's {key} on the new format is the old format's");
-    }
+    let map = run.snapshot("native-map.json");
+    assert_eq!(map["map"]["opened"], 1);
     let hours = |shot: &Value| shot["map"]["given"]["pieces"].as_array().map(|pieces| pieces.iter().map(|piece| (piece[1].clone(), piece[2].clone())).collect::<Vec<_>>());
     assert!(hours(&map).is_some_and(|hours| !hours.is_empty()), "the map is given the history it shows: {:#}", map["map"]);
-    assert_eq!(hours(&map), hours(&old_map), "the map is given the same hours of the campaign's history as the old format's");
-    let map_notices = |shot: &Value| notices(shot).into_iter().filter(|text| text.to_lowercase().contains("map")).collect::<Vec<_>>();
-    assert_eq!(map_notices(&map), map_notices(&old_map), "the map says on the new format what it says on the old one");
     let closed = run.snapshot("closed.json");
     assert_eq!(closed["resources"]["readers"], 0);
     assert_eq!(closed["resources"]["recordingReaders"], 0, "closing the recording leaves no reader alive");
-    let beside = run.snapshot("beside.json");
-    assert_eq!(beside["resources"]["recordingReaders"], 0, "an old-format recording opens no reader of the new format");
-    assert_eq!(shown_values(&beside), shown_values(&today), "an old-format recording opened after it shows what it shows today");
+
 }
 #[test]
 fn a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_reader() {
@@ -532,125 +483,6 @@ fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads
     assert_eq!((end["resources"]["readers"].as_u64(), end["resources"]["readersOpened"].as_u64()), (Some(1), Some(1)), "and the one reader: {:#}", end["resources"]);
 }
 
-fn relative_files(root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_owned()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            if entry.file_type().unwrap().is_dir() {
-                stack.push(path);
-            } else {
-                out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-#[cfg(windows)]
-fn quick_baker(run: &Run) -> (PathBuf, PathBuf) {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default();
-    let ready = run.dir.join("ready-baker.exe");
-    std::fs::copy(root.join("System32").join("cmd.exe"), &ready).unwrap();
-    (ready, run.dir.join("retry-baker.exe"))
-}
-
-#[cfg(unix)]
-fn quick_baker(run: &Run) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let ready = run.dir.join("ready-baker.sh");
-    std::fs::write(&ready, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&ready, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (ready, run.dir.join("retry-baker.sh"))
-}
-
-#[test]
-fn an_unstartable_bake_names_the_os_reason_and_starts_when_retried() {
-    let run = Run::new("bake");
-    let recording = run.recording("campaign");
-    let (ready, target) = quick_baker(&run);
-    let steps = script([
-        opened(&recording),
-        vec![json!("settle"), frames(2), json!({ "snapshot": run.path("refused.json") })],
-        vec![json!({ "rename": [ready, target] }), json!({ "press": app_shell::chrome::TRY_AGAIN }), json!("settle"), json!("wait-bakes"), json!("settle"), frames(2)],
-    ]);
-    let end = run.play(steps, &["--baker", target.to_str().unwrap()]);
-    let refused = run.snapshot("refused.json");
-    let bakes = refused["bakes"].as_array().unwrap();
-    assert_eq!(bakes.len(), 1, "{:#}", refused["bakes"]);
-    assert_eq!(bakes[0]["bake"]["state"], "refused", "{:#}", refused["bakes"]);
-    let why = bakes[0]["bake"]["why"].as_str().unwrap();
-    let prefix = format!("{}: ", app_shell::bake::NOT_STARTED);
-    let detail = why.strip_prefix(&prefix).unwrap_or_else(|| panic!("expected OS start failure prefix, got: {why}"));
-    assert!(!detail.trim().is_empty(), "the OS reason is named: {why}");
-    assert!(notices(&refused).iter().any(|text| text == why), "the refusal is a notice of its own: {:#}", refused["app"]["notices"]);
-    assert!(find(&refused, app_shell::chrome::TRY_AGAIN).is_some(), "the refusal notice offers Try again: {:#}", refused["accessibility"]);
-
-    let retried = end["bakes"].as_array().unwrap();
-    assert_eq!(retried.len(), 1, "{:#}", end["bakes"]);
-    assert_eq!(retried[0]["bake"]["state"], "ended", "retrying starts the bake once the process can run: {:#}", end["bakes"]);
-    assert_eq!(retried[0]["bake"]["code"], 0, "the retried stand-in exited cleanly: {:#}", end["bakes"]);
-    assert!(retried[0]["bake"]["pid"].as_u64().is_some(), "the retried bake has a process id: {:#}", end["bakes"]);
-    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the retried bake's exit arrived: {:#}", end["rebakes"]);
-    assert!(!notices(&end).iter().any(|text| text == why), "the refusal notice clears once the retry starts: {:?}", notices(&end));
-}
-
-#[test]
-fn worker_mode_bakes_a_synthetic_recording_without_app_startup() {
-    let run = Run::new("worker-mode");
-    let recording = run.recording("campaign");
-    let profile = run.dir.join("profile");
-    let app_dir = profile.join(platform::Layout::CURRENT.app_folder());
-    std::fs::create_dir_all(&app_dir).unwrap();
-    let lock_path = app_dir.join("instance.lock");
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).unwrap();
-    lock.try_lock().unwrap();
-    let broken = b"{not valid json";
-    std::fs::write(app_dir.join("settings.json"), broken).unwrap();
-    std::fs::write(app_dir.join("pages.json"), broken).unwrap();
-    let before = relative_files(&profile);
-
-    let cache_dir = run.dir.join("worker-cache");
-    let mut command = Command::new(battleplan());
-    command.arg(app_shell::bake::WORKER).arg(&recording).arg("--cache").arg(&cache_dir).arg("--dataset").arg("world.factories");
-    for (name, _) in platform::redirect(&profile, &profile) {
-        command.env(name, &profile);
-    }
-    let out = command.output().unwrap();
-    assert!(out.status.success(), "worker mode bakes even with instance.lock held and broken profile files: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(relative_files(&profile), before, "worker mode creates no app files, logs, or caches in the user profile");
-    assert_eq!(std::fs::read(app_dir.join("settings.json")).unwrap(), broken, "worker mode does not touch settings");
-    assert_eq!(std::fs::read(app_dir.join("pages.json")).unwrap(), broken, "worker mode does not touch layouts");
-
-    let cache = timeline::Cache::new(&cache_dir, u64::MAX).unwrap();
-    let identity = dataset::recording_identity(Path::new(&recording)).unwrap();
-    let source = bake_app::open_with(Path::new(&recording), &bake_app::Inputs { branch: None, joins: Default::default(), content_cache: cache_dir.join("content") }).unwrap();
-    let variants = dataset::chain_variants(&cache, &identity, source.branch, &source.recording.segments).unwrap();
-    assert!(!variants.is_empty(), "worker mode wrote discovery for the baked recording");
-    let registration = catalogue::dataset("world.factories").unwrap();
-    let instance = registration.descriptor().instance(registration.descriptor().defaults());
-    let chunk = *dataset::chunks(source.span).first().unwrap();
-    assert_eq!(bake::frontier(&cache, &variants[0].manifest.recording, registration, &instance, chunk), Some(chunk.last()), "worker mode baked the requested unit into its cache folder");
-
-    let mut overwrite = Command::new(battleplan());
-    overwrite.arg(app_shell::bake::WORKER).arg(&recording).arg("--cache").arg(&recording);
-    let refused = overwrite.output().unwrap();
-    assert_eq!(refused.status.code(), Some(1), "worker mode refuses to overwrite the input recording");
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("overwritten"), "the refusal names overwriting: {}", String::from_utf8_lossy(&refused.stderr));
-    drop(lock);
-
-    let app_run = Run::new("self-bake");
-    let app_recording = app_run.recording("campaign");
-    fixture::install(&app_run);
-    let end = app_run.play(script([opened(&app_recording), vec![json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(2)]]), &[]);
-    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the app started itself in worker mode and finished baking: {:#} {:?}", end["rebakes"], notices(&end));
-    let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
-    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every fixture widget fills from the app's own worker process: {bodies:?} {:?}", notices(&end));
-}
-
 #[test]
 fn the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_listed() {
     let run = Run::new("settings");
@@ -808,10 +640,10 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
     let mut document = fixture::document();
     document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: 0, y: at * 10, w: 12, h: 10 })).collect();
     pages_file(&run, &document);
-    let probe = prepared(&run, &recording);
+    let probe = opened_dashboard(&run, &recording);
     let r: Vec<f64> = probe["dashboard"]["widgets"][0]["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     let header = json!({ "wheel": { "x": (r[0] + r[2]) / 2.0, "y": r[1] + 4.0, "dy": -400.0 } });
-    let steps = script([opened(&recording), vec![json!("wait-bakes"), json!("settle"), frames(2), json!({ "snapshot": run.path("top.json") }), header, frames(3)]]);
+    let steps = script([opened(&recording), vec![json!("settle"), frames(2), json!({ "snapshot": run.path("top.json") }), header, frames(3)]]);
     let end = run.play(steps, &[]);
     let top = run.snapshot("top.json");
     assert_eq!(top["dashboard"]["widgets"].as_array().unwrap().len(), 12);
@@ -825,7 +657,6 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
 fn the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_order() {
     let run = Run::new("access");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     fixture::install(&run);
     let end = run.play(script([opened(&recording)]), &[]);
     let tree = end["accessibility"].as_array().unwrap();
@@ -904,7 +735,6 @@ fn a_resize_places_every_widget_again_and_keeps_its_reading() {
     let run = Run::new("resize");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    prepared_cache(&run, &recording);
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), json!({ "resize": [1600, 900] }), frames(2), json!("settle"), frames(1)]]);
     let end = run.play(steps, &[]);
     let before = run.snapshot("before.json");
@@ -924,7 +754,7 @@ fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
     let recording = run.recording("campaign");
     fixture::install(&run);
     let (_, x, y) = widget_centres(&run, &recording)[0];
-    let steps = script([opened(&recording), vec![frames(2), json!("wait-bakes"), json!("settle"), frames(2), json!({ "click": { "x": x, "y": y } }), frames(1), json!({ "key": { "name": "ArrowDown" } }), frames(1)]]);
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "click": { "x": x, "y": y } }), frames(1), json!({ "key": { "name": "ArrowDown" } }), frames(1)]]);
     let end = run.play(steps, &[]);
     let hovered = end["hovered"].as_str().unwrap_or("");
     assert!(hovered.starts_with("Widget"), "the pointer is over a widget surface: {hovered}");
@@ -1066,8 +896,7 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     second.layouts[0].placements = vec![shared.clone(), other];
     document.pages = vec![first, second];
     pages_file(&run, &document);
-    prepared(&run, &recording);
-    let steps = script([opened(&recording), vec![frames(2), json!("wait-bakes"), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     let before = run.snapshot("before.json");
     assert_eq!(end["app"]["page"]["id"], "second");
@@ -1084,7 +913,7 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
 fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
     let run = Run::new("offscreen");
     let recording = run.recording("campaign");
-    let grid_top = prepared_cache(&run, &recording)["dashboard"]["widgets"][0]["shown"][1].as_f64().unwrap();
+    let grid_top = opened_dashboard(&run, &recording)["dashboard"]["widgets"][0]["shown"][1].as_f64().unwrap();
     pages_file(&run, &fixture::stacked());
     let header = json!({ "wheel": { "x": 700.0, "y": grid_top + 4.0, "dy": -100000.0 } });
     let steps = script([opened(&recording), vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("top.json") }), header, frames(3), json!("settle"), frames(3)]]);
@@ -1109,7 +938,6 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
     let run = Run::new("tooltip");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    prepared_cache(&run, &recording);
     let probe = run.play(script([opened(&recording), vec![frames(3), json!("settle"), frames(3)]]), &[]);
     let mut points = Vec::new();
     for widget in probe["dashboard"]["widgets"].as_array().unwrap() {
@@ -1126,330 +954,6 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
     let title = tip["title"].as_str().unwrap();
     assert!(find(&end, title).is_some(), "the chrome draws the tooltip's title: {title}");
     assert!(!tip["rows"].as_array().unwrap().is_empty(), "with its rows: {tip:#}");
-}
-
-fn through_rebake_retries() -> Vec<Value> {
-    (0..app_state::bake::BUSY_TRIES).flat_map(|tried| [json!({ "frames": { "count": 1, "dt": app_state::bake::BUSY_FIRST_WAIT * f64::from(1u32 << tried) } }), json!("settle"), json!("wait-bakes"), json!("settle"), frames(1)]).collect()
-}
-
-fn rebuilt(end: &Value) {
-    assert!(end["rebakes"]["done"].as_u64().unwrap() >= 1 && end["rebakes"]["owed"] == 0, "the damaged unit was discarded, a held try retried until it was, and nothing is owed: {:#} {:?}", end["rebakes"], notices(end));
-}
-
-#[test]
-fn a_bake_child_exit_refreshes_the_store_then_the_page() {
-    let run = Run::new("damage");
-    let recording = run.recording("campaign");
-    fixture::install(&run);
-    run.baked(&recording);
-    let steps = script([
-        vec![json!({ "damage": recording })],
-        opened(&recording),
-        vec![
-            json!("settle"),
-            frames(1),
-            json!("wait-bakes"),
-            json!("settle"),
-            frames(1),
-            json!("settle"),
-            frames(1),
-            json!("settle"),
-            frames(1),
-            json!("wait-bakes"),
-            json!("settle"),
-            frames(1),
-            json!("settle"),
-            frames(2),
-            json!({ "shot": run.path("repaired.png") }),
-        ],
-        through_rebake_retries(),
-    ]);
-    let end = run.play(steps, &[]);
-    assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
-    rebuilt(&end);
-    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the ordinary bake child wrote it again and its end was delivered: {:#}", end["rebakes"]);
-    let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
-    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget comes back with no user action once the child has baked: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
-}
-
-#[test]
-fn a_damaged_unit_of_a_domain_stream_is_discarded_rebuilt_and_shown_again() {
-    let run = Run::new("stream-damage");
-    let recording = run.recording("campaign");
-    pages_file(&run, &fixture::of(&[("nuclear-arsenal", "race")]));
-    run.baked(&recording);
-    let guard = app_shell::io::Guard(app_shell::publish::Protection::default());
-    let cache = run.data().join(platform::Layout::CURRENT.app_folder());
-    let descriptor = catalogue::dataset("world.nuclear-arsenal").unwrap().descriptor();
-    app_shell::io::damage(&guard, &cache, Path::new(&recording), &descriptor.instance(descriptor.defaults())).unwrap();
-    let settle = || vec![json!("settle"), frames(1)];
-    let steps = script([opened(&recording), settle(), vec![json!("wait-bakes")], settle(), settle(), settle(), vec![json!("wait-bakes")], settle(), vec![json!("settle"), frames(2)], through_rebake_retries()]);
-    let end = run.play(steps, &[]);
-    let failed: Vec<&str> = end["failedSeen"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(failed.iter().any(|f| f.contains("world.nuclear-arsenal") && f.contains("damaged")), "the damage was named: {failed:?}");
-    assert!(!notices(&end).iter().any(|n| n.contains("No dataset is named")), "repair knows every registered dataset: {:?}", notices(&end));
-    rebuilt(&end);
-    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "and baked again: {:#}", end["rebakes"]);
-    let shown = widget(&end, 1);
-    assert!((shown["body"] == "picture" || shown["body"] == "not-recorded") && !shown["reason"].as_str().unwrap_or_default().contains("damaged"), "the widget shows its reading of the recording again: {shown:#} {:?}", notices(&end));
-}
-
-#[test]
-fn a_paused_dashboard_reads_the_data_when_its_bake_exits() {
-    let run = Run::new("paused-bake");
-    let recording = run.recording("campaign");
-    fixture::install(&run);
-    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("waiting.json") }), json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(2)]]);
-    let end = run.play(steps, &[]);
-    let waiting = run.snapshot("waiting.json");
-    assert!(waiting["bakes"].as_array().unwrap().iter().any(|bake| bake["bake"]["state"] == "running" || bake["bake"]["state"] == "starting"), "the bake was running while the dashboard waited: {:#}", waiting["bakes"]);
-    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "{:#}", end["rebakes"]);
-    let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
-    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "a paused dashboard reads what its bake prepared within frames of its exit: {bodies:?} {:?}", notices(&end));
-}
-
-#[test]
-fn a_view_switched_to_an_instance_no_bake_planned_is_baked_and_fills() {
-    let run = Run::new("placed-instance");
-    let recording = run.recording("campaign");
-    fixture::install(&run);
-    let lines = fixture::VIEWS.iter().position(|view| *view == ("army-size", "lines", "Army")).unwrap();
-    let placement = u64::try_from(lines).unwrap() + 1;
-    let progress_frames = u32::try_from(app_shell::shell::PROGRESS_FRAMES).unwrap();
-    let host = app(json!({ "Frames": { "Set": [placement, { "Option": ["countFor", { "Choice": "host" }] }] } }));
-    let steps = script([
-        opened(&recording),
-        vec![json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("owner.json") })],
-        vec![host, frames(progress_frames), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(1)],
-        vec![json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(progress_frames), json!("settle"), frames(2)],
-    ]);
-    let end = run.play(steps, &[]);
-    let owner = run.snapshot("owner.json");
-    assert_eq!(widget(&owner, placement)["body"], "picture", "the first bake filled the view at its default: {:#}", widget(&owner, placement));
-    let ended = owner["rebakes"]["bakesEnded"].as_u64().unwrap();
-    assert_ne!(widget(&end, placement)["source"], widget(&owner, placement)["source"], "counting by host, the view reads another instance: {:#}", widget(&end, placement));
-    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() > ended, "a second bake ran for the instance the first never planned: {:#} {:?}", end["rebakes"], notices(&end));
-    assert_eq!(widget(&end, placement)["body"], "picture", "the view of an instance no default bake makes fills, never waiting for ever: {:#} {:?}", widget(&end, placement), notices(&end));
-}
-
-#[cfg(windows)]
-fn pipe_gate(tag: &str) -> (String, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-    use std::io::Write;
-    use std::os::windows::io::FromRawHandle;
-    use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_OUTBOUND;
-    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
-    let name = format!(r"\\.\pipe\battleplan-stage-{tag}-{}", std::process::id());
-    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    // SAFETY: the name is a NUL-terminated wide string that outlives the call; no security attributes are passed.
-    let pipe = unsafe { CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 0, 0, std::ptr::null()) };
-    assert_ne!(pipe, INVALID_HANDLE_VALUE, "the stage pipe is made: {}", std::io::Error::last_os_error());
-    let pipe = pipe as usize;
-    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
-    let (go_tx, go_rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let handle = pipe as windows_sys::Win32::Foundation::HANDLE;
-        // SAFETY: the handle is open and owned exclusively by this thread; no overlapped I/O is used.
-        let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED };
-        // SAFETY: the handle is open and nothing else closes it.
-        let mut file = unsafe { std::fs::File::from_raw_handle(handle.cast()) };
-        if connected {
-            let _ = arrived_tx.send(());
-            let _ = go_rx.recv();
-            let _ = file.write_all(b"go\r\n");
-            let _ = file.flush();
-        }
-    });
-    (name, arrived_rx, go_tx)
-}
-
-#[cfg(windows)]
-fn staged_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-    let (before_pipe, before_at, before_go) = pipe_gate("before");
-    let (after_pipe, after_at, after_go) = pipe_gate("after");
-    let (baker, worker) = (battleplan(), app_shell::bake::WORKER);
-    let path = run.dir.join("staged-baker.cmd");
-    let script = format!("@echo off\r\nset /p _= < {before_pipe}\r\n\"{baker}\" {worker} %* --dataset world.factories\r\nif errorlevel 1 exit /b %errorlevel%\r\nset /p _= < {after_pipe}\r\n\"{baker}\" {worker} %*\r\n");
-    std::fs::write(&path, script).unwrap();
-    (path, before_at, before_go, after_at, after_go)
-}
-
-#[cfg(target_os = "linux")]
-fn fifo_gate(dir: &Path, tag: &str) -> (PathBuf, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-    use std::io::Write;
-    use std::os::unix::ffi::OsStrExt;
-    let fifo = dir.join(format!("stage-{tag}"));
-    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: the name is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "the stage fifo is made");
-    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
-    let (go_tx, go_rx) = std::sync::mpsc::channel();
-    let path = fifo.clone();
-    std::thread::spawn(move || {
-        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&path) {
-            let _ = arrived_tx.send(());
-            let _ = go_rx.recv();
-            let _ = file.write_all(b"go\n");
-            let _ = file.flush();
-        }
-    });
-    (fifo, arrived_rx, go_tx)
-}
-
-#[cfg(target_os = "linux")]
-fn staged_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-    use std::os::unix::fs::PermissionsExt;
-    let (before_fifo, before_at, before_go) = fifo_gate(&run.dir, "before");
-    let (after_fifo, after_at, after_go) = fifo_gate(&run.dir, "after");
-    let (baker, worker) = (battleplan(), app_shell::bake::WORKER);
-    let path = run.dir.join("staged-baker.sh");
-    let script = format!("#!/bin/sh\nread _ < '{}'\n'{}' '{}' \"$@\" --dataset world.factories || exit $?\nread _ < '{}'\nexec '{}' '{}' \"$@\"\n", before_fifo.display(), baker, worker, after_fifo.display(), baker, worker);
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (path, before_at, before_go, after_at, after_go)
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-#[test]
-fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
-    use std::io::{BufRead, BufReader, Write};
-    let run = Run::new("first-bake");
-    let recording = run.recording("campaign");
-    fixture::install(&run);
-    let (baker, before_at, before_go, after_at, after_go) = staged_baker(&run);
-    let waiting_path = run.path("waiting.json");
-    let mid_path = run.path("mid.json");
-    let end_path = run.dir.join("end.json");
-    let progress_frames = u32::try_from(app_shell::shell::PROGRESS_FRAMES).unwrap();
-    let steps = script([
-        vec![json!({ "scratch": run.dir.to_string_lossy() })],
-        opened(&recording),
-        vec![
-            json!({ "snapshot": waiting_path }),
-            json!({ "say": "waiting" }),
-            json!("wait-input"),
-            frames(progress_frames),
-            json!("settle"),
-            frames(1),
-            json!("settle"),
-            frames(2),
-            json!({ "snapshot": mid_path }),
-            json!({ "say": "mid" }),
-            json!("wait-input"),
-            json!("wait-bakes"),
-            json!("settle"),
-            frames(1),
-            json!("settle"),
-            frames(2),
-        ],
-    ]);
-    let script_path = run.dir.join("script.json");
-    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-    let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(battleplan());
-    command
-        .arg("--headless")
-        .arg("--data")
-        .arg(run.data())
-        .arg("--script")
-        .arg(&script_path)
-        .arg("--snapshot")
-        .arg(&end_path)
-        .arg("--size")
-        .arg("1280x800")
-        .arg("--baker")
-        .arg(&baker)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
-        command.env(name, &elsewhere);
-    }
-    struct ChildGuard(Option<std::process::Child>);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            if let Some(mut child) = self.0.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-    let mut app = ChildGuard(Some(command.spawn().unwrap()));
-    let mut stdin = app.0.as_mut().unwrap().stdin.take().unwrap();
-    let mut stdout = BufReader::new(app.0.as_mut().unwrap().stdout.take().unwrap());
-    let mut line = String::new();
-
-    stdout.read_line(&mut line).unwrap();
-    assert_eq!(line.trim(), "waiting", "the shell reached its waiting snapshot");
-    before_at.recv_timeout(SAID_WITHIN).expect("the bake child started");
-    before_go.send(()).unwrap();
-    after_at.recv_timeout(SAID_WITHIN).expect("the first unit finished baking while the child stays alive");
-
-    writeln!(stdin).unwrap();
-    stdin.flush().unwrap();
-    line.clear();
-    stdout.read_line(&mut line).unwrap();
-    assert_eq!(line.trim(), "mid", "the shell reached its mid-bake snapshot");
-
-    after_go.send(()).unwrap();
-    writeln!(stdin).unwrap();
-    stdin.flush().unwrap();
-    drop(stdin);
-    let mut child = app.0.take().unwrap();
-    let status = child.wait().unwrap();
-    let mut stderr = String::new();
-    let _ = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr);
-    assert!(status.success(), "the headless run failed: {stderr}");
-
-    let waiting = run.snapshot("waiting.json");
-    let mid = run.snapshot("mid.json");
-    let end = run.snapshot("end.json");
-
-    let widget_bodies = |snap: &Value| -> std::collections::BTreeMap<String, String> {
-        snap["dashboard"]["widgets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|w| (w["name"].as_str().unwrap().to_owned(), w["body"].as_str().unwrap().to_owned()))
-            .collect()
-    };
-
-    let prepared = ["Army size · Lines", "Factories · Lines"];
-    let waiting_bodies = widget_bodies(&waiting);
-    assert!(
-        prepared.iter().all(|name| waiting_bodies.get(*name).map(String::as_str) == Some("waiting")),
-        "before any unit is written, the views that read a prepared series are waiting: {waiting_bodies:?}"
-    );
-    assert!(
-        waiting_bodies.iter().filter(|(name, _)| !prepared.contains(&name.as_str()) && *name != "Factories · One country").all(|(_, body)| body == "picture"),
-        "the views read from the recording at the hour show before any unit is written: {waiting_bodies:?}"
-    );
-
-    assert!(
-        mid["bakes"].as_array().unwrap().iter().any(|bake| bake["bake"]["state"] == "running"),
-        "the bake child is still running at the mid-bake snapshot: {:#}",
-        mid["bakes"]
-    );
-    assert_eq!(mid["rebakes"]["bakesEnded"], 0, "the bake child has not ended yet: {:#}", mid["rebakes"]);
-    let mid_bodies = widget_bodies(&mid);
-    assert_eq!(
-        mid_bodies.get("Factories · Lines").map(String::as_str),
-        Some("picture"),
-        "the prepared factories view became a picture while the first bake child was still running: {mid_bodies:?}"
-    );
-    assert_eq!(
-        mid_bodies.get("Army size · Lines").map(String::as_str),
-        Some("waiting"),
-        "the prepared view whose units are not written yet is still waiting while the first bake child runs: {mid_bodies:?}"
-    );
-
-    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the bake child ended: {:#}", end["rebakes"]);
-    let end_bodies = widget_bodies(&end);
-    assert!(
-        end_bodies.values().all(|body| body == "picture" || body == "choose"),
-        "every widget is a picture or choose once the bake ends: {end_bodies:?} {:?}",
-        notices(&end)
-    );
 }
 
 #[test]
@@ -1673,7 +1177,6 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
     let fresh_run = |name: &str| {
         let run = Run::new(name);
         let recording = run.recording("campaign");
-        prepared_cache(&run, &recording);
         pages_file(&run, &document);
         (run, recording)
     };
@@ -1763,7 +1266,6 @@ fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() 
     let run = Run::new("flags");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    run.baked(&recording);
     let end = run.play(script([opened(&recording), vec![frames(10), json!("settle"), frames(10), json!("settle"), frames(5)]]), &[]);
     let flags = &end["flags"];
     assert!(flags["placeholders"].as_u64().unwrap() > 0, "rows carry flags: {flags:#}");
@@ -2026,173 +1528,6 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
     assert_eq!(chosen["resources"]["recordingReaders"], 2);
 }
 
-fn alive(pid: u64) -> bool {
-    if cfg!(windows) {
-        let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
-    } else {
-        Path::new(&format!("/proc/{pid}")).exists()
-    }
-}
-
-#[cfg(windows)]
-fn lingering_baker(run: &Run) -> PathBuf {
-    let path = run.dir.join("baker.cmd");
-    std::fs::write(&path, "@ping -n 30 127.0.0.1 >nul
-").unwrap();
-    path
-}
-
-#[cfg(unix)]
-fn lingering_baker(run: &Run) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = run.dir.join("baker.sh");
-    std::fs::write(&path, "#!/bin/sh
-sleep 30
-").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
-}
-
-#[test]
-fn closing_while_a_bake_runs_leaves_no_child_alive() {
-    let run = Run::new("reap");
-    let recording = run.recording("campaign");
-    let baker = lingering_baker(&run);
-    let steps = script([vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path("baking.json") }), app(json!({ "Leave": "Close" }))]]);
-    let end = run.play(steps, &["--baker", baker.to_str().unwrap()]);
-    let baking = run.snapshot("baking.json");
-    let pids: Vec<u64> = baking["bakes"].as_array().unwrap().iter().filter_map(|bake| bake["bake"]["pid"].as_u64()).collect();
-    assert!(!pids.is_empty(), "the bake was started: {:#}", baking["bakes"]);
-    for pid in pids {
-        assert!(!alive(pid), "the bake child {pid} does not outlive the app");
-    }
-    assert_eq!(end["bakes"], json!([]), "the app holds no child when it has left: {:#}", end["bakes"]);
-    assert_eq!(end["app"]["leaving"]["state"], "going", "it left once its child was gone: {:#}", end["app"]["leaving"]);
-}
-
-const GONE_WITHIN_MS: u32 = 20_000;
-const SAID_WITHIN: std::time::Duration = std::time::Duration::from_secs(300);
-
-#[cfg(windows)]
-fn signalling_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<u32>) {
-    use std::os::windows::io::FromRawHandle;
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_INBOUND;
-    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT};
-    let name = format!(r"\\.\pipe\battleplan-bake-test-{}", std::process::id());
-    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    // SAFETY: the name is a NUL-terminated wide string that outlives the call; no security attributes are passed.
-    let pipe = unsafe { CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 0, 4096, 0, std::ptr::null()) };
-    assert_ne!(pipe, INVALID_HANDLE_VALUE, "the test pipe is made: {}", std::io::Error::last_os_error());
-    let pipe = pipe as usize;
-    let (tell, said) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let handle = pipe as windows_sys::Win32::Foundation::HANDLE;
-        let mut pid = 0u32;
-        // SAFETY: the pipe handle is open and owned by this thread until it is wrapped below; the pointer is to a local.
-        let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) != 0 && GetNamedPipeClientProcessId(handle, &raw mut pid) != 0 };
-        // SAFETY: the handle is open and nothing else closes it.
-        let mut file = unsafe { std::fs::File::from_raw_handle(handle.cast()) };
-        let mut line = String::new();
-        let _ = std::io::Read::read_to_string(&mut file, &mut line);
-        if connected {
-            let _ = tell.send(pid);
-        }
-    });
-    let path = run.dir.join("signalling-baker.cmd");
-    std::fs::write(&path, format!("@echo started>{name}\r\n@ping -n 600 127.0.0.1 >nul\r\n")).unwrap();
-    (path, said)
-}
-
-#[cfg(windows)]
-fn gone_within(pid: u32, millis: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
-    // SAFETY: opening a process by id takes no pointers; a null result means no such process.
-    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if process.is_null() {
-        return true;
-    }
-    // SAFETY: the handle was just opened with the right to wait on it, and is closed once.
-    unsafe {
-        let waited = WaitForSingleObject(process, millis);
-        CloseHandle(process);
-        waited == WAIT_OBJECT_0
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn signalling_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<u32>) {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
-    let fifo = run.dir.join("said");
-    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: the name is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "the test fifo is made");
-    let (tell, said) = std::sync::mpsc::channel();
-    let reading = fifo.clone();
-    std::thread::spawn(move || {
-        if let Ok(text) = std::fs::read_to_string(&reading) {
-            if let Ok(pid) = text.trim().parse::<u32>() {
-                let _ = tell.send(pid);
-            }
-        }
-    });
-    let path = run.dir.join("signalling-baker.sh");
-    std::fs::write(&path, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 600\n", fifo.display())).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (path, said)
-}
-
-#[cfg(target_os = "linux")]
-fn gone_within(pid: u32, millis: u32) -> bool {
-    // SAFETY: pidfd_open takes an id and flags; a negative result is checked.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) } as libc::c_int;
-    if fd < 0 {
-        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    }
-    let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one valid pollfd for an open descriptor, which is closed once afterwards.
-    unsafe {
-        let ready = libc::poll(&raw mut poll, 1, millis as libc::c_int);
-        libc::close(fd);
-        ready == 1
-    }
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-#[test]
-fn terminating_the_shell_ends_its_bake() {
-    let run = Run::new("terminate");
-    let recording = run.recording("campaign");
-    let (baker, said) = signalling_baker(&run);
-    let steps = script([opened(&recording), vec![json!({ "until": { "label": "a label no screen shows", "frames": 100_000_000 } })]]);
-    let script_path = run.dir.join("script.json");
-    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-    let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(battleplan());
-    command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800").arg("--baker").arg(&baker);
-    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
-        command.env(name, &elsewhere);
-    }
-    let mut app = command.spawn().unwrap();
-    let pid = match said.recv_timeout(SAID_WITHIN) {
-        Ok(pid) => pid,
-        Err(_) => {
-            let _ = app.kill();
-            let _ = app.wait();
-            panic!("the bake child never said it started");
-        }
-    };
-    assert!(app.try_wait().unwrap().is_none(), "the app is still running when it is ended");
-    assert!(!gone_within(pid, 0), "the bake child {pid} runs while the app does");
-    app.kill().unwrap();
-    app.wait().unwrap();
-    assert!(gone_within(pid, GONE_WITHIN_MS), "the bake child {pid} ended with the app that was terminated");
-}
-
 #[test]
 fn a_run_whose_last_turns_have_no_surface_ends_cleanly() {
     let run = Run::new("undrawn-end");
@@ -2242,7 +1577,6 @@ fn an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub() {
 fn a_gutter_press_cannot_release_onto_a_widget() {
     let run = Run::new("gutter-press");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let widgets = probe["dashboard"]["widgets"].as_array().unwrap();
@@ -2257,26 +1591,9 @@ fn a_gutter_press_cannot_release_onto_a_widget() {
 }
 
 #[test]
-fn reopening_an_incomplete_campaign_restarts_its_bake() {
-    let run = Run::new("rebake-reopen");
-    let recording = run.recording("campaign");
-    let baker = lingering_baker(&run);
-    let open = vec![app(json!({ "Load": recording })), json!("settle"), frames(1), app(json!({ "Go": "Analytics" })), frames(1), json!("settle"), frames(2), json!("settle"), frames(2)];
-    let steps = script([open.clone(), vec![json!({ "snapshot": run.path("first.json") }), app(json!({ "Campaign": [0, "Close"] })), frames(1), json!("settle"), frames(1)], open]);
-    let end = run.play(steps, &["--baker", baker.to_str().unwrap()]);
-    let running = |snapshot: &Value| snapshot["bakes"].as_array().unwrap().iter().filter(|bake| bake["bake"]["state"] == "running").filter_map(|bake| bake["bake"]["pid"].as_u64()).collect::<Vec<_>>();
-    let first = running(&run.snapshot("first.json"));
-    assert_eq!(first.len(), 1, "the first open bakes: {:#}", run.snapshot("first.json")["bakes"]);
-    let again = running(&end);
-    assert_eq!(again.len(), 1, "reopening the incomplete campaign bakes again: {:#}", end["bakes"]);
-    assert_ne!(again, first, "with a new child, not the stopped one's record: {:#}", end["bakes"]);
-}
-
-#[test]
 fn widget_release_reaches_the_placement_that_received_the_press() {
     let run = Run::new("capture");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let widgets = probe["dashboard"]["widgets"].as_array().unwrap();
@@ -2402,11 +1719,6 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
         assert_eq!(settled["resources"]["inFlight"], 0, "seed {seed}: no job is in flight once settled");
         assert_eq!(end["resources"]["inFlight"], 0, "seed {seed}: no job is in flight");
         assert_eq!(end["files"]["queued"], 0, "seed {seed}: the lane is idle: {:#}", end["files"]);
-        for bake in end["bakes"].as_array().unwrap() {
-            if let Some(pid) = bake["bake"]["pid"].as_u64() {
-                assert!(!alive(pid), "seed {seed}: no bake child {pid} is alive");
-            }
-        }
         assert_eq!(end["frames"]["drawn"], settled["frames"]["drawn"], "seed {seed}: the app wants no frame once settled: {:#} bakes {:#} location {} notices {:?} page {} frames {:#}", end["frames"]["lastDrawnBecause"], end["dueFor"], end["app"]["location"], notices(&end), end["app"]["page"]["state"], end["app"]["page"]["widgets"].as_array().map(|w| w.iter().map(|w| w["undo_seconds"].clone()).collect::<Vec<_>>()).unwrap_or_default().len());
         let disk = |name: &str| std::fs::read(config(&run).join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).map(|stored| stored["document"].clone());
         if let Some(written) = disk("settings.json") {
@@ -2431,7 +1743,6 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
     let run = Run::new("drag");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    prepared(&run, &recording);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let widget = probe["dashboard"]["widgets"].as_array().unwrap()[0].clone();
     let placement = widget["placement"].as_u64().unwrap();
@@ -2516,9 +1827,8 @@ fn notices_cover_no_widget_and_no_control() {
     let recording = run.recording("campaign");
     std::fs::write(config(&run).join("pages.json"), br#"{"version":99,"document":{}}"#).unwrap();
     std::fs::create_dir_all(config(&run).join("settings.json")).unwrap();
-    let missing = run.dir.join("no-baker.exe");
     let steps = script([vec![frames(1), light(), frames(1), json!("settle"), frames(1)], opened(&recording), vec![frames(5), json!({ "shot": run.path("notices.png") })]]);
-    let end = play_failing_save(&run, steps, &["--baker", missing.to_str().unwrap()]);
+    let end = play_failing_save(&run, steps, &[]);
     let texts = notices(&end);
     assert!(texts.len() + usize::from(end["app"]["writes"]["settings"]["state"] == "failed") >= 3, "three notices are shown: {texts:?}");
     let tree = end["accessibility"].as_array().unwrap();
@@ -2733,26 +2043,9 @@ fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
 }
 
 #[test]
-fn a_writer_that_never_lets_go_ends_the_rebuild_with_a_named_failure() {
-    let run = Run::new("busy-writer");
-    let recording = run.recording("campaign");
-    fixture::install(&run);
-    run.baked(&recording);
-    let wait: Vec<Value> = (0..16).flat_map(|_| [json!({ "frames": { "count": 10, "dt": 1.0 } }), json!("settle")]).collect();
-    let steps = script([vec![json!({ "hold-writer": recording }), json!({ "damage": recording })], opened(&recording), wait]);
-    let end = run.play(steps, &[]);
-    assert_eq!(end["rebakes"]["done"], 0, "the held unit was never rebuilt: {:#}", end["rebakes"]);
-    assert_eq!(end["rebakes"]["asked"], app_shell::bake::BUSY_TRIES, "each try was asked, up to the bound: {:#} {:?} {:#}", end["rebakes"], notices(&end), end["failedSeen"]);
-    assert_eq!(end["rebakes"]["waiting"], 0, "no retry is still waiting: {:#}", end["rebakes"]);
-    let named = notices(&end).into_iter().find(|text| text.contains(app_shell::bake::STILL_HELD)).unwrap_or_else(|| panic!("the failure is named: {:?}", notices(&end)));
-    assert!(named.contains(&app_shell::bake::BUSY_TRIES.to_string()), "with the bound: {named}");
-}
-
-#[test]
 fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there() {
     let run = Run::new("key-focus");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     fixture::install(&run);
     let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let widget = first["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["hidden"] == false).expect("a widget is shown");
@@ -2876,7 +2169,6 @@ fn a_press_on_a_control_outside_the_window_fails_by_name() {
     let run = Run::new("press-outside");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::stacked());
-    prepared(&run, &recording);
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let below = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| w["shown"][1].as_f64().unwrap() > 800.0 - 20.0).expect("at the default size a widget of the stacked page starts below the window");
     let label = format!("{} “{}”", app_shell::arrange::RESIZE, below["name"].as_str().unwrap());
@@ -2922,43 +2214,9 @@ fn every_default_page_has_its_every_widget_test_and_the_pages_together_hold_ever
     assert_eq!(maps, ["map/default"], "the one view no default page holds is the campaign map tile, loaded only where the user places it");
 }
 
-fn prepared(run: &Run, recording: &str) -> Value {
-    let end = run.play(script([opened(recording), vec![frames(2), json!("wait-bakes"), json!("settle"), frames(2)]]), &[]);
-    assert!(notices(&end).iter().all(|text| !text.starts_with(app_shell::chrome::PREPARING)), "the app prepared the campaign's data before anything is measured, so later runs draw the same page: {:?}", notices(&end));
+fn opened_dashboard(run: &Run, recording: &str) -> Value {
+    let end = run.play(script([opened(recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     end
-}
-
-fn prepared_cache(run: &Run, recording: &str) -> Value {
-    use std::hash::{Hash, Hasher};
-    let exe = std::fs::metadata(battleplan()).unwrap();
-    let mut hasher = std::hash::DefaultHasher::new();
-    std::fs::read(recording).unwrap().hash(&mut hasher);
-    (exe.len(), exe.modified().unwrap()).hash(&mut hasher);
-    let key = format!("{:016x}", hasher.finish());
-    let shared = std::env::temp_dir().join("battleplan-shell-prepared").join(&key);
-    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !shared.is_dir() {
-        let builder = Run::new(&format!("prepare-{key}"));
-        let own = builder.dir.join("campaign.battleplan");
-        std::fs::hard_link(recording, &own).or_else(|_| std::fs::copy(recording, &own).map(drop)).unwrap();
-        let end = prepared(&builder, &own.to_string_lossy());
-        let staged = shared.with_extension(std::process::id().to_string());
-        std::fs::create_dir_all(&staged).unwrap();
-        std::fs::write(staged.join("prepared.json"), serde_json::to_vec(&end).unwrap()).unwrap();
-        std::fs::rename(builder.data(), staged.join("prepared")).unwrap();
-        let moved = std::fs::rename(&staged, &shared);
-        let _ = std::fs::remove_dir_all(&staged);
-        assert!(moved.is_ok() || shared.is_dir(), "the prepared data folder was kept for the tests that copy it: {moved:?}");
-    }
-    drop(building);
-    let data = shared.join("prepared");
-    for from in walk(&data).into_iter().filter(|path| path.is_file()) {
-        let to = run.data().join(from.strip_prefix(&data).unwrap());
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(&from, &to).unwrap();
-    }
-    serde_json::from_slice(&std::fs::read(shared.join("prepared.json")).unwrap()).unwrap()
 }
 
 fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_family(id: &str) {
@@ -2966,7 +2224,7 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
     let page = catalogue.pages.iter().find(|page| page.id.0 == id).unwrap_or_else(|| panic!("the catalogue has the default page “{id}”"));
     let run = Run::new(&format!("every-family-{id}"));
     let recording = run.recording("campaign");
-    let sidebar = prepared_cache(&run, &recording);
+    let sidebar = opened_dashboard(&run, &recording);
     let node = sidebar["accessibility"]
         .as_array()
         .unwrap()
@@ -2976,7 +2234,7 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
         .unwrap_or_else(|| panic!("sidebar lists page “{}”", page.label));
     let b: Vec<f64> = node["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     let (tab_x, tab_y) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-    let visit = || vec![json!({ "click": { "x": tab_x, "y": tab_y } }), frames(2), json!("settle"), frames(1), json!("settle"), frames(1), json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(2)];
+    let visit = || vec![json!({ "click": { "x": tab_x, "y": tab_y } }), frames(2), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!("settle"), frames(2)];
     let probe = |height: u32, name: &str| -> (Value, Value) {
         let steps = vec![vec![json!({ "draw": false })], opened(&recording), vec![json!({ "resize": [1280, height] }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{name}-landing.json")) })], visit(), vec![json!({ "snapshot": run.path(&format!("{name}.json")) })]];
         run.play(script(steps), &[]);
@@ -2984,7 +2242,6 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
     };
     let (landing, measured) = probe(800, "measure");
     assert_eq!(landing["app"]["page"]["id"], catalogue.pages[0].id.0.as_str(), "an opened recording lands on the first default page");
-    assert!(notices(&measured).iter().all(|text| !text.starts_with(app_shell::chrome::PREPARING)), "the shared preparation left nothing to bake, so every run draws the same page: {:?}", notices(&measured));
     let bottom = measured["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| w["rect"][3].as_f64().unwrap()).fold(0.0, f64::max);
     let tall = 800.max(bottom.ceil() as u32 + 200);
     let (_, probed) = probe(tall, "page");
@@ -3366,20 +2623,11 @@ fn windowed_until_does_not_spend_its_frame_budget_on_idle_iterations() {
 }
 
 #[test]
-fn a_refused_bake_and_a_hidden_expired_deadline_both_return_to_idle() {
-    let run = Run::new("idle-refused");
-    let recording = run.recording("campaign");
-    let missing = run.dir.join("no-baker.exe");
-    let settle = || vec![frames(2), json!("settle"), frames(2)];
-    let steps = script([opened(&recording), settle(), vec![frames(180), json!({ "snapshot": run.path("a.json") }), frames(180), json!({ "snapshot": run.path("b.json") })]]);
-    run.play(steps, &["--baker", missing.to_str().unwrap()]);
-    let (a, b) = (run.snapshot("a.json"), run.snapshot("b.json"));
-    assert_eq!(b["frames"]["drawn"], a["frames"]["drawn"], "a waiting dashboard whose bake was refused stops drawing: {:#} {} {:?} {:#}", b["frames"]["lastDrawnBecause"], b["dueFor"], b["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| (w["body"].clone(), w["reason"].clone())).collect::<Vec<_>>(), b["bakes"]);
-
+fn a_hidden_expired_deadline_returns_to_idle() {
     let run = Run::new("idle-hidden");
     let recording = run.recording("campaign");
     let steps = script([opened(&recording), vec![frames(1), json!("hide"), frames(240), json!({ "snapshot": run.path("hidden.json") })]]);
-    run.play(steps, &["--baker", missing.to_str().unwrap()]);
+    run.play(steps, &[]);
     let hidden = run.snapshot("hidden.json");
     assert!(hidden["nextDue"].as_f64().is_none_or(|due| due > 0.0), "a hidden window has no deadline already due: {} {}", hidden["nextDue"], hidden["dueFor"]);
 }
@@ -4125,7 +3373,6 @@ fn replacing_a_recording_during_open_cannot_mix_two_campaigns() {
 fn touching_another_content_variant_does_not_change_the_dashboard_store() {
     let run = Run::new("content-variant");
     let recording = run.recording("campaign");
-    run.baked(&recording);
     let look = |name: &str| vec![app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(2)];
     let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)], look("first.json")]), &[]);
     drop(first);
@@ -4141,7 +3388,6 @@ fn touching_another_content_variant_does_not_change_the_dashboard_store() {
 }
 
 fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
-    prepared_cache(run, recording);
     let probe = run.play(script([opened(recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     assert!(notices(&probe).iter().all(|text| !text.starts_with(app_shell::chrome::PREPARING)), "the centres are measured on the page every later run draws: {:?}", notices(&probe));
     probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false && w["shown"][3].as_f64().unwrap() < 780.0).map(|w| {
@@ -4222,7 +3468,6 @@ fn motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget() {
     use app_shell::arrange::*;
     let run = Run::new("drop-then-move");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
@@ -4246,7 +3491,6 @@ fn a_widget_drop_uses_the_position_of_the_release_event() {
     use app_shell::arrange::*;
     let run = Run::new("drop-position");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
@@ -4565,7 +3809,6 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
     use app_shell::header::FIND_COUNTRY;
     let run = Run::new("choose-country-prompt");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     pages_file(&run, &custom_page(vec![place_view("factories", "country", 1, Cell { x: 0, y: 0, w: 6, h: 10 })]));
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
@@ -4642,7 +3885,6 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
     use app_shell::header::HEADER;
     let run = Run::new("header-reaches-cards");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     let table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 6, h: 10 });
     let following = place_view("factories", "country", 2, Cell { x: 6, y: 0, w: 6, h: 10 });
     let mut pinned = place_view("factories", "country", 3, Cell { x: 0, y: 10, w: 6, h: 10 });
@@ -4700,7 +3942,6 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
     use app_shell::arrange::{TITLE, ZOOM};
     let run = Run::new("title-and-zoom");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
@@ -4774,43 +4015,6 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
 }
 
 #[test]
-fn failure_details_open_readable_and_copyable_from_a_failed_widget() {
-    use app_state::layout::Cell;
-    let run = Run::new("failure-details");
-    let recording = run.recording("campaign");
-    pages_file(&run, &custom_page(vec![place_view("factories", "lines", 1, Cell { x: 0, y: 0, w: 6, h: 10 })]));
-    let missing_baker = run.path("no-such-baker");
-
-    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &["--baker", &missing_baker]);
-    assert_eq!(widget(&probe, 1)["body"], "failed-retry", "missing baker puts the widget in Failed: {:#}", widget(&probe, 1));
-    let details = widget(&probe, 1)["semantics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["role"] == "Button" && n["name"] == "Details")
-        .expect("Details button on failed widget");
-    let db: Vec<f64> = details["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let (dx, dy) = ((db[0] + db[2]) / 2.0, (db[1] + db[3]) / 2.0);
-
-    let steps = script([
-        opened(&recording),
-        vec![
-            frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
-            json!({ "click": { "x": dx, "y": dy } }), frames(2),
-            json!({ "snapshot": run.path("modal.json") }),
-            json!({ "press": "Copy Details" }), frames(2),
-            json!({ "press": "Close Details" }), frames(2),
-        ],
-    ]);
-    let end = run.play(steps, &["--baker", &missing_baker]);
-    let modal = run.snapshot("modal.json");
-    assert!(find(&modal, "Copy Details").is_some(), "clicking Details opens the failure detail modal");
-    let copied = end["copied"].as_str().expect("Copy details copies the technical detail");
-    assert!(!copied.trim().is_empty(), "copied failure detail is non-empty");
-    assert!(find(&end, "Copy Details").is_none(), "Close details dismisses the modal");
-}
-
-#[test]
 fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c() {
     use app_state::layout::{Cell, OptionValue};
     let run = Run::new("table-wheel-keys");
@@ -4818,7 +4022,6 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
     let mut table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 6, h: 7 });
     table.options.insert("top".into(), OptionValue::Count(Some(20)));
     pages_file(&run, &custom_page(vec![table]));
-    prepared(&run, &recording);
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
     assert_eq!(widget(&probe, 1)["body"], "picture", "table draws its 20 countries: {:#}", widget(&probe, 1));
@@ -4940,7 +4143,6 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     forked(&path);
     let recording = path.to_string_lossy().into_owned();
     fixture::install(&run);
-    run.baked(&recording);
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let held = branches(&probe);
     assert_eq!(held.len(), 2, "a reload to an earlier hour forks the recording: {held:#?}");
@@ -4957,7 +4159,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let left_row = app_shell::chrome::history_row(listed.iter().find(|branch| branch.id == left_id).unwrap(), &rows);
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
     let choose = vec![json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2)];
-    let bakes = vec![json!("wait-bakes"), json!("settle"), frames(2), json!("wait-bakes"), json!("settle"), frames(2)];
+    let bakes = vec![json!("settle"), frames(2), json!("settle"), frames(2)];
     let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30, bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Go": "Map" })), frames(2), json!({ "snapshot": run.path("chosen-map.json") }), app(json!({ "Go": "Analytics" })), frames(2), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
     let extra: Vec<&str> = Vec::new();
     run.play(steps, &extra);
@@ -5068,16 +4270,6 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     let recording = run.dir.join("factions.battleplan");
     dashboard_base::test_fixtures::bakeable_faction_recording(&recording, b"campaign-factions", 48, 30);
     let recording = recording.to_string_lossy().into_owned();
-    let view = catalogue::view("faction-goals", "default").expect("the faction goals view is listed");
-    let mut instances = view.sources(&view.options(Vec::new()).unwrap()).unwrap();
-    instances.push(dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
-    let registered = instances.iter().map(|instance| catalogue::dataset(instance.name()).unwrap_or_else(|| panic!("{} is registered", instance.name()))).collect();
-    let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
-    let store = bake_app::open(Path::new(&recording), None, None).unwrap();
-    let plan = bake::Plan { instances, from: None, through: None, workers: 1, registered };
-    let baked = bake::bake(&store, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
-    assert!(matches!(baked.ended, bake::Ended::Complete), "the bake of the faction campaign failed: {:?}", baked.ended);
-    drop(store);
     pages_file(&run, &custom_page(vec![place_view("faction-goals", "default", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
     let at = |hour: i32| vec![app(json!({ "Playback": { "Seek": hour } })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
     let rows = |snapshot: &Value| -> Vec<(String, String, String)> {
@@ -5138,7 +4330,6 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
     use app_shell::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER};
     let run = Run::new("header-country-picker");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     let steps = script([
         opened(&recording),
         vec![
@@ -5176,7 +4367,6 @@ fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() 
     use app_state::layout::Cell;
     let run = Run::new("multi-country-picker");
     let recording = run.recording("campaign");
-    prepared_cache(&run, &recording);
     pages_file(&run, &custom_page(vec![place_view("factories", "lines", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
 
     let chip_value = |snap: &Value| -> Option<String> {
@@ -5233,7 +4423,6 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
     let run = Run::new("time-menu-modes");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    run.baked(&recording);
     let steps = script([
         opened(&recording),
         vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "snapshot": run.path("open-live.json") })],
@@ -5635,20 +4824,6 @@ fn data_output_into_a_closed_pipe_ends_without_a_panic() {
     let ended = run.command().args(["data", "datasets", "--json"]).stdout(writer).stderr(std::process::Stdio::piped()).output().unwrap();
     assert!(!spoken(&ended.stderr).contains("panicked"), "{}", spoken(&ended.stderr));
     assert!(matches!(ended.status.code(), Some(0 | 1)), "a closed reader ends the listing by its own status: {:?} {}", ended.status, spoken(&ended.stderr));
-}
-
-#[test]
-fn the_worker_bakes_a_recording_at_a_long_non_ascii_path_with_spaces() {
-    let run = CommandLine::new("worker-paths");
-    let folder = (0..3).fold(run.0.clone(), |folder, depth| folder.join(format!("{depth} {} 戦役 Ünïcødé", "a folder with spaces ".repeat(4))));
-    std::fs::create_dir_all(&folder).unwrap();
-    let recording = folder.join("the campaign ü.battleplan");
-    let cache = folder.join("cache with spaces ü");
-    assert!(cache.as_os_str().len() > 260, "the paths are longer than MAX_PATH");
-    synthetic(&recording);
-    let baked = run.command().arg(app_shell::bake::WORKER).arg(&recording).arg("--cache").arg(&cache).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).output().unwrap();
-    assert!(baked.status.success(), "{:?}: {}", baked.status, spoken(&baked.stderr));
-    assert!(std::fs::read_dir(&cache).unwrap().next().is_some(), "the worker wrote its cache under the long path");
 }
 
 fn primary(config: &Path) -> app_shell::instance::Arrivals {

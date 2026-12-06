@@ -24,7 +24,6 @@ pub const READING: &str = crate::missing::BUSY;
 pub const WINDOW: &str = "Game Window";
 pub const NO_FOLDERS: &str = "Choose the game and user folders in Settings: a game window draws with the installed game's art.";
 pub const NO_READER: &str = "The campaign reader isn’t ready yet.";
-pub const NOT_BAKED: &str = "The game window can’t be read until this campaign’s tables are built.";
 pub const NO_FRAMES: &str = "The game windows read only through the recording’s reader.";
 pub const LIST: &str = "List";
 pub const UNAVAILABLE: &str = "unavailable";
@@ -33,8 +32,6 @@ pub type Read = fn(&Reading<'_>, &AtomicBool) -> Result<Facts, GameWindowError>;
 
 pub struct Reading<'a> {
     pub asked: &'a Asked,
-    pub store: Option<&'a Mutex<dashboard_engine::store::Store>>,
-    pub replay: Option<&'a replay::campaign::Replay>,
     pub frames: Option<&'a Arc<Frames>>,
 }
 
@@ -1111,10 +1108,7 @@ pub struct ArtKey {
 }
 
 pub struct Inputs {
-    pub path: PathBuf,
-    pub replay: Option<Arc<replay::campaign::Replay>>,
-    pub reading: Option<Arc<viewer::embed::on_reader::OnReader>>,
-    pub store: Option<Arc<Mutex<dashboard_engine::store::Store>>>,
+    pub reading: Arc<viewer::embed::on_reader::OnReader>,
     pub game: PathBuf,
     pub user: PathBuf,
     pub cache: PathBuf,
@@ -1130,42 +1124,14 @@ fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> 
         return Ok(Arc::clone(art));
     }
     let resolve = content_reader_layers::ResolveOptions { game_dir: inputs.game.clone(), user_dir: inputs.user.clone(), cache_dir: inputs.cache.clone() };
-    let replay = match (inputs.replay.clone(), &inputs.reading) {
-        (Some(replay), _) => replay,
-        (None, Some(on)) => {
-            let content = on.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
-            let identity = &on.recorded().identity;
-            let mods: Vec<content_reader_layers::content::visual::RecordedMod> =
-                identity.mods.iter().map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() }).collect();
-            let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language).to_owned();
-            let art = Arc::new(Art::resolve(
-                games::facts::Recorded { source_id: &job.asked.recording, revision: &job.asked.revision, content: Arc::new(content), resolve, mods: &mods, language },
-                &[],
-                &job.cancel,
-            )?);
-            *inputs.art.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, Arc::clone(&art)));
-            return Ok(art);
-        }
-        (None, None) => return Err(GameWindowError::Waiting(NO_READER.to_owned())),
-    };
-    let source = dashboard_base::Source::from_replay(
-        dashboard_base::SourceKey { source_id: job.asked.recording.clone(), revision: job.asked.revision.clone() },
-        inputs.path.clone(),
-        replay,
-        &job.cancel,
-    )
-    .map_err(|error| GameWindowError::failed(format!("Couldn’t open the recording for its game windows: {error}")))?;
-    let content = source.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
-    let mods: Vec<content_reader_layers::content::visual::RecordedMod> = source
-        .replay_ref()
-        .identity
-        .mods
-        .iter()
-        .map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() })
-        .collect();
-    let language = dashboard_base::content::recorded_language(source.replay_ref());
+    let on = &inputs.reading;
+    let content = on.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
+    let identity = &on.recorded().identity;
+    let mods: Vec<content_reader_layers::content::visual::RecordedMod> =
+        identity.mods.iter().map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() }).collect();
+    let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language).to_owned();
     let art = Arc::new(Art::resolve(
-        games::facts::Recorded { source_id: &job.asked.recording, revision: &job.asked.revision, content, resolve, mods: &mods, language },
+        games::facts::Recorded { source_id: &job.asked.recording, revision: &job.asked.revision, content: Arc::new(content), resolve, mods: &mods, language },
         &[],
         &job.cancel,
     )?);
@@ -1179,7 +1145,7 @@ pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, 
         return Err(GameWindowError::Cancelled);
     }
     let art = resolve_art(job, inputs)?;
-    let reading = Reading { asked: &job.asked, store: inputs.store.as_deref(), replay: inputs.replay.as_deref(), frames: job.frames.as_ref() };
+    let reading = Reading { asked: &job.asked, frames: job.frames.as_ref() };
     let facts = (kind.read)(&reading, &job.cancel)?;
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
@@ -1310,7 +1276,7 @@ mod tests {
             assert!(kind(endpoint).is_some() && crate::details::spec(endpoint).is_some(), "{endpoint} is registered");
         }
         let asked = Asked { kind: DESIGNER.to_owned(), subject: "design:7".to_owned(), recording: "campaign".to_owned(), revision: "rev-1".to_owned(), branch: 1, hour: 10 };
-        let reading = Reading { asked: &asked, store: None, replay: None, frames: None };
+        let reading = Reading { asked: &asked, frames: None };
         for endpoint in [DESIGNER, ORGANISATION, AGENCY] {
             let read = (kind(endpoint).unwrap().read)(&reading, &AtomicBool::new(false));
             assert!(matches!(&read, Err(GameWindowError::Refused(why)) if why == NO_FRAMES), "{endpoint} without the reader is refused by name");

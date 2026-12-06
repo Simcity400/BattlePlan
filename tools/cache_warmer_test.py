@@ -34,7 +34,7 @@ store: X:\\cache\\actions
 objects: 53984 (82.2 GiB); action results: 10731 (3.8 MiB)
 
 command                             state         hit   miss  unconsulted  bypass
-mbx clippy -p bake-app --all-targ…  live            0      0            0       0
+mbx clippy -p app-shell --all-targ…  live            0      0            0       0
 mbx test -p app-shell --lib --tes…  live           85      0           17       0
 mbx test -p widget-card --lib -- …  finished        0      1            2       0
 mbx check -p app-shell              abandoned     155      0            0       3
@@ -174,7 +174,7 @@ class Warmer(unittest.TestCase):
         self.assertNotIn("standing aside", cache_warmer.status(self.repo))
 
     def test_live_builds_are_the_rows_the_cache_shows_live(self):
-        self.assertEqual(cache_warmer.live_builds(TUI), ["mbx clippy -p bake-app --all-targ…", "mbx test -p app-shell --lib --tes…"])
+        self.assertEqual(cache_warmer.live_builds(TUI), ["mbx clippy -p app-shell --all-targ…", "mbx test -p app-shell --lib --tes…"])
         self.assertEqual(cache_warmer.live_builds(TUI.split("mbx clippy")[0]), [])
         with self.assertRaises(ValueError):
             cache_warmer.live_builds("error: cache directory not found")

@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR] [--user DIR] [--baker EXE] [--size WxH] [--scale S]
+pub const USAGE: &str = "battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR] [--user DIR] [--size WxH] [--scale S]
                   [--branch N] [--hour H] [--camera X,Z,HEIGHT] [--diagnostics]
                   [--headless --script FILE [--shot PNG] [--snapshot JSON]]
 battleplan data ...
@@ -9,7 +9,7 @@ battleplan render ... | battleplan export-video ... (battleplan render --help fo
 
 --branch, --hour and --camera open the recording in that history, at that game hour and with the map's camera there.
 --diagnostics shows the map's technical overlay for this run without saving it.
---data names the folder that holds this run's settings, pages, caches and baked data; without it BattlePlan uses the user's own folder.
+--data names the folder that holds this run's settings, pages and caches; without it BattlePlan uses the user's own folder.
 A recording given while BattlePlan already runs on the same data folder opens in that window.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,7 +19,6 @@ pub struct Args {
     pub library: Option<PathBuf>,
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
-    pub baker: Option<PathBuf>,
     pub size: Option<[u32; 2]>,
     pub scale: Option<f32>,
     pub headless: bool,
@@ -65,7 +64,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> 
             "--library" => out.library = Some(value()?.into()),
             "--game" | "--game-dir" => out.game = Some(value()?.into()),
             "--user" | "--user-dir" => out.user = Some(value()?.into()),
-            "--baker" => out.baker = Some(value()?.into()),
             "--script" => out.script = Some(value()?.into()),
             "--shot" => out.shot = Some(value()?.into()),
             "--snapshot" => out.snapshot = Some(value()?.into()),
@@ -387,10 +385,10 @@ mod tests {
         assert!(recording.as_os_str().len() > 260, "the path is longer than MAX_PATH");
         let strange = root("/odd").join(unpaired("not unicode "));
         let paths = [recording.clone(), strange.clone()];
-        let every: Vec<OsString> = ["--recording", "--data", "--library", "--game", "--user", "--baker", "--script", "--shot", "--snapshot"].into_iter().flat_map(|flag| [OsString::from(flag), strange.clone().into()]).chain(["--recording".into(), recording.clone().into()]).collect();
+        let every: Vec<OsString> = ["--recording", "--data", "--library", "--game", "--user", "--script", "--shot", "--snapshot"].into_iter().flat_map(|flag| [OsString::from(flag), strange.clone().into()]).chain(["--recording".into(), recording.clone().into()]).collect();
         let Ok(Asked::Run(asked)) = parse(every) else { panic!("every path flag takes any path") };
         assert_eq!(asked.recording.as_ref(), Some(&recording));
-        for slot in [&asked.data, &asked.library, &asked.game, &asked.user, &asked.baker, &asked.script, &asked.shot, &asked.snapshot] {
+        for slot in [&asked.data, &asked.library, &asked.game, &asked.user, &asked.script, &asked.shot, &asked.snapshot] {
             assert_eq!(slot.as_ref(), Some(&strange), "a non-Unicode path is kept unit for unit");
         }
         for path in paths {

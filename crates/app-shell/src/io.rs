@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -7,55 +6,27 @@ use std::sync::{Arc, Mutex, PoisonError};
 use app_state::document::{Document, Stored};
 use app_state::library::Entry;
 use app_state::session::{Recording, RecordingId};
-use dashboard_engine::{Delivery, Live, Progress, Read, Request, Store, Wanted};
+use dashboard_engine::{Delivery, Live, Request, Wanted};
 use dataset::Instance;
-use playback_clock::Extent;
 
 use crate::pool::off_frame;
 
 pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
 pub const GONE: &str = "isn’t there any more";
 
-pub type Segments = Vec<(u32, i32, i32)>;
-
-fn choose_variant(variants: &[dataset::Discovered]) -> Option<&dataset::Discovered> {
-    variants.iter().find(|variant| variant.certified).or(variants.first())
-}
-
-pub fn baked(cache: &timeline::Cache, identity: &[u8], branch: u64, segments: Option<&[(u32, i32, i32)]>) -> io::Result<Option<dataset::Manifest>> {
-    let Some(segments) = segments else { return Ok(None) };
-    let variants = dataset::chain_variants(cache, identity, branch, segments)?;
-    Ok(choose_variant(&variants).map(|variant| variant.manifest.clone()))
-}
-
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
     crate::native::campaign(path).map_err(io::Error::other)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Rebuilt {
-    Done,
-    Held(&'static str),
 }
 
 pub struct Reader {
     pub id: RecordingId,
     path: std::sync::RwLock<PathBuf>,
     identity: Vec<u8>,
-    cache: timeline::Cache,
-    stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
-    shown_as: Mutex<HashMap<u64, dataset::Recording>>,
     pub choices: std::collections::BTreeMap<u64, u64>,
-    replay: Option<(Arc<replay::campaign::Replay>, String)>,
-    source: Option<Arc<dashboard_base::Source>>,
-    segments: HashMap<u64, Segments>,
-    opened: Mutex<HashMap<u64, Result<Arc<Opened>, String>>>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
-    variants: Mutex<HashMap<u64, String>>,
-    lives: Mutex<HashMap<u64, Arc<Live>>>,
     pub unheld: Arc<unheld::Unheld>,
-    native: Option<crate::native::Native>,
+    native: crate::native::Native,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,71 +37,23 @@ pub struct RecordedWith {
     pub dlc: Vec<String>,
 }
 
-pub struct Opened {
-    pub held: dashboard_base::opened::Opened,
-    span: timeline::Span,
-}
-
-impl dashboard_engine::Recorded for Opened {
-    fn recording(&self) -> &dashboard_engine::live::Recording {
-        self.held.source.replay_ref().recording()
-    }
-
-    fn branch(&self) -> u64 {
-        self.held.branch
-    }
-
-    fn stretches(&self) -> &[(u32, i32, i32)] {
-        &self.held.stretches
-    }
-
-    fn span(&self) -> timeline::Span {
-        self.span
-    }
-
-    fn facts(&self) -> &dataset::Facts {
-        &self.held.facts
-    }
-
-    fn scoped(&self, work: &mut dyn FnMut()) {
-        self.held.source.in_scope(work);
-    }
-}
-
 impl Reader {
-    pub fn recorded_with(&self) -> Option<RecordedWith> {
-        if let Some(native) = &self.native {
-            let recorded = native.recorded();
-            return Some(RecordedWith {
-                game_version: recorded.identity.game_version.clone(),
-                format: recorded.format.version(),
-                mods: recorded.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
-                dlc: recorded.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
-            });
+    pub fn recorded_with(&self) -> RecordedWith {
+        let recorded = self.native.recorded();
+        RecordedWith {
+            game_version: recorded.identity.game_version.clone(),
+            format: recorded.format.version(),
+            mods: recorded.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
+            dlc: recorded.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
         }
-        let (replay, _) = self.replay.as_ref()?;
-        Some(RecordedWith {
-            game_version: replay.identity.game_version.clone(),
-            format: replay.format.version(),
-            mods: replay.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
-            dlc: replay.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
-        })
     }
 
-    pub fn native(&self) -> Option<&crate::native::Native> {
-        self.native.as_ref()
-    }
-
-    pub fn format(&self) -> Format {
-        if self.native.is_some() { Format::Native } else { Format::Old }
+    pub fn native(&self) -> &crate::native::Native {
+        &self.native
     }
 
     pub fn path(&self) -> PathBuf {
         self.path.read().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    pub fn variant(&self, branch: u64) -> Option<String> {
-        self.variants.lock().unwrap_or_else(PoisonError::into_inner).get(&branch).cloned()
     }
 
     pub fn revision(&self) -> String {
@@ -138,7 +61,7 @@ impl Reader {
     }
 
     pub fn superseded(&self) -> bool {
-        self.native.as_ref().is_some_and(|native| native.reader().superseded())
+        self.native.reader().superseded()
     }
 
     pub fn holds(&self, recording: &RecordingId, revision: &str, joins: &app_state::session::Joins) -> bool {
@@ -146,30 +69,12 @@ impl Reader {
         self.id == *recording && self.revision() == revision && chosen.as_ref() == Some(&self.choices)
     }
 
-    pub fn replay(&self) -> Option<(Arc<replay::campaign::Replay>, String)> {
-        self.replay.clone()
+    pub fn logs(&self, branch: u64) -> Result<Arc<Live>, String> {
+        self.native.live(branch)
     }
 
-    pub fn logs(&self, branch: u64) -> Result<crate::details::battle::Logs, String> {
-        match &self.native {
-            Some(native) => native.live(branch).map(crate::details::battle::Logs::Live),
-            None => self.store(branch).map_err(|why| why.to_string())?.map(crate::details::battle::Logs::Store).ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()),
-        }
-    }
-
-    pub fn map_source(&self) -> Result<Option<(viewer::embed::on_reader::Held, String)>, String> {
-        match &self.native {
-            Some(native) => native.on_reader().map(|on| Some((viewer::embed::on_reader::Held::Reader(on), self.revision()))),
-            None => Ok(self.replay.clone().map(|(replay, revision)| (viewer::embed::on_reader::Held::Replay(replay), revision))),
-        }
-    }
-
-    pub fn source(&self) -> Option<Arc<dashboard_base::Source>> {
-        self.source.clone()
-    }
-
-    pub fn pieces(&self, branch: u64) -> Option<&Segments> {
-        self.segments.get(&branch)
+    pub fn map_source(&self) -> Result<(viewer::embed::on_reader::Held, String), String> {
+        self.native.on_reader().map(|on| (viewer::embed::on_reader::Held::Reader(on), self.revision()))
     }
 
     pub fn repoint(&self, path: PathBuf) {
@@ -177,10 +82,7 @@ impl Reader {
     }
 
     pub fn groups(&self, branch: u64) -> crate::groups::Held {
-        match &self.native {
-            Some(native) => native.memberships(branch),
-            None => Err(crate::groups::OLD_FORMAT.to_owned()),
-        }
+        self.native.memberships(branch)
     }
 
     pub fn forget_failed_countries(&self) {
@@ -190,117 +92,21 @@ impl Reader {
         }
     }
 
-    pub fn countries(&self, branch: u64, content_cache: &Path) -> Result<Arc<crate::header::Countries>, String> {
+    pub fn countries(&self, branch: u64) -> Result<Arc<crate::header::Countries>, String> {
         off_frame();
         if let Some((held, countries)) = self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             && *held == branch
         {
             return countries.clone();
         }
-        let countries = match &self.native {
-            Some(native) => native.facts(branch).and_then(|facts| native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names))))).map(Arc::new),
-            None => self.old_countries(branch, content_cache),
-        };
+        let countries = self.native.facts(branch).and_then(|facts| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names))))).map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
     }
 
-    fn old_countries(&self, branch: u64, content_cache: &Path) -> Result<Arc<crate::header::Countries>, String> {
-        self.opened(branch, content_cache)
-            .and_then(|opened| {
-                dashboard_base::stamps::span("header: countries", || {
-                    crate::header::Countries::read(&opened.held.source, opened.held.branch, Arc::clone(&opened.held.facts.identities), crate::presets::idea_category_presets(&opened.held.facts.definitions, &opened.held.facts.names))
-                })
-            })
-            .map(Arc::new)
-    }
-
-    pub fn live(&self, branch: u64, content_cache: &Path) -> Result<Arc<Live>, String> {
+    pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
         off_frame();
-        if let Some(native) = &self.native {
-            return native.live(branch);
-        }
-        let mut lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(live) = lives.get(&branch) {
-            return Ok(Arc::clone(live));
-        }
-        let opened = self.opened(branch, content_cache)?;
-        let live = Arc::new(dashboard_base::stamps::span("live reader", || Live::new(opened, catalogue::dataset, catalogue::recorded_series)));
-        lives.insert(branch, Arc::clone(&live));
-        Ok(live)
-    }
-
-    pub fn opened(&self, branch: u64, content_cache: &Path) -> Result<Arc<Opened>, String> {
-        off_frame();
-        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(held) = opened.get(&branch) {
-            return held.clone();
-        }
-        let made = self.open_branch(branch, content_cache);
-        opened.insert(branch, made.clone());
-        made
-    }
-
-    fn open_branch(&self, branch: u64, content_cache: &Path) -> Result<Arc<Opened>, String> {
-        if self.native.is_some() {
-            return Err(crate::native::NOT_BAKED.to_owned());
-        }
-        let source = self.source.as_ref().ok_or_else(|| NOT_OPENED.to_owned())?;
-        let load = dashboard_base::opened::recorded(content_cache);
-        let held = dashboard_base::stamps::span("open: branch and facts", || dashboard_base::opened::open(source, Some(branch), &load, |branch, stretches| bake_app::commands(source, branch, stretches))).map_err(|error| format!("Couldn’t read the recording’s history {branch}: {error}"))?;
-        let span = timeline::Span::new(held.first, held.last).ok_or_else(|| format!("The recording’s history {branch} holds no recorded hour."))?;
-        Ok(Arc::new(Opened { held, span }))
-    }
-
-    pub fn discard(&self, branch: u64, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
-        off_frame();
-        let failed = |why: &str| format!("Couldn’t discard a damaged part of {instance}: {why}");
-        let registration = catalogue::dataset(instance.name()).ok_or_else(|| failed("no dataset of that name is registered"))?;
-        let store = self.stores.lock().unwrap_or_else(PoisonError::into_inner).remove(&branch);
-        let recording = match store {
-            Some(store) => store.lock().unwrap_or_else(PoisonError::into_inner).recording().clone(),
-            None => self.shown_as.lock().unwrap_or_else(PoisonError::into_inner).get(&branch).cloned().ok_or_else(|| failed("nothing of this history was read"))?,
-        };
-        match dataset::discard_unit(&self.cache, &recording, registration, instance, chunk).map_err(|error| failed(&error.to_string()))? {
-            true => Ok(Rebuilt::Done),
-            false => Ok(Rebuilt::Held(bake::Skip::ReadersPresent.reason())),
-        }
-    }
-
-    pub fn store(&self, branch: u64) -> io::Result<Option<Arc<Mutex<Store>>>> {
-        off_frame();
-        if self.native.is_some() {
-            return Err(io::Error::other(crate::native::NOT_BAKED));
-        }
-        let mut stores = self.stores.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(store) = stores.get(&branch) {
-            return Ok(Some(Arc::clone(store)));
-        }
-        let variants = match self.segments.get(&branch) {
-            Some(segments) => dataset::chain_variants(&self.cache, &self.identity, branch, segments)?,
-            None => Vec::new(),
-        };
-        let mut shown_as = self.shown_as.lock().unwrap_or_else(PoisonError::into_inner);
-        let kept = shown_as.get(&branch).and_then(|shown| variants.iter().find(|variant| variant.manifest.recording == *shown));
-        let (which, chosen) = match kept {
-            Some(variant) => ("the variant this history was first shown with", variant),
-            None => match choose_variant(&variants) {
-                Some(variant) if variant.certified => ("the most recently written variant for this history", variant),
-                Some(variant) => ("the most recently started variant for this history", variant),
-                None => return Ok(None),
-            },
-        };
-        let manifest = chosen.manifest.clone();
-        shown_as.insert(branch, manifest.recording.clone());
-        drop(shown_as);
-        let variant = match &manifest.recording.content {
-            Some((key, label)) => format!("{label} ({}), {which}", key.iter().take(6).map(|byte| format!("{byte:02x}")).collect::<String>()),
-            None => "the variant that reads no installed content".to_owned(),
-        };
-        self.variants.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, variant);
-        let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span, catalogue::dataset)));
-        stores.insert(branch, Arc::clone(&store));
-        Ok(Some(store))
+        self.native.live(branch)
     }
 
     pub fn cached_idea_presets(&self) -> Option<Vec<app_state::layout::PresetEntry>> {
@@ -313,8 +119,6 @@ impl Reader {
     }
 }
 
-pub const STOPPED: &str = "the rebuild was stopped";
-pub const NOT_OPENED: &str = "The recording was not opened for reading";
 pub const IN_USE: &str = "Another BattlePlan is already using this data folder, so this one is closing";
 
 pub const INSTANCE_LOCK: &str = "instance.lock";
@@ -347,87 +151,6 @@ impl Guard {
     }
 }
 
-pub const RECORD_MAGIC: &[u8] = b"BPTR";
-pub const BROKEN_MAGIC: &[u8] = b"BPTX";
-pub const HEADER_BYTES: usize = 256;
-
-fn main_chain(recording: &Path) -> Result<(u64, Segments), String> {
-    let key = dashboard_base::SourceKey { source_id: "battleplan-damage".into(), revision: dashboard_core::protocol::replay_revision(recording).map_err(|error| error.to_string())? };
-    let source = dashboard_base::Source::open_choosing(key, recording.to_owned(), &Default::default(), &AtomicBool::new(false)).map_err(|error| error.to_string())?;
-    let metadata = source.metadata().map_err(|error| error.to_string())?;
-    let branch = metadata.branches.iter().find(|branch| branch.main).or_else(|| metadata.branches.first()).ok_or("The recording holds no history.")?;
-    let id = branch.id.parse::<u64>().map_err(|error| error.to_string())?;
-    let query = dashboard_base::queries::query(&source, id).map_err(|error| error.to_string())?;
-    Ok((id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect()))
-}
-
-fn first_chunk(cache: &timeline::Cache, recording: &Path) -> Result<(dataset::Manifest, timeline::Span), String> {
-    let identity = dataset::recording_identity(recording).map_err(|error| error.to_string())?;
-    let (branch, segments) = main_chain(recording)?;
-    let manifest = baked(cache, &identity, branch, Some(&segments)).map_err(|error| error.to_string())?.ok_or("This recording has nothing baked.")?;
-    let chunk = *dataset::chunks(manifest.span).first().ok_or("The baked branch holds no hours.")?;
-    Ok((manifest, chunk))
-}
-
-fn first_unit(cache: &timeline::Cache, recording: &Path, instance: &Instance) -> Result<(timeline::CacheKey, timeline::Span), String> {
-    let (manifest, chunk) = first_chunk(cache, recording)?;
-    Ok((dataset::cache_key(&manifest.recording, instance, chunk), chunk))
-}
-
-pub fn hold_writer(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<timeline::Writer<dataset::StateCodec>, String> {
-    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
-    let (key, chunk) = first_unit(&cache, recording, instance)?;
-    guard.check(&cache.path(&key))?;
-    let fresh = std::cell::Cell::new(false);
-    let writer = cache.writer(&key, chunk, || dataset::StateCodec::of(instance.descriptor), || {
-        fresh.set(true);
-        Arc::new(dataset::State::default())
-    }).map_err(|error| error.to_string())?;
-    if fresh.get() {
-        return Err("The baked unit wasn’t intact, so no writer could hold it.".into());
-    }
-    Ok(writer)
-}
-
-pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
-    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
-    let registration = catalogue::dataset(instance.name()).ok_or_else(|| format!("No dataset is named {}.", instance.name()))?;
-    let (manifest, chunk) = first_chunk(&cache, recording)?;
-    let keys = dataset::unit_keys(&manifest.recording, registration, instance, chunk);
-    let mut damaged = Vec::new();
-    if let Some(key) = &keys.chain {
-        let path = cache.path(key);
-        guard.check(&path)?;
-        let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let mut at = HEADER_BYTES;
-        let mut broken = 0;
-        while let Some(found) = bytes.get(at..).and_then(|rest| rest.windows(RECORD_MAGIC.len()).position(|window| window == RECORD_MAGIC)) {
-            let start = at + found;
-            bytes[start..start + BROKEN_MAGIC.len()].copy_from_slice(BROKEN_MAGIC);
-            at = start + RECORD_MAGIC.len();
-            broken += 1;
-        }
-        if broken == 0 {
-            return Err(format!("{} holds no record to damage.", path.display()));
-        }
-        std::fs::write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-        damaged.push(path);
-    }
-    for (_, key) in &keys.streams {
-        let path = cache.stream_path(key);
-        guard.check(&path)?;
-        let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let index = (HEADER_BYTES + key.canonical().len()).next_multiple_of(8);
-        if bytes.len() <= index {
-            return Err(format!("{} holds no hour to damage.", path.display()));
-        }
-        bytes[index..].iter_mut().for_each(|byte| *byte = !*byte);
-        std::fs::write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-        damaged.push(path);
-    }
-    damaged.into_iter().next().ok_or_else(|| format!("{instance} is baked into no file to damage."))
-}
-
 pub const CHANGED_WHILE_OPENING: &str = "The recording changed on disk while it was being opened, so it was not opened; open it again";
 
 fn revision_of(path: &Path) -> Option<(same_file::Handle, u64, Option<std::time::SystemTime>)> {
@@ -436,11 +159,11 @@ fn revision_of(path: &Path) -> Option<(same_file::Handle, u64, Option<std::time:
     Some((handle, meta.len(), meta.modified().ok()))
 }
 
-pub fn open(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
-    open_watched(path, cache, joins, || Ok(()))
+pub fn open(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+    open_watched(path, joins, || Ok(()))
 }
 
-pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
+pub fn open_watched(path: &Path, joins: &app_state::session::Joins, between: impl FnOnce() -> Result<(), String>) -> Result<(Recording, Reader), String> {
     off_frame();
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
@@ -449,35 +172,30 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
         return Err(format!("The recording {} {GONE}.", path.display()));
     }
     let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
-    let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+    let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| error.to_string())?;
     between()?;
-    let read = open_native(path, id, cache, joins);
+    let read = open_native(path, id, joins);
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
     }
     read
 }
 
-pub fn admit(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
-    open(path, cache, joins)
-}
-
-pub fn reopen(path: &Path, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+pub fn reopen(path: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
     off_frame();
     let once = || -> Result<(Recording, Reader), String> {
         if !path.exists() {
             return Err(format!("The recording {} {GONE}.", path.display()));
         }
-        let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
-        open_native(path, id, cache, joins)
+        let id = recording_id(path).map_err(|error| error.to_string())?;
+        open_native(path, id, joins)
     };
     once().or_else(|_| once())
 }
 
-fn open_native(path: &Path, id: RecordingId, cache: &Path, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
+fn open_native(path: &Path, id: RecordingId, joins: &app_state::session::Joins) -> Result<(Recording, Reader), String> {
     let crate::native::Opened { native, recording, identity, choices } = crate::native::Native::open(path, id, joins)?;
-    let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
-    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: None, source: None, segments: HashMap::new(), opened: Mutex::default(), countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default(), unheld: Arc::default(), native: Some(native) };
+    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), unheld: Arc::default(), native };
     Ok((recording, reader))
 }
 
@@ -561,19 +279,6 @@ pub fn read<T: Document>(path: &Path) -> Result<Option<T>, String> {
     }
 }
 
-pub fn deliver(store: &Mutex<Store>, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
-    off_frame();
-    if !asks.iter().any(|(_, request)| wanted.wants(request)) {
-        return Vec::new();
-    }
-    let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(instance, request)| store.read(instance, request)).collect()
-}
-
-pub fn live(instance: &Instance) -> bool {
-    catalogue::dataset(instance.name()).is_some_and(catalogue::read_live)
-}
-
 pub fn deliver_live(live: &Live, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
     off_frame();
     live.deliver(asks, wanted)
@@ -581,32 +286,6 @@ pub fn deliver_live(live: &Live, asks: &[(Instance, Request)], wanted: &Wanted) 
 
 pub fn answered(reader: &Reader, deliveries: Vec<Delivery>) -> Vec<Delivery> {
     if reader.superseded() { Vec::new() } else { deliveries }
-}
-
-pub fn whole(extent: Extent) -> Progress {
-    let span = timeline::Span::new(extent.first, extent.last.max(extent.first));
-    let hours = span.map_or(0, |span| u64::try_from(dataset::hours(span)).unwrap_or(0));
-    let days = span.map_or(0, |span| u64::from(span.day_count()));
-    Progress { hours_baked: hours, hours, days_baked: days, days, revision: 0 }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    Native,
-    Old,
-}
-
-pub fn progress(store: Option<&Mutex<Store>>, instances: &[Instance], extent: Extent, format: Format) -> Vec<Progress> {
-    off_frame();
-    let mut store = store.map(|store| store.lock().unwrap_or_else(PoisonError::into_inner));
-    instances
-        .iter()
-        .map(|instance| match store.as_mut() {
-            _ if format == Format::Native || live(instance) => whole(extent),
-            Some(store) => store.progress(instance),
-            None => Progress::default(),
-        })
-        .collect()
 }
 
 pub struct Documents {
@@ -685,217 +364,8 @@ mod scan_tests {
     fn opening_a_recording_that_is_gone_names_it() {
         let folder = folder("gone");
         let gone = folder.join("left behind.battleplan");
-        let why = open(&gone, &folder.join("cache"), &Default::default()).err().expect("a missing file cannot open");
+        let why = open(&gone, &Default::default()).err().expect("a missing file cannot open");
         assert!(why.contains(&gone.display().to_string()) && why.contains(GONE), "{why}");
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-}
-
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn changed_join_rejects_the_previous_parents_bake() {
-        let folder = std::env::temp_dir().join(format!("battleplan-join-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
-        let identity = b"campaign".to_vec();
-        let old_parent: Segments = vec![(1, 0, 49), (2, 50, 99)];
-        let now: Segments = vec![(3, 0, 49), (2, 50, 99)];
-        let recording = dataset::Recording { identity: identity.clone(), branch: 4, segments: old_parent.clone(), content: None };
-        dataset::write_manifest(&cache, &dataset::Manifest { recording, span: timeline::Span::new(0, 99).unwrap() }).unwrap();
-        assert!(baked(&cache, &identity, 4, Some(&now)).unwrap().is_none(), "a bake made under another parent is not this branch's bake: nothing is baked");
-        assert!(baked(&cache, &identity, 4, Some(&old_parent)).unwrap().is_some(), "under the choice it was made with, it is");
-        assert!(baked(&cache, &identity, 4, None).unwrap().is_none(), "a branch whose chain is unknown has nothing baked");
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn a_discard_removes_the_stores_own_variant_and_the_store_reopens_on_it() {
-        let folder = std::env::temp_dir().join(format!("battleplan-variant-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
-        let identity = b"campaign".to_vec();
-        let segments: Segments = vec![(1, 0, 719)];
-        let span = timeline::Span::new(0, 719).unwrap();
-        let variant = |byte: u8| dataset::Recording { identity: identity.clone(), branch: 4, segments: segments.clone(), content: Some(([byte; 32], "english".into())) };
-        let (shown, newer) = (variant(1), variant(2));
-        let descriptor = catalogue::datasets().map(dataset::Registration::descriptor).find(|descriptor| descriptor.params(std::iter::empty()).is_ok()).expect("a registered dataset without parameters");
-        let instance = descriptor.instance(descriptor.params(std::iter::empty()).unwrap());
-        let registration = catalogue::dataset(instance.name()).unwrap();
-        let chunk = *dataset::chunks(span).first().unwrap();
-        let files = |recording: &dataset::Recording| {
-            let keys = dataset::unit_keys(recording, registration, &instance, chunk);
-            keys.chain.iter().map(|key| cache.path(key)).chain(keys.streams.iter().map(|(_, key)| cache.stream_path(key))).collect::<Vec<_>>()
-        };
-        for path in files(&shown).iter().chain(&files(&newer)) {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, b"unit").unwrap();
-        }
-        dataset::write_manifest(&cache, &dataset::Manifest { recording: shown.clone(), span }).unwrap();
-        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), replay: None, source: None, segments: HashMap::from([(4, segments.clone())]), opened: Mutex::default(), countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default(), unheld: Arc::default(), native: None };
-        let store = reader.store(4).unwrap().expect("the shown variant is baked");
-        assert_eq!(*store.lock().unwrap().recording(), shown);
-        let later = dataset::Manifest { recording: newer.clone(), span };
-        dataset::write_manifest(&cache, &later).unwrap();
-        std::fs::File::options().write(true).open(dataset::manifest_path(&cache, &later)).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000)).unwrap();
-        assert_eq!(dataset::chain_manifests(&cache, &identity, 4, &segments).unwrap()[0].recording, newer, "the other variant is now the most recently written");
-        drop(store);
-        assert_eq!(reader.discard(4, &instance, chunk), Ok(Rebuilt::Done));
-        assert!(files(&shown).iter().all(|path| !path.exists()), "the variant the store read is discarded");
-        assert!(files(&newer).iter().all(|path| path.exists()), "the other variant is left alone");
-        let reopened = reader.store(4).unwrap().expect("the store reopens");
-        assert_eq!(*reopened.lock().unwrap().recording(), shown, "on the variant it was shown with, not the most recently written");
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    fn test_reader(folder: &Path, cache: &timeline::Cache, identity: &[u8], branch: u64, segments: &Segments) -> Reader {
-        Reader {
-            id: RecordingId("campaign".into()),
-            path: std::sync::RwLock::new(folder.join("campaign.battleplan")),
-            identity: identity.to_vec(),
-            cache: cache.clone(),
-            stores: Mutex::default(),
-            shown_as: Mutex::default(),
-            choices: std::collections::BTreeMap::new(),
-            replay: None,
-            source: None,
-            segments: HashMap::from([(branch, segments.clone())]),
-            opened: Mutex::default(),
-            countries: Mutex::default(),
-            variants: Mutex::default(),
-            lives: Mutex::default(),
-            unheld: Arc::default(),
-            native: None,
-        }
-    }
-
-    fn set_mtime(path: &Path, seconds: u64) {
-        std::fs::File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
-            .unwrap();
-    }
-
-    #[test]
-    fn a_started_chain_with_no_manifest_opens_its_store_and_reads_the_units_already_written() {
-        let folder = std::env::temp_dir().join(format!("battleplan-started-only-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
-        let identity = b"campaign-started".to_vec();
-        let segments: Segments = vec![(1, 0, 719)];
-        let span = timeline::Span::new(0, 719).unwrap();
-        let recording = dataset::Recording {
-            identity: identity.clone(),
-            branch: 4,
-            segments: segments.clone(),
-            content: Some(([7; 32], "english".into())),
-        };
-        let manifest = dataset::Manifest { recording: recording.clone(), span };
-        dataset::write_discovery(&cache, &manifest).unwrap();
-        assert!(!dataset::manifest_path(&cache, &manifest).exists());
-
-        let mut tables = catalogue::datasets().filter(|reg| reg.descriptor().shape == dataset::Shape::Table && reg.chain());
-        let written_desc = tables.next().expect("a registered table dataset with a chain").descriptor();
-        let absent_desc = tables.next().expect("a second registered table dataset with a chain").descriptor();
-        let written = written_desc.instance(written_desc.defaults());
-        let absent = absent_desc.instance(absent_desc.defaults());
-        let chunk = *dataset::chunks(span).first().unwrap();
-        let key = dataset::cache_key(&recording, &written, chunk);
-        let mut writer = cache.writer(&key, chunk, || dataset::StateCodec::of(written.descriptor), || Arc::new(dataset::State::default())).unwrap();
-        let state = Arc::new(dataset::State::default());
-        for hour in 1..=47 {
-            writer.append_hour(hour, Some(&state)).unwrap();
-        }
-        writer.close().unwrap();
-
-        assert_eq!(baked(&cache, &identity, 4, Some(&segments)).unwrap(), Some(manifest), "io::baked discovers a started chain with no manifest");
-        let reader = test_reader(&folder, &cache, &identity, 4, &segments);
-        let store = reader.store(4).unwrap().expect("a started chain with no manifest opens its store");
-        assert_eq!(*store.lock().unwrap().recording(), recording);
-
-        let ask = |hour: i32, serial: u64| Request { source: 0, hour, generation: 1, serial, window: None };
-        let mut guard = store.lock().unwrap();
-        let exact = guard.read(&written, &ask(24, 1));
-        assert!(matches!(exact.found, dashboard_engine::Found::Reading { shows: 24, .. }), "written hours read directly: {:?}", exact.found);
-        let beyond = guard.read(&written, &ask(100, 2));
-        assert!(matches!(beyond.found, dashboard_engine::Found::Reading { shows: 47, quality: timeline::Quality::Beyond, .. }), "hours past the frontier clamp to what is committed: {:?}", beyond.found);
-        let missing = guard.read(&absent, &ask(24, 3));
-        assert!(matches!(missing.found, dashboard_engine::Found::Nothing), "unwritten units are absent, never an error: {:?}", missing.found);
-        drop(guard);
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn a_certified_variant_is_preferred_to_a_started_one() {
-        let folder = std::env::temp_dir().join(format!("battleplan-certified-pref-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
-        let identity = b"campaign-certified".to_vec();
-        let segments: Segments = vec![(1, 0, 719)];
-        let span = timeline::Span::new(0, 719).unwrap();
-        let variant = |byte: u8| dataset::Recording {
-            identity: identity.clone(),
-            branch: 4,
-            segments: segments.clone(),
-            content: Some(([byte; 32], "english".into())),
-        };
-        let certified = dataset::Manifest { recording: variant(1), span };
-        let started = dataset::Manifest { recording: variant(2), span };
-        dataset::write_manifest(&cache, &certified).unwrap();
-        set_mtime(&dataset::manifest_path(&cache, &certified), 2_000_000_000);
-        dataset::write_discovery(&cache, &started).unwrap();
-        set_mtime(&dataset::discovery_path(&cache, &started), 4_000_000_000);
-
-        let listed = dataset::chain_variants(&cache, &identity, 4, &segments).unwrap();
-        assert_eq!(listed[0].manifest, started, "the started variant is more recent");
-        assert!(!listed[0].certified);
-        assert_eq!(listed[1].manifest, certified);
-        assert!(listed[1].certified);
-
-        assert_eq!(baked(&cache, &identity, 4, Some(&segments)).unwrap(), Some(certified.clone()), "io::baked prefers a certified variant to a newer started one");
-        let reader = test_reader(&folder, &cache, &identity, 4, &segments);
-        let store = reader.store(4).unwrap().expect("opens the certified variant");
-        assert_eq!(*store.lock().unwrap().recording(), certified.recording, "Reader::store prefers a certified variant to a newer started one");
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn the_stores_own_variant_is_preferred_to_both() {
-        let folder = std::env::temp_dir().join(format!("battleplan-own-variant-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let cache = timeline::Cache::new(&folder, u64::MAX).unwrap();
-        let identity = b"campaign-own".to_vec();
-        let segments: Segments = vec![(1, 0, 719)];
-        let span = timeline::Span::new(0, 719).unwrap();
-        let variant = |byte: u8| dataset::Recording {
-            identity: identity.clone(),
-            branch: 4,
-            segments: segments.clone(),
-            content: Some(([byte; 32], "english".into())),
-        };
-        let own = dataset::Manifest { recording: variant(1), span };
-        let certified = dataset::Manifest { recording: variant(2), span };
-        let started = dataset::Manifest { recording: variant(3), span };
-        dataset::write_discovery(&cache, &own).unwrap();
-        set_mtime(&dataset::discovery_path(&cache, &own), 1_000_000_000);
-
-        let reader = test_reader(&folder, &cache, &identity, 4, &segments);
-        let store = reader.store(4).unwrap().expect("opens the started variant first shown");
-        assert_eq!(*store.lock().unwrap().recording(), own.recording);
-        drop(store);
-
-        dataset::write_manifest(&cache, &certified).unwrap();
-        set_mtime(&dataset::manifest_path(&cache, &certified), 3_000_000_000);
-        dataset::write_discovery(&cache, &started).unwrap();
-        set_mtime(&dataset::discovery_path(&cache, &started), 4_000_000_000);
-
-        reader.stores.lock().unwrap().remove(&4);
-        let reopened = reader.store(4).unwrap().expect("reopens on the store's own variant");
-        assert_eq!(*reopened.lock().unwrap().recording(), own.recording, "shown_as is preferred over both a newer certified variant and a newer started variant");
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

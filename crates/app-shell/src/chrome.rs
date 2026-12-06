@@ -125,7 +125,6 @@ pub fn marks(branch: &Branch) -> Vec<(i32, i32, String, bool)> {
 pub enum Act {
     App(Box<AppEvent>),
     RetryMap,
-    RetryBake,
     RetryCountries,
     PickFolder(crate::settings_page::Folder),
     PickRecording,
@@ -183,7 +182,6 @@ pub struct Shown<'a> {
     pub map_access: Option<crate::access::MapTree<'a>>,
     pub details: &'a [crate::access::Window],
     pub aircraft: Option<crate::details::aircraft::View<'a>>,
-    pub prepared: Option<f32>,
     pub recording: Option<&'a crate::io::Reader>,
     pub export: crate::export::dialog::Shown<'a>,
     pub map_inputs: crate::map_gear::Inputs<'a>,
@@ -1321,7 +1319,6 @@ fn frame_timeline(shown: &Shown<'_>) -> Option<crate::frame::Timeline> {
         position: sample.map_or(first, |sample| sample.position).clamp(first, last),
         gaps: branch.gaps.iter().map(|gap| ((f64::from(gap.first) - half).max(first), (f64::from(gap.last) + half).min(last))).collect(),
         marks: marks(branch).into_iter().filter(|(.., gap)| !gap).map(|(a, z, text, _)| (f64::from(a), f64::from(z), text)).collect(),
-        prepared: shown.prepared,
         enabled: sample.is_some() && last > first,
         playing: sample.is_some_and(|sample| sample.playing),
         key: timeline_key(role, branch.id),
@@ -1385,7 +1382,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
             Campaign::Open { recording, .. } => Some(recording.id.clone()),
             _ => None,
         };
-        CampaignChip { title: campaign_name(app, slot), mods: shown.recording.and_then(crate::io::Reader::recorded_with).map(|with| mods_label(with.mods.len())), flag: shown_flag(app, shown.header, recording.as_ref()) }
+        CampaignChip { title: campaign_name(app, slot), mods: shown.recording.map(crate::io::Reader::recorded_with).map(|with| mods_label(with.mods.len())), flag: shown_flag(app, shown.header, recording.as_ref()) }
     });
     let document = app.pages().document();
     let pages = document
@@ -1675,7 +1672,7 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, notices: &[N
                 }
             }
         }
-        if let Some(with) = reader.and_then(crate::io::Reader::recorded_with) {
+        if let Some(with) = reader.map(crate::io::Reader::recorded_with) {
             m.wrapped(RECORDED_WITH, TypeRole::BodyStrong, c.row_ink);
             for text in recorded_with_lines(&with, limit) {
                 m.wrapped(&text, TypeRole::Body, c.quiet_ink);
@@ -1707,19 +1704,7 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
             ));
         }
     }
-    let bake_refused = app
-        .campaigns()
-        .shown_role()
-        .and_then(|role| match app.campaigns().slot(role).map(app_state::session::Slot::state) {
-            Some(Campaign::Open { recording, branch, joins, .. }) => app.bakes().of(&app_state::bake::Chain { revision: recording.revision.clone(), branch: *branch, joins: joins.clone() }),
-            _ => None,
-        })
-        .is_some_and(|launch| matches!(launch.child, app_state::bake::Child::Refused { .. }));
     for notice in app.notices().shown() {
-        if bake_refused && matches!(&notice.about, app_state::notice::About::Fact(about) if about == crate::shell::BAKE) {
-            lines.push((notice.text.clone(), Severity::Error, Some((TRY_AGAIN, Act::RetryBake))));
-            continue;
-        }
         let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| (DISMISS, Act::app(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())))));
         lines.push((notice.text.clone(), Severity::Warning, dismiss));
     }
@@ -2033,7 +2018,6 @@ mod tests {
             map_access: None,
             details: &[],
             aircraft: None,
-            prepared: None,
             recording: None,
             export: crate::export::dialog::Shown::default(),
             map_inputs,

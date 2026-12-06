@@ -418,20 +418,16 @@ mod tests {
     }
 
     #[test]
-    fn every_value_a_window_shows_equals_the_dashboard_dataset_it_comes_from_on_the_older_format_at_a_spread_of_hours() {
+    fn every_value_a_window_shows_equals_the_dashboard_dataset_it_comes_from_at_a_spread_of_hours() {
         let held = folder("detail-dual");
         let opened = opened(&held.0);
         let handle = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
-        let old_path = written(&held.0, false);
-        let cache = held.0.join("cache");
-        std::fs::create_dir_all(&cache).unwrap();
-        let (recording, reader) = crate::io::open(&old_path, &cache, &Joins::new()).unwrap();
-        let old = reader.live(recording.branches[0].id, &cache).unwrap();
-        let ask = |instance: dataset::Instance, hour: i32| old.answer(&[Ask { instance, at: old.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).map(|answer| answer.state);
+        let live = opened.native.live(opened.recording.branches[0].id).unwrap();
+        let ask = |instance: dataset::Instance, hour: i32| live.answer(&[Ask { instance, at: live.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).map(|answer| answer.state);
         let on_reader = |instance: dataset::Instance, hour: i32| handle.read(&[instance], hour).remove(0).unwrap_or_else(|why| panic!("{hour}: the reader answers the dataset: {why:?}"));
         let (mut tracks, mut slots, mut lines) = (0, 0, 0);
         for hour in HOURS {
-            let doctrine = ask(native_research::detail::doctrine::instance(), hour).unwrap_or_else(|why| panic!("{hour}: the older format answers the doctrine dataset: {why:?}"));
+            let doctrine = ask(native_research::detail::doctrine::instance(), hour).unwrap_or_else(|why| panic!("{hour}: the recording holds the doctrine dataset: {why:?}"));
             match research::read(Some(&handle), research::Kind::Doctrine, TRACK, hour) {
                 Ok(research::Data::Doctrine(detail)) => {
                     assert_eq!(detail.mastery_fixed5.ok(), units(&doctrine, TRACK, COL_MASTERY, 5), "{hour}: mastery");
@@ -454,10 +450,10 @@ mod tests {
                     slots += 1;
                 }
                 (Err(_), Ok(state)) => assert!(units(&state, SLOT, COL_PROGRESS, 3).is_none(), "{hour}: the slot window refuses only what the dashboard does not show"),
-                (_, Err(why)) => panic!("{hour}: the older format answers research slots: {why:?}"),
+                (_, Err(why)) => panic!("{hour}: the recording holds research slots: {why:?}"),
                 (Ok(other), _) => panic!("{hour}: the slot window read {other:?}"),
             }
-            let production_lines = ask(LINES.instance(LINES.defaults()), hour).unwrap_or_else(|why| panic!("{hour}: the older format answers production lines: {why:?}"));
+            let production_lines = ask(LINES.instance(LINES.defaults()), hour).unwrap_or_else(|why| panic!("{hour}: the recording holds production lines: {why:?}"));
             if let Ok(line) = production::read_line_detail(Some(&handle), LINE, hour) {
                 assert_eq!(Some(i64::from(line.run.active_factories)), units(&production_lines, LINE, "active", 0), "{hour}: active factories");
                 assert_eq!(Some(i64::from(line.run.max_factories)), units(&production_lines, LINE, "max", 0), "{hour}: maximum factories");

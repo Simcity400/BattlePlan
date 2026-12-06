@@ -41,7 +41,7 @@ fn the_program_reads_a_recorded_table_as_json_and_csv() {
 
     let unknown = battleplan(&["data", "read", &recording, "world.factorys", "--hour", "30"]);
     assert_eq!(unknown.status.code(), Some(2));
-    assert!(text(&unknown.stderr).contains(bake_app::data::UNKNOWN_DATASET) && text(&unknown.stderr).contains("world.factories"), "{}", text(&unknown.stderr));
+    assert!(text(&unknown.stderr).contains(app_shell::data::UNKNOWN_DATASET) && text(&unknown.stderr).contains("world.factories"), "{}", text(&unknown.stderr));
     assert!(unknown.stdout.is_empty());
 
     let listed = battleplan(&["data", "datasets", "--json"]);
