@@ -29,13 +29,30 @@ pub const SWITCH_CAMPAIGN: &str = "Recording Details";
 pub const SPEED: &str = "Playback Speed";
 pub const EXPORT_PAGE: &str = "Export Page";
 pub const EXPORT_MAP: &str = "Export Map";
+pub const SAVE_OPTIONS: &str = "Save Options";
+pub const MORE_TOOLS: &str = "More Map Tools";
 
 pub fn egui_rect(r: Rect) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(r.x0, r.y0), egui::pos2(r.x1, r.y1))
 }
 
 pub fn id_of(ctl: Ctl) -> egui::Id {
-    egui::Id::new(("frame control", ctl))
+    match ctl {
+        Ctl::Aircraft => crate::details::aircraft::trigger_id(),
+        _ => egui::Id::new(("frame control", ctl)),
+    }
+}
+
+pub fn done_menu_id() -> egui::Id {
+    egui::Id::new("frame done menu")
+}
+
+pub fn more_id() -> egui::Id {
+    egui::Id::new("frame more map tools")
+}
+
+fn gear_anchor_id() -> egui::Id {
+    egui::Id::new("frame map settings anchor")
 }
 
 pub fn recording_details_id() -> egui::Id {
@@ -91,7 +108,7 @@ impl Named {
     }
 }
 
-fn name(model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame) -> Named {
+fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame) -> Named {
     let least = frame.least;
     let side = model.side.as_ref();
     let bar = &model.bar;
@@ -154,7 +171,15 @@ fn name(model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame) -> Named {
         Ctl::Edit => Named::button(crate::arrange::EDIT),
         Ctl::ExportPage => Named::button(EXPORT_PAGE),
         Ctl::AddWidget => Named::button(crate::arrange::ADD_WIDGET),
+        Ctl::ResetLayout => Named::button(crate::arrange::CONFIRM_RESET),
+        Ctl::Discard => Named::button(crate::arrange::DISCARD),
         Ctl::Done => Named::button(crate::arrange::DONE),
+        Ctl::DoneMenu => Named::button(SAVE_OPTIONS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, done_menu_id()))),
+        Ctl::More => Named::button(MORE_TOOLS).with(|n| n.expanded = Some(kit_ui::popover_is_open(ctx, more_id()))),
+        Ctl::Aircraft => match &bar.aircraft {
+            Some(chip) => Named::button(chip.spoken.clone()).with(|n| n.selected = Some(chip.open)),
+            None => Named::button(String::new()),
+        },
         Ctl::ZoomOut => Named::button(ZOOM_OUT),
         Ctl::ZoomIn => Named::button(ZOOM_IN),
         Ctl::Zoom => {
@@ -175,9 +200,9 @@ fn name(model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame) -> Named {
             }
         }),
         Ctl::Date => Named::button(SHOW_PLAYHEAD).with(|n| n.value = model.timeline.as_ref().and_then(date_value)),
-        Ctl::Tool(Tool::Mute) if model.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Named::button(crate::chrome::UNMUTE),
+        Ctl::Tool(Tool::Mute) if bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true)) => Named::button(crate::chrome::UNMUTE),
         Ctl::Tool(tool) => Named::button(tool_name(tool)).with(|n| {
-            if let (Tool::Camera(at), Some(tools)) = (tool, &model.tools) {
+            if let (Tool::Camera(at), Some(tools)) = (tool, &bar.tools) {
                 n.selected = tools.camera.map(|(mode, _)| mode == at);
             }
         }),
@@ -187,7 +212,7 @@ fn name(model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame) -> Named {
     }
 }
 
-fn tool_name(tool: Tool) -> &'static str {
+pub fn tool_name(tool: Tool) -> &'static str {
     match tool {
         Tool::Settings => crate::map_gear::MAP_SETTINGS,
         Tool::PopOut => crate::map::POP_OUT,
@@ -250,7 +275,7 @@ impl Playhead {
 }
 
 fn tooltip(ctl: Ctl) -> bool {
-    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play)
+    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Retry(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play)
 }
 
 fn sense(ctl: Ctl) -> egui::Sense {
@@ -285,7 +310,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     window_edges(ui, model, &laid, c.caption_resize_edge, acts);
     caption_drag(ui, &laid, model, acts);
     let mut responses: Vec<(Ctl, egui::Response)> = Vec::new();
-    let tools = laid.tools.map(|tools| {
+    let span = laid.controls().filter(|(_, ctl, ..)| matches!(ctl, Ctl::Tool(_) | Ctl::More)).map(|(.., rect, _)| rect).reduce(|a, b| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)));
+    let tools = span.map(|tools| {
         let mut group = ui.new_child(egui::UiBuilder::new().id_salt("frame map tools").max_rect(egui_rect(tools)));
         ctx.accesskit_node_builder(group.unique_id(), |node| {
             node.set_role(Role::Toolbar);
@@ -311,7 +337,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let owner = match (ctl, &tools) {
             (Ctl::Tool(Tool::Camera(_)), Some((_, camera, _))) => camera,
             (Ctl::Tool(Tool::Overlays), Some((.., overlays))) => overlays,
-            (Ctl::Tool(_), Some((group, ..))) => group,
+            (Ctl::Tool(_) | Ctl::More, Some((group, ..))) => group,
             _ => &*ui,
         };
         let response = owner.interact(egui_rect(shown_rect), id_of(ctl), sense(ctl));
@@ -350,7 +376,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             ctx.accesskit_node_builder(response.id, |node| node.set_role(Role::GenericContainer));
             continue;
         }
-        let named = name(model, &laid, *ctl, frame);
+        let named = name(&ctx, model, &laid, *ctl, frame);
         let enabled = enabled(model, *ctl);
         response.widget_info(|| {
             let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, named.label.as_str());
@@ -385,7 +411,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     }
     let mut hover_owner: Option<Ctl> = None;
     for (ctl, response) in responses {
-        let tip = tooltip(ctl).then(|| name(model, &laid, ctl, frame).label);
+        let tip = if ctl == Ctl::Aircraft { model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()) } else { tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label) };
         let response = match tip {
             Some(tip) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,
@@ -398,7 +424,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     if let Some(Ctl::Close(at) | Ctl::Retry(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
     }
-    slots(ui, frame, &laid, model, shown, kit, search, acts, &mut look);
+    slots(ui, &laid, model, shown, kit, search, acts, &mut look);
+    map_settings(&ctx, kit, shown, acts);
     scroll(ui, frame, &laid);
     let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
     if look.step_glow(&glowing, rate) {
@@ -413,6 +440,7 @@ fn enabled(model: &Model, ctl: Ctl) -> bool {
         Ctl::Play => transport.is_some_and(|t| t.can_play),
         Ctl::Speed => transport.is_some_and(|t| t.open),
         Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Zoom | Ctl::Timeline | Ctl::Date => model.timeline.as_ref().is_some_and(|t| t.enabled),
+        Ctl::ResetLayout => model.bar.page_actions == PageActions::Arranging { reset: true },
         _ => true,
     }
 }
@@ -543,19 +571,111 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         Ctl::Edit if clicked => app(acts, AppEvent::Pages(PagesEvent::Edit)),
         Ctl::ExportPage if clicked => app(acts, AppEvent::ExportOf(app_state::export::Target::Page(app_ref.pages().shown().clone()))),
         Ctl::AddWidget if clicked => app(acts, AppEvent::Pages(PagesEvent::Picker)),
+        Ctl::ResetLayout if clicked => app(acts, AppEvent::Pages(PagesEvent::Reset)),
+        Ctl::Discard if clicked => app(acts, AppEvent::Pages(PagesEvent::Discard)),
         Ctl::Done if clicked => app(acts, AppEvent::Pages(PagesEvent::Done)),
+        Ctl::DoneMenu => {
+            if clicked {
+                kit_ui::popover_toggle(&ctx, done_menu_id(), Some(response.id));
+            }
+            if kit_ui::popover_is_open(&ctx, done_menu_id()) {
+                done_menu(&ctx, kit, response.rect, acts);
+            }
+        }
+        Ctl::More => {
+            if clicked {
+                kit_ui::popover_toggle(&ctx, more_id(), Some(response.id));
+            }
+            if kit_ui::popover_is_open(&ctx, more_id()) {
+                more_menu(&ctx, kit, model, shown, &laid.folded, response, acts);
+            }
+        }
+        Ctl::Aircraft => {
+            crate::details::aircraft::anchor_at(&ctx, response.rect, model.bar.aircraft.as_ref().is_some_and(|chip| chip.open));
+            if clicked {
+                acts.push(Act::Aircraft(crate::details::aircraft::Action::Toggle));
+            }
+        }
         Ctl::ZoomOut if clicked => view_step(frame, model, f64::from(c.line_zoom_out_ratio), None),
         Ctl::ZoomIn if clicked => view_step(frame, model, f64::from(c.line_zoom_in_ratio), None),
         Ctl::Zoom => zoom_slider(ui, frame, model, kit, response),
         Ctl::Timeline => timeline(ui, frame, laid, model, kit, response, acts, look),
         Ctl::Date => date_chip(ui, frame, laid, model, kit, response, acts, look),
-        Ctl::Tool(tool) => map_tool(ui, model, shown, kit, tool, response, clicked, acts),
+        Ctl::Tool(tool) => map_tool(ui, shown, tool, response, clicked, acts),
         Ctl::Minimise if clicked => acts.push(Act::Window(WindowAsk::Minimise)),
         Ctl::Maximise if clicked => acts.push(Act::Window(if model.maximised { WindowAsk::Restore } else { WindowAsk::Maximise })),
         Ctl::CloseWindow if clicked => app(acts, AppEvent::Leave(app_state::leaving::Leave::Close)),
         _ => {}
     }
-    let _ = model.bar.page_actions == PageActions::None;
+}
+
+fn done_menu(ctx: &egui::Context, kit: &Kit, anchor: egui::Rect, acts: &mut Vec<Act>) {
+    use crate::components::{MenuItem, PopoverAlign, PopoverConfig};
+    let id = done_menu_id();
+    let kit = kit.compact();
+    let config = PopoverConfig::new(id, AnchorRect::of(anchor), SAVE_OPTIONS).align(PopoverAlign::End).padding(egui::Vec2::splat(kit.c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let out = crate::menu::popover(ctx, &kit, config, |m| {
+        let ids = [id.with("save"), id.with("page")];
+        let save = m.item_as(ids[0], &MenuItem::new(crate::arrange::SAVE_LAYOUT).reserve_icon_slot(false));
+        let page = m.item_as(ids[1], &MenuItem::new(crate::arrange::SAVE_AS_PAGE).reserve_icon_slot(false));
+        m.scope.autofocus(&save);
+        for (response, how) in [(save, app_state::pages::SaveAs::Update), (page, app_state::pages::SaveAs::New)] {
+            if response.clicked() {
+                app(acts, AppEvent::Pages(PagesEvent::Save(how)));
+                m.scope.close();
+            }
+        }
+        kit_ui::menu_keys(&m.ctx(), &ids);
+    });
+    if out.closed {
+        kit_ui::popover_close(ctx, id, false);
+    }
+}
+
+fn more_menu(ctx: &egui::Context, kit: &Kit, model: &Model, shown: &Shown<'_>, folded: &[Tool], opener: &egui::Response, acts: &mut Vec<Act>) {
+    use crate::components::{MenuItem, PopoverAlign, PopoverConfig};
+    let id = more_id();
+    let kit = kit.compact();
+    let config = PopoverConfig::new(id, AnchorRect::of(opener.rect), MORE_TOOLS).align(PopoverAlign::End).padding(egui::Vec2::splat(kit.c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let mut gear = false;
+    let out = crate::menu::popover(ctx, &kit, config, |m| {
+        let ids: Vec<egui::Id> = folded.iter().map(|tool| id.with(*tool)).collect();
+        for (at, &tool) in folded.iter().enumerate() {
+            let selected = model.bar.tools.as_ref().is_some_and(|tools| tools.selected(tool));
+            let muted = tool == Tool::Mute && model.bar.tools.as_ref().is_some_and(|tools| tools.muted == Some(true));
+            let label = if muted { crate::chrome::UNMUTE } else { tool_name(tool) };
+            let icon = if muted { crate::icons::Icon::VolumeOff } else { super::tool_icon(tool) };
+            let response = m.item_as(ids[at], &MenuItem::new(label).icon(icon).checked(selected));
+            if at == 0 {
+                m.scope.autofocus(&response);
+            }
+            if response.clicked() {
+                if tool == Tool::Settings {
+                    gear = true;
+                } else {
+                    run_tool(shown, tool, acts);
+                }
+                m.scope.close();
+            }
+        }
+        kit_ui::menu_keys(&m.ctx(), &ids);
+    });
+    if out.closed {
+        kit_ui::popover_close(ctx, id, false);
+    }
+    if gear {
+        ctx.data_mut(|data| data.insert_temp(gear_anchor_id(), opener.rect));
+        kit_ui::popover_open(ctx, crate::map_gear::popover_id(), Some(opener.id));
+    }
+}
+
+fn map_settings(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
+    let id = crate::map_gear::popover_id();
+    if !kit_ui::popover_is_open(ctx, id) {
+        return;
+    }
+    let Some(anchor) = ctx.data(|data| data.get_temp::<egui::Rect>(gear_anchor_id())) else { return };
+    crate::map_gear::popover(ctx, kit, shown.app, &shown.map_inputs, id, AnchorRect::of(anchor), acts);
 }
 
 #[expect(clippy::too_many_arguments, reason = "a page row reads the frame, layout and model, and writes acts")]
@@ -891,21 +1011,27 @@ fn timeline_from_chip(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: 
     timeline(ui, frame, laid, model, kit, response, acts, look);
 }
 
-#[expect(clippy::too_many_arguments, reason = "a map tool reads the model and shell state and writes acts")]
-fn map_tool(ui: &mut egui::Ui, model: &Model, shown: &Shown<'_>, kit: &Kit, tool: Tool, response: &egui::Response, clicked: bool, acts: &mut Vec<Act>) {
-    use app_state::map::{MapEvent, MapSurface, PopOutEvent};
+fn map_tool(ui: &mut egui::Ui, shown: &Shown<'_>, tool: Tool, response: &egui::Response, clicked: bool, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
     match tool {
         Tool::Settings => {
             let id = crate::map_gear::popover_id();
             if clicked {
+                ctx.data_mut(|data| data.insert_temp(gear_anchor_id(), response.rect));
                 kit_ui::popover_toggle(&ctx, id, Some(response.id));
-            }
-            if kit_ui::popover_is_open(&ctx, id) {
-                crate::map_gear::popover(&ctx, kit, shown.app, &shown.map_inputs, id, AnchorRect::of(response.rect), acts);
+            } else if kit_ui::popover_is_open(&ctx, id) && kit_ui::popover_opener(&ctx, id) == Some(response.id) {
+                ctx.data_mut(|data| data.insert_temp(gear_anchor_id(), response.rect));
             }
         }
-        _ if !clicked => {}
+        _ if clicked => run_tool(shown, tool, acts),
+        _ => {}
+    }
+}
+
+fn run_tool(shown: &Shown<'_>, tool: Tool, acts: &mut Vec<Act>) {
+    use app_state::map::{MapEvent, MapSurface, PopOutEvent};
+    match tool {
+        Tool::Settings => {}
         Tool::PopOut => app(acts, AppEvent::PopOut(PopOutEvent::Open)),
         Tool::NextMonitor => app(acts, AppEvent::PopOut(PopOutEvent::NextMonitor)),
         Tool::ClosePopOut => app(acts, AppEvent::PopOut(PopOutEvent::Close)),
@@ -929,11 +1055,10 @@ fn map_tool(ui: &mut egui::Ui, model: &Model, shown: &Shown<'_>, kit: &Kit, tool
             app(acts, AppEvent::Settings(next));
         }
     }
-    let _ = model;
 }
 
-#[expect(clippy::too_many_arguments, reason = "the egui slots inside the chrome take the frame, layout and the shell's state")]
-fn slots(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: &Kit, search: &mut String, acts: &mut Vec<Act>, look: &mut Look) {
+#[expect(clippy::too_many_arguments, reason = "the egui slots inside the chrome take the layout and the shell's state")]
+fn slots(ui: &mut egui::Ui, laid: &Laid, model: &Model, shown: &Shown<'_>, kit: &Kit, search: &mut String, acts: &mut Vec<Act>, look: &mut Look) {
     let app_ref = shown.app;
     if let Some(rect) = laid.slot(Slot::Search) {
         crate::chrome::search_slot(ui, kit, egui_rect(rect), app_ref, search, acts);
@@ -954,20 +1079,6 @@ fn slots(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown
         if let Kind::Slot(Slot::Rename(_)) = placed.kind {
             ui.scope_builder(egui::UiBuilder::new().max_rect(egui_rect(placed.rect)).id_salt(("frame rename", placed.rect.y0.to_bits())), |ui| crate::library_controls::rename_field(ui, kit, acts));
         }
-    }
-    let stub = laid.slot(Slot::Stub).unwrap_or_else(|| {
-        let right = laid.find(Ctl::ZoomOut).map_or(laid.bar.x1, |zoom| zoom.rect.x0);
-        Rect::new(right, laid.bar.y0, right, laid.bar.y0 + kit.c.bar_row_height + kit.c.bar_pad_top)
-    });
-    let used = ui.scope_builder(egui::UiBuilder::new().max_rect(egui_rect(stub)).layout(egui::Layout::right_to_left(egui::Align::Center)).id_salt("frame stub"), |ui| {
-        ui.spacing_mut().item_spacing.x = kit.c.header_gap;
-        crate::chrome::stub_tools(ui, kit, shown, model, acts);
-        ui.min_rect().width()
-    });
-    let width = if used.inner.is_finite() { used.inner.max(0.0) } else { 0.0 };
-    if (width - frame.stub).abs() >= 1.0 {
-        frame.stub = width;
-        ui.ctx().request_repaint();
     }
     if let Some(header) = shown.header.filter(|_| model.side.is_some()) {
         crate::library_controls::menus(ui.ctx(), kit, app_ref, &header.list, shown.country_flags, acts);

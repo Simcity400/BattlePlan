@@ -282,8 +282,9 @@ pub struct Chrome {
     textures: egui::TexturesDelta,
     frame: crate::frame::Frame,
     model: Option<crate::frame::Model>,
-    tools_top: f32,
     playhead: crate::frame::input::Playhead,
+    menus: Vec<crate::menu::Sheet>,
+    measure: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     pub causes: Vec<String>,
 }
 
@@ -325,8 +326,9 @@ impl Chrome {
             textures: Default::default(),
             frame: crate::frame::Frame::default(),
             model: None,
-            tools_top: 0.0,
             playhead: crate::frame::input::Playhead::default(),
+            menus: Vec::new(),
+            measure: None,
             causes: Vec::new(),
         };
         chrome.restyle(tokens, styles, reduced);
@@ -361,6 +363,14 @@ impl Chrome {
 
     pub fn kit(&self) -> &Kit {
         &self.kit
+    }
+
+    pub fn measure_with(&mut self, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) {
+        self.measure = Some(text);
+    }
+
+    pub fn menus(&self) -> &[crate::menu::Sheet] {
+        &self.menus
     }
 
     pub fn frame(&self) -> (&crate::frame::Frame, Option<&crate::frame::Model>) {
@@ -466,9 +476,9 @@ impl Chrome {
         let peek = !sidebar.shown && peeking(&self.ctx, &self.kit, screen, preferred);
         let (least, most) = sidebar_widths();
         let width = preferred.clamp(least, most).min((screen.width() - self.kit.c.min_content_width).max(0.0));
-        let model = frame_model(&self.ctx, shown, &FrameInputs { peeking: peek, width, search: &self.search, stub: self.frame.stub, tools_top: self.tools_top });
+        let model = frame_model(&self.ctx, shown, &FrameInputs { peeking: peek, width, search: &self.search });
         let rule = matches!(shown.app.location(), Location::Map | Location::Analytics) && shown.app.campaigns().shown().is_some();
-        let laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, self.frame.stub, rule);
+        let laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
         self.frame.laid = Some(Arc::new(laid));
         self.model = Some(model);
     }
@@ -487,9 +497,13 @@ impl Chrome {
             && keepable
             && let Some(out) = self.keep(shown, frame, pixels_per_point * zoom)
         {
+            self.menus.clear();
             return out;
         }
         self.kept = None;
+        if let Some(text) = &self.measure {
+            crate::menu::measure_with(&self.ctx, Arc::clone(text));
+        }
         let mut access_acts = Vec::new();
         if let Some(area) = self.area {
             self.published.acts(shown.semantics, area, pixels_per_point * zoom, &events, &mut access_acts);
@@ -519,7 +533,7 @@ impl Chrome {
         let scroll_by = std::mem::take(&mut self.scroll_by);
         let mut scroll = 0.0;
         let sidebar_setting = shown.app.settings().value().sidebar;
-        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { peeking: false, width: f32::from(sidebar_setting.width), search: "", stub: 0.0, tools_top: 0.0 }));
+        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { peeking: false, width: f32::from(sidebar_setting.width), search: "" }));
         let main = self.frame.laid.as_ref().map_or(screen, |laid| crate::frame::input::egui_rect(laid.main));
         let shell_frame = &mut self.frame;
         let output = self.ctx.run_ui(raw, |ui| {
@@ -601,7 +615,7 @@ impl Chrome {
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
         });
         self.model = Some(model);
-        self.tools_top = (central.min.y - main.min.y).max(0.0);
+        self.menus = crate::menu::sheets(&self.ctx);
         let typing = match self.ctx.memory(|memory| memory.focused()) {
             Some(id) if id == search_id() => Some(app_state::input::Field::Search),
             Some(id) if egui::text_edit::TextEditState::load(&self.ctx, id).is_some() => Some(app_state::input::Field::Other(u32::try_from(id.value() % u64::from(u32::MAX)).unwrap_or_default())),
@@ -1312,7 +1326,7 @@ fn frame_timeline(shown: &Shown<'_>) -> Option<crate::frame::Timeline> {
     })
 }
 
-fn frame_tools(shown: &Shown<'_>, tools_top: f32) -> Option<crate::frame::Tools> {
+fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
     use app_state::map::{MapSurface, Window};
     use crate::frame::Tool;
     let app = shown.app;
@@ -1342,15 +1356,21 @@ fn frame_tools(shown: &Shown<'_>, tools_top: f32) -> Option<crate::frame::Tools>
         _ => None,
     };
     let camera = ready.map(|camera| (crate::map_controls::MODES.iter().position(|option| option.mode == camera.mode).unwrap_or_default(), camera.mode != app_state::map::CameraMode::Map));
-    Some(crate::frame::Tools { popout, camera, overlays: ready.is_some_and(|camera| camera.overlays), export: ready.is_some(), muted: Some(app.settings().value().map.muted), top: tools_top })
+    Some(crate::frame::Tools { popout, camera, overlays: ready.is_some_and(|camera| camera.overlays), export: ready.is_some(), muted: Some(app.settings().value().map.muted) })
+}
+
+fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
+    let view = shown.aircraft.as_ref()?;
+    match shown.map {
+        Some(app_state::map::MapView::Ready { camera, .. }) if shown.app.location() == Location::Map && camera.mode == app_state::map::CameraMode::Fly => Some(crate::details::aircraft::chip(camera, view)),
+        _ => None,
+    }
 }
 
 pub(crate) struct FrameInputs<'a> {
     pub peeking: bool,
     pub width: f32,
     pub search: &'a str,
-    pub stub: f32,
-    pub tools_top: f32,
 }
 
 fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>) -> crate::frame::Model {
@@ -1408,38 +1428,21 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         country: shown.header.filter(|_| !settings_page).map(|header| country_chip(header, kit_ui::popover_is_open(ctx, header_country_popover_id(header.role)))),
         history: (!settings_page).then(|| history_shown(app)).flatten(),
         transport,
-        page_actions: match (analytics, crate::arrange::editing(app).is_some()) {
+        page_actions: match (analytics, crate::arrange::editing(app)) {
             (false, _) => PageActions::None,
-            (true, false) => PageActions::View,
-            (true, true) => PageActions::Arranging,
+            (true, None) => PageActions::View,
+            (true, Some((draft, _))) => PageActions::Arranging { reset: draft != app.pages().catalogue().defaults(app.pages().shown()).as_slice() },
         },
-        stub: inputs.stub,
+        aircraft: aircraft_chip(shown),
+        tools: frame_tools(shown),
     };
     Model {
         location,
         side,
         bar,
         timeline: (!settings_page).then(|| frame_timeline(shown)).flatten(),
-        tools: frame_tools(shown, inputs.tools_top),
         maximised: shown.maximised,
         brand: shown.brand,
-    }
-}
-
-pub(crate) fn stub_tools(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, model: &crate::frame::Model, acts: &mut Vec<Act>) {
-    let app = shown.app;
-    if model.bar.page_actions == crate::frame::PageActions::View {
-        crate::popovers::layout_menu(ui, kit, app, false, acts);
-    }
-    if model.bar.page_actions == crate::frame::PageActions::Arranging {
-        crate::arrange::arranging_extras(ui, kit, app, acts);
-    }
-    if app.location() == Location::Map
-        && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
-        && camera.mode == app_state::map::CameraMode::Fly
-        && let Some(aircraft) = &shown.aircraft
-    {
-        crate::details::aircraft::trigger(ui, kit, camera, aircraft, acts);
     }
 }
 
@@ -2134,8 +2137,8 @@ mod tests {
             let preferred = crate::frame::input::dragged_width(ctx).unwrap_or(f32::from(sidebar.width));
             let peek = !sidebar.shown && peeking(ctx, kit, screen, preferred);
             let (least, most) = sidebar_widths();
-            let model = frame_model(ctx, shown, &FrameInputs { peeking: peek, width: preferred.clamp(least, most), search, stub: 0.0, tools_top: 0.0 });
-            let laid = crate::frame::lay_out(&model, *size, &kit.tokens, &kit.c, &MONO, &frame.scroll, 0.0, true);
+            let model = frame_model(ctx, shown, &FrameInputs { peeking: peek, width: preferred.clamp(least, most), search });
+            let laid = crate::frame::lay_out(&model, *size, &kit.tokens, &kit.c, &MONO, &frame.scroll, true);
             frame.laid = Some(Arc::new(laid));
             let mut acts = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(*time), events, ..Default::default() }, |ui| {

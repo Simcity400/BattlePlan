@@ -16,17 +16,16 @@ pub enum Plane {
     Bar,
     BarGlass,
     Top,
-    Tools,
 }
 
 impl Plane {
-    pub const ALL: &'static [Plane] = &[Plane::Side, Plane::SideGlass, Plane::Bar, Plane::BarGlass, Plane::Top, Plane::Tools];
+    pub const ALL: &'static [Plane] = &[Plane::Side, Plane::SideGlass, Plane::Bar, Plane::BarGlass, Plane::Top];
 
     pub fn layer(self, peeking: bool) -> scene_render::Layer {
         match self {
             Plane::Side | Plane::SideGlass if peeking => scene_render::Layer::Overlay,
             Plane::Side | Plane::SideGlass | Plane::Bar => scene_render::Layer::Chrome,
-            Plane::BarGlass | Plane::Top | Plane::Tools => scene_render::Layer::Window,
+            Plane::BarGlass | Plane::Top => scene_render::Layer::Window,
         }
     }
 }
@@ -94,6 +93,7 @@ impl Painter<'_> {
             Ink::Quiet => self.colour(self.c.shell_quiet_ink),
             Ink::Faint => self.colour(self.c.shell_faint_ink),
             Ink::Tint => self.cx.tokens.lens.face(LensFaceRole::Tint).ink.into(),
+            Ink::Danger => self.colour(self.c.negative_ink),
         }
     }
 
@@ -111,6 +111,7 @@ impl Painter<'_> {
             Ctl::Play => transport.is_some_and(|t| t.can_play),
             Ctl::Speed => transport.is_some_and(|t| t.open),
             Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Zoom | Ctl::Timeline => self.model.timeline.as_ref().is_some_and(|t| t.enabled),
+            Ctl::ResetLayout => self.model.bar.page_actions == super::PageActions::Arranging { reset: true },
             _ => true,
         }
     }
@@ -178,7 +179,7 @@ impl Painter<'_> {
             match &self.laid.items[k].kind {
                 Kind::Control(Ctl::Play, _) => top = true,
                 Kind::Control(_, skin) if skin.glass.is_some() => glass = true,
-                Kind::Joined | Kind::Brand(_) => glass = true,
+                Kind::Joined | Kind::Split | Kind::Brand(_) => glass = true,
                 _ => {}
             }
             up = self.laid.items[k].parent;
@@ -187,7 +188,6 @@ impl Painter<'_> {
         match placed.zone {
             Zone::Side if glass || current_tint => Plane::SideGlass,
             Zone::Side => Plane::Side,
-            Zone::Tools => Plane::Tools,
             Zone::Bar if top => Plane::Top,
             Zone::Bar | Zone::Caption if glass => Plane::BarGlass,
             Zone::Bar | Zone::Caption => Plane::Bar,
@@ -221,10 +221,18 @@ impl Painter<'_> {
         }
         match &placed.kind {
             Kind::Box | Kind::Region(_) | Kind::Slot(_) | Kind::Slider | Kind::Timeline => {}
-            Kind::Joined => {
+            Kind::Joined | Kind::Split => {
                 let r = self.r(placed.rect);
-                let radius = if placed.zone == Zone::Tools { self.c.bar_chip_radius * self.s } else { half(r.height()) };
-                self.lens(&mut out.b, key, r, radius, Face::Plain, 1.0, self.face_shadow(Face::Plain, false), self.frosted());
+                let face = if placed.kind == Kind::Split { Face::Tint } else { Face::Plain };
+                self.lens(&mut out.b, key, r, half(r.height()), face, 1.0, self.face_shadow(face, false), self.frosted());
+            }
+            Kind::Dot(dot) => {
+                let r = self.r(placed.rect);
+                let fill = match dot {
+                    super::Dot::Busy => self.ink(Ink::Quiet),
+                    super::Dot::Refused => self.colour(self.c.negative_ink),
+                };
+                out.b.rect(key, r, &RectStyle::fill(fill).radius(half(r.height())));
             }
             Kind::Hidden(ctl) => {
                 let shown = self.look.hovered == Some(*ctl) || self.look.focused == Some(*ctl);
@@ -303,10 +311,8 @@ impl Painter<'_> {
                 out.b.rect(key, rect, &RectStyle::fill(fill).radius(radius));
             }
         }
-        let selected = match (ctl, &self.model.tools) {
-            (Ctl::Tool(super::Tool::Camera(at)), Some(tools)) => tools.camera.is_some_and(|(mode, _)| mode == at),
-            (Ctl::Tool(super::Tool::Overlays), Some(tools)) => tools.overlays,
-            (Ctl::Tool(super::Tool::Mute), Some(tools)) => tools.muted == Some(true),
+        let selected = match (ctl, &self.model.bar.tools) {
+            (Ctl::Tool(tool), Some(tools)) => tools.selected(tool),
             _ => false,
         };
         if selected {
