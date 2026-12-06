@@ -3206,7 +3206,7 @@ impl Shell {
         }
         let branch = self.app.campaigns().shown().map(|(_, branch)| branch.id);
         let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native());
-        let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).and_then(|live| crate::details::reading::Handle::over(&live));
+        let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).map(|live| crate::details::reading::Handle::over(&live));
         let mut retired = Vec::new();
         let jobs = self.tables.follow(self.app.details(), &mut retired, &handle);
         for widget in retired {
@@ -3265,7 +3265,7 @@ impl Shell {
             move || {
                 let live = match held {
                     Some(live) => Ok(live),
-                    None => reader.native().live(branch_id).and_then(|live| crate::details::reading::Handle::over(&live).map(Arc::new).ok_or_else(|| crate::native::NOT_BAKED.to_owned())),
+                    None => reader.native().live(branch_id).map(|live| Arc::new(crate::details::reading::Handle::over(&live))),
                 };
                 match live {
                     Ok(live) => Done::ArmyDetail { id, ticket, result: crate::details::army::read_detail(live.live(), &kind), live: Some(live) },

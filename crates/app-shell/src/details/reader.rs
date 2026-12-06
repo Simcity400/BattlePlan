@@ -603,7 +603,7 @@ pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> Ran
     let title = title(&job.endpoint).unwrap_or("");
     let handle = match job.handle.clone() {
         Some(handle) => Ok(handle),
-        None => branch().and_then(|live| Handle::over(&live).map(Arc::new).ok_or_else(|| NO_READER.to_owned())),
+        None => branch().map(|live| Arc::new(Handle::over(&live))),
     };
     match handle {
         Ok(handle) if job.endpoint == super::factory_parts::DETAIL => {
@@ -748,7 +748,7 @@ mod tests {
         let new_path = folder.0.join("native.battleplan");
         dashboard_base::test_fixtures::bakeable_native_recording(&new_path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         let opened = crate::native::Native::open(&new_path, crate::native::campaign(&new_path).unwrap(), &app_state::session::Joins::new()).unwrap();
-        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
         for hour in [0, 11, 23, 36, 47] {
             let mut subjects: Vec<(&str, String)> = SUBJECTS.iter().map(|(endpoint, subject)| (*endpoint, (*subject).to_owned())).collect();
             for (descriptor, endpoint, prefix) in [(&CONTRACTS, MARKET, "contract:"), (&REQUESTS, MARKET, "request:"), (&INVENTORY, MARKET, "inventory:"), (&LOSSES, AIR, ""), (&OCCUPATION_RESERVE, RESERVE, "")] {

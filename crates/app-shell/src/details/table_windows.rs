@@ -393,7 +393,7 @@ mod tests {
             let _ = details.step(DetailsEvent::Open(opening(endpoint, subject, 30, &shown)));
             let id = details.top().unwrap().id;
             let mut windows = TableWindows::default();
-            let handle = |_: &Window| Handle::over(&live);
+            let handle = |_: &Window| Some(Handle::over(&live));
             let jobs = windows.follow(&details, &mut Vec::new(), &handle);
             assert_eq!(jobs.len(), 1, "{endpoint}: one ask for the first picture");
             for job in jobs {
@@ -421,7 +421,7 @@ mod tests {
     fn every_value_a_window_shows_equals_the_dashboard_dataset_it_comes_from_at_a_spread_of_hours() {
         let held = folder("detail-dual");
         let opened = opened(&held.0);
-        let handle = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        let handle = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
         let live = opened.native.live(opened.recording.branches[0].id).unwrap();
         let ask = |instance: dataset::Instance, hour: i32| live.answer(&[Ask { instance, at: live.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).map(|answer| answer.state);
         let on_reader = |instance: dataset::Instance, hour: i32| handle.read(&[instance], hour).remove(0).unwrap_or_else(|why| panic!("{hour}: the reader answers the dataset: {why:?}"));

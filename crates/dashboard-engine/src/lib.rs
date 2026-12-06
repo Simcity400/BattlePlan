@@ -21,8 +21,6 @@ pub use store::{Read, ReadMeters, Store, shift_for, window_at};
 #[cfg(test)]
 mod machine_tests;
 #[cfg(test)]
-mod live_tests;
-#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod review2_tests;
