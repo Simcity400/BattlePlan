@@ -9,14 +9,11 @@ use dashboard_effects::ScriptedEffects;
 use dashboard_text::subunit_requirements::Content as SubUnitSheets;
 use serde::Serialize;
 use std::collections::BTreeMap;
-#[cfg(any(test, feature = "export-types"))]
-use ts_rs::TS;
 
 #[cfg(test)]
 mod tests;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EntityStat {
     #[doc = " The game's label for the stat; a plain one where the game labels it only in a state's own tooltip."]
@@ -28,7 +25,6 @@ pub struct EntityStat {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EntityStats {
     pub kind: EntityKind,
@@ -40,7 +36,6 @@ pub struct EntityStats {
     pub warnings: Vec<String>,
 }
 
-crate::reply_warnings!(EntityStats);
 
 type Metadata = [(&'static str, &'static str, bool)];
 

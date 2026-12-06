@@ -35,7 +35,6 @@ content-reader-country-names = { workspace = true, features = ["test-support"] }
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-air = { workspace = true, features = ["layout-fixtures", "test-support"] }
@@ -50,7 +49,6 @@ content-reader-country-names = { workspace = true, features = ["test-support"] }
 content-reader-key-names = { workspace = true, features = ["test-support"] }
 content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
 content-reader-regions = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-air = { workspace = true, features = ["layout-fixtures", "test-support"] }

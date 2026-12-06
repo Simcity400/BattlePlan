@@ -23,7 +23,7 @@ fn the_program_reads_a_recorded_table_as_json_and_csv() {
     let _ = std::fs::remove_dir_all(&root.0);
     std::fs::create_dir_all(&root.0).unwrap();
     let recording = root.0.join("invented.battleplan");
-    dashboard_base::test_fixtures::bakeable_native_recording(&recording, b"data-cli-campaign", 48);
+    dashboard_base::test_fixtures::fixture_recording(&recording, b"data-cli-campaign", 48);
     let recording = recording.display().to_string();
 
     let first = battleplan(&["data", "read", &recording, "world.factories", "--hour", "30"]);

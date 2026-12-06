@@ -1,4 +1,3 @@
-use dashboard_base::SourceKey;
 use viewer_playback::on_reader::OnReader;
 use dashboard_core::{
     map_settings::{Store, campaign_key},
@@ -9,6 +8,12 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SourceKey {
+    pub source_id: String,
+    pub revision: String,
+}
 
 pub(crate) struct Source {
     pub(crate) key: SourceKey,

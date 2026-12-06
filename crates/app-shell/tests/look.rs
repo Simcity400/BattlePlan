@@ -50,7 +50,7 @@ impl Run {
 
     fn recording(&self, name: &str) -> String {
         let path = self.data("Recordings").join(format!("{name}.battleplan"));
-        dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         path.to_string_lossy().into_owned()
     }
 

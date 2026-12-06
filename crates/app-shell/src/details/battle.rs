@@ -1460,7 +1460,7 @@ mod tests {
         let folder = Folder(std::env::temp_dir().join(format!("bp-battle-logs-{}", std::process::id())));
         std::fs::create_dir_all(&folder.0).unwrap();
         let path = folder.0.join("native.battleplan");
-        dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let branch = opened.recording.branches[0].id;
         let logs = opened.native.live(branch).unwrap();

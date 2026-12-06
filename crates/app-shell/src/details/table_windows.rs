@@ -340,14 +340,14 @@ mod tests {
         folder
     }
 
-    fn written(folder: &Path, native: bool) -> PathBuf {
-        let path = folder.join(if native { "native.battleplan" } else { "old.battleplan" });
-        dashboard_base::test_fixtures::bakeable_details_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, native);
+    fn written(folder: &Path) -> PathBuf {
+        let path = folder.join("native.battleplan");
+        dashboard_base::test_fixtures::fixture_details_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
         path
     }
 
     fn opened(folder: &Path) -> crate::native::Opened {
-        let path = written(folder, true);
+        let path = written(folder);
         crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &Joins::new()).unwrap()
     }
 

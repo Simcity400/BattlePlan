@@ -42,7 +42,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let folder = Folder(std::env::temp_dir().join(format!("bp-special-project-window-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("native.battleplan");
-    dashboard_base::test_fixtures::bakeable_projects_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
+    dashboard_base::test_fixtures::fixture_projects_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
     let opened = app_shell::native::Native::open(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
     let branch = opened.recording.branches[0].id;
     let shared = opened.native.live(branch).unwrap();
@@ -216,7 +216,7 @@ fn a_factory_parts_window_reads_once_shows_the_bars_counts_and_every_recorded_pa
     let folder = Folder(std::env::temp_dir().join(format!("bp-factory-parts-window-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("native.battleplan");
-    dashboard_base::test_fixtures::bakeable_projects_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
+    dashboard_base::test_fixtures::fixture_projects_recording(&path, dashboard_core::test_fixtures::CAMPAIGN);
     let opened = app_shell::native::Native::open(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
     let branch = opened.recording.branches[0].id;
     let shared = opened.native.live(branch).unwrap();

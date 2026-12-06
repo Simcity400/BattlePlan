@@ -132,7 +132,7 @@ pub fn fixture() -> Arc<OnReader> {
     Arc::clone(RECORDING.get_or_init(|| {
         let path = std::env::temp_dir().join(format!("bp-viewer-reader-{}.battleplan", std::process::id()));
         let campaign = dashboard_core::test_fixtures::CAMPAIGN;
-        dashboard_base::test_fixtures::bakeable_native_recording(&path, campaign, 48);
+        dashboard_base::test_fixtures::fixture_recording(&path, campaign, 48);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         let recorded = Arc::new(Recorded::from_bytes(bytes, campaign.to_vec()).unwrap());

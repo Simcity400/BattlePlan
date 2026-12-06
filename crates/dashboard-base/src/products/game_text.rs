@@ -1,14 +1,11 @@
 use content_reader_localisation::localisation::Piece;
 use dashboard_effects::effect_description::{EntityKind as Marked, Span, spans};
 use serde::{Deserialize, Serialize};
-#[cfg(any(test, feature = "export-types"))]
-use ts_rs::TS;
 
 #[cfg(test)]
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum EntityKind {
     Equipment,
@@ -33,7 +30,6 @@ impl From<Marked> for EntityKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(any(test, feature = "export-types"), derive(TS))]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum GameRun {
     #[doc = " Text in the game's colour code `tone`; null is the default colour."]

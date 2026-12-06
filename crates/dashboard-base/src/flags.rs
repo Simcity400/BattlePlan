@@ -430,10 +430,6 @@ impl Flags {
         Ok(Self::of(layers, cells))
     }
 
-    pub fn for_source(source: &crate::Source, options: &content_reader_layers::ResolveOptions) -> io::Result<Self> {
-        Self::read(source.content(options)?.as_ref())
-    }
-
     pub fn of(layers: content_reader_layers::ResolvedLayers, cells: [[u32; 2]; 3]) -> Self {
         Self { layers, cells, files: Arc::new(FlagFiles::default()) }
     }

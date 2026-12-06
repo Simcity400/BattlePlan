@@ -62,7 +62,7 @@ fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what
     let folder = Folder(std::env::temp_dir().join(format!("bp-export-map-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("campaign.battleplan");
-    dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+    dashboard_base::test_fixtures::fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
     let recorded = Arc::new(Recorded::open_path(&path).unwrap());
     let [branch] = recorded.reader().branches().branches.iter().map(|branch| branch.id).collect::<Vec<_>>()[..] else { panic!("the campaign is one history") };
     let ten = frame(0, 10, 0.0, vec![participant(&recorded, branch, 10, None, 0.0)]);
