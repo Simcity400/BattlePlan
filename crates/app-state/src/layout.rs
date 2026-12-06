@@ -296,23 +296,6 @@ pub enum Change {
     Settings(Placement),
 }
 
-pub const LIVE_WINDOW: &str = "window";
-pub const LIVE_WINDOWS: [(&str, u32); 3] = [("month", 31), ("quarter", 92), ("year", 365)];
-pub const FROM_START: &str = "start";
-pub const VALUE_AXIS: &str = "axis";
-pub const CUSTOM_AXIS: &str = "custom";
-const OLD_PLAYBACK: &str = "playback";
-const OLD_DAYS: &str = "days";
-const OLD_RECENT: &str = "Recent window";
-const AXIS_BOUNDS: [&str; 2] = ["from", "to"];
-
-pub fn live_window(playback: Option<&str>, days: Option<u32>) -> &'static str {
-    match (playback, days) {
-        (Some(OLD_RECENT), Some(days)) => LIVE_WINDOWS.iter().find(|(_, most)| days <= *most).map_or(LIVE_WINDOWS[LIVE_WINDOWS.len() - 1].0, |(key, _)| key),
-        _ => FROM_START,
-    }
-}
-
 pub const NEW_PAGE: &str = "New Page";
 pub const DEFAULT_LAYOUT: &str = "Default";
 pub const UNSUPPORTED_TIME: &str = "This widget doesn’t offer that time mode. Choose one from its time menu.";
@@ -440,30 +423,6 @@ impl Catalogue {
             .iter()
             .filter(|option| fixed_keys.contains(option.name.as_str()))
             .all(|option| placement.options.get(&option.name) == Some(&option.kind.default_value()))
-    }
-
-    pub fn migrated(&self, mut document: PagesDocument) -> PagesDocument {
-        for placement in document.pages.iter_mut().flat_map(|page| page.layouts.iter_mut()).flat_map(|layout| layout.placements.iter_mut()) {
-            let Some(entry) = self.view(&placement.view) else { continue };
-            let offers = |name: &str| entry.options.iter().any(|option| option.name == name);
-            if offers(LIVE_WINDOW) && !offers(OLD_PLAYBACK) && placement.options.contains_key(OLD_PLAYBACK) {
-                let playback = match placement.options.remove(OLD_PLAYBACK) {
-                    Some(OptionValue::Choice(chosen)) => Some(chosen),
-                    _ => None,
-                };
-                let days = match placement.options.remove(OLD_DAYS) {
-                    Some(OptionValue::Count(days)) => days,
-                    _ => None,
-                };
-                placement.options.insert(LIVE_WINDOW.to_owned(), OptionValue::Choice(live_window(playback.as_deref(), days).to_owned()));
-            }
-            let bounded = AXIS_BOUNDS.iter().any(|bound| matches!(placement.options.get(*bound), Some(OptionValue::Number(Some(_)))));
-            if offers(VALUE_AXIS) && bounded && !placement.options.contains_key(VALUE_AXIS) {
-                placement.options.insert(VALUE_AXIS.to_owned(), OptionValue::Choice(CUSTOM_AXIS.to_owned()));
-            }
-            placement.options.retain(|name, _| offers(name));
-        }
-        document
     }
 
     pub fn placement(&self, view: &ViewRef, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
@@ -735,98 +694,9 @@ impl PagesDocument {
     }
 }
 
-const RACE: &str = "race";
-const MIX: &str = "mix";
-const MIXED_BARS: &[&str] = &["army-size", "factories", "air-force-size", "navy-size", "nuclear-arsenal", "naval-losses"];
-const RETIRED_VIEWS: &[(&str, &str, &str)] = &[("air-kills-losses", "paired", "butterfly")];
-const ONE_ROW_TO_MANY: &[(&str, &str, &str)] = &[("idea-timeline", "category", "categories")];
-
-pub fn layout_page_label(page: &str, layout: &str) -> String {
-    format!("{page} · {layout}")
-}
-
-impl PagesDocument {
-    fn pages_from_layouts(&mut self) {
-        let mut pages: Vec<Page> = Vec::with_capacity(self.pages.len());
-        let held = std::mem::take(&mut self.pages);
-        let mut taken: BTreeSet<String> = held.iter().map(|page| page.id.0.clone()).collect();
-        for mut page in held {
-            let current = page.current;
-            let extra: Vec<Layout> = page.layouts.iter().filter(|layout| layout.id != current).cloned().collect();
-            page.layouts.retain(|layout| layout.id == current);
-            let label = page.label.clone();
-            pages.push(page);
-            for layout in extra {
-                let id = (1..).map(|n| format!("page-{n}")).find(|id| !taken.contains(id)).expect("some page number is free");
-                taken.insert(id.clone());
-                pages.push(Page { id: PageId(id), label: layout_page_label(&label, &layout.name), current: layout.id, layouts: vec![layout] });
-            }
-        }
-        self.pages = pages;
-    }
-
-    fn rows_from_one_row(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements {
-            for &(_, was, now) in ONE_ROW_TO_MANY.iter().filter(|(kind, ..)| placement.view.kind == *kind) {
-                match placement.options.remove(was) {
-                    Some(OptionValue::Row(Some(key))) => {
-                        placement.options.insert(now.to_owned(), OptionValue::Rows(vec![key]));
-                    }
-                    Some(OptionValue::Row(None)) | None => {}
-                    Some(other) => {
-                        placement.options.insert(was.to_owned(), other);
-                    }
-                }
-            }
-        }
-    }
-
-    fn retire_views(&mut self) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements {
-            if let Some(&(_, _, now)) = RETIRED_VIEWS.iter().find(|(kind, was, _)| placement.view.kind == *kind && placement.view.view == *was) {
-                placement.view.view = now.to_owned();
-            }
-        }
-    }
-
-    fn at_one_moment(&mut self, shows_one: impl Fn(&ViewRef) -> bool) {
-        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
-        for placement in placements.filter(|placement| shows_one(&placement.view)) {
-            placement.time = match placement.time {
-                TimeMode::Range { to, .. } => TimeMode::Pin(to),
-                TimeMode::Campaign => TimeMode::Follow,
-                time => time,
-            };
-        }
-    }
-}
-
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
     const VERSION: u32 = 7;
-    const OLDEST: u32 = 1;
-
-    fn upgraded(mut self, from: u32) -> Self {
-        if from < 5 {
-            self.rows_from_one_row();
-        }
-        if from < 4 {
-            self.retire_views();
-        }
-        if from < 2 {
-            self.at_one_moment(|view| view.view == RACE);
-        }
-        if from < 3 {
-            self.at_one_moment(|view| view.view == MIX && MIXED_BARS.contains(&view.kind.as_str()));
-        }
-        if from < 6 {
-            self.pages_from_layouts();
-        }
-        self
-    }
-
     fn check(&self) -> Result<(), Refusal> {
         let broken = |what: &str| Err(Refusal(format!("The pages and layouts document is inconsistent: {what}.")));
         let mut pages = BTreeSet::new();

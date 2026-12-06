@@ -679,10 +679,6 @@ mod tests {
             assert_eq!(window.kind, OptionKind::Choice { choices: ["start", "year", "quarter", "month"].map(str::to_owned).to_vec(), default: "start".into() }, "{:?}: a new line chart grows from the campaign start", entry.view);
             assert!(!entry.options.iter().any(|option| option.name == views::chart::PLAYBACK || option.name == "days"), "{:?}: the old window options left the gear", entry.view);
         }
-        let old: Vec<(&str, u32)> = app_state::layout::LIVE_WINDOWS.to_vec();
-        assert_eq!(old, views::chart::WINDOW_DAYS.to_vec(), "the saved-widget migration rounds up to the windows the views offer");
-        assert_eq!(app_state::layout::LIVE_WINDOW, views::chart::WINDOW.name);
-        assert_eq!((app_state::layout::VALUE_AXIS, app_state::layout::CUSTOM_AXIS), (views::chart::AXIS.name, views::chart::CUSTOM));
         let year = std::collections::BTreeMap::from([(views::chart::WINDOW.name.to_owned(), OptionValue::Choice(views::chart::YEAR.to_owned()))]);
         let view = app_state::layout::ViewRef { kind: "army-size".into(), view: "lines".into() };
         assert_eq!(super::window_label(&view, &year, TimeMode::Follow).as_deref(), Some("Year"), "the time chip reads Live · Year");
