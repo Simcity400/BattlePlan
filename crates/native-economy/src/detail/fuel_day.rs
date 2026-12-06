@@ -7,7 +7,7 @@ use dataset::Arg;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_core::{Fixed, TextValue, Value};
 
 use crate::fuel::FUEL_SCALE_BITS;
 use crate::fuel_consumers::DECIMALS as GAIN_DECIMALS;
@@ -265,12 +265,7 @@ pub fn named(names: &Names, literal: &str) -> TextValue {
 }
 
 pub fn localised(names: &Names, literal: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
-    let shown = match names.format(literal, args) {
-        Ok(Some(name)) => name,
-        Ok(None) => literal.to_owned(),
-        Err(why) => return TextValue::NotRecorded(reason(&why)),
-    };
-    Text::new(shown).map_or_else(|_| TextValue::NotRecorded(reason(NAME_UNREAD)), TextValue::Known)
+    names.text_with(literal, args)
 }
 
 impl FuelDay {

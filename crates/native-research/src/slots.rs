@@ -477,7 +477,7 @@ pub(crate) fn resolve_technology(
         Ok(Some(details)) => {
             let name = match details.name_key {
                 Ok(key) => names.text(&key),
-                Err(why) => TextValue::NotRecorded(reason(&why)),
+                Err(why) => keyed(token, &why),
             };
             let art = match details.icon {
                 Ok(Some(sprite)) => Cell::Art(dataset::art::sprite(&sprite, short_of(token, &name))),
@@ -510,9 +510,13 @@ pub(crate) fn resolve_technology(
         }
         Err(why) => {
             let nr = TextValue::NotRecorded(reason(&why));
-            TechResolution { name: nr.clone(), art: Cell::Empty, folder_key: Cell::Text(nr.clone()), folder_name: Cell::Text(nr), folder_ordinal: None }
+            TechResolution { name: keyed(token, &why), art: Cell::Empty, folder_key: Cell::Text(nr.clone()), folder_name: Cell::Text(nr), folder_ordinal: None }
         }
     }
+}
+
+fn keyed(token: &str, why: &str) -> TextValue {
+    Text::new(token).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: widget_core::Bound::Partial })
 }
 
 pub fn folders_columns() -> Vec<Column> {
@@ -1285,6 +1289,8 @@ pub(crate) mod tests {
                     folder: Ok(Some("zz_optics_folder".to_owned())),
                     icon: Ok(Some("GFX_zz_optic_relay_medium".to_owned())),
                 })),
+                "zz_coil_unnamed" => Ok(Some(TechnologyDetails { name_key: Err("The technology names no localisation key".to_owned()), folder: Ok(None), icon: Ok(None) })),
+                "zz_refused" => Err("The technology table was refused".to_owned()),
                 _ => Ok(None),
             }
         }
@@ -1431,6 +1437,16 @@ pub(crate) mod tests {
             span: Span::new(0, 49).unwrap(),
             witnessed: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_technology_the_names_cannot_name_shows_its_token_saying_why() {
+        let defs = Definitions::with_source(Arc::new(TestDefs { sprites: Vec::new() }));
+        let no_localisation = Names::default();
+        let name = |token: &str| resolve_technology(&no_localisation, &defs, &HashMap::new(), token, None).name;
+        assert_eq!(name("zz_optic_relay"), TextValue::Known(Text::new("zz_optic_relay_eq").unwrap()), "a recording holding no localisation shows the name key");
+        assert!(matches!(name("zz_coil_unnamed"), TextValue::Partial { text, reason, .. } if text.as_str() == "zz_coil_unnamed" && reason.as_str().contains("names no localisation key")), "{:?}", name("zz_coil_unnamed"));
+        assert!(matches!(name("zz_refused"), TextValue::Partial { text, reason, .. } if text.as_str() == "zz_refused" && reason.as_str().contains("refused")), "{:?}", name("zz_refused"));
     }
 
     #[test]

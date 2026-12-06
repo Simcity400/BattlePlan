@@ -41,7 +41,6 @@ enum Backing {
 }
 
 const NOT_MADE: &str = "The recording's names could not be read";
-const NONE_HELD: &str = "This recording holds no localisation";
 const NO_KEY: &str = "The name's key is not recorded";
 
 impl fmt::Debug for Backing {
@@ -132,17 +131,14 @@ impl Names {
     }
 
     pub fn text_with(&self, key: &str, args: &[(&str, Arg<'_>)]) -> TextValue {
+        let Ok(raw) = Text::new(key) else { return missing(NO_KEY) };
         match self.format(key, args) {
-            Ok(Some(name)) => match Text::new(name.as_str()) {
-                Ok(text) => TextValue::Known(text),
-                Err(_) => missing("This recording holds a blank localised name."),
-            },
-            Ok(None) if self.holds_none() => missing(NONE_HELD),
-            Ok(None) => Text::new(key).map_or_else(|_| missing(NO_KEY), TextValue::Known),
-            Err(why) => match self.elided(key, args) {
-                Some(text) => TextValue::Partial { text, reason: Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason")), bound: Bound::Partial },
-                None => missing(&why),
-            },
+            Ok(Some(name)) => Text::new(name.as_str()).map_or(TextValue::Known(raw), TextValue::Known),
+            Ok(None) => TextValue::Known(raw),
+            Err(why) => {
+                let reason = Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
+                TextValue::Partial { text: self.elided(key, args).unwrap_or(raw), reason, bound: Bound::Partial }
+            }
         }
     }
 
@@ -150,12 +146,8 @@ impl Names {
         match self.format(key, &[]) {
             Ok(Some(text)) if !text.trim().is_empty() => text,
             Ok(_) => key.to_owned(),
-            Err(_) => self.elided(key, &[]).map_or_else(|| widget_core::missing::DASH.to_owned(), |text| text.as_str().to_owned()),
+            Err(_) => self.elided(key, &[]).map_or_else(|| key.to_owned(), |text| text.as_str().to_owned()),
         }
-    }
-
-    fn holds_none(&self) -> bool {
-        matches!(&self.held().backing, Backing::Map(entries) if entries.is_empty())
     }
 
     fn elided(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<Text> {
@@ -194,9 +186,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_is_its_localisation_or_its_key_where_the_localisation_has_no_entry_and_not_recorded_where_none_is_held() {
+    fn a_name_is_its_localisation_or_else_its_raw_key_even_where_no_localisation_is_held() {
         let mut names = Names::default();
-        assert!(matches!(names.text("zz_carbine"), TextValue::NotRecorded(_)), "a table holding no localisation knows no name, never the key");
+        assert_eq!(names.text("zz_carbine"), TextValue::Known(Text::new("zz_carbine").unwrap()), "a table holding no localisation shows the key, as the game does");
         names.insert("zz_carbine", "Zed Carbine");
         assert_eq!(names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()));
 
@@ -208,7 +200,7 @@ mod tests {
 
         let unavailable = Names::unavailable("localisation withheld");
         let withheld = unavailable.text("zz_carbine");
-        assert!(matches!(&withheld, TextValue::NotRecorded(reason) if reason.as_str() == "localisation withheld"), "{withheld:?}");
+        assert!(matches!(&withheld, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_carbine" && reason.as_str() == "localisation withheld"), "localisation that cannot be read shows the key, saying why: {withheld:?}");
 
         let digest_of = |n: &Names| {
             let mut h = blake3::Hasher::new();
@@ -222,14 +214,14 @@ mod tests {
     }
 
     #[test]
-    fn a_label_is_its_localisation_else_its_raw_key_as_the_game_shows_it_and_a_dash_only_without_localisation() {
+    fn a_label_is_its_localisation_else_its_raw_key_as_the_game_shows_it() {
         let mut names = Names::default();
         names.insert("ZZ_POWER", "Quorl power");
         names.insert("ZZ_BLANK", "  ");
         assert_eq!(names.label("ZZ_POWER"), "Quorl power");
         assert_eq!(names.label("ZZ_SUPPORT"), "ZZ_SUPPORT", "a key the localisation holds no entry for shows its raw id");
         assert_eq!(names.label("ZZ_BLANK"), "ZZ_BLANK", "a blank entry draws its raw id rather than an empty label");
-        assert_eq!(Names::unavailable("localisation withheld").label("ZZ_POWER"), widget_core::missing::DASH, "with no localisation recorded the label is not known at all");
+        assert_eq!(Names::unavailable("localisation withheld").label("ZZ_POWER"), "ZZ_POWER", "with no localisation recorded the label is its raw key");
         struct Scripted;
         impl NameSource for Scripted {
             fn lookup(&self, _: &str) -> Result<Option<String>, String> {
@@ -262,18 +254,18 @@ mod tests {
     }
 
     #[test]
-    fn a_name_with_arguments_is_whole_partial_with_the_reason_or_not_recorded() {
+    fn a_name_with_arguments_is_whole_or_its_key_partial_with_the_reason() {
         let names = Names::with_source(Arc::new(Templates));
         assert_eq!(names.text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]), TextValue::Known(Text::new("Held by Quorl").unwrap()));
         let refused = names.text_with("ZZ_HELD_BY", &[("WHO", Arg::Int(3))]);
-        assert!(matches!(&refused, TextValue::NotRecorded(reason) if reason.as_str().contains("takes WHO")), "{refused:?}");
+        assert!(matches!(&refused, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZ_HELD_BY" && reason.as_str().contains("takes WHO")), "a template that cannot be filled shows its key, saying why: {refused:?}");
         assert_eq!(names.text_with("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]), TextValue::Known(Text::new("ZZ_ABSENT").unwrap()), "a template the localisation has no entry for is its key, as the game shows it");
         assert!(matches!(names.text_with("", &[("WHO", Arg::Text("Quorl"))]), TextValue::NotRecorded(_)));
 
         let mut finished = Names::default();
         finished.insert("ZZ_HELD_BY", "Held by $WHO$");
         let unformatted = finished.text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]);
-        assert!(matches!(&unformatted, TextValue::NotRecorded(reason) if reason.as_str().contains("not templates")), "a finished name is never passed off as the filled template: {unformatted:?}");
+        assert!(matches!(&unformatted, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZ_HELD_BY" && reason.as_str().contains("not templates")), "a finished name is never passed off as the filled template: {unformatted:?}");
         assert_eq!(finished.text_with("ZZ_HELD_BY", &[]), finished.text("ZZ_HELD_BY"));
 
         struct Plain;
@@ -296,6 +288,6 @@ mod tests {
         let scripted = Names::with_source(Arc::new(Scripted)).text("ZZ_SCRIPTED");
         assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "\u{2026} Carbine" && reason.as_str().contains("[Root.GetName]")), "the text around a scripted expression shows, partial, never the key: {scripted:?}");
         let plain = Names::with_source(Arc::new(Plain)).text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]);
-        assert!(matches!(&plain, TextValue::NotRecorded(reason) if reason.as_str().contains("cannot fill the template")), "a source without a formatter refuses by name: {plain:?}");
+        assert!(matches!(&plain, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZ_HELD_BY" && reason.as_str().contains("cannot fill the template")), "a source without a formatter shows the key and says why: {plain:?}");
     }
 }
