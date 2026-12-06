@@ -4282,7 +4282,6 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
         let nodes = rows(snapshot);
         nodes.iter().any(|(role, name, _)| role == "Row" && name == app_shell::missing::NOT_RECORDED) && nodes.iter().any(|(role, name, value)| role == "Cell" && name == "Progress" && value == progress)
     };
-    let spoken = |snapshot: &Value, text: &str| labels(snapshot).iter().any(|label| label.contains(text));
 
     let steps = script([
         opened(&recording),
