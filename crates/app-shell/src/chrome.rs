@@ -171,6 +171,7 @@ pub struct Shown<'a> {
     pub row_choices: Option<&'a crate::arrange::RowChoices>,
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
+    pub map_still: Option<&'a crate::add_widgets::MapStill>,
     pub header: Option<&'a HeaderShown>,
     pub diagnostics: Option<&'a str>,
     pub draft_refused: &'a crate::settings_page::DraftRefused,
@@ -580,7 +581,8 @@ impl Chrome {
             let ctx = ui.ctx().clone();
             if analytics {
                 let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), rows: shown.row_choices, shown: shown.header.and_then(|header| header.chosen.as_ref().or(header.player.as_ref())).map(|country| country.tag.as_str()) };
-                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, shown.icon_menu, shown.pointer, &mut acts);
+                let offer = crate::add_widgets::Offer { unavailable: shown.unavailable, map: shown.map_still };
+                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), &offer, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
                         kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art, size| shown.tooltip_art.get(&kit_ui::art_key(&art.handle, size, ctx.pixels_per_point())).copied());
@@ -1963,6 +1965,7 @@ mod tests {
             row_choices: None,
             cells: None,
             unavailable,
+            map_still: None,
             header: None,
             diagnostics: None,
             draft_refused: refused,
