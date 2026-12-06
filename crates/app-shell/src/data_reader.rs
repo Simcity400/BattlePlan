@@ -185,7 +185,7 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Res
         asked
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts));
-    let live = Live::on_reader(on, catalogue::dataset, catalogue::recorded_series);
+    let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
     Ok(Opened { reading: Reading { live, identities_asked }, branch: number, span })
 }
 
