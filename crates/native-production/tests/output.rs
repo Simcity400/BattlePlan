@@ -100,9 +100,9 @@ fn names() -> Names {
     names.insert("zq_cannon_arch", "Zeqq Cannons");
     names.insert("zq_skiff_arch", "Zeqq Skiffs");
     names.insert("zq_glider_arch", "Zeqq Gliders");
-    names.insert("LEDGER_CHART_DAMAGED_CONVOYS", "Lost Convoys: $NUM|H$ (until today $UNTIL_TODAY|H$)");
-    names.insert("LEND_LEASE_DETAILS_EQUIPMENT_SUNK", "Equipment sunk since $DATE|Y$:");
-    names.insert("COMBAT_LOG_EQ_LOST_ATTR_OTHER", "Lost for other reasons: $NUM|R$");
+    names.insert("LEDGER_CHART_DAMAGED_CONVOYS", "Zeqq Convoys Gone: $NUM|H$ (so far $UNTIL_TODAY|H$)");
+    names.insert("LEND_LEASE_DETAILS_EQUIPMENT_SUNK", "Zeqq gear lost at sea from $DATE|Y$ on");
+    names.insert("COMBAT_LOG_EQ_LOST_ATTR_OTHER", "Zeqq gone some other way: $NUM|R$");
     names.insert("COMBAT_LOG_LOSS_REASON_COMBAT", "Zeqq In Combat");
     names.insert("COMBAT_LOG_LOSS_REASON_ATTRITION", "Zeqq By Attrition");
     names
