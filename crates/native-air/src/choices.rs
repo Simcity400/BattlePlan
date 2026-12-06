@@ -14,7 +14,7 @@ use widget_core::{Text, TextValue};
 use crate::missions::region_name;
 
 const REGION_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region");
-const CAUSE_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The cause's proved name, or Cause <id> (unproved) for a cause id the recording holds that no proof names").label("Cause");
+const CAUSE_NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The cause's proved name, or Cause <id> (Unproved) for a cause id the recording holds that no proof names").label("Cause");
 
 pub static LOSS_REGIONS: Descriptor = Descriptor {
     name: "air.loss-regions",
@@ -31,7 +31,7 @@ pub static LOSS_REGIONS: Descriptor = Descriptor {
 
 pub static LOSS_CAUSES: Descriptor = Descriptor {
     name: "air.loss-causes",
-    version: 1,
+    version: 2,
     title: "Causes of recorded air losses",
     shape: Shape::Table,
     key: "The recorded cause id; one row for every cause AirLossTotals holds a total for at the hour",
@@ -68,8 +68,9 @@ pub static REGION_CHOICES: Choices = Choices {
     label: "name",
     art: None,
     group: None,
-    choose: "Choose air regions",
-    find: "Find an air region",
+    choose: "Choose Air Regions",
+    find: "Find An Air Region",
+    every: Some(("Every Region", "All Regions")),
     unset: Unset::Every,
 };
 
@@ -79,8 +80,9 @@ pub static CAUSE_CHOICES: Choices = Choices {
     label: "name",
     art: None,
     group: None,
-    choose: "Choose loss causes",
-    find: "Find a loss cause",
+    choose: "Choose Loss Causes",
+    find: "Find A Loss Cause",
+    every: Some(("Every Cause", "All Causes")),
     unset: Unset::Every,
 };
 
@@ -90,7 +92,7 @@ pub const CAUSES: OptionSpec = OptionSpec { name: "causes", label: "Loss Causes"
 pub fn cause_label(cause: u32) -> String {
     match cause_name(cause) {
         Some(name) => name.to_owned(),
-        None => format!("Cause {cause} (unproved)"),
+        None => format!("Cause {cause} (Unproved)"),
     }
 }
 
@@ -124,6 +126,7 @@ pub static STRATEGIC_CHOICES: Choices = Choices {
     group: None,
     choose: "Choose regions",
     find: "Find a region",
+    every: None,
     unset: Unset::Every,
 };
 

@@ -384,6 +384,22 @@ fn a_bars_mix_saved_on_a_date_range_or_the_whole_campaign_before_version_3_reads
 }
 
 #[test]
+fn a_paired_bars_air_kills_and_losses_widget_saved_before_version_4_reads_as_its_butterfly() {
+    use crate::document::{Document, Stored};
+    let catalogue = catalogue();
+    let at = |kind: &str, view: &str, id: u32| Placement { view: ViewRef { kind: kind.into(), view: view.into() }, ..catalogue.placement(&self::view("bars"), PlacementId(id), None).unwrap() };
+    let mut doc = catalogue.document();
+    doc.pages[0].layouts[0].placements = vec![at("air-kills-losses", "paired", 1), at("air-kills-losses", "lines", 2), at("casualties", "paired", 3)];
+    let written = serde_json::to_string(&Stored(doc)).unwrap().replacen(&format!("\"version\":{}", crate::layout::PagesDocument::VERSION), "\"version\":3", 1);
+    let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
+    let views: Vec<(&str, &str)> = read.pages[0].layouts[0].placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
+    assert_eq!(views, [("air-kills-losses", "butterfly"), ("air-kills-losses", "lines"), ("casualties", "paired")], "only the retired Paired Bars view moves, once, to the Butterfly");
+    let current = serde_json::to_string(&Stored(read)).unwrap();
+    let again = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&current).unwrap().0;
+    assert_eq!(again.pages[0].layouts[0].placements[0].view.view, "butterfly");
+}
+
+#[test]
 fn a_placement_whose_view_is_gone_or_retired_is_named_unavailable() {
     let catalogue = catalogue();
     let mut placement = catalogue.placement(&view("bars"), PlacementId(1), None).unwrap();

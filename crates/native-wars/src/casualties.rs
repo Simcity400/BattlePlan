@@ -5,7 +5,7 @@ use dataset::{ART, NAME, PAINT, State, TAG};
 use game_model::casualties::{LabelEntry, disambiguate_labels, taken_total};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
+use widget_bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
 use widget_core::value::{Direction, compare_rows, ranks_zero};
@@ -20,6 +20,9 @@ pub const INCLUDE_UNKNOWN: OptionSpec = OptionSpec {
 };
 
 pub const OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES];
+pub const BUTTERFLY_OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES, views::chart::RATIO];
+pub const COUNTRY_HEAD: &str = "Country";
+pub const KNOWN_TAKEN: &str = "Casualties Taken From Known Attackers";
 const READS: &[Read] = &[Read { dataset: &CASUALTY_TOTALS, params: &[] }];
 const NO_ROW: &str = "The recording holds no reading for this country at this hour.";
 const NO_NAME: &str = "The recording holds no name for this row.";
@@ -52,22 +55,6 @@ fn combine_taken(taken: &Value, unknown: &Value, include_unknown: bool) -> Value
     match taken {
         Value::Partial { reason: why, bound, .. } => Value::partial(fixed, why.clone(), *bound),
         _ => Value::known(fixed),
-    }
-}
-
-fn sum_for_rank(left: &Value, right: &Value) -> Value {
-    if matches!(left, Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_)) {
-        return left.clone();
-    }
-    if matches!(right, Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_)) {
-        return right.clone();
-    }
-    let Some(a) = left.measured() else { return Value::NotRecorded(reason(NOT_SUMMED)) };
-    let Some(b) = right.measured() else { return Value::NotRecorded(reason(NOT_SUMMED)) };
-    let Ok(sum) = a.checked_add(b) else { return Value::NotRecorded(reason(NOT_SUMMED)) };
-    match (left, right) {
-        (Value::Partial { reason: why, bound, .. }, _) | (_, Value::Partial { reason: why, bound, .. }) => Value::partial(sum, why.clone(), *bound),
-        _ => Value::known(sum),
     }
 }
 
@@ -127,7 +114,7 @@ fn open_lower_bounds(entries: &[Entry]) -> usize {
         .count()
 }
 
-fn read_entries(table: &Table, butterfly: bool, include_unknown: bool) -> Result<Vec<Entry>, String> {
+fn read_entries(table: &Table, include_unknown: bool) -> Result<Vec<Entry>, String> {
     let col = |key: &str| table.column(key).ok_or_else(|| format!("wars.casualty-totals holds no {key} column"));
     let (taken_col, dealt_col, unknown_col) = (col(TAKEN.key)?, col(DEALT.key)?, col(UNKNOWN.key)?);
     let (name_col, paint_col, art_col, tag_col, last_col) = (table.column(NAME.key), table.column(PAINT.key), table.column(ART.key), table.column(TAG.key), table.column(LAST_HOUR.key));
@@ -142,7 +129,7 @@ fn read_entries(table: &Table, butterfly: bool, include_unknown: bool) -> Result
         let raw_unknown = value_of(table.cell(i, unknown_col), UNKNOWN_NOT_RECORDED);
         let taken = combine_taken(&raw_taken, &raw_unknown, include_unknown);
         let dealt = value_of(table.cell(i, dealt_col), NOT_SUMMED);
-        let rank = if butterfly { sum_for_rank(&raw_taken, &dealt) } else { raw_taken };
+        let rank = raw_taken;
         entries.push(Entry { key: row.key.clone(), tag, base_name, paint, art, last_hour, taken, dealt, rank });
     }
     Ok(entries)
@@ -162,7 +149,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         return Err(why.to_string());
     }
     let include_unknown = options.toggle(INCLUDE_UNKNOWN.name);
-    let all = read_entries(&state.table, butterfly, include_unknown)?;
+    let all = read_entries(&state.table, include_unknown)?;
     let chosen = options.countries(COUNTRIES.name);
     let follow_opt = options.country(FOLLOW.name);
     let mut selected: Vec<Entry> = Vec::new();
@@ -282,7 +269,20 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     let labels = disambiguate_labels(&label_entries);
 
     let mut b = if butterfly {
-        BarsBuilder::butterfly(hour, TAKEN.label, DEALT.label, Format::Integer)
+        let mut b = BarsBuilder::butterfly(hour, TAKEN.label, DEALT.label, Format::Integer);
+        b.name_header(COUNTRY_HEAD);
+        if options.toggle(views::chart::RATIO.name) {
+            b.ratio(RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS);
+        }
+        let ranked = if include_unknown { KNOWN_TAKEN } else { TAKEN.label };
+        if !include_unknown {
+            b.ordered_by(Head::Left);
+        }
+        match options.count(TOP.name).filter(|_| chosen.is_empty()) {
+            Some(n) => b.foot(&widget_bars::top_by(n, ranked)),
+            None => b.foot(&widget_bars::chosen_by(ranked)),
+        };
+        b
     } else {
         BarsBuilder::race(hour, TAKEN.label, Format::Integer)
     };
@@ -336,7 +336,7 @@ pub static BUTTERFLY: View = View {
     label: "Butterfly",
     family: Family::Bars,
     reads: READS,
-    options: OPTIONS,
+    options: BUTTERFLY_OPTIONS,
     choose: None,
     program: Program::BarsAt(project_butterfly),
 };

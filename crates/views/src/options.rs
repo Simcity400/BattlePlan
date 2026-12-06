@@ -155,6 +155,7 @@ pub struct Choices {
     pub group: Option<&'static str>,
     pub choose: &'static str,
     pub find: &'static str,
+    pub every: Option<(&'static str, &'static str)>,
     pub unset: Unset,
 }
 

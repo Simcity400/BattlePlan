@@ -217,13 +217,18 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
 
     let industry = project(&BALANCE_VIEW.options(Vec::new()).unwrap());
     assert_eq!(industry.spec.0.form, widget_bars::Form::Paired);
+    let spec = &industry.spec.0;
+    assert_eq!((spec.ratio, spec.order, spec.name_header.as_deref()), (Some((widget_bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), Some(widget_bars::Head::Left), Some("Country")), "received against sent has no better side, so its ratio is not coloured");
+    assert_eq!((spec.foot.as_deref(), spec.unit.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
     assert_eq!(side(&industry, "KRR#0", bars_col::RIGHT), value(600_000, 5), "industry is the default measure, sent on the right");
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");
 
     let fuel = project(&BALANCE_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("fuel")))]).unwrap());
     assert_eq!(side(&fuel, "KRR#0", bars_col::RIGHT), value(3_000_000, 5));
     assert_eq!(side(&fuel, "PQQ#2", bars_col::LEFT), value(3_000_000, 5));
-    assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-lease Balance", "Economy", "Bars"));
+    assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-Lease Balance", "Economy", "Butterfly"));
+    let unratioed = project(&BALANCE_VIEW.options([("ratio".to_owned(), OptionValue::Toggle(false))]).unwrap());
+    assert_eq!(unratioed.spec.0.ratio, None, "the Ratio switch turns the column off");
 }
 
 #[test]

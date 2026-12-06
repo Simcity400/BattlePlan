@@ -721,8 +721,18 @@ impl PagesDocument {
 const RACE: &str = "race";
 const MIX: &str = "mix";
 const MIXED_BARS: &[&str] = &["army-size", "factories", "air-force-size", "navy-size", "nuclear-arsenal", "naval-losses"];
+const RETIRED_VIEWS: &[(&str, &str, &str)] = &[("air-kills-losses", "paired", "butterfly")];
 
 impl PagesDocument {
+    fn retire_views(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            if let Some(&(_, _, now)) = RETIRED_VIEWS.iter().find(|(kind, was, _)| placement.view.kind == *kind && placement.view.view == *was) {
+                placement.view.view = now.to_owned();
+            }
+        }
+    }
+
     fn at_one_moment(&mut self, shows_one: impl Fn(&ViewRef) -> bool) {
         let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements.filter(|placement| shows_one(&placement.view)) {
@@ -737,10 +747,13 @@ impl PagesDocument {
 
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     const OLDEST: u32 = 1;
 
     fn upgraded(mut self, from: u32) -> Self {
+        if from < 4 {
+            self.retire_views();
+        }
         if from < 2 {
             self.at_one_moment(|view| view.view == RACE);
         }

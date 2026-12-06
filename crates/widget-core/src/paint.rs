@@ -48,6 +48,19 @@ pub fn triangle<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, up: boo
     out.b.area(key.child("right"), Area { x0: mid, x1: rect.x1, top0: tip, top1: base, bottom: base }, &paint);
 }
 
+pub fn sort_arrow<T: Hash + Clone>(out: &mut Out<T>, key: Key, at: Point, down: bool, cx: &Ctx<'_>) {
+    let st = &cx.styles.table;
+    let s = st.chevron_size;
+    let reach = s + f32::midpoint(s, 0.0);
+    let (tip, tail) = if down { (at.y + reach, at.y - reach) } else { (at.y - reach, at.y + reach) };
+    let back = if down { tip - s } else { tip + s };
+    let w = cx.hairline() + f32::midpoint(cx.hairline(), 0.0);
+    let ink = cx.ink(st.accent_mark);
+    out.b.line(key.child("arrow-shaft"), (Point::new(at.x, tail), Point::new(at.x, tip)), w, ink);
+    out.b.line(key.child("arrow-a"), (Point::new(at.x - s, back), Point::new(at.x, tip)), w, ink);
+    out.b.line(key.child("arrow-b"), (Point::new(at.x, tip), Point::new(at.x + s, back)), w, ink);
+}
+
 pub fn band<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, role: ColourRole, cx: &Ctx<'_>) {
     out.b.rect(key, rect, &RectStyle::fill(cx.ink(role)).radius(cx.radius(RadiusRole::Control)));
 }

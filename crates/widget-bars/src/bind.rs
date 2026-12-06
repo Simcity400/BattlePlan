@@ -6,7 +6,7 @@ use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
 use widget_core::value::{Direction, Reason, compare_rows, ranks_zero};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Readout, Who};
+use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, Head, PartSpec, RatioTone, Readout, Who};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parts {
@@ -50,6 +50,8 @@ pub struct Bind {
     pub counts: bool,
     pub segment_labels: bool,
     pub nothing: Option<Arc<str>>,
+    pub ratio: Option<(RatioTone, u8)>,
+    pub name_header: Option<Arc<str>>,
 }
 
 impl Bind {
@@ -77,6 +79,8 @@ impl Bind {
             counts: false,
             segment_labels: true,
             nothing: None,
+            ratio: None,
+            name_header: None,
         }
     }
 
@@ -115,6 +119,14 @@ impl Bind {
     pub fn opponents(value: &str, against: &str) -> Self {
         Self::new(Measure::Opponents { value: Arc::from(value), against: Arc::from(against) })
     }
+}
+
+pub fn top_by(n: u32, measure: &str) -> String {
+    format!("Top {n} By {measure}")
+}
+
+pub fn chosen_by(measure: &str) -> String {
+    format!("Chosen Countries By {measure}")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -481,6 +493,21 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let format = bind.format.clone().unwrap_or_else(|| table.columns()[l].format.clone());
             let (left, right) = (&table.columns()[l].label, &table.columns()[r].label);
             let mut b = if *stacked { BarsBuilder::stacked_pair(hour, left, right, format) } else { BarsBuilder::butterfly(hour, left, right, format) };
+            if !*stacked {
+                if let Some((tone, decimals)) = bind.ratio {
+                    b.ratio(tone, decimals);
+                }
+                if let Some(header) = &bind.name_header {
+                    b.name_header(header);
+                }
+                if bind.direction == Direction::Descending {
+                    b.ordered_by(Head::Left);
+                }
+                match (bind.top, &bind.only) {
+                    (Some(n), None) => b.foot(&top_by(n, left)),
+                    _ => b.foot(&chosen_by(left)),
+                };
+            }
             for pick in order(bind, table, l, &[r], name, chosen).0 {
                 match pick {
                     Pick::Row(i) => {

@@ -195,7 +195,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
 
 const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("air-force-size", &["race", "lines", "mix"]),
-    ("air-kills-losses", &["butterfly", "paired", "lines", "breakdown"]),
+    ("air-kills-losses", &["butterfly", "lines", "breakdown"]),
     ("air-superiority", &["region", "timeline", "timeline-sides"]),
     ("army-size", &["race", "lines", "mix", "breakdown"]),
     ("autonomy", &["meters", "lines"]),
@@ -681,7 +681,7 @@ mod tests {
         use app_state::layout::TimeKind::{Campaign, Follow, Pin, Range};
         let built = super::build();
         let times = |kind: &str, view: &str| built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).map(|entry| entry.times.clone()).unwrap_or_else(|| panic!("{kind}/{view} is catalogued"));
-        for (kind, view) in [("army-size", "lines"), ("casualties", "butterfly"), ("air-force-size", "lines"), ("air-kills-losses", "paired"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("naval-supremacy", "shares"), ("territory", "share"), ("territory", "lines"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix")] {
+        for (kind, view) in [("army-size", "lines"), ("casualties", "butterfly"), ("air-force-size", "lines"), ("air-kills-losses", "butterfly"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("naval-supremacy", "shares"), ("territory", "share"), ("territory", "lines"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix")] {
             assert_eq!(times(kind, view), [Follow, Campaign, Pin, Range], "{kind}/{view}: the old time menu offered Date range");
         }
         for (kind, view) in [("army-size", "race"), ("factories", "race"), ("air-force-size", "race"), ("territory", "race"), ("casualties", "race"), ("navy-size", "race"), ("occupation-trend", "race"), ("raid-tally", "race"), ("army-size", "mix"), ("factories", "mix"), ("air-force-size", "mix"), ("navy-size", "mix"), ("naval-losses", "mix")] {

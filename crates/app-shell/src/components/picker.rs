@@ -57,6 +57,7 @@ pub struct PickerConfig<'a> {
     pub gone: &'a [String],
     pub autofocus_search: bool,
     pub retry: bool,
+    pub head: Option<&'a str>,
 }
 
 pub struct ChosenCountry<'a> {
@@ -696,14 +697,27 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
         });
         ui.add_space(c.picker_empty_pad_y);
     } else if !filtered.is_empty() {
+        let lead = if config.head.is_some() { filtered.iter().take_while(|entry| entry.is_unset).count() } else { 0 };
+        if let Some(head) = config.head {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (idx, entry) in filtered.iter().enumerate().take(lead) {
+                let row = picker_row(ui, kit, config.id, entry, flags, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx));
+                if row.clicked() {
+                    picked = Some(action_of(entry));
+                }
+            }
+            ui.add_space(c.menu_separator_pad_y);
+            kit_ui::group(ui, kit, head);
+        }
         let mut scroll = egui::ScrollArea::vertical().id_salt(list_id).max_height(config.max_height).auto_shrink([false, true]);
         if let Some(target) = state.scroll_target.take() {
-            scroll = scroll.vertical_scroll_offset(target);
+            scroll = scroll.vertical_scroll_offset((target - lead as f32 * row_height).max(0.0));
         }
         let overscan = c.picker_overscan_rows_count as usize;
-        let scroll_out = scroll.show_rows(ui, row_height, filtered.len(), |ui, range| {
+        let scroll_out = scroll.show_rows(ui, row_height, filtered.len() - lead, |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let overscan_start = range.start.saturating_sub(overscan);
+            let range = range.start + lead..range.end + lead;
+            let overscan_start = range.start.saturating_sub(overscan).max(lead);
             let overscan_end = (range.end + overscan).min(filtered.len());
             record_wanted_art(ui.ctx(), filtered[overscan_start..overscan_end].iter().filter_map(|entry| entry.art.cloned()), Vec2::new(c.picker_row_flag_width, c.picker_row_flag_height));
             for idx in range {
@@ -716,7 +730,7 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
                 }
             }
         });
-        state.scroll_top = scroll_out.state.offset.y;
+        state.scroll_top = scroll_out.state.offset.y + lead as f32 * row_height;
     }
 
     ui.ctx().data_mut(|data| data.insert_temp(session_key, state));
@@ -892,6 +906,7 @@ mod tests {
                             no_match: &|q| format!("{q} isn’t in this recording at this date."),
                             gone: &[],
                             autofocus_search: false,
+                            head: None,
                             retry,
                         },
                         &entries,
@@ -957,6 +972,7 @@ mod tests {
                             no_match: &|q| format!("{q} isn’t in this recording at this date."),
                             gone: &[],
                             autofocus_search: true,
+                            head: None,
                             retry: false,
                         },
                         &entries,
@@ -1086,6 +1102,7 @@ mod tests {
                             no_match: &|q| format!("{q} isn’t in this recording at this date."),
                             gone: &[],
                             autofocus_search: true,
+                            head: None,
                             retry: false,
                         },
                         &entries,

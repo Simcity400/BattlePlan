@@ -848,6 +848,7 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
                     no_match: &|query| format!("{query} isn’t in this recording at this date."),
                     gone: &gone_notes,
                     autofocus_search: true,
+                    head: None,
                     retry: true,
                 },
                 &entries,

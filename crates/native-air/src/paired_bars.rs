@@ -6,15 +6,15 @@ use dataset::rows::reason;
 use dataset::{ART, NAME, PAINT};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Options, Population};
-use widget_bars::{BarsBuilder, BarsModel, Readout, Who};
-use widget_core::fact::printed;
+use widget_bars::{BarsBuilder, BarsModel, Head, RatioTone, Who};
 use widget_core::model::{Cell, RowKey, Table, Valid};
 use widget_core::value::{Direction, compare_rows, ranks_zero};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value, ValueKind};
+use widget_core::{Fixed, Format, TextValue, Value, ValueKind};
 
 const NOT_A_VALUE: &str = "The dataset holds no value for this row.";
 const NO_NAME: &str = "The recording holds no name for this row.";
 const LOWER_BOUND: &str = "known only as a lower bound";
+pub const COUNTRY_HEAD: &str = "Country";
 
 pub(crate) struct PairedSpec {
     pub left_col: &'static str,
@@ -24,8 +24,7 @@ pub(crate) struct PairedSpec {
     pub right_label: &'static str,
     pub unit: &'static str,
     pub format: Format,
-    pub stacked: bool,
-    pub ratio: bool,
+    pub ratio: Option<RatioTone>,
     pub no_row: &'static str,
 }
 
@@ -217,55 +216,6 @@ fn lower_bounds(table: &Table, col: usize, picks: &[Pick]) -> usize {
         .count()
 }
 
-fn exact_fixed(value: &Value) -> Option<Fixed> {
-    match value {
-        Value::Zero => Some(Fixed::ZERO),
-        Value::Known(n) => Some(n.get()),
-        Value::Partial { .. } | Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_) => None,
-    }
-}
-
-fn ratio_text(left: &Value, right: &Value) -> Option<String> {
-    let (l, r) = (exact_fixed(left)?, exact_fixed(right)?);
-    if l.units() <= 0 || r.units() < 0 {
-        return None;
-    }
-    let max_scale = l.scale().max(r.scale());
-    let lu = l.units().checked_mul(10_i128.pow(u32::from(max_scale - l.scale())))?;
-    let ru = r.units().checked_mul(10_i128.pow(u32::from(max_scale - r.scale())))?;
-    let hundredths = ru.checked_mul(100)?.checked_add(lu / 2)? / lu;
-    Some(format!("{}.{:02}", hundredths / 100, hundredths % 100))
-}
-
-fn partial_reason(left: &Value, right: &Value) -> Option<(widget_core::Reason, Bound)> {
-    for value in [right, left] {
-        match value {
-            Value::Partial { reason, bound, .. } => return Some((reason.clone(), *bound)),
-            Value::NotRecorded(reason) | Value::NotApplicable(reason) | Value::Pending(reason) => return Some((reason.clone(), Bound::Partial)),
-            Value::Zero | Value::Known(_) => {}
-        }
-    }
-    None
-}
-
-fn stacked_readout(left: &Value, right: &Value, format: &Format, ratio: Option<&str>) -> Option<Readout> {
-    let lf = printed(left, format);
-    let rf = printed(right, format);
-    if lf.look.is_missing() && rf.look.is_missing() {
-        return None;
-    }
-    let text = match ratio {
-        Some(r) => format!("{} / {} \u{00b7} {r}", rf.drawn, lf.drawn),
-        None => format!("{} / {}", rf.drawn, lf.drawn),
-    };
-    let text = Text::new(text).ok()?;
-    let value = match partial_reason(left, right) {
-        Some((why, bound)) => TextValue::Partial { text, reason: why, bound },
-        None => TextValue::Known(text),
-    };
-    Some(Readout::of(value))
-}
-
 pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
@@ -298,15 +248,29 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
 
     let picks = order(options, table, rank, name, chosen);
 
-    let mut builder = if spec.stacked {
-        BarsBuilder::stacked_pair(hour, spec.right_label, spec.left_label, spec.format.clone())
-    } else {
-        let mut b = BarsBuilder::butterfly(hour, spec.left_label, spec.right_label, spec.format.clone());
-        if spec.ratio {
-            b.readout_header("Ratio");
+    let mut builder = BarsBuilder::butterfly(hour, spec.left_label, spec.right_label, spec.format.clone());
+    builder.name_header(COUNTRY_HEAD);
+    if let Some(tone) = spec.ratio.filter(|_| options.toggle(views::chart::RATIO.name)) {
+        builder.ratio(tone, views::chart::RATIO_DECIMALS);
+    }
+    let rank_label = match spec.rank_col {
+        c if c == spec.left_col => {
+            builder.ordered_by(Head::Left);
+            Some(spec.left_label)
         }
-        b
+        c if c == spec.right_col => {
+            builder.ordered_by(Head::Right);
+            Some(spec.right_label)
+        }
+        _ => None,
     };
+    if let Some(label) = rank_label {
+        let foot = match options.count(TOP.name).filter(|_| options.countries(COUNTRIES.name).is_empty()) {
+            Some(n) => widget_bars::top_by(n, label),
+            None => widget_bars::chosen_by(label),
+        };
+        builder.foot(&foot);
+    }
     builder.unit(spec.unit);
     if let Some(why) = &unranked {
         builder.unranked(why);
@@ -319,18 +283,7 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
         match pick {
             Pick::Row(i) => {
                 let row = &table.rows()[i];
-                let left_val = value_of(&row.cells[l]);
-                let right_val = value_of(&row.cells[r]);
-                let ratio = spec.ratio.then(|| ratio_text(&left_val, &right_val)).flatten();
-                let readout = if spec.stacked {
-                    stacked_readout(&left_val, &right_val, &spec.format, ratio.as_deref())
-                } else {
-                    ratio.and_then(|ratio| Text::new(format!("{ratio} : 1")).ok()).map(|text| Readout::of(TextValue::Known(text)))
-                };
-                let row_mut = builder.sides_row(row.key.as_str(), who(table, i, name, paint, art), left_val, right_val);
-                if let Some(readout) = readout {
-                    row_mut.readout(readout);
-                }
+                builder.sides_row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[l]), value_of(&row.cells[r]));
             }
             Pick::Missing { key, value } => {
                 builder.sides_row(key.as_str(), absent_who(&key, spec.no_row), value.clone(), value);
