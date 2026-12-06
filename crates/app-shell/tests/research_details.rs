@@ -336,7 +336,7 @@ fn older_recording_with_absent_operands_shows_a_dash_never_zero_and_no_reason() 
         assert_eq!(node.value.as_deref(), Some(DASH), "a missing {row} is a dash, never zero and never a reason");
     }
     let text_bag = bag(&access[0]);
-    assert!(!text_bag.iter().any(|s| s.contains("not recorded") || s.contains("were not") || s.contains("Not recorded")), "no sentence explains a missing value: {text_bag:?}");
+    assert!(!text_bag.iter().any(|s| s != NOT_RECORDED && (s.contains("not recorded") || s.contains("were not") || s.contains("Not recorded"))), "no sentence explains a missing value: {text_bag:?}");
     for section in ["Speed Modifiers", "Applied Bonuses", "Country Research Grants"] {
         let at = text_bag.iter().position(|s| s == section).unwrap_or_else(|| panic!("{section} section"));
         assert_eq!(text_bag.get(at + 1).map(String::as_str), Some(NOT_RECORDED), "{section} with nothing recorded says not recorded once");
