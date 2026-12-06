@@ -368,7 +368,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                             chosen_look.columns = if at == 0 { GalleryColumns::Two } else { GalleryColumns::Three };
                         }
                     }
-                    let picked = switch(m, id.with("look"), &[(Some(Icon::Table), ""), (Some(Icon::Grid), "")], &[LIST, GALLERY], usize::from(gallery));
+                    let picked = switch(m, id.with("look"), &[(Some(Icon::List), ""), (Some(Icon::Grid), "")], &[LIST, GALLERY], usize::from(gallery));
                     if let Some(at) = picked {
                         chosen_look.look = if at == 0 { CatalogueLook::List } else { CatalogueLook::Gallery };
                     }
