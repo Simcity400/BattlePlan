@@ -421,6 +421,12 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
         b.unit("Battalions");
     });
     assert_eq!(layout_of(&kit, &shared, None, 640.0, 300.0).foot.and_then(|f| f.right), Some("Share Of Battalions".to_owned()));
+    let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts[..2]);
+    b.share_row("huge", who("huge", 0), known(2_960_400), [(Arc::from("p0"), known(2_000_000)), (Arc::from("p1"), known(960_400))]);
+    let huge = b.build().unwrap();
+    assert!(texts(&layout_of(&kit, &huge, None, 640.0, 300.0).visible[0]).contains(&"2,960,400".to_owned()), "a wide mix ends each row with its exact total");
+    let narrow = layout_of(&kit, &huge, None, 340.0, 300.0);
+    assert!(texts(&narrow.visible[0]).contains(&"2.96M".to_owned()), "a narrow mix keeps the row-end total as a compact figure: {:?}", texts(&narrow.visible[0]));
 }
 
 #[test]
