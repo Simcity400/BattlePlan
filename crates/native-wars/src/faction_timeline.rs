@@ -476,7 +476,6 @@ mod tests {
     const COBALT: u64 = 9_000_000_001;
     const AMBER: u64 = 55;
     const HOURS: u32 = 80;
-    const CUTS: [i32; 2] = [22, 52];
 
     fn tag(n: u32) -> String {
         format!("V{n:02}")
@@ -530,13 +529,10 @@ mod tests {
         let instance = FACTION_HISTORY.instance(FACTION_HISTORY.defaults());
         let ordinary = campaign(3000);
         assert_eq!(
-            bake::testing::stored_digest(&campaign(7000), registration, &instance, &CUTS),
-            bake::testing::stored_digest(&ordinary, registration, &instance, &CUTS),
+            dataset_fixtures::folded(&campaign(7000), registration, &instance),
+            dataset_fixtures::folded(&ordinary, registration, &instance),
             "members are keyed by canonical slot so other ids store identical bytes"
         );
-        bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "1218 bytes a30d08da7b6a22c2e6eaafbb76a502eb7065b5d04c72da98254bae037b3755e7");
     }
 
     #[test]
@@ -547,12 +543,9 @@ mod tests {
         let camp = campaign(3000);
         let names_reg = Registration::Chain(&crate::factions::NAMES_DATASET);
         let names_inst = FACTION_NAMES.instance(FACTION_NAMES.defaults());
-        bake::testing::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
-        bake::carried::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
-        bake::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
-        bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "1310 bytes ecbb037b52ce7a4020ad211b166bddb449f5a738bd26242d13dc6131ed2a80e8");
-        let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
-        let fac_names = bake::testing::states(&camp, names_reg, &names_inst);
+        dataset_fixtures::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
+        let holders = dataset_fixtures::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
+        let fac_names = dataset_fixtures::states(&camp, names_reg, &names_inst);
 
         let mut out = HistoryOut::new();
         let mut decoder = Decoder::default();

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
-use bake::shapes::{HistoryState, Hours, LogState, OpenRun};
+use dataset_fixtures::shapes::{HistoryState, Hours, LogState, OpenRun};
 use dataset::State;
 use dataset::log::{Child, Occurrence};
 use dataset::stream::{Dark, Reading};
@@ -537,8 +537,8 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
             let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
             let charted = charted_over_time(&dataset.registration);
             let own = match charted {
-                true => bake::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
-                false => bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
+                true => dataset_fixtures::shapes::series(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
+                false => dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last),
             };
             let form = if charted { format!("{name}{}", crate::SERIES) } else { name.to_owned() };
             if branch && stretch.run != recorded.stretches[0].run && real_at(&own, (stretch.first - from) as usize) {
@@ -550,7 +550,7 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                 match &own {
                     Hours::Chain(states) => match withheld_at(&file, &dir, &lexicon, name, hour) {
                         Some(why) => {
-                            let faults = faults.get_or_insert_with(|| bake::shapes::chain_faults(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last));
+                            let faults = faults.get_or_insert_with(|| dataset_fixtures::shapes::chain_faults(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last));
                             let fault = faults[at].as_deref();
                             prop_assert!(fault.is_some_and(|fault| why.ends_with(fault)), "{} at hour {}: the form is withheld ({}) where today's fold faults with {:?}", name, hour, why, fault);
                         }
@@ -1157,13 +1157,13 @@ fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every
                 assert_eq!(crate::kind_of(dataset.decl, dataset.registration), recording_format::FormKind::Points, "{} is written as cell change points", dataset.name);
                 let form = reader.form(&dataset.name).expect("the form is declared");
                 let attrs = reader.form(&format!("{}{TABLE}", dataset.name)).expect("the form's attributes are declared");
-                let mut prior: Option<bake::shapes::Rows> = None;
+                let mut prior: Option<dataset_fixtures::shapes::Rows> = None;
                 for stretch in &recorded.stretches {
-                    let Hours::Chain(states) = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last) else {
+                    let Hours::Chain(states) = dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last) else {
                         panic!("{} folds as a chain", dataset.name)
                     };
                     for hour in stretch.first..=stretch.last {
-                        let local = bake::shapes::table_of(&states[(hour - stretch.first) as usize]);
+                        let local = dataset_fixtures::shapes::table_of(&states[(hour - stretch.first) as usize]);
                         let whole = match &prior {
                             Some(prior) => fold_shapes::carry::union(prior, &local),
                             None => fold_shapes::carry::by_key(&local),
@@ -1173,9 +1173,9 @@ fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every
                             from_earlier += 1;
                         }
                         let got = carried_state(&reader, &reader_at(&reader, &line, hour), stretch.run, &dataset.name, form, attrs);
-                        assert_eq!(got, shown(&dataset.name, &bake::shapes::state_of(&whole)), "case {case}, carried {carried_join}: {} at hour {hour} of session {}", dataset.name, stretch.run.0);
+                        assert_eq!(got, shown(&dataset.name, &dataset_fixtures::shapes::state_of(&whole)), "case {case}, carried {carried_join}: {} at hour {hour} of session {}", dataset.name, stretch.run.0);
                     }
-                    let last = bake::shapes::table_of(states.last().expect("a recorded hour"));
+                    let last = dataset_fixtures::shapes::table_of(states.last().expect("a recorded hour"));
                     prior = Some(match prior {
                         Some(prior) => fold_shapes::carry::union(&prior, &last),
                         None => last,
@@ -1201,7 +1201,7 @@ fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_rea
             let form = reader.form(&dataset.name).expect("the form is declared");
             for stretch in &recorded.stretches {
                 let line = reader.line(u64::from(stretch.run.0), &recording::Choices::default()).expect("the session's line");
-                let Hours::Chain(states) = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last) else {
+                let Hours::Chain(states) = dataset_fixtures::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last) else {
                     panic!("{} folds as a chain", dataset.name)
                 };
                 for hour in stretch.first..=stretch.last {
@@ -1289,7 +1289,7 @@ fn every_form_is_declared_once_and_every_live_one_is_registered() {
         assert!(registration(decl.name).is_some(), "{} is not registered by any native crate", decl.name);
     }
     assert_eq!(fold_shapes_names().len(), 51);
-    for (name, _, _) in bake::shapes::SHAPES {
+    for (name, _, _) in dataset_fixtures::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
     }
     let streams: BTreeSet<&str> = crate::decl::STREAMS.iter().map(|decl| decl.name).collect();
@@ -1311,7 +1311,7 @@ fn every_form_is_declared_once_and_every_live_one_is_registered() {
 }
 
 fn fold_shapes_names() -> Vec<&'static str> {
-    bake::shapes::SHAPES.iter().map(|(name, ..)| *name).collect()
+    dataset_fixtures::shapes::SHAPES.iter().map(|(name, ..)| *name).collect()
 }
 
 type Records = BTreeMap<u128, Vec<u8>>;

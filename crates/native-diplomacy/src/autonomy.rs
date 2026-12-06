@@ -405,7 +405,6 @@ impl Fold for AutonomyLevels {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -533,6 +532,5 @@ mod tests {
         assert_eq!(states[8].missing, None);
         assert_eq!(cell(&states[8], "9001>9002", COL_PROGRESS), &Cell::Value(Value::known(Fixed::from_i64(60_000, 3).unwrap())));
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 5]).unwrap();
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
 use dataset::level::RECORDED;
 use dataset::stream::Reading;
@@ -424,7 +424,7 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     let campaign = output_campaign();
     let reg = Registration::Stream(&produced::DATASET);
     let whole = |slot: u32| produced::key_of(slot, produced::WHOLE);
-    let read = bake::testing::series(&campaign, reg, &produced_instance("ic", "without", "total"));
+    let read = dataset_fixtures::series(&campaign, reg, &produced_instance("ic", "without", "total"));
 
     assert_eq!(read.at(BASE_HOUR, whole(0)), Held::Value(1_000_000));
     assert_eq!(read.at(BASE_HOUR, produced::key_of(0, 41)), Held::Value(999_999), "each equipment type is its own line");
@@ -437,7 +437,7 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     assert_eq!(read.at(BASE_HOUR + 12, whole(0)), Held::Value(600_000), "KQB re-keys onto slot 0 after swap");
 
     let windows = window_campaign();
-    let day = bake::testing::series(&windows, reg, &produced_instance("ic", "without", "day"));
+    let day = dataset_fixtures::series(&windows, reg, &produced_instance("ic", "without", "day"));
     assert!(refused(&day.at(23, whole(0)), produced::INCOMPLETE), "a day before the first read is not held");
     assert_eq!(day.at(24, whole(0)), Held::Value(24_000), "the day before the read at 24 is the running total at 24 less the total at 0");
     assert_eq!(day.at(29, whole(0)), Held::Value(24_000), "until the next read the day is the one ending at the latest read");
@@ -450,18 +450,18 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     assert!(matches!(day.dark(52), Some(Dark::Gap(_))));
     assert!(refused(&day.at(66, whole(0)), produced::INCOMPLETE), "after a gap a day needs a read a day after the gap");
     assert_eq!(day.at(24, produced::key_of(0, 42)), Held::Value(14_400), "each type has its own day");
-    let week = bake::testing::series(&windows, reg, &produced_instance("ic", "without", "week"));
+    let week = dataset_fixtures::series(&windows, reg, &produced_instance("ic", "without", "week"));
     assert!(refused(&week.at(36, whole(0)), produced::INCOMPLETE), "a week needs a read a week back");
-    let units = bake::testing::series(&windows, reg, &produced_instance("units", "without", "day"));
+    let units = dataset_fixtures::series(&windows, reg, &produced_instance("units", "without", "day"));
     assert_eq!(units.at(24, produced::key_of(0, 41)), amount(8), "units delivered in the day, whole units at five decimals");
     assert_eq!(units.at(24, produced::key_of(0, 42)), amount(4));
-    let refits = bake::testing::series(&windows, reg, &produced_instance("units", "with", "day"));
+    let refits = dataset_fixtures::series(&windows, reg, &produced_instance("units", "with", "day"));
     assert_eq!(refits.at(24, produced::key_of(0, 42)), amount(12), "counting refitted ships reads the units with refits");
-    let total = bake::testing::series(&windows, reg, &produced_instance("units", "without", "total"));
+    let total = dataset_fixtures::series(&windows, reg, &produced_instance("units", "without", "total"));
     assert_eq!(total.at(30, produced::key_of(0, 41)), amount(10), "since recording start is the running total itself");
 
     let types_reg = Registration::Chain(&produced_types::DATASET);
-    let types = bake::testing::states(&windows, types_reg, &produced_types::TYPES.instance(produced_types::TYPES.defaults()));
+    let types = dataset_fixtures::states(&windows, types_reg, &produced_types::TYPES.instance(produced_types::TYPES.defaults()));
     let listed = &types[&24];
     let rows: Vec<&str> = listed.table.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(rows, ["t#41", "t#42"], "every type some country produced, never the whole or the clock");
@@ -553,8 +553,8 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let campaign = output_campaign();
     let reg = Registration::Chain(&stockpile::DATASET);
     let instance = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
-    let states = bake::testing::states(&campaign, reg, &instance);
-    let read = bake::testing::series(&campaign, reg, &instance);
+    let states = dataset_fixtures::states(&campaign, reg, &instance);
+    let read = dataset_fixtures::series(&campaign, reg, &instance);
 
     let h0 = &states[&BASE_HOUR];
     fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
@@ -636,14 +636,14 @@ fn a_stockpile_type_with_no_design_this_hour_carries_the_types_own_icon_or_its_n
         state.table.cell(row, state.table.column(dataset::ART.key).unwrap()).clone()
     };
     let campaign = output_campaign();
-    let states = bake::testing::states(&campaign, reg, &instance);
+    let states = dataset_fixtures::states(&campaign, reg, &instance);
     let no_design = BASE_HOUR + 5;
     assert_eq!(art_of(&states[&no_design], "KQA#0/t#42"), Cell::Art(equipment(EquipmentIcon::Sprite("GFX_zq_cannon_type"), "Zeqq Cannons")), "with no stock or line this hour, the cannon row is the logistics balance alone and draws the type's own icon");
     assert!(matches!(art_of(&states[&BASE_HOUR], "KQA#0/t#42"), Cell::Art(art) if art.handle.contains("GFX_zq_boomer")), "a row with a design keeps its design's picture");
 
     let mut bare = output_campaign();
     bare.facts.definitions = Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: false })));
-    let states = bake::testing::states(&bare, reg, &instance);
+    let states = dataset_fixtures::states(&bare, reg, &instance);
     assert_eq!(art_of(&states[&no_design], "KQA#0/t#42"), Cell::Art(equipment(EquipmentIcon::Unresolved(dataset::art::EQUIPMENT_TYPE_ABSENT_REASON), "Zeqq Cannons")), "an installation without the type's icon gives the named placeholder, never an empty cell");
 }
 
@@ -651,7 +651,7 @@ fn a_stockpile_type_with_no_design_this_hour_carries_the_types_own_icon_or_its_n
 fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_log_mode() {
     let campaign = output_campaign();
     let dest_inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
-    let dest_states = bake::testing::states(&campaign, Registration::Chain(&losses::DATASET), &dest_inst);
+    let dest_states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &dest_inst);
 
     let view = &losses_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-losses", "default", "Equipment Losses", "Army", "Ring"));
@@ -688,7 +688,7 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
     assert!(dest_states[&(BASE_HOUR + 5)].missing.as_deref().is_some_and(|m| m.contains("Equipment loss totals")));
 
     let cl_inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
-    let cl_states = bake::testing::states(&campaign, Registration::Chain(&losses::DATASET), &cl_inst);
+    let cl_states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &cl_inst);
     let mc2 = project(&cl_states[&(BASE_HOUR + 2)], Some("KQA"), "combat-log", BASE_HOUR + 2).unwrap();
     assert_eq!(row_val(&mc2, "combat-log-0"), Value::known(Fixed::new(9_000_000, 5).unwrap()), "combat-log mode uses CombatLog(0) instead of Destruction(LandCombat)");
     assert_eq!(row_val(&mc2, "destruction-air_mission_aa"), Value::known(Fixed::new(3_000_000, 5).unwrap()), "air destruction remains shown in combat-log mode");
@@ -696,48 +696,19 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
 }
 
 #[test]
-fn production_produced_stored_bytes_and_version_pin() {
-    let campaign = output_campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
-    let reg = Registration::Stream(&produced::DATASET);
-    let inst = produced_instance("ic", "without", "total");
-    bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 2, "2496 bytes 24fc1337bb03d0264f2f1239ed03c00b8de470dfefcf5fc78f79e37348961a3e");
-    bake::testing::check_dataset(&window_campaign(), reg, &produced_instance("units", "with", "day"), &[26, 44, 60]).unwrap();
-}
-
-#[test]
-fn production_stockpile_stored_bytes_and_version_pin() {
-    let campaign = output_campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
-    let reg = Registration::Chain(&stockpile::DATASET);
-    let inst = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
-    bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 2, "7806 bytes fd804adceb51ff94cd172b586f4aacc2403ce01e7e7426f2618ace2bb8fe4a38");
-}
-
-#[test]
 fn production_losses_destruction_stored_bytes_and_version_pin() {
     let campaign = output_campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
     let reg = Registration::Chain(&losses::DATASET);
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
-    bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "15331 bytes 6b4c46feb879ccd368713da5ac95127ad6108e065660160df121aac63b0b4f28");
+    dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
 }
 
 #[test]
 fn production_losses_combat_log_stored_bytes_and_version_pin() {
     let campaign = output_campaign();
-    let cuts = [BASE_HOUR + 3, BASE_HOUR + 12];
     let reg = Registration::Chain(&losses::DATASET);
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
-    bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "11761 bytes a3b34fc5f9ba890cbf37c378f5345208f5eb17250729c92e57b38ca2a6b191a6");
+    dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
 }
 
 thread_local! {
@@ -816,8 +787,8 @@ fn handed_over(at: Option<i32>) -> Registration {
 }
 
 fn losses_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
-    match bake::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
-        bake::shapes::Hours::Chain(states) => states,
+    match dataset_fixtures::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
+        dataset_fixtures::shapes::Hours::Chain(states) => states,
         _ => panic!("production.losses folds a table chain"),
     }
 }

@@ -22,7 +22,7 @@ pub(crate) fn instance(descriptor: &'static dataset::Descriptor) -> Instance {
 }
 
 pub(crate) fn states(campaign: &Campaign, dataset: &'static dataset::Dataset) -> BTreeMap<i32, State> {
-    bake::testing::states(campaign, Registration::Chain(dataset), &instance(dataset.descriptor))
+    dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance(dataset.descriptor))
 }
 
 pub(crate) fn row(state: &State, key: &str) -> Option<usize> {
@@ -165,7 +165,7 @@ fn templates_list_each_countrys_templates_with_their_fielded_divisions_compositi
     assert_eq!(value(cell(h1, "500", "fielded")), &whole(4));
     assert_eq!(value(cell(&by_hour[&2], "500", "fielded")), &whole(6), "fielded divisions follow the recorded count");
     assert_eq!(value(cell(h1, "501", "fielded")), &Value::Zero, "divisions counted for a host are not the owner's");
-    let hosted = bake::testing::states(&templates_campaign(), Registration::Chain(&crate::templates::DATASET), &host_templates());
+    let hosted = dataset_fixtures::states(&templates_campaign(), Registration::Chain(&crate::templates::DATASET), &host_templates());
     assert_eq!(value(cell(&hosted[&1], "501", "fielded")), &whole(9), "counted for the host, the divisions it hosts are its own");
     assert_eq!(value(cell(&hosted[&1], "500", "fielded")), &Value::Zero, "and those counted for their owner are not");
     assert_eq!(value(cell(h1, "502", "fielded")), &Value::Zero);
@@ -222,17 +222,6 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
 
 fn host_templates() -> Instance {
     crate::templates::TEMPLATES.instance(crate::templates::TEMPLATES.params([("count", "host")]).unwrap())
-}
-
-#[test]
-fn templates_are_a_function_of_the_recording_and_pinned() {
-    let registration = Registration::Chain(&crate::templates::DATASET);
-    let instance = instance(&crate::templates::TEMPLATES);
-    let campaign = templates_campaign();
-    bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
-    bake::testing::check_dataset(&campaign, registration, &host_templates(), &[3, 10]).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 3, "9157 bytes 3f621074ebec1f722f71e5a6b78eb5c3f3d5bf47edfbaed23880cadddc024559");
 }
 
 fn design_handle(id: u32) -> u64 {
@@ -531,21 +520,6 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     assert_eq!((labels(&model, "s0/501"), labels(&model, "s0/500")), (vec!["Divisions not recorded".to_owned()], Vec::new()), "a template names its divisions whose equipment went unread");
 }
 
-#[test]
-fn division_equipment_is_a_function_of_the_recording_and_pinned() {
-    let campaign = equipment_campaign();
-    for (dataset, version, digest) in [
-        (&crate::equipment::DATASET, 3, "15680 bytes 0595b116215e5301feb04fc11b934c7007533ff9cf0cbf1be2a6446dbfeb8d23"),
-        (&crate::template_equipment::DATASET, 2, "3438 bytes 414622f1eee0434f43716c69466303b514d68357721396dfd5579144bd9ff53c"),
-    ] {
-        let registration = Registration::Chain(dataset);
-        let instance = instance(dataset.descriptor);
-        bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], version, digest);
-    }
-}
-
 const NO_MANPOWER: u32 = 4;
 const NO_LINES: u32 = 5;
 const GRADUATED: u32 = 3;
@@ -713,9 +687,5 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::training::DATASET);
     let instance = instance(&crate::training::TRAINING_QUEUE);
     let campaign = training_campaign();
-    bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
-    bake::carried::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
-    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 5, "9149 bytes 46fbda610513ee4150b059e33bfa4a1f70f4eab54a986dfd2524e934d5b4dc7e");
+    dataset_fixtures::shapes::property(&campaign, registration, &instance, 16).unwrap();
 }

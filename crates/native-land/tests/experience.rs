@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
@@ -16,7 +16,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue};
 use widget_time_chart::{Answer, Role};
 
-const CUTS: [i32; 2] = [12, 27];
 
 fn synthetic_campaign() -> Campaign {
     let recording = recording(1, |synthetic, hour| {
@@ -127,7 +126,7 @@ fn land_experience_tracks_army_navy_and_air_parts_per_holder_slot_with_overflow_
     let campaign = synthetic_campaign();
     let reg = Registration::Stream(&DATASET);
     let instance = EXPERIENCE.instance(EXPERIENCE.defaults());
-    let read = bake::testing::series(&campaign, reg, &instance);
+    let read = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
     assert_eq!(read.at(0, key(0, ARMY_PART)), Held::Value(1_050_000));
@@ -149,16 +148,6 @@ fn land_experience_tracks_army_navy_and_air_parts_per_holder_slot_with_overflow_
 
     assert_eq!(read.at(35, key(0, ARMY_PART)), Held::Value(4_550_000));
     assert_eq!(read.at(35, key(0, AIR_PART)), Held::Value(1_900_000));
-}
-
-#[test]
-fn land_experience_stored_bytes_and_version_pin() {
-    let ordinary = synthetic_campaign();
-    let reg = Registration::Stream(&DATASET);
-    let instance = EXPERIENCE.instance(EXPERIENCE.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "4314 bytes dfad752c45ecfc3c37988fd86ff547d3fe044ebd70cab87df567cf299eac4d4f");
 }
 
 #[test]

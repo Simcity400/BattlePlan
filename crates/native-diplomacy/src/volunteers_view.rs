@@ -76,9 +76,9 @@ mod tests {
         });
 
         let vol_inst = VOLUNTEERS.instance(VOLUNTEERS.defaults());
-        let vol_states = bake::testing::states(&campaign, dataset::Registration::Chain(&crate::volunteers::DATASET), &vol_inst);
+        let vol_states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&crate::volunteers::DATASET), &vol_inst);
         let countries_inst = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-        let country_states = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &countries_inst);
+        let country_states = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &countries_inst);
 
         let sides = [Side::Read(Arc::new(country_states[&0].clone()))];
         let beside = Beside::new(DEFAULT.beside(), &sides);

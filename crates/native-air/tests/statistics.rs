@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states};
+use dataset_fixtures::states;
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Arg, Facts, NameSource, Names, Registration, State};
@@ -183,7 +183,6 @@ fn statistics_dataset_scales_divisors_names_channels_refuses_shared_and_survives
     assert!(by_hour[&4].missing.is_some());
     assert_eq!(by_hour[&5].missing, None);
 
-    check_dataset(&campaign, reg, &instance, &[2, 4]).unwrap();
 }
 
 #[test]
@@ -194,7 +193,6 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     let channel_reg = Registration::Chain(&statistic_channels::DATASET);
     let channel_inst = CHANNELS.instance(CHANNELS.defaults());
     let channel_hours = states(&campaign, channel_reg, &channel_inst);
-    check_dataset(&campaign, channel_reg, &channel_inst, &[1]).unwrap();
     let channels = Arc::new(channel_hours[&0].clone());
     let listed: Vec<(String, String)> = views::choices::listed(&statistic_channels::CHANNEL_CHOICES, &channels).into_iter().map(|l| (l.key, l.label)).collect();
     assert_eq!(listed.len(), PAIRS, "every recorded statistic is offered");
@@ -268,8 +266,6 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     let theatre_camp = Campaign { facts: facts(), recording: theatre_rec, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
     let named = states(&theatre_camp, Registration::Chain(&theatres::THEATRES_DATASET), &THEATRES.instance(THEATRES.defaults()));
     let placed = states(&theatre_camp, Registration::Chain(&theatres::REGIONS_DATASET), &THEATRE_REGIONS.instance(THEATRE_REGIONS.defaults()));
-    check_dataset(&theatre_camp, Registration::Chain(&theatres::THEATRES_DATASET), &THEATRES.instance(THEATRES.defaults()), &[1]).unwrap();
-    check_dataset(&theatre_camp, Registration::Chain(&theatres::REGIONS_DATASET), &THEATRE_REGIONS.instance(THEATRE_REGIONS.defaults()), &[1]).unwrap();
     let theatre_name = |key: &str| named[&0].table.position(&RowKey::from(key)).map(|row| named[&0].table.cell(row, 0).clone());
     assert_eq!(theatre_name("1"), Some(known("North Air")));
     assert!(matches!(theatre_name("2"), Some(Cell::Text(TextValue::NotRecorded(_)))), "a theatre without a name is not named, never given one");
@@ -288,40 +284,3 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert_eq!(statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap().rows.len(), 2, "with no theatre chosen every region is drawn");
 }
 
-fn pin_campaign(countries: u32, regions: u32, hours: u32) -> Campaign {
-    let rec = recording(hours, |s, h| {
-        let links: Vec<CountryLinkRow> = (0..countries).map(|i| CountryLinkRow { id: 1000 + i, canonical_slot: i }).collect();
-        let day = i64::from(h / 24);
-        let mut rows = Vec::new();
-        for country in 0..countries {
-            for r in 0..regions {
-                if (country + r) % 2 != 0 {
-                    continue;
-                }
-                let drift = if country == h % countries { day * 10_000 } else { 0 };
-                rows.push(stat_row(
-                    1000 + country,
-                    20 + r,
-                    &[(0, 4_000 + i64::from(country) * 500, 2_000 + i64::from(r) * 300), (3, 150_000 + drift, 90_000 + i64::from(r) * 20_000)],
-                ));
-            }
-        }
-        snapshot(s, TableId::CountryLinks, &links);
-        snapshot(s, TableId::AirStatistics, &rows);
-    });
-    Campaign { facts: facts(), recording: rec, stretches: vec![(0, 0, hours as i32 - 1)], span: Span::new(0, hours as i32 - 1).unwrap(), witnessed: BTreeMap::new() }
-}
-
-#[test]
-fn air_statistic_channels_stored_bytes_and_version_pin() {
-    assert_pin(&campaign(), Registration::Chain(&statistic_channels::DATASET), &CHANNELS.instance(CHANNELS.defaults()), &[1], 1, "5006 bytes 962b60378dff7ae98d3e8520fe3ea967e14d88e981bc8266c696d65dea3384cb");
-}
-
-#[test]
-fn air_statistics_stored_bytes_and_version_pin() {
-    let campaign = pin_campaign(8, 6, 72);
-    let registration = Registration::Chain(&statistics::DATASET);
-    let instance = STATISTICS.instance(STATISTICS.defaults());
-    check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    assert_pin(&campaign, registration, &instance, &[24, 48], 1, "9704 bytes 21761ece076498434a07367e121fc841bee40fea86126e4faf04b99fc266a671");
-}

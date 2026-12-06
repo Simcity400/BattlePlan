@@ -239,9 +239,9 @@ mod tests {
     impl Baked {
         fn new() -> Self {
             let campaign = campaign();
-            let goals = bake::testing::states(&campaign, dataset::Registration::Chain(&crate::war_goals::DATASET), &WAR_GOALS.instance(WAR_GOALS.defaults()));
+            let goals = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&crate::war_goals::DATASET), &WAR_GOALS.instance(WAR_GOALS.defaults()));
             let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-            let labels = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &countries);
+            let labels = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::countries::DATASET), &countries);
             Self { goals, labels }
         }
 

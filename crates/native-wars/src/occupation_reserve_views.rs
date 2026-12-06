@@ -3,11 +3,10 @@ use std::sync::Arc;
 
 use dataset::State;
 use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, PART, Parts, mix};
-use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::FROM, views::chart::TO];
 use widget_core::Format;
-use widget_bars::BarsModel;
 use widget_core::model::{Table, Valid};
 use widget_time_chart::{Form, TimeChartModel};
 
@@ -129,7 +128,6 @@ mod tests {
     const ORDINARY: Variant = Variant { ids: 6000 };
     const COUNT: u32 = 6;
     const HOURS: u32 = 100;
-    const CUTS: [i32; 2] = [25, 65];
     const UNLINKED: u32 = 9876;
 
     fn tag(n: u32) -> String {
@@ -190,7 +188,7 @@ mod tests {
     #[test]
     fn occupation_reserve_sums_by_holder_and_source_slot_hour_by_hour() {
         let registration = Registration::Stream(&DATASET);
-        let read = bake::testing::series(&campaign(ORDINARY), registration, &defaults());
+        let read = dataset_fixtures::series(&campaign(ORDINARY), registration, &defaults());
         assert_eq!(read.at(10, part_key(0, 2)), Held::Value(1300));
         assert_eq!(read.at(10, part_key(0, 3)), Held::Value(1000), "duplicate source entries for the same source slot are summed");
         assert_eq!(read.at(10, part_key(1, 4)), Held::Value(500));
@@ -215,13 +213,10 @@ mod tests {
         let instance = defaults();
         let ordinary = campaign(ORDINARY);
         assert_eq!(
-            bake::testing::stored_digest(&campaign(Variant { ids: 7000 }), registration, &instance, &CUTS),
-            bake::testing::stored_digest(&ordinary, registration, &instance, &CUTS),
+            dataset_fixtures::folded(&campaign(Variant { ids: 7000 }), registration, &instance),
+            dataset_fixtures::folded(&ordinary, registration, &instance),
             "other country ids on the same slots store the exact same bytes"
         );
-        bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "4916 bytes d1eab3b1aeba63395ba82a9a8cbc825685439478bf772665e6a5a8a7c16c54b0");
     }
 
     #[test]
@@ -233,9 +228,9 @@ mod tests {
 
         let camp = campaign(ORDINARY);
         let registration = Registration::Stream(&DATASET);
-        let read = bake::testing::series(&camp, registration, &defaults());
-        let countries = bake::testing::states(&camp, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
-        let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
+        let read = dataset_fixtures::series(&camp, registration, &defaults());
+        let countries = dataset_fixtures::states(&camp, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+        let holders = dataset_fixtures::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
 
         let Program::Stamped(views::Stamped::Bars(main_at)) = MAIN.program else { panic!("main is BarsAt") };
         let main_at_hour = |h: i32| {

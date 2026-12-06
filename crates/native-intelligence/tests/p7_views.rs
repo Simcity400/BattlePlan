@@ -147,8 +147,8 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
         }
     });
     let campaign = Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
-    let pair_states = bake::testing::states(&campaign, Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()));
-    let country_states = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let pair_states = dataset_fixtures::states(&campaign, Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()));
+    let country_states = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
 
     let view = &who_spies_on_whom_matrix::MATRIX_VIEW;
     assert_eq!(view.hosted(), Ok(()));
@@ -227,7 +227,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
         }
     });
     let campaign = Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 5)], span: Span::new(0, 5).unwrap(), witnessed: BTreeMap::new() };
-    let countries = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let countries = dataset_fixtures::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let view = &raid_tally_race::RACE;
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "race", "Raid Tally", "Race", "Intelligence"));
@@ -235,7 +235,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     assert!(view.reads[0].params.is_empty(), "one raids instance holds both counts");
 
     let instance = RAIDS.instance(RAIDS.defaults());
-    let series = bake::testing::series(&campaign, Registration::Stream(&raids::DATASET), &instance);
+    let series = dataset_fixtures::series(&campaign, Registration::Stream(&raids::DATASET), &instance);
     let mut held_h2 = BTreeMap::new();
     for slot in [0u64, 1] {
         for part in [raids::LAUNCHED, raids::SUCCEEDED] {
@@ -243,7 +243,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
             held_h2.insert(key, series.at(2, key));
         }
     }
-    assert_eq!(held_h2[&views::series::part_key(1, raids::SUCCEEDED)], bake::testing::Held::Absent, "a limited success is not a success");
+    assert_eq!(held_h2[&views::series::part_key(1, raids::SUCCEEDED)], dataset_fixtures::Held::Absent, "a limited success is not a success");
     let raw_state = views::series::state(&RAIDS, &held_h2);
     let sides = [Side::Read(Arc::new(countries[&2].clone()))];
     let beside = Beside::new(view.beside(), &sides);
@@ -344,7 +344,7 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert_eq!(progress_percent(1, 0, 540_000), Some(1));
     assert_eq!(progress_percent(0, 1, 540_000), Some(100));
 
-    let states = bake::testing::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    let states = dataset_fixtures::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
     let h0 = &states[&0];
     assert_eq!(h0.missing, None);
     assert_eq!(h0.population.unplaced, 1, "unheld owner 777 is counted as not placed");
@@ -383,14 +383,14 @@ fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly(
     assert_eq!(cell(&states[&11], "2>0", "started"), &seen(11));
     assert_eq!(cell(&states[&21], "0>1", "started"), &seen(21), "a new run dates attempts from its own first hour");
 
-    let no_defs = bake::testing::states(&decryption_campaign(false), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    let no_defs = dataset_fixtures::states(&decryption_campaign(false), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
     assert!(matches!(cell(&no_defs[&0], "0>1", "threshold"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Cipher defines unknown")));
     assert_eq!(cell(&no_defs[&0], "0>2", "status"), &known_text(STATUS_BROKEN));
 }
 
 #[test]
 fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
-    let states = bake::testing::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    let states = dataset_fixtures::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
     let countries = countries_state(&[
         (0, "KRR", "Korr Republic", Paint::Series(0)),
         (1, "MNN", "Menn Directorate", Paint::Series(1)),
@@ -468,15 +468,6 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     assert_eq!(axes("KRR", Some("target")), (vec!["MNN#1".to_owned()], vec!["KRR#0".to_owned()]), "as the target, the countries that read its cipher");
 }
 
-#[test]
-fn decryption_is_a_function_of_the_recording_and_pinned() {
-    let campaign = decryption_campaign(true);
-    let registration = Registration::Chain(&decryption::DATASET);
-    let instance = DECRYPTION.instance(DECRYPTION.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 16]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 16], 2, "10137 bytes 201f0d964fd266ae1128067ad71d1bf0045839f52c7be15d1c81f5b9cff8cc2b");
-}
-
 fn coverage_campaign() -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &[
@@ -509,7 +500,7 @@ fn coverage_campaign() -> Campaign {
 
 #[test]
 fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() {
-    let states = bake::testing::states(&coverage_campaign(), Registration::Chain(&coverage::DATASET), &COVERAGE.instance(COVERAGE.defaults()));
+    let states = dataset_fixtures::states(&coverage_campaign(), Registration::Chain(&coverage::DATASET), &COVERAGE.instance(COVERAGE.defaults()));
     let h0 = &states[&0];
     assert_eq!(h0.missing, None);
     assert_eq!(h0.population.unplaced, 1);
@@ -566,11 +557,3 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     assert!(matches!(entry_at(&m4, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
 }
 
-#[test]
-fn coverage_is_a_function_of_the_recording_and_pinned() {
-    let campaign = coverage_campaign();
-    let registration = Registration::Chain(&coverage::DATASET);
-    let instance = COVERAGE.instance(COVERAGE.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[7, 13]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[7, 13], 1, "3272 bytes 2cafdc38f3553609894e02c2e5a796851b6acda0f6da9716468d1e0f4d75a943");
-}

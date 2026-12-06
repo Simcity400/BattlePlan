@@ -198,7 +198,7 @@ impl Damage {
     }
 
     fn named(&self) -> String {
-        dataset::Failure::Damaged { instance: self.instance.clone(), chunk: self.chunk }.to_string()
+        format!("{} is damaged for hours {}..{}", self.instance, self.chunk.first(), self.chunk.last())
     }
 }
 

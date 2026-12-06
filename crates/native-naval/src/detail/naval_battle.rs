@@ -2115,7 +2115,7 @@ mod tests {
         let campaign = battle_campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
-        let mut baked = bake::testing::log(&campaign, reg, &instance);
+        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
         let key = NavalBattleKey::Live { combat: 77, first_hour: 1 };
         let detail = read_detail_with(&mut |hour, ask| Ok(baked.page(hour, ask)), key, 3)
@@ -2135,7 +2135,7 @@ mod tests {
         assert_eq!(figs[1].ic_fixed5, Figure::Known { value: 350_000, so_far: false });
 
         let sunk_inst = sinkings_log::SINKINGS_LOG.instance(sinkings_log::SINKINGS_LOG.defaults());
-        let mut sunk_baked = bake::testing::log(&campaign, Registration::Stream(&sinkings_log::DATASET), &sunk_inst);
+        let mut sunk_baked = dataset_fixtures::log(&campaign, Registration::Stream(&sinkings_log::DATASET), &sunk_inst);
         let (summary, _) = read_sinking_summary_with(&mut |hour, ask| Ok(sunk_baked.page(hour, ask)), OccurrenceId { born: 1, id: 0 }, 3)
             .expect("sinking read")
             .expect("sinking present");
@@ -2149,8 +2149,6 @@ mod tests {
         let campaign = battle_campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[2]).unwrap();
-        bake::carried::check_dataset(&campaign, reg, &instance, &[2]).unwrap();
-        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
+        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

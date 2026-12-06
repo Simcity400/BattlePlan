@@ -46,9 +46,7 @@ pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use names::{Arg, NameSource, Names};
 pub use state::{Changed, MISPLACED, Shown, State, StateCodec, changed};
-pub use store::{BAKE_EPOCH, CHUNK_HOURS, Discovered, Failure, Level, Manifest, Recording, Reported, UnitKeys, cache_key, chain_manifests, chain_variants, chunk_of, chunks, committed_identity, committed_revision, discard_unit, discovery_path, frontier, hours, manifest_path, published, read_manifests, read_report, report_path, recording_identity, revision_identity, stream_frontier, stream_key, stream_keys, take_back_manifest, unit_keys, write_discovery, write_manifest, write_report};
-#[cfg(any(test, feature = "test-support"))]
-pub use store::{discard_unit_between, manifest_path_at, unit_keys_at};
+pub use store::{CHUNK_HOURS, chunk_of, chunks, revision_identity};
 
 #[cfg(test)]
 mod fold_tests;

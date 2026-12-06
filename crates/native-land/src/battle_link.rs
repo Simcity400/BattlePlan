@@ -922,8 +922,8 @@ mod tests {
         let link_reg = Registration::Stream(&DATASET);
         let link_inst = BATTLE_LINKS.instance(BATTLE_LINKS.defaults());
 
-        let mut baked_log = bake::testing::log(&campaign, log_reg, &log_inst);
-        let mut baked_links = bake::testing::log(&campaign, link_reg, &link_inst);
+        let mut baked_log = dataset_fixtures::log(&campaign, log_reg, &log_inst);
+        let mut baked_links = dataset_fixtures::log(&campaign, link_reg, &link_inst);
         let scope = Scope::new("rev-land", 1);
         let branch_span = HourSpan { first: 0, last: 24 };
 
@@ -1011,7 +1011,7 @@ mod tests {
             span: Span::new(0, 5).unwrap(),
             witnessed: BTreeMap::new(),
         };
-        let mut branch_2 = bake::testing::log(&empty_campaign, link_reg, &link_inst);
+        let mut branch_2 = dataset_fixtures::log(&empty_campaign, link_reg, &link_inst);
         let LinkResolution::Unlinked { reason, .. } = resolve_occurrence_with(&mut |h, a| Ok(branch_2.page(h, a)), &Scope::new("rev-land", 2), occ_b1, 5).unwrap() else {
             panic!("branch 2 must never link branch 1 handles");
         };
@@ -1023,10 +1023,6 @@ mod tests {
         let campaign = land_campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = BATTLE_LINKS.instance(BATTLE_LINKS.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[7, 16]).unwrap();
-        bake::carried::check_dataset(&campaign, reg, &instance, &[7, 16]).unwrap();
-        bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[7, 16], 1, "1476 bytes 3fd1f11ca6d8368515c445cece450feba13a1af476d6373155ebcd902e406a70");
+        dataset_fixtures::shapes::property(&campaign, reg, &instance, 16).unwrap();
     }
 }

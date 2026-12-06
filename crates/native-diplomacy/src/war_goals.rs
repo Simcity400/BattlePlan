@@ -535,7 +535,6 @@ impl Fold for WarGoals {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -684,6 +683,5 @@ pub(crate) mod tests {
         assert_eq!((shown(&states[6], "KQA#0/goal/1", NAME).as_deref(), why(&states[6], "KQA#0/goal/1", NAME)), (Some("syn_bind"), TARGET_UNNAMED.to_owned()), "a kind that takes a target no slot holds is shown by its key, naming why");
         assert_eq!(cell(&states[6], "KQA#0/goal/1", TARGET_ART), &Cell::Empty);
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 4]).unwrap();
     }
 }

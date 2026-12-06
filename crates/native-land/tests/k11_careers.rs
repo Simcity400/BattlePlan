@@ -34,7 +34,6 @@ use widget_timeline::{L, R};
 
 const REFERENCE: u32 = 7;
 const COUNTRY: u32 = 3000;
-const CUTS: [i32; 2] = [20, 52];
 
 fn handle(id: u32) -> u64 {
     (u64::from(id) << 32) | u64::from(REFERENCE)
@@ -321,7 +320,7 @@ fn cell_of<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
 }
 
 fn history_window(camp: &Campaign, registration: Registration, instance: &dataset::Instance) -> Arc<Window> {
-    let baked = bake::testing::history(camp, registration, instance);
+    let baked = dataset_fixtures::history(camp, registration, instance);
     let mut out = HistoryOut::new();
     let mut decoder = Decoder::default();
     let mut prev_keys = std::collections::BTreeSet::<u64>::new();
@@ -368,11 +367,8 @@ fn generals_and_admirals_show_portraits_and_skill_sprites_from_recorded_content(
     let army_inst = leaders::LEADERS.instance(leaders::LEADERS.params([("force", "army")]).unwrap());
     let navy_inst = leaders::LEADERS.instance(leaders::LEADERS.params([("force", "navy")]).unwrap());
 
-    bake::testing::check_dataset(&camp, reg, &army_inst, &CUTS).unwrap();
-    bake::testing::check_dataset(&camp, reg, &navy_inst, &CUTS).unwrap();
-
-    let army_states = bake::testing::states(&camp, reg, &army_inst);
-    let navy_states = bake::testing::states(&camp, reg, &navy_inst);
+    let army_states = dataset_fixtures::states(&camp, reg, &army_inst);
+    let navy_states = dataset_fixtures::states(&camp, reg, &navy_inst);
 
     let Program::Stamped(views::Stamped::Table(army_prog)) = LAND.program else { panic!("generals is a table") };
     let Program::Stamped(views::Stamped::Table(navy_prog)) = LAND.program else { panic!("admirals is a table") };
@@ -413,7 +409,7 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     let camp = career_campaign(70);
     let reg = Registration::Chain(&leader_choices::DATASET);
     let inst = LEADER_CHOICES.instance(LEADER_CHOICES.defaults());
-    let states = bake::testing::states(&camp, reg, &inst);
+    let states = dataset_fixtures::states(&camp, reg, &inst);
 
     assert_eq!(top_commander_of("K00", &states[&20]), Ok(Followed::Row(handle(1).to_string())), "Varo Quill outranks Tarn Vale and admiral Ossa Brine");
     assert_eq!(top_commander_of("K01", &states[&20]), Ok(Followed::Absent("K01 has no serving army commander at this hour.".to_owned())), "no serving commander is a known absence, not an unread fact");
@@ -424,11 +420,7 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     assert_eq!(cell_of(&states[&40], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)), "retired commander stays listed with serving=0 for timeline");
     assert_eq!(cell_of(&states[&55], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(0)), "retired commander stays listed after a gap");
 
-    bake::testing::check_dataset(&camp, reg, &inst, &CUTS).unwrap();
-    bake::carried::check_dataset(&camp, reg, &inst, &CUTS).unwrap();
-    bake::shapes::property(&camp, reg, &inst, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, reg, &inst, &CUTS, 1, "3292 bytes bbf7533f58505ab6c5c2eee93a7497f50f0040d3825fed35af77ec2ef372cdf3");
+    dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
 }
 
 #[test]
@@ -436,7 +428,7 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     let camp = career_campaign(70);
     let reg = Registration::Chain(&leader_career::DATASET);
     let inst = LEADER_CAREER.instance(LEADER_CAREER.defaults());
-    let states = bake::testing::states(&camp, reg, &inst);
+    let states = dataset_fixtures::states(&camp, reg, &inst);
 
     let one = handle(1).to_string();
     let two = handle(2).to_string();
@@ -460,11 +452,7 @@ fn leader_career_tracks_service_start_traits_dates_and_training_and_is_pinned() 
     assert_eq!(cell_of(&states[&20], &format!("{one}/x/0"), REQUIRED.key).value().and_then(Value::measured), Some(widget_core::Fixed::integer(50_000_000)));
     assert!(states[&20].table.position(&RowKey::from(format!("{one}/x/1").as_str())).is_none(), "factor rows (list=1) are not emitted as training rows");
 
-    bake::testing::check_dataset(&camp, reg, &inst, &CUTS).unwrap();
-    bake::carried::check_dataset(&camp, reg, &inst, &CUTS).unwrap();
-    bake::shapes::property(&camp, reg, &inst, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, reg, &inst, &CUTS, 1, "9719 bytes 90160ef48969ded71ad24882c43f85b5f59dc3b77bd4a853c8a42d2ba7ed8a0d");
+    dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
 }
 
 #[test]
@@ -475,17 +463,9 @@ fn leader_commands_and_names_track_command_spans_and_trait_milestones_and_are_pi
     let names_reg = Registration::Chain(&leader_commands::NAMES_DATASET);
     let names_inst = LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults());
 
-    bake::testing::check_dataset(&camp, hist_reg, &hist_inst, &CUTS).unwrap();
-    bake::carried::check_dataset(&camp, hist_reg, &hist_inst, &CUTS).unwrap();
-    bake::shapes::property(&camp, hist_reg, &hist_inst, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), hist_reg, &hist_inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, hist_reg, &hist_inst, &CUTS, 1, "1104 bytes 9b27d403675d25161127a45f19bcbd3c9a8b818acd512515f4a46089858f1741");
+    dataset_fixtures::shapes::property(&camp, hist_reg, &hist_inst, 16).unwrap();
 
-    bake::testing::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
-    bake::carried::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
-    bake::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), names_reg, &names_inst, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "3289 bytes 01a01091246bae9f76d9f1899836ea12587dd365bfb06bf3cbd4f9680f8624c0");
+    dataset_fixtures::shapes::property(&camp, names_reg, &names_inst, 16).unwrap();
 }
 
 #[test]
@@ -507,9 +487,9 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     assert!(TIMELINE.unbound(&only_leader_tl).is_none(), "a chosen commander draws timeline without a header country");
 
     let camp = career_campaign(70);
-    let choice_states = bake::testing::states(&camp, Registration::Chain(&leader_choices::DATASET), &LEADER_CHOICES.instance(LEADER_CHOICES.defaults()));
-    let career_states = bake::testing::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
-    let names_states = bake::testing::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
+    let choice_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_choices::DATASET), &LEADER_CHOICES.instance(LEADER_CHOICES.defaults()));
+    let career_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
+    let names_states = dataset_fixtures::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
 
     let Program::Stamped(views::Stamped::Card(dossier_prog)) = DOSSIER.program else { panic!("dossier is a card") };
     let run_dossier = |h: i32, given: Vec<(String, OptionValue)>| {
@@ -681,8 +661,8 @@ fn handed_over(at: Option<i32>) -> Registration {
 }
 
 fn career_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
-    match bake::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
-        bake::shapes::Hours::Chain(states) => states,
+    match dataset_fixtures::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
+        dataset_fixtures::shapes::Hours::Chain(states) => states,
         _ => panic!("land.leader-career folds a table chain"),
     }
 }
@@ -735,7 +715,7 @@ fn leader_career_dates_a_trait_two_recorded_tokens_spell_alike_from_its_latest_g
         });
         let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(CareerDefs))), ..Facts::default() };
         let campaign = Campaign { facts, recording, stretches: vec![(0, 2, 6)], span: Span::new(2, 6).unwrap(), witnessed: BTreeMap::new() };
-        bake::testing::states(&campaign, Registration::Chain(&leader_career::DATASET), &instance)
+        dataset_fixtures::states(&campaign, Registration::Chain(&leader_career::DATASET), &instance)
     };
     let (early_first, late_first) = (shown(&early), shown(&late));
     let trait_row = format!("{}/t/0", handle(1));
@@ -841,7 +821,7 @@ fn leader_commands_refuse_an_hour_two_formations_share_one_command_lane_whicheve
             snapshot(s, TableId::LeaderTraitGains, &Vec::<LeaderTraitGainRow>::new());
         });
         let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, 2, 5)], span: Span::new(2, 5).unwrap(), witnessed: BTreeMap::new() };
-        bake::testing::history(&campaign, Registration::Stream(&leader_commands::DATASET), &instance)
+        dataset_fixtures::history(&campaign, Registration::Stream(&leader_commands::DATASET), &instance)
     };
     let (high_first, low_first) = (shown(&high), shown(&low));
     for hour in 2..=5 {

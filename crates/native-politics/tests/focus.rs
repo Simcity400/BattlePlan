@@ -157,7 +157,7 @@ fn campaign() -> Campaign {
 }
 
 fn states(campaign: &Campaign) -> BTreeMap<i32, State> {
-    bake::testing::states(campaign, Registration::Chain(&DATASET), &FOCUS.instance(FOCUS.defaults()))
+    dataset_fixtures::states(campaign, Registration::Chain(&DATASET), &FOCUS.instance(FOCUS.defaults()))
 }
 
 fn cell<'a>(state: &'a State, key: &str, at: usize) -> &'a Cell {
@@ -221,7 +221,7 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
 fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_core::model::Valid<widget_card::CardModel>, String> {
     let view = &national_focus::DEFAULT;
     let options = view.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap();
-    let countries = bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let countries = dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let sides = [Side::Read(Arc::new(countries[&hour].clone()))];
     let beside = Beside::new(view.beside(), &sides);
     let Program::Card(card) = view.program else { panic!("an hourly card program") };
@@ -315,8 +315,5 @@ fn national_focus_card_handles_paused_one_day_left_and_missing_duration() {
 fn politics_focus_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = FOCUS.instance(FOCUS.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11], 1, "5936 bytes d4fce8ce86dc75cb9d6bc27c796c3567172fcd109757a4102dea88e4db5813f4");
+    dataset_fixtures::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
 }

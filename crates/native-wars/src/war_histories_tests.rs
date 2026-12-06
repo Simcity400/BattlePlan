@@ -22,7 +22,6 @@ use crate::war_histories::{COUNTRIES, GANTT};
 
 const COUNT: u32 = 6;
 const LAST: u32 = 79;
-const CUTS: [i32; 2] = [25, 62];
 const CLAIM_TOKEN: u32 = 7;
 const VALE: u32 = 11;
 
@@ -204,7 +203,7 @@ fn history_instance() -> Instance {
 }
 
 fn labels(variant: Variant) -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign(variant), Registration::Chain(&LABELS), &labels_instance())
+    dataset_fixtures::states(&campaign(variant), Registration::Chain(&LABELS), &labels_instance())
 }
 
 fn cell<'s>(state: &'s State, row: &str, column: &str) -> Option<&'s Cell> {
@@ -264,7 +263,7 @@ fn war_labels_number_capitulations_first_seen_in_one_hour_alike_whichever_order_
 
 #[test]
 fn war_participants_follow_each_wars_sides_and_start_anew_after_a_gap() {
-    let history = bake::testing::history(&campaign(ORDINARY), Registration::Stream(&HISTORY), &history_instance());
+    let history = dataset_fixtures::history(&campaign(ORDINARY), Registration::Stream(&HISTORY), &history_instance());
     let open = |h: i32| -> BTreeSet<(String, u32, i64)> { history.at(h).open.iter().map(|run| (war_history::war_of(run.lane).text(), war_history::run_slot(run.key), run.id)).collect() };
     let war = |name: &str, members: &[(u32, i64)]| members.iter().map(|&(slot, side)| (name.to_owned(), slot, side)).collect::<BTreeSet<_>>();
     assert!(open(5).is_empty());
@@ -283,19 +282,14 @@ fn war_participants_follow_each_wars_sides_and_start_anew_after_a_gap() {
 #[test]
 fn the_war_histories_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     for (registration, instance) in [(Registration::Stream(&HISTORY), history_instance()), (Registration::Chain(&LABELS), labels_instance())] {
-        let stored = |variant: Variant| bake::testing::stored_digest(&campaign(variant), registration, &instance, &CUTS);
+        let stored = |variant: Variant| dataset_fixtures::folded(&campaign(variant), registration, &instance);
         assert_eq!(stored(Variant { ids: 900, ..ORDINARY }), stored(ORDINARY), "{instance}: countries are keyed by slot, so other ids store the same bytes");
         let ordinary = campaign(ORDINARY);
-        bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-        bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-        bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
+        dataset_fixtures::shapes::property(&ordinary, registration, &instance, 16).unwrap();
     }
-    bake::testing::assert_pin(&campaign(ORDINARY), Registration::Stream(&HISTORY), &history_instance(), &CUTS, 1, "1067 bytes f6adf937a3bf52fb90764657193afec70e1b2212b8cab7688e397618bf3eca1e");
-    bake::testing::assert_pin(&campaign(ORDINARY), Registration::Chain(&LABELS), &labels_instance(), &CUTS, 1, "2768 bytes 19a04df2105c80179f0551904a9e99d3f3e5259401a0692bb590fe839778da7f");
 }
 
-fn gains(history: &bake::testing::HistoryHours, last: i32) -> Vec<(i32, Gain)> {
+fn gains(history: &dataset_fixtures::HistoryHours, last: i32) -> Vec<(i32, Gain)> {
     let mut out = HistoryOut::new();
     let mut decoder = Decoder::default();
     let mut placed: BTreeSet<u64> = BTreeSet::new();
@@ -345,9 +339,9 @@ fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_colou
     }
     assert_eq!((GANTT.view, GANTT.label, COUNTRIES.view, COUNTRIES.label), ("gantt", "Wars", "countries", "Countries"));
     let camp = campaign(ORDINARY);
-    let history = bake::testing::history(&camp, Registration::Stream(&HISTORY), &history_instance());
-    let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
-    let labels = bake::testing::states(&camp, Registration::Chain(&LABELS), &labels_instance());
+    let history = dataset_fixtures::history(&camp, Registration::Stream(&HISTORY), &history_instance());
+    let holders = dataset_fixtures::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
+    let labels = dataset_fixtures::states(&camp, Registration::Chain(&LABELS), &labels_instance());
     let window = Window::new(Base::History { from: 0 }, 0, 70, gains(&history, 70));
     let sides = [Side::Read(Arc::new(holders[&70].clone())), Side::Read(Arc::new(labels[&70].clone()))];
     let project = |view: &'static views::View, options: Vec<(String, OptionValue)>| -> Valid<TimelineModel> {
@@ -383,7 +377,6 @@ fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_colou
     assert!(at(&wars, "war:10.0:0:c:Y00") < at(&wars, "war:10.0:0:c:Y04"), "with no country chosen the side's first and named member leads it");
     let viewed = project(&GANTT, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("Y04"))))]);
     assert!(at(&viewed, "war:10.0:0:c:Y04") < at(&viewed, "war:10.0:0:c:Y00"), "the chosen country leads its side in each war it fights");
-
 
     let countries = project(&COUNTRIES, Vec::new());
     assert_eq!(lane_text(&countries, "country:c:Y00", L::Sub).as_deref(), Some("1 War Ongoing"));

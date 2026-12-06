@@ -87,7 +87,7 @@ fn campaign() -> Campaign {
 fn states(campaign: &Campaign, dataset: &'static dataset::Dataset, params: &[(&str, &str)]) -> BTreeMap<i32, State> {
     let descriptor = dataset.descriptor;
     let instance = descriptor.instance(descriptor.params(params.iter().copied()).unwrap());
-    bake::testing::states(campaign, Registration::Chain(dataset), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(dataset), &instance)
 }
 
 fn project(view: &'static View, pairs: &[(&str, OptionValue)], state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
@@ -142,7 +142,7 @@ fn spending_mosaic_and_parts_views_match_their_rings_in_id_shape_and_values() {
     let reads: &[Read] = rings::DOCKYARDS.reads;
     let sides = [Side::Read(Arc::new(dock[&2].clone())), Side::Read(Arc::new(repaired[&2].clone()))];
     let dock_ring = project(&rings::DOCKYARDS, &krr, &dock[&2], &Beside::new(reads, &sides), 2).unwrap();
-    let without = [Side::Read(Arc::new(dock[&2].clone())), Side::Without(Arc::from("Waiting for the background bake"))];
+    let without = [Side::Read(Arc::new(dock[&2].clone())), Side::Without(Arc::from("The recording has no repairs form"))];
     for (view, form) in [(&spending_forms::DOCKYARDS_MOSAIC, Form::Mosaic), (&spending_forms::DOCKYARDS_PARTS, Form::Parts)] {
         let model = project(view, &krr, &dock[&2], &Beside::new(view.reads, &sides), 2).unwrap();
         assert_eq!(model.spec.0.form, form);
@@ -152,7 +152,7 @@ fn spending_mosaic_and_parts_views_match_their_rings_in_id_shape_and_values() {
         assert_eq!(row_value(&model, &child_key(&child_key("repair", "t9"), "v1003")), &ic(22_500));
 
         let unbaked = project(view, &krr, &dock[&2], &Beside::new(view.reads, &without), 2).unwrap();
-        assert!(row_value(&unbaked, "repair").reason().is_some_and(|why| why.as_str().contains("Waiting for the background bake")));
+        assert!(row_value(&unbaked, "repair").reason().is_some_and(|why| why.as_str().contains("The recording has no repairs form")));
         assert!(matches!(unbaked.spec.0.whole, Value::Partial { bound: Bound::AtLeast, .. }));
     }
 }

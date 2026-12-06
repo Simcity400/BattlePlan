@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held, assert_pin, check_dataset, series, states};
+use dataset_fixtures::{Dark, Held, series, states};
 use dataset::chart_read::read;
 use dataset::level::build;
 use dataset::stream_out::SeriesOut;
@@ -278,22 +278,12 @@ fn losses_lines_view_draws_both_losses_per_country_ranks_by_one_and_steps() {
 }
 
 #[test]
-fn losses_dataset_is_a_function_of_the_recording_and_pinned() {
-    let campaign = synthetic_losses_campaign();
-    let reg = Registration::Chain(&losses::DATASET);
-    let instance = LOSSES.instance(LOSSES.defaults());
-    check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 7], 2, "7942 bytes cc0ce64fe19316e414f705d771872a24986c904c2d9968725ad05446e870dd14");
-}
-
-#[test]
 fn losses_count_only_the_chosen_regions_and_causes_and_the_views_list_them_to_choose() {
     use native_air::choices::{CAUSES_DATASET, CAUSE_CHOICES, REGIONS_DATASET, REGION_CHOICES};
     let campaign = synthetic_losses_campaign();
     let reg = Registration::Chain(&losses::DATASET);
     let filtered = |regions: &str, causes: &str| LOSSES.instance(LOSSES.params([("regions", regions), ("causes", causes)]).unwrap());
     let known = |raw: i128| Cell::Value(Value::known(Fixed::new(raw, 5).unwrap()));
-    check_dataset(&campaign, reg, &filtered("10", "1,3"), &[3, 7]).unwrap();
 
     let region = states(&campaign, reg, &filtered("10", "")).remove(&0).unwrap();
     assert_eq!(cell(&region, "KRR#0", TAKEN_COL.key), &known(600_000), "own losses in the chosen region only");
@@ -338,7 +328,6 @@ fn bar_cell<'m>(model: &'m widget_bars::BarsModel, key: &str, col: &str) -> &'m 
 fn bar_keys(model: &widget_bars::BarsModel) -> Vec<&str> {
     model.rows.rows().iter().map(|r| r.key.as_str()).collect()
 }
-
 
 #[test]
 fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unattributed_honest() {

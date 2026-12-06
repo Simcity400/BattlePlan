@@ -7,7 +7,7 @@ use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::Facts;
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Shape, Shown, State};
+use dataset::{Descriptor, NAME, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
 use widget_core::{Fixed, Format, Text, TextValue, Value};

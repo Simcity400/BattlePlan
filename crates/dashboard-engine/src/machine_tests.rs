@@ -966,7 +966,7 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
         Body::Failed { failure, retry } => {
             let instance = run.page.engine().instance(source).clone();
             let why = match (run.known_damaged(source, hour), told.map(|t| &t.found)) {
-                (Some(chunk), _) | (None, Some(&Found::Damaged { chunk, .. })) => Some(dataset::Failure::Damaged { instance, chunk }.to_string()),
+                (Some(chunk), _) | (None, Some(&Found::Damaged { chunk, .. })) => Some(format!("{instance} is damaged for hours {}..{}", chunk.first(), chunk.last())),
                 (None, Some(Found::Failed(why))) => Some(why.clone()),
                 _ => None,
             };
@@ -1496,7 +1496,7 @@ fn a_damaged_unit_is_a_named_failure_reported_to_the_host_once_and_its_retry_dra
     let mut world = World::new(Frontiers { fine: LAST, coarse: LAST });
     let chunk = Span::new(FIRST, FIRST + 167).unwrap();
     let instance = page.engine().instance(0).clone();
-    let named = dataset::Failure::Damaged { instance: instance.clone(), chunk }.to_string();
+    let named = format!("{instance} is damaged for hours {}..{}", chunk.first(), chunk.last());
     let mut clock = Clock { position: 1_010.5, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
     let mut reports = Vec::new();
     for at in [1_010.5, 1_011.5, 1_012.5] {

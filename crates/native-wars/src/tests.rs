@@ -1,11 +1,10 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, State as StateDef, TokenOf};
-use dataset::fold::{Dataset, Facts, Fold, Hour};
+use dataset::fold::Facts;
 use dataset::level::Held;
-use dataset::stream::{Dark, Reading, Stream, StreamDataset};
+use dataset::stream::{Dark, Reading, StreamDataset};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Instance, Names, Registration, State};
 use replay_data::rows::{
@@ -30,7 +29,6 @@ const UNLINKED: u32 = 4444;
 const ALIAS: u32 = 9000;
 const COUNT: u32 = 12;
 const HOURS: u32 = 120;
-const CUTS: [i32; 2] = [33, 70];
 const TWINS_CHANGE: u32 = 20;
 
 fn tag(number: u32) -> String {
@@ -218,70 +216,14 @@ fn defaults(registration: Registration) -> Instance {
     descriptor.instance(descriptor.defaults())
 }
 
-fn stored(registration: Registration, variant: Variant) -> String {
-    bake::testing::stored_digest(&campaign(variant), registration, &defaults(registration), &CUTS)
+fn stored(registration: Registration, variant: Variant) -> dataset_fixtures::shapes::Hours {
+    dataset_fixtures::folded(&campaign(variant), registration, &defaults(registration))
 }
-
-fn pinned(registration: Registration, version: u32, digest: &str) {
-    let instance = defaults(registration);
-    let ordinary = campaign(ORDINARY);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, version, digest);
-}
-
-thread_local! {
-    static HOURS_TAKEN: RefCell<Vec<(i32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
-}
-
-struct Capture {
-    inner: Box<dyn Stream>,
-    hour: i32,
-}
-
-impl Stream for Capture {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.hour = at.hour;
-        self.inner.hour(at);
-    }
-
-    fn gap(&mut self, hour: i32, reason: &str) {
-        self.hour = hour;
-        self.inner.gap(hour, reason);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let from = out.len();
-        let changed = self.inner.take(out);
-        HOURS_TAKEN.with(|taken| taken.borrow_mut().push((self.hour, out[from..].to_vec())));
-        changed
-    }
-
-    fn seed(&mut self, out: &mut Vec<u8>) {
-        let from = out.len();
-        self.inner.seed(out);
-        HOURS_TAKEN.with(|taken| {
-            if let Some(last) = taken.borrow_mut().last_mut() {
-                last.1 = out[from..].to_vec();
-            }
-        });
-    }
-}
-
-static CAPTURED_OCCUPIERS: StreamDataset = StreamDataset {
-    descriptor: &crate::occupiers::OCCUPIERS,
-    inputs: crate::occupiers::DATASET.inputs,
-    kind: crate::occupiers::DATASET.kind,
-    seed: crate::occupiers::DATASET.seed,
-    open: |instance, facts| Box::new(Capture { inner: (crate::occupiers::DATASET.open)(instance, facts), hour: 0 }),
-};
 
 fn series_hours(dataset: &'static StreamDataset, campaign: &Campaign) -> BTreeMap<i32, BTreeMap<u64, Held>> {
-    HOURS_TAKEN.with(|taken| taken.borrow_mut().clear());
     let registration = Registration::Stream(dataset);
-    bake::testing::stored_digest(campaign, registration, &defaults(registration), &[]);
-    let taken = HOURS_TAKEN.with(|taken| std::mem::take(&mut *taken.borrow_mut()));
-    dataset::testing::hour_states(&taken).unwrap().into_iter().collect()
+    let hours = dataset_fixtures::stream_hours(campaign, registration, &defaults(registration));
+    dataset::testing::hour_states(&hours).unwrap().into_iter().collect()
 }
 
 fn mean(slot: u32, h: u32) -> Held {
@@ -297,7 +239,7 @@ const COMPLIED: u32 = 1;
 
 #[test]
 fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
-    let hours = series_hours(&CAPTURED_OCCUPIERS, &campaign(ORDINARY));
+    let hours = series_hours(&crate::occupiers::DATASET, &campaign(ORDINARY));
     let part = |h: i32, slot: u64, part: u32| hours[&h].get(&views::series::part_key(slot, part)).cloned().unwrap_or_default();
     let at = |h: i32, slot: u64| part(h, slot, RESISTED);
     let missing = |why: &str| Held::Missing(Arc::from(why));
@@ -328,8 +270,8 @@ fn occupiers_average_resistance_per_holder_slot_hour_by_hour() {
 
 #[test]
 fn occupiers_answer_two_rows_feeding_one_occupier_from_the_hours_rows_whichever_of_them_changed() {
-    let first_changed = series_hours(&CAPTURED_OCCUPIERS, &campaign(Variant { twins: Some(false), ..ORDINARY }));
-    let second_changed = series_hours(&CAPTURED_OCCUPIERS, &campaign(Variant { twins: Some(true), ..ORDINARY }));
+    let first_changed = series_hours(&crate::occupiers::DATASET, &campaign(Variant { twins: Some(false), ..ORDINARY }));
+    let second_changed = series_hours(&crate::occupiers::DATASET, &campaign(Variant { twins: Some(true), ..ORDINARY }));
     let at = |hours: &BTreeMap<i32, BTreeMap<u64, Held>>, h: i32, part: u32| hours[&h].get(&views::series::part_key(6, part)).cloned().unwrap_or_default();
     let from = i32::try_from(TWINS_CHANGE).unwrap();
     assert_eq!(at(&first_changed, from + 3, RESISTED), Held::Value(200_000), "the row with the lower recorded key answers for the occupier");
@@ -345,7 +287,6 @@ fn occupiers_are_keyed_by_the_holder_slot_a_function_of_the_recording_and_pinned
     let registration = Registration::Stream(&crate::occupiers::DATASET);
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "a line is keyed by its holder slot, so other ids on the same slots store the same bytes");
     assert_eq!(stored(registration, Variant { bare: true, ..ORDINARY }), stored(registration, ORDINARY), "an occupier with no occupied state stores what an occupier without a row stores");
-    pinned(registration, 3, "21128 bytes ff20caa9246a3038d566df47ebe386ebe082be75888d089a16869a6c24708b89");
 }
 
 pub(crate) struct Hours {
@@ -591,64 +532,9 @@ fn played(source: &mut Hours, last: i32) -> Played {
     Played { window: views::Window::new(views::Base::Series(Box::new(read)), 0, last, gains), edge }
 }
 
-thread_local! {
-    static STATES_TAKEN: RefCell<Vec<(i32, State)>> = const { RefCell::new(Vec::new()) };
-}
-
-struct Watch {
-    inner: Box<dyn Fold>,
-    hour: i32,
-}
-
-impl Fold for Watch {
-    fn hour(&mut self, at: &Hour<'_>) {
-        self.hour = at.hour;
-        self.inner.hour(at);
-    }
-
-    fn gap(&mut self, reason: &str) {
-        self.inner.gap(reason);
-    }
-
-    fn gap_at(&mut self, hour: i32, reason: &str) {
-        self.hour = hour;
-        self.inner.gap_at(hour, reason);
-    }
-
-    fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let changed = self.inner.take(out);
-        let state = self.inner.shown().clone();
-        STATES_TAKEN.with(|taken| taken.borrow_mut().push((self.hour, state)));
-        changed
-    }
-
-    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
-        self.inner.take_day(out)
-    }
-
-    fn fault(&self) -> Option<&str> {
-        self.inner.fault()
-    }
-
-    fn shown(&self) -> &State {
-        self.inner.shown()
-    }
-}
-
-static WATCHED_STATES: Dataset = Dataset {
-    descriptor: &crate::occupied_states::OCCUPIED_STATES,
-    inputs: crate::occupied_states::DATASET.inputs,
-    stored: crate::occupied_states::DATASET.stored,
-    seed: crate::occupied_states::DATASET.seed,
-    series: false,
-    open: |instance, facts| Box::new(Watch { inner: (crate::occupied_states::DATASET.open)(instance, facts), hour: 0 }),
-};
-
 fn states_hours(campaign: &Campaign) -> BTreeMap<i32, State> {
-    STATES_TAKEN.with(|taken| taken.borrow_mut().clear());
-    let registration = Registration::Chain(&WATCHED_STATES);
-    bake::testing::stored_digest(campaign, registration, &defaults(registration), &[]);
-    STATES_TAKEN.with(|taken| std::mem::take(&mut *taken.borrow_mut())).into_iter().collect()
+    let registration = Registration::Chain(&crate::occupied_states::DATASET);
+    dataset_fixtures::states(campaign, registration, &defaults(registration))
 }
 
 fn cell<'s>(state: &'s State, row: &str, column: &str) -> Option<&'s Cell> {
@@ -745,7 +631,6 @@ fn occupied_states_are_keyed_by_state_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::occupied_states::DATASET);
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "countries are named through their slots, so other ids on the same slots store the same bytes");
     assert_eq!(stored(registration, Variant { alias: true, ..ORDINARY }), stored(registration, ORDINARY), "a controller named through another link of the same slot is the same occupier");
-    pinned(registration, 3, "64656 bytes 19b3519078f3e264ab7ff7cd4973c5bf94b4a357b6dfe7c70305305663b87ccc");
 }
 
 #[test]

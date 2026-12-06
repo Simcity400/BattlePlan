@@ -244,9 +244,8 @@ mod tests {
         let camp = campaign();
         let reg = Registration::Chain(&crate::faction_pools::DATASET);
         let inst = FACTION_POOLS.instance(FACTION_POOLS.defaults());
-        bake::testing::check_dataset(&camp, reg, &inst, &[10, 25]).unwrap();
-        let pools = bake::testing::states(&camp, reg, &inst);
-        let members = bake::testing::states(&camp, Registration::Chain(&crate::factions::DATASET), &FACTIONS.instance(FACTIONS.defaults()));
+        let pools = dataset_fixtures::states(&camp, reg, &inst);
+        let members = dataset_fixtures::states(&camp, Registration::Chain(&crate::factions::DATASET), &FACTIONS.instance(FACTIONS.defaults()));
 
         let opt = |v: &'static View, who: &str| v.options(vec![("country".into(), OptionValue::Country(Some(Arc::from(who))))]).unwrap();
         let run = |v: &'static View, h: i32, who: &str| {

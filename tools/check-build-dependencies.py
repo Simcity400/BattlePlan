@@ -20,14 +20,9 @@ OLD_DASHBOARD = {"dashboard", "dashboard-text", "dashboard-query", "dashboard-ba
     ("air", "economy", "intelligence", "land", "naval", "players", "politics", "production", "research", "wars", "world")
 }
 NEW_STACK = ("native-", "widget-", "scene-")
-NEW_STACK_CRATES = {"dataset", "views", "timeline", "bake"}
-OLD_STACK_EXCEPTIONS = {
-    ("bake", "catalogue"): "bake's stored-state property sweeps every catalogued dataset, and a dev-dependency never reaches a crate above bake",
-    ("native-players", "dashboard-base"): "its clock test compares the new clock with the old campaign clock",
-    ("native-players", "dashboard-players"): "its clock test compares the new clock with the old campaign clock",
-}
+NEW_STACK_CRATES = {"dataset", "views", "timeline"}
 RECORDING_EXCEPTIONS = {"dashboard-declare": "a recording crate in all but name: replay-recording writes its summaries"}
-DEPTH = {"app-shell": 38, "viewer": 37, "viewer-foundation": 25, "bake": 21, "views": 17, "dataset": 16, "native-*": 18}
+DEPTH = {"app-shell": 38, "viewer": 37, "viewer-foundation": 25, "views": 17, "dataset": 16, "native-*": 18}
 NATIVE_TEST_CLOSURE = {"native-*": 129, "native-air": 129, "native-players": 160}
 VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4, "replay-tools": 1}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
@@ -128,8 +123,8 @@ def check(normal, all_targets):
     return failures
 
 
-def test_reach(normal, all_targets, root, skipped=frozenset()):
-    pending = deque([(dependency, [root, dependency]) for dependency in sorted(all_targets[root] - skipped)])
+def test_reach(normal, all_targets, root):
+    pending = deque([(dependency, [root, dependency]) for dependency in sorted(all_targets[root])])
     paths = {}
     while pending:
         name, path = pending.popleft()
@@ -169,8 +164,7 @@ def ratchets(normal, all_targets, root):
     failures, notes = [], []
     new_stack = sorted(name for name in all_targets if name.startswith(NEW_STACK) or name in NEW_STACK_CRATES)
     for name in new_stack:
-        skipped = frozenset(dependency for owner, dependency in OLD_STACK_EXCEPTIONS if owner == name)
-        paths = test_reach(normal, all_targets, name, skipped)
+        paths = test_reach(normal, all_targets, name)
         for forbidden in sorted((OLD_DASHBOARD | {"catalogue"}) & paths.keys()):
             failures.append(" -> ".join(paths[forbidden]) + ": the new stack's builds and tests must not compile catalogue or the old dashboard")
     for name in sorted(normal):

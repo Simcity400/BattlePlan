@@ -700,55 +700,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "bake"
-version = "0.1.0"
-dependencies = [
- "bake",
- "blake3",
- "catalogue",
- "content-reader-country-names",
- "content-reader-division-names",
- "content-reader-equipment-graphics",
- "content-reader-events",
- "content-reader-focus",
- "content-reader-gfx",
- "content-reader-gui",
- "content-reader-key-names",
- "content-reader-localisation",
- "content-reader-map",
- "content-reader-mesh",
- "content-reader-politics",
- "content-reader-province-area",
- "content-reader-regions",
- "content-reader-states",
- "content-reader-wargoals",
- "dataset",
- "either",
- "engagement-fold",
- "engine-executable",
- "engine-native-land",
- "fold-shapes",
- "native-diplomacy",
- "native-world",
- "platform",
- "proptest",
- "recorder-derive-framework",
- "recording-facts",
- "replay",
- "replay-capture-spool",
- "replay-columnar",
- "replay-data",
- "replay-derive",
- "replay-identity",
- "replay-recording",
- "smallvec",
- "test-unify",
- "timeline",
- "widget-core",
- "zstd",
-]
-
-[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5079,7 +5030,6 @@ dependencies = [
 name = "dashboard-engine"
 version = "0.1.0"
 dependencies = [
- "bake",
  "catalogue",
  "content-reader-gui",
  "content-reader-layers",
@@ -5089,6 +5039,7 @@ dependencies = [
  "content-reader-province-area",
  "dashboard-text",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -5650,6 +5601,48 @@ dependencies = [
  "replay-recording",
  "scene-marks",
  "scene-style",
+ "smallvec",
+ "test-unify",
+ "timeline",
+ "widget-core",
+]
+
+[[package]]
+name = "dataset-fixtures"
+version = "0.1.0"
+dependencies = [
+ "content-reader-country-names",
+ "content-reader-division-names",
+ "content-reader-equipment-graphics",
+ "content-reader-events",
+ "content-reader-focus",
+ "content-reader-gfx",
+ "content-reader-gui",
+ "content-reader-key-names",
+ "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
+ "content-reader-province-area",
+ "content-reader-regions",
+ "content-reader-states",
+ "content-reader-wargoals",
+ "dataset",
+ "either",
+ "engagement-fold",
+ "engine-executable",
+ "engine-native-land",
+ "fold-shapes",
+ "proptest",
+ "recorder-derive-framework",
+ "recording-facts",
+ "replay",
+ "replay-capture-spool",
+ "replay-columnar",
+ "replay-data",
+ "replay-derive",
+ "replay-identity",
+ "replay-recording",
  "smallvec",
  "test-unify",
  "timeline",
@@ -7974,7 +7967,6 @@ dependencies = [
 name = "native-air"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -7995,6 +7987,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-native-land",
@@ -8029,7 +8022,6 @@ dependencies = [
 name = "native-diplomacy"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8047,6 +8039,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8079,7 +8072,6 @@ dependencies = [
 name = "native-economy"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8097,6 +8089,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8129,7 +8122,6 @@ dependencies = [
 name = "native-intelligence"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8147,6 +8139,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8179,7 +8172,6 @@ dependencies = [
 name = "native-land"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8197,6 +8189,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8231,7 +8224,6 @@ dependencies = [
 name = "native-naval"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8249,6 +8241,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8281,59 +8274,6 @@ dependencies = [
 name = "native-players"
 version = "0.1.0"
 dependencies = [
- "bake",
- "content-reader-gui",
- "content-reader-map",
- "content-reader-mesh",
- "content-reader-politics",
- "dashboard-base",
- "dashboard-players",
- "dataset",
- "either",
- "engagement-fold",
- "engine-executable",
- "engine-native-land",
- "game-model",
- "log",
- "once_cell",
- "proptest",
- "recorder-derive",
- "recorder-derive-framework",
- "replay",
- "replay-capture-spool",
- "replay-data",
- "replay-derive",
- "replay-identity",
- "replay-recording",
- "replay-tools",
- "shader-pipeline",
- "smallvec",
- "test-unify",
- "timeline",
- "uuid",
- "views",
- "wgpu",
- "widget-bars",
- "widget-breakdown",
- "widget-card",
- "widget-core",
- "widget-flow",
- "widget-heat",
- "widget-meter",
- "widget-table",
- "widget-time-chart",
- "widget-timeline",
- "winapi-util",
- "windows",
- "windows-core",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "native-politics"
-version = "0.1.0"
-dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8351,6 +8291,57 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
+ "either",
+ "engagement-fold",
+ "engine-executable",
+ "engine-native-land",
+ "game-model",
+ "proptest",
+ "recorder-derive-framework",
+ "replay",
+ "replay-capture-spool",
+ "replay-data",
+ "replay-derive",
+ "replay-identity",
+ "smallvec",
+ "test-unify",
+ "timeline",
+ "views",
+ "widget-bars",
+ "widget-breakdown",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-meter",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
+]
+
+[[package]]
+name = "native-politics"
+version = "0.1.0"
+dependencies = [
+ "content-reader-country-names",
+ "content-reader-division-names",
+ "content-reader-equipment-graphics",
+ "content-reader-events",
+ "content-reader-focus",
+ "content-reader-gfx",
+ "content-reader-gui",
+ "content-reader-key-names",
+ "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-mesh",
+ "content-reader-politics",
+ "content-reader-province-area",
+ "content-reader-regions",
+ "content-reader-states",
+ "content-reader-wargoals",
+ "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8385,7 +8376,6 @@ dependencies = [
 name = "native-production"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8403,6 +8393,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8437,7 +8428,6 @@ dependencies = [
 name = "native-research"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8455,6 +8445,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8506,7 +8497,6 @@ dependencies = [
 name = "native-wars"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8524,6 +8514,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -8558,7 +8549,6 @@ dependencies = [
 name = "native-world"
 version = "0.1.0"
 dependencies = [
- "bake",
  "content-reader-country-names",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
@@ -8576,6 +8566,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",
@@ -10053,7 +10044,6 @@ dependencies = [
 name = "recorder-forms"
 version = "0.1.0"
 dependencies = [
- "bake",
  "blake3",
  "content-reader-country-names",
  "content-reader-division-names",
@@ -10072,6 +10062,7 @@ dependencies = [
  "content-reader-states",
  "content-reader-wargoals",
  "dataset",
+ "dataset-fixtures",
  "either",
  "engagement-fold",
  "engine-executable",

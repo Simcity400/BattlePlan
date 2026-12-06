@@ -1738,7 +1738,7 @@ mod tests {
         let campaign = land_detail_campaign();
         let reg = Registration::Stream(&DATASET);
         let inst = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
-        let mut baked = bake::testing::log(&campaign, reg, &inst);
+        let mut baked = dataset_fixtures::log(&campaign, reg, &inst);
 
         let key = LandBattleKey { combat: 1, start_hour: 2, result_only_hour: None };
         let course = read_course_with(&mut |h, a| Ok(baked.page(h, a)), key, 16).unwrap().expect("course exists");
@@ -1787,9 +1787,6 @@ mod tests {
         assert!(!course_early.has_terminal_by(5));
         assert_eq!(course_early.end_hour, None);
 
-        bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11]).unwrap();
-        bake::carried::check_dataset(&campaign, reg, &inst, &[5, 11]).unwrap();
-        bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
+        dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
     }
 }

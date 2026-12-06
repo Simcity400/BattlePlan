@@ -822,7 +822,6 @@ impl Fold for NavalSupremacy {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -849,7 +848,7 @@ impl Fold for NavalSupremacy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bake::testing::{Dark as ReadDark, Held};
+    use dataset_fixtures::{Dark as ReadDark, Held};
     use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, Terrain, TokenOf};
     use dataset::{Facts, Registration};
     use dataset::testing::{Campaign, recording, snapshot};
@@ -1124,8 +1123,8 @@ mod tests {
         let campaign = synthetic_campaign();
         let reg = Registration::Chain(&DATASET);
         let instance = SUPREMACY.instance(SUPREMACY.defaults());
-        let by_hour = bake::testing::states(&campaign, reg, &instance);
-        let series = bake::testing::series(&campaign, reg, &instance);
+        let by_hour = dataset_fixtures::states(&campaign, reg, &instance);
+        let series = dataset_fixtures::series(&campaign, reg, &instance);
 
         let h0 = &by_hour[&0];
         assert_eq!(h0.missing, None);
@@ -1205,13 +1204,11 @@ mod tests {
         assert_eq!(series.at(5, series_key(4, 7)), Held::Value(i64::from(CONTROL_CONTESTED)));
 
         let unopened = Campaign { facts: Facts::default(), ..campaign };
-        let refused_h0 = &bake::testing::states(&unopened, reg, &instance)[&0];
+        let refused_h0 = &dataset_fixtures::states(&unopened, reg, &instance)[&0];
         let u_4_7 = refused_h0.table.position(&RowKey::from("4>7")).unwrap();
         assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 7" && reason.as_str().contains("not opened")));
         assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not opened")));
         assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not opened")));
 
-        let campaign = synthetic_campaign();
-        bake::testing::check_dataset(&campaign, reg, &instance, &[2, 4]).unwrap();
     }
 }

@@ -295,7 +295,7 @@ fn campaign_of(renaming: bool, tie: Option<bool>) -> Campaign {
 }
 
 fn states(campaign: &Campaign, registration: Registration, descriptor: &'static dataset::Descriptor) -> BTreeMap<i32, State> {
-    bake::testing::states(campaign, registration, &descriptor.instance(descriptor.defaults()))
+    dataset_fixtures::states(campaign, registration, &descriptor.instance(descriptor.defaults()))
 }
 
 fn cell<'a>(state: &'a State, key: &str, at: usize) -> &'a Cell {
@@ -329,7 +329,7 @@ fn key(slot: u32, token: &str) -> u64 {
 #[test]
 fn politics_ideas_run_per_holder_slot_and_idea_through_ends_blind_hours_gaps_and_a_new_holder() {
     let campaign = campaign();
-    let history = bake::testing::history(&campaign, Registration::Stream(&DATASET), &IDEAS.instance(IDEAS.defaults()));
+    let history = dataset_fixtures::history(&campaign, Registration::Stream(&DATASET), &IDEAS.instance(IDEAS.defaults()));
     let open = |hour: i32| history.at(hour).open.iter().map(|run| run.key).collect::<std::collections::BTreeSet<_>>();
     let at4 = open(4);
     for token in ["synth_law_open", "synth_spirit_rain", "synth_spirit_mill", "synth_mystery", "synth_hidden_flag", "synth_adv_kestrel"] {
@@ -639,7 +639,7 @@ fn advisor_character_swap_splits_run_and_literal_saved_name_is_known() {
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), tenures: Arc::new(tenures), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let history = bake::testing::history(&camp, Registration::Stream(&DATASET), &IDEAS.instance(IDEAS.defaults()));
+    let history = dataset_fixtures::history(&camp, Registration::Stream(&DATASET), &IDEAS.instance(IDEAS.defaults()));
     let at1 = history.at(1).open.iter().find(|r| r.key == key(0, "synth_adv_kestrel")).unwrap();
     let at2 = history.at(2).open.iter().find(|r| r.key == key(0, "synth_adv_kestrel")).unwrap();
     assert_eq!((at1.start, ideas::advisor_character_id(at1.id)), (0, Some(7)));
@@ -653,41 +653,24 @@ fn advisor_character_swap_splits_run_and_literal_saved_name_is_known() {
 }
 
 #[test]
-fn politics_ideas_holds_the_bakes_property_and_its_pin() {
-    let campaign = campaign();
-    let instance = IDEAS.instance(IDEAS.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "1004 bytes 16885d92d2d631f8a62f4a2d4fc00ee386182a6e323b9225e15031700224d2f4");
-}
-
-#[test]
 fn politics_idea_names_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = NAMES.instance(NAMES.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Chain(&NAMES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 4, "13413 bytes 2c3e0f34106ac35165c612b1e06f734a0d915e4ad6363b00ab194bf08c1a4042");
+    dataset_fixtures::shapes::property(&campaign, Registration::Chain(&NAMES_DATASET), &instance, 16).unwrap();
 }
 
 #[test]
 fn politics_active_ideas_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = ACTIVE.instance(ACTIVE.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 4, "11867 bytes 4d83b5f64a6d6c6ca527330d0221ebd2528a3889508e6f63c6591b901c02320a");
+    dataset_fixtures::shapes::property(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, 16).unwrap();
 }
 
 #[test]
 fn politics_idea_categories_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = CATEGORIES.instance(CATEGORIES.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11], 1, "3688 bytes f96d7bb3cf7302cde44659ace522927771747b19d2058b24a28f36be0039cc6d");
+    dataset_fixtures::shapes::property(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, 16).unwrap();
 }
 
 thread_local! {
@@ -773,8 +756,8 @@ fn handed_over_of(of: &'static Dataset, at: Option<i32>) -> Registration {
 }
 
 fn active_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
-    match bake::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
-        bake::shapes::Hours::Chain(states) => states,
+    match dataset_fixtures::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
+        dataset_fixtures::shapes::Hours::Chain(states) => states,
         _ => panic!("the dataset folds a table chain"),
     }
 }

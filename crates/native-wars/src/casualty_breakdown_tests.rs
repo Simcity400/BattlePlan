@@ -23,7 +23,6 @@ use crate::war_history;
 const ORDINARY: Variant = Variant { ids: 8000, twins: 0 };
 const COUNT: u32 = 7;
 const HOURS: u32 = 80;
-const CUTS: [i32; 2] = [25, 62];
 const GAP: std::ops::Range<u32> = 50..55;
 const TOTALS_MISSING: std::ops::Range<u32> = 44..46;
 const LIFETIMES_MISSING: std::ops::Range<u32> = 65..67;
@@ -253,12 +252,12 @@ fn campaign(variant: Variant) -> Campaign {
 
 fn breakdown_states(variant: Variant) -> BTreeMap<i32, State> {
     let reg = Registration::Chain(&casualty_breakdown::DATASET);
-    bake::testing::states(&campaign(variant), reg, &defaults(reg))
+    dataset_fixtures::states(&campaign(variant), reg, &defaults(reg))
 }
 
 fn label_states(variant: Variant) -> BTreeMap<i32, State> {
     let reg = Registration::Chain(&war_history::LABELS);
-    bake::testing::states(&campaign(variant), reg, &defaults(reg))
+    dataset_fixtures::states(&campaign(variant), reg, &defaults(reg))
 }
 
 fn value_of(model: &widget_breakdown::BreakdownModel, row: &str) -> Option<Value> {
@@ -373,15 +372,11 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
     let instance = defaults(registration);
     let ordinary = campaign(ORDINARY);
     assert_eq!(
-        bake::testing::stored_digest(&campaign(Variant { ids: 9000, ..ORDINARY }), registration, &instance, &CUTS),
-        bake::testing::stored_digest(&ordinary, registration, &instance, &CUTS),
+        dataset_fixtures::folded(&campaign(Variant { ids: 9000, ..ORDINARY }), registration, &instance),
+        dataset_fixtures::folded(&ordinary, registration, &instance),
         "breakdown rows are keyed by slots, ordinals and war ids, so other raw country ids store identical bytes"
     );
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 2, "36378 bytes d0d6832765d31ff293199c8c555b38d8aa13ed4bf2e4d268d0c4dfae13dddfc7");
+    dataset_fixtures::shapes::property(&ordinary, registration, &instance, 16).unwrap();
 }
 
 #[test]

@@ -81,7 +81,7 @@ pub(crate) fn slice(source: &mut Hours, last: i32) -> views::Slice {
 
 pub(crate) fn baked_countries(campaign: &Campaign) -> BTreeMap<i32, State> {
     let instance = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &instance)
 }
 
 pub(crate) fn country(view: &'static View, tag: Option<&str>) -> views::Options {
@@ -171,7 +171,7 @@ fn hour(at: u32) -> i32 {
 fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at_zero() {
     use crate::lend_lease_balance::{DATASET, FUEL_RECEIVED, FUEL_SENT, INDUSTRY_RECEIVED, INDUSTRY_SENT, LEND_LEASE_BALANCE};
     let campaign = campaign();
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
 
     let h0 = at(&states, 0);
     assert_eq!(h0.missing, None);
@@ -208,7 +208,7 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     use crate::lend_lease_balance::{DATASET, LEND_LEASE_BALANCE};
     use crate::lend_lease_balance_view::BALANCE_VIEW;
     let campaign = campaign();
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LEND_LEASE_BALANCE.instance(LEND_LEASE_BALANCE.defaults()));
     let Program::Bars(bind) = BALANCE_VIEW.program else { panic!("lend-lease-balance is a bound bars view") };
     BALANCE_VIEW.hosted().unwrap();
     let h0 = at(&states, 0);
@@ -236,7 +236,7 @@ fn licences_count_each_licensing_pair_and_flow_from_licensor_to_licensee() {
     use crate::licences::{COL_LICENCES, DATASET, LICENCES};
     use crate::licences_view::LICENCES_VIEW;
     let campaign = campaign();
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &LICENCES.instance(LICENCES.defaults()));
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LICENCES.instance(LICENCES.defaults()));
 
     let h0 = at(&states, 0);
     let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
@@ -281,7 +281,7 @@ fn resource_series_holds_each_countrys_net_balance_per_resource_and_names_resour
     use crate::resource_names::{self, RESOURCE_NAMES};
     use crate::resource_series::{self, RESOURCE_SERIES};
     let campaign = campaign();
-    let series = bake::testing::series(&campaign, Registration::Stream(&resource_series::DATASET), &RESOURCE_SERIES.instance(RESOURCE_SERIES.defaults()));
+    let series = dataset_fixtures::series(&campaign, Registration::Stream(&resource_series::DATASET), &RESOURCE_SERIES.instance(RESOURCE_SERIES.defaults()));
     assert_eq!(series.at(0, part_key(0, 1)), Held::Value(300_000));
     assert_eq!(series.at(0, part_key(0, 2)), Held::Value(-400_000));
     assert_eq!(series.at(0, part_key(1, 1)), Held::Value(400_000));
@@ -293,7 +293,7 @@ fn resource_series_holds_each_countrys_net_balance_per_resource_and_names_resour
     assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
     assert_eq!(series.at(23, part_key(0, 1)), Held::Value(500_000));
 
-    let names = bake::testing::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
+    let names = dataset_fixtures::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
     let h0 = at(&names, 0);
     assert_eq!(cell(h0, "r#1", "name"), &known("Zeqq Amber"));
     assert_eq!(cell(h0, "r#1", "art"), &Cell::Art(art::resource("zq_amber", 1, "zq_amber")));
@@ -306,7 +306,7 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
     use crate::resource_names::{self, RESOURCE_NAMES};
     use crate::resource_time_view::{PROMPT, TIME_VIEW};
     let campaign = campaign();
-    let names = bake::testing::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
+    let names = dataset_fixtures::states(&campaign, Registration::Chain(&resource_names::DATASET), &RESOURCE_NAMES.instance(RESOURCE_NAMES.defaults()));
     let countries = baked_countries(&campaign);
     TIME_VIEW.hosted().unwrap();
     let Program::TimeChart(stepping) = TIME_VIEW.program else { panic!("resource-balance/time is a line chart") };
@@ -332,23 +332,3 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
     assert_eq!((TIME_VIEW.kind, TIME_VIEW.view, TIME_VIEW.title, TIME_VIEW.label), ("resource-balance", "time", "Resource Balance", "Over Time"));
 }
 
-#[test]
-fn trade_and_aid_datasets_stored_bytes_and_version_pins() {
-    let campaign = campaign();
-    let pins: [(Registration, &str); 4] = [
-        (Registration::Chain(&crate::lend_lease_balance::DATASET), "3907 bytes bcc82088b426f216204ea346800d57da359fc5dcbedd4c33108b636152898c25"),
-        (Registration::Chain(&crate::licences::DATASET), "1713 bytes aa9a710a75f26a5f55d260eea2e7f38da36c0067dc349786f54530113d58b1eb"),
-        (Registration::Stream(&crate::resource_series::DATASET), "2651 bytes 6ad26334507ff0ae62c18f348f0e585d3428e65cd58610cc89a050bccd94862f"),
-        (Registration::Chain(&crate::resource_names::DATASET), "2170 bytes 65fc70fc0c381fdd1d38a3dd6d0620e42963d6ae6e2426c850c338548e25dd13"),
-    ];
-    for (registration, _) in pins {
-        let descriptor = registration.descriptor();
-        let instance = descriptor.instance(descriptor.defaults());
-        bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-        println!("{}: {}", descriptor.name, bake::testing::stored_digest(&campaign, registration, &instance, &[8, 17]));
-    }
-    for (registration, pin) in pins {
-        let descriptor = registration.descriptor();
-        bake::testing::assert_pin(&campaign, registration, &descriptor.instance(descriptor.defaults()), &[8, 17], 1, pin);
-    }
-}

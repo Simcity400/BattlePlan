@@ -17,9 +17,7 @@ use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
 use widget_core::model::{Cell, Codec, Column, RowKey, Writer};
 use widget_core::{Bound, Fixed, Reason, Value};
 
-use crate::Cost;
-use crate::drive::{Feed, Folding, Readers};
-use crate::verify::describe;
+use crate::feed::feed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -323,21 +321,12 @@ pub struct HistoryState {
     pub open: Vec<OpenRun>,
 }
 
+#[derive(Debug, PartialEq)]
 pub enum Hours {
     Chain(Vec<State>),
     Series(Vec<(Lit, BTreeMap<u64, Reading>)>),
     History(Vec<HistoryState>),
     Log(Vec<(Light, Vec<LogEntry>, LogState)>, Vec<Vec<u8>>),
-}
-
-fn feed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, mut each: impl FnMut(i32, &mut Folding)) {
-    let mut folds = vec![Folding::open(registration, instance, &campaign.facts)];
-    let mut feed = Readers::new(&campaign.recording, stretches, &[registration], &campaign.facts);
-    let mut costs = [Cost::default()];
-    for hour in hours {
-        feed.hour(hour, &mut folds, &mut costs).unwrap_or_else(|why| panic!("{instance} does not fold at hour {hour}: {why}"));
-        each(hour, &mut folds[0]);
-    }
 }
 
 pub fn fold(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
@@ -362,17 +351,7 @@ fn streamed(campaign: &Campaign, registration: Registration, instance: &Instance
     let first = *hours.start();
     let mut bytes = Vec::new();
     feed(campaign, registration, instance, stretches, hours, |hour, fold| {
-        let mut out = Vec::new();
-        if hour == first {
-            fold.stream_take(&mut Vec::new());
-            fold.stream_seed(&mut out);
-        } else {
-            fold.stream_take(&mut out);
-        }
-        if registration.chain() {
-            fold.chain().take(&mut Vec::new());
-        }
-        bytes.push((hour, out));
+        bytes.push((hour, fold.stream_bytes(hour == first)));
     });
     replay(kind, &bytes)
 }
@@ -576,10 +555,10 @@ pub fn check(campaign: &Campaign, registration: Registration, instance: &Instanc
                     if exact {
                         let got = state_of(&assembled);
                         if got != *want || full_bytes(&got) != full_bytes(want) {
-                            return Err(fail(hour, describe(&got, want)));
+                            return Err(fail(hour, format!("got {got:?}, expected {want:?}")));
                         }
                     } else if sorted(&assembled) != sorted(&table_of(want)) {
-                        return Err(fail(hour, format!("carried by key: {}", describe(&state_of(&sorted(&assembled)), &state_of(&sorted(&table_of(want)))))));
+                        return Err(fail(hour, format!("carried by key: {:?}, expected {:?}", state_of(&sorted(&assembled)), state_of(&sorted(&table_of(want))))));
                     }
                     tables.push(Some(assembled));
                 }

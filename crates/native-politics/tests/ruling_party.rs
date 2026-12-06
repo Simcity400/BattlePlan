@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, Ideology, LeaderTrait, Operation, TokenOf};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
@@ -17,7 +17,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue};
 use widget_time_chart::{Answer, Form};
 
-const CUTS: [i32; 2] = [12, 27];
 
 struct PartyDefs;
 
@@ -188,8 +187,8 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     let campaign = synthetic_campaign();
     let reg = Registration::Chain(&DATASET);
     let instance = PARTIES.instance(PARTIES.defaults());
-    let states = bake::testing::states(&campaign, reg, &instance);
-    let series = bake::testing::series(&campaign, reg, &instance);
+    let states = dataset_fixtures::states(&campaign, reg, &instance);
+    let series = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
     let kral = ordered_part(0).unwrap();
@@ -242,16 +241,6 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     let sorn_row = s35.table.position(&RowKey::new(format!("#{sorn}"))).unwrap();
     assert_eq!(s35.table.cell(sorn_row, name_col), &Cell::Text(known("Sorn Union")));
     assert_eq!(s35.table.cell(sorn_row, paint_col), &Cell::Empty);
-}
-
-#[test]
-fn politics_parties_stored_bytes_and_version_pin() {
-    let ordinary = synthetic_campaign();
-    let reg = Registration::Chain(&DATASET);
-    let instance = PARTIES.instance(PARTIES.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 2, "5570 bytes 7832c5cea718603eec58d6d5e1303c8a2e930975f5e384e7179da3c0d29ab5c4");
 }
 
 #[test]

@@ -31,7 +31,7 @@ setup = ["rust"]
 setup = ["rust", "apt"]
 
 [platform.linux]
-roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "bake", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux"]
+roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "dataset-fixtures", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux"]
 exclude = ["app-update"]
 cfg = ['target_family = "unix"', 'target_os = "linux"']
 
@@ -48,7 +48,7 @@ name = "formal-models"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["formal/tla/**", "tools/tla.py", "crates/timeline/src/**", "crates/bake/src/**", "crates/dataset/src/store.rs"]
+inputs = ["formal/tla/**", "tools/tla.py", "crates/timeline/src/**"]
 ci-only = true
 command = ["{python}", "tools/tla.py"]
 

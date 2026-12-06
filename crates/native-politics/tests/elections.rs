@@ -156,7 +156,7 @@ fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
 fn politics_elections_covers_eligibility_cache_missing_refusal_gap_and_rekey() {
     let campaign = synthetic_elections_campaign();
     let instance = ELECTIONS.instance(ELECTIONS.defaults());
-    let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
+    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &instance);
     let last = base_hour();
     let expected_next = election_date(last, 48);
     let cached = cached_hour();
@@ -287,18 +287,3 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
     assert!(program(&options, &bare, &Population::default(), &Beside::NONE, hour_a).unwrap_err().contains("election dates"));
 }
 
-#[test]
-fn politics_elections_stored_bytes_and_version_pin() {
-    let campaign = synthetic_elections_campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = ELECTIONS.instance(ELECTIONS.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        registration,
-        &instance,
-        &[8, 17],
-        2,
-        "6394 bytes fa1dc1da9f908562c30c59496438d2dcf1770f845508830465e6194a540121c2",
-    );
-}

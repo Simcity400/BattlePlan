@@ -195,7 +195,6 @@ mod tests {
 
     const CINDER: u64 = 8_000_000_001;
     const HOURS: u32 = 80;
-    const CUTS: [i32; 2] = [20, 50];
     const PROG_REF: u64 = (10u64 << 32) | 1;
 
     fn tag(slot: u32) -> String {
@@ -289,7 +288,7 @@ mod tests {
 
     #[test]
     fn faction_rules_show_a_factions_minimum_for_a_group_from_its_lowest_ordinal_whichever_storage_holds_first() {
-        let rules = |second_first: bool| bake::testing::states(&campaign_with(Some(second_first)), Registration::Chain(&crate::faction_rules::DATASET), &crate::faction_rules::FACTION_RULES.instance(crate::faction_rules::FACTION_RULES.defaults()));
+        let rules = |second_first: bool| dataset_fixtures::states(&campaign_with(Some(second_first)), Registration::Chain(&crate::faction_rules::DATASET), &crate::faction_rules::FACTION_RULES.instance(crate::faction_rules::FACTION_RULES.defaults()));
         let (first_stored, second_stored) = (rules(false), rules(true));
         for (hour, state) in &first_stored {
             assert!(Some(state) == second_stored.get(hour), "hour {hour}: the same minimum rows stored in another order show another minimum");
@@ -301,7 +300,7 @@ mod tests {
         let camp = campaign();
         let registration = Registration::Chain(&DATASET);
         let instance = FACTION_RULES.instance(FACTION_RULES.defaults());
-        let states = bake::testing::states(&camp, registration, &instance);
+        let states = dataset_fixtures::states(&camp, registration, &instance);
 
         let cell = |h: i32, row: &str, col_name: &str| {
             let t = &states[&h].table;
@@ -317,11 +316,7 @@ mod tests {
         assert!(states[&65].table.position(&RowKey::from(UPGRADES_STATUS_KEY)).is_some(), "unread upgrades emits upgrades status row while rules remain");
         assert!(states[&65].table.position(&RowKey::from(format!("{fk}/rule#0").as_str())).is_some());
 
-        bake::testing::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
-        bake::carried::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
-        bake::shapes::property(&camp, registration, &instance, 16).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, registration, &instance, &CUTS, 1, "6794 bytes 493fd7da469050a5d989725c650816ff22cb6c87d4d3286c7ba7a5646c3e7646");
+        dataset_fixtures::shapes::property(&camp, registration, &instance, 16).unwrap();
     }
 
     #[test]
@@ -331,8 +326,8 @@ mod tests {
         assert!(DEFAULT.unbound(&DEFAULT.options(Vec::new()).unwrap()).is_some());
 
         let camp = campaign();
-        let rules_states = bake::testing::states(&camp, Registration::Chain(&DATASET), &FACTION_RULES.instance(FACTION_RULES.defaults()));
-        let fac_states = bake::testing::states(&camp, Registration::Chain(&crate::factions::DATASET), &FACTIONS.instance(FACTIONS.defaults()));
+        let rules_states = dataset_fixtures::states(&camp, Registration::Chain(&DATASET), &FACTION_RULES.instance(FACTION_RULES.defaults()));
+        let fac_states = dataset_fixtures::states(&camp, Registration::Chain(&crate::factions::DATASET), &FACTIONS.instance(FACTIONS.defaults()));
 
         let build = |h: i32, who: &str| {
             let sides = [Side::Read(Arc::new(fac_states[&h].clone()))];

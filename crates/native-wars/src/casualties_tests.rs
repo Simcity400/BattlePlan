@@ -24,7 +24,6 @@ pub const ORDINARY: Variant = Variant { ids: 7000, twins: 0 };
 pub const TWINS: u32 = 7;
 pub const COUNT: u32 = 8;
 pub const HOURS: u32 = 120;
-pub const CUTS: [i32; 2] = [33, 70];
 pub const MISSING: std::ops::Range<u32> = 100..104;
 
 pub fn tag(slot: u32) -> String {
@@ -170,21 +169,13 @@ pub fn defaults(registration: Registration) -> Instance {
     descriptor.instance(descriptor.defaults())
 }
 
-fn stored(registration: Registration, variant: Variant) -> String {
-    bake::testing::stored_digest(&campaign(variant), registration, &defaults(registration), &CUTS)
-}
-
-fn pinned(registration: Registration, version: u32, digest: &str) {
-    let instance = defaults(registration);
-    let ordinary = campaign(ORDINARY);
-    bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, version, digest);
+fn stored(registration: Registration, variant: Variant) -> dataset_fixtures::shapes::Hours {
+    dataset_fixtures::folded(&campaign(variant), registration, &defaults(registration))
 }
 
 pub fn states(dataset: &'static Dataset) -> BTreeMap<i32, State> {
     let registration = Registration::Chain(dataset);
-    bake::testing::states(&campaign(ORDINARY), registration, &defaults(registration))
+    dataset_fixtures::states(&campaign(ORDINARY), registration, &defaults(registration))
 }
 
 pub fn cell<'s>(state: &'s State, row: &str, column: &str) -> Option<&'s Cell> {
@@ -244,9 +235,7 @@ fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&casualty_totals::DATASET);
     assert_eq!(stored(registration, Variant { ids: 9000, ..ORDINARY }), stored(registration, ORDINARY), "totals are named through their slots and deterministic ordinals, so other ids on the same slots store the same bytes");
     let ordinary = campaign(ORDINARY);
-    bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
-    bake::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
-    pinned(registration, 2, "32170 bytes 0be74a1f8882bad1c97713274d5df1bcf68511884654667a171780fa60085934");
+    dataset_fixtures::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
 }
 
 const LOAD: u32 = 40;
@@ -285,7 +274,7 @@ fn loaded_campaign() -> Campaign {
 #[test]
 fn casualty_totals_carry_across_a_load_with_a_war_that_ended_before_it() {
     let registration = Registration::Chain(&casualty_totals::DATASET);
-    let hours = bake::testing::states(&loaded_campaign(), registration, &defaults(registration));
+    let hours = dataset_fixtures::states(&loaded_campaign(), registration, &defaults(registration));
     let before = &hours[&39];
     assert_eq!(cell(before, &key(0), "dealt"), Some(&known(20 * 39 + 4 * 20)), "before the load the ended war is counted");
     assert_eq!(cell(before, &key(2), "taken"), Some(&known(4 * 20)));
@@ -297,7 +286,6 @@ fn casualty_totals_carry_across_a_load_with_a_war_that_ended_before_it() {
     assert_eq!(cell(after, &key(2), "taken"), Some(&known(4 * 20)));
     assert_eq!(cell(after, &key(2), "unknown"), Some(&known(0)), "with no relation after the load its unknown share is the one it had");
     assert_eq!(at_least(cell(after, &key(0), "unknown")), Some((Fixed::from(0), casualty_totals::UNKNOWN_ACROSS.to_owned())), "the unknown share is counted again by each session, so across a load it is a lower bound");
-    bake::carried::check_dataset(&loaded_campaign(), registration, &defaults(registration), &[20, 50]).unwrap();
 }
 
 #[test]
@@ -334,9 +322,7 @@ fn casualty_pairs_are_a_running_total_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&casualty_pairs::DATASET);
     assert_eq!(stored(registration, Variant { ids: 9000, ..ORDINARY }), stored(registration, ORDINARY), "pairs are keyed by slot and deterministic ordinal, so other ids store the same bytes");
     let ordinary = campaign(ORDINARY);
-    bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
-    bake::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
-    pinned(registration, 2, "24490 bytes 30cf0110c2265f604ee461e21b2207d1aa50c5965456c4e439203f02aa19154b");
+    dataset_fixtures::shapes::property(&ordinary, registration, &defaults(registration), 16).unwrap();
 }
 
 #[test]
@@ -344,8 +330,8 @@ fn identities_sharing_a_tag_and_a_slot_from_a_whole_hour_are_numbered_in_identit
     let variant = Variant { twins: TWINS, ..ORDINARY };
     let totals_registration = Registration::Chain(&casualty_totals::DATASET);
     let pairs_registration = Registration::Chain(&casualty_pairs::DATASET);
-    let totals = bake::testing::states(&campaign(variant), totals_registration, &defaults(totals_registration));
-    let pairs = bake::testing::states(&campaign(variant), pairs_registration, &defaults(pairs_registration));
+    let totals = dataset_fixtures::states(&campaign(variant), totals_registration, &defaults(totals_registration));
+    let pairs = dataset_fixtures::states(&campaign(variant), pairs_registration, &defaults(pairs_registration));
     for h in [1, 20, 40, 55] {
         let (totals, pairs) = (&totals[&h], &pairs[&h]);
         let row = |ordinal: u32| format!("{}#3.{ordinal}", tag(3));

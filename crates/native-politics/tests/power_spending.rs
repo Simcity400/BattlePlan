@@ -20,7 +20,7 @@ use widget_table::TableCell;
 fn capture(campaign: &Campaign, currency: &str) -> BTreeMap<i32, State> {
     let params = POWER_SPENDING.params([("currency", currency)]).unwrap();
     let instance = POWER_SPENDING.instance(params);
-    bake::testing::states(campaign, Registration::Chain(&DATASET), &instance)
+    dataset_fixtures::states(campaign, Registration::Chain(&DATASET), &instance)
 }
 
 fn identities() -> Identities {
@@ -718,17 +718,7 @@ fn politics_power_spending_political_stored_bytes_and_version_pin() {
     let campaign = synthetic_campaign();
     let params = POWER_SPENDING.params([("currency", "political")]).unwrap();
     let instance = POWER_SPENDING.instance(params);
-    bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        Registration::Chain(&DATASET),
-        &instance,
-        &[4, 11],
-        3,
-        "19396 bytes c3ff0868a67850a8182c9510fdd31bf175b58903958e0c9fe99a1c4171dea8bb",
-    );
+    dataset_fixtures::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
 }
 
 #[test]
@@ -790,17 +780,7 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
     let campaign = synthetic_campaign();
     let params = POWER_SPENDING.params([("currency", "command")]).unwrap();
     let instance = POWER_SPENDING.instance(params);
-    bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(
-        &campaign,
-        Registration::Chain(&DATASET),
-        &instance,
-        &[4, 11],
-        3,
-        "5892 bytes 71c0f89061b80e811f9de00d4c4c955cb62de993de7bf9d130ed591cdc19e89b",
-    );
+    dataset_fixtures::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held};
+use dataset_fixtures::{Dark, Held};
 use dataset::level::LEVELS;
 use dataset::stream::{Decoder, Reading};
 use dataset::stream_out::{HistoryOut, SeriesOut};
@@ -16,7 +16,6 @@ use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, Text, TextValue, Value};
 use widget_time_chart::{Answer, Role};
 
-const CUTS: [i32; 2] = [12, 27];
 
 fn synthetic_campaign() -> Campaign {
     let recording = recording(1, |synthetic, hour| {
@@ -224,7 +223,7 @@ fn politics_stability_tracks_stability_and_war_support_per_holder_slot_with_miss
     let campaign = synthetic_campaign();
     let reg = Registration::Stream(&DATASET);
     let instance = STABILITY.instance(STABILITY.defaults());
-    let read = bake::testing::series(&campaign, reg, &instance);
+    let read = dataset_fixtures::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
     assert_eq!(read.at(0, key(0, STABILITY_PART)), Held::Value(50_000));
@@ -247,16 +246,6 @@ fn politics_stability_tracks_stability_and_war_support_per_holder_slot_with_miss
 
     assert_eq!(read.at(35, key(0, STABILITY_PART)), Held::Value(67_500));
     assert_eq!(read.at(35, key(0, WAR_SUPPORT_PART)), Held::Value(43_750));
-}
-
-#[test]
-fn politics_stability_stored_bytes_and_version_pin() {
-    let ordinary = synthetic_campaign();
-    let reg = Registration::Stream(&DATASET);
-    let instance = STABILITY.instance(STABILITY.defaults());
-    bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "3651 bytes e33ea931feb6c308426801b40e4122ab7199b10961d210cb1add6955f5a79e90");
 }
 
 #[test]

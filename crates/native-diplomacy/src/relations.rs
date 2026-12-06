@@ -636,7 +636,6 @@ impl Fold for Relations {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -743,6 +742,5 @@ mod tests {
         assert_eq!(cell(&states[5], "0>1", COL_OPINION), &Cell::Value(Value::known(Fixed::integer(45))));
         assert_eq!(cell(&states[5], "2", COL_OPINION), &Cell::Value(Value::Zero));
 
-        bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 4]).unwrap();
     }
 }

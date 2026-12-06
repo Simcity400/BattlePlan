@@ -251,7 +251,7 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let instance = GOVERNMENT_CHANGES.instance(GOVERNMENT_CHANGES.defaults());
-        let mut baked = bake::testing::log(&campaign, reg, &instance);
+        let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
 
         let at4 = baked.page(4, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at4.total, 2, "a change listed again on later hours is one occurrence");

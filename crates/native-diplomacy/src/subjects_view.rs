@@ -321,7 +321,7 @@ mod tests {
         let gains: Vec<(i32, Gain)> = hours.iter().map(|(hour, bytes)| (*hour, Gain::History { hour: *hour, records: decoder.hour(*hour, bytes).unwrap() })).collect();
         let window = Window::new(views::Base::History { from: 0 }, 0, 5, gains);
         let countries = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
-        let labels = bake::testing::states(&campaign, dataset::Registration::Chain(&dataset::holders::DATASET), &countries);
+        let labels = dataset_fixtures::states(&campaign, dataset::Registration::Chain(&dataset::holders::DATASET), &countries);
         let sides = [Side::Read(Arc::new(labels[&5].clone()))];
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let model = project(&options, &Slice { window, through: 5 }, &beside, 5).unwrap();

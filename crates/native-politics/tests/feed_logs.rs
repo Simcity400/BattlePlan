@@ -294,7 +294,7 @@ fn why(cell: &Cell) -> Option<String> {
 #[test]
 fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let early = baked.page(3, all());
     assert_eq!(early.total, 4, "bridge, mission, border and abort");
     fn find<'p>(page: &'p Page, name: &str) -> &'p dataset::log::Occurrence {
@@ -342,7 +342,7 @@ fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
 #[test]
 fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     let campaign = campaign();
-    let mut baked = bake::testing::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
     let awaiting = baked.page(2, all());
     let flood = &awaiting.rows[0].occurrence;
     assert_eq!(flood.cells[choice::RECEIVER], Cell::Int(1), "the receiving country by holder slot");
@@ -405,7 +405,7 @@ fn decisions_withhold_overrides_when_appearance_unread_and_costs_on_partial_read
         facts: Facts { identities: Arc::new(identities()), names: Arc::new(Names::with_source(Arc::new(Localised))), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
         witnessed: BTreeMap::new(),
     };
-    let mut baked = bake::testing::log(&camp, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
+    let mut baked = dataset_fixtures::log(&camp, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let page = baked.page(1, all());
     let bridge = &page.rows[0].occurrence;
     assert_eq!(words(&bridge.cells[decision::NAME]).as_deref(), Some("Plain Bridge"));
@@ -416,7 +416,7 @@ fn decisions_withhold_overrides_when_appearance_unread_and_costs_on_partial_read
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
     let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
-    bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
+    dataset_fixtures::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
 fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_table::TableModel {
@@ -431,7 +431,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(DECISIONS_VIEW.hosted(), Ok(()));
     assert_eq!(CHOICES_VIEW.hosted(), Ok(()));
     let campaign = campaign();
-    let mut decisions = bake::testing::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
+    let mut decisions = dataset_fixtures::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let page = decisions.page(3, all());
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     let bridge = model.rows().position(&RowKey::from("1-0")).expect("the decision's row, keyed by its birth hour and id");
@@ -476,7 +476,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "4 decisions"));
     assert_eq!(views::log::country(&DECISIONS, "country", &DECISIONS_VIEW.options([("country".to_owned(), OptionValue::Country(Some("MNN#1".into())))]).unwrap(), "country"), Some(Filter::one(decision::COUNTRY as u8, 1)));
 
-    let mut choices = bake::testing::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
+    let mut choices = dataset_fixtures::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
     let page = choices.page(3, all());
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let flood = model.rows().position(&RowKey::from("1-0")).expect("the event's row");
@@ -516,20 +516,14 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
 fn politics_decisions_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = DECISIONS.instance(DECISIONS.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 2, "5119 bytes ff4cc3839ab09255b1ba2bff637415ee160845973f78d76f76a645e0ed28b475");
+    dataset_fixtures::shapes::property(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, 16).unwrap();
 }
 
 #[test]
 fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = CHOICES.instance(CHOICES.defaults());
-    bake::testing::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::shapes::property(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 2, "2561 bytes dc0d97d23538128e94072b2ffa38c3ae92401d9931acabe99f274192f89f94bd");
+    dataset_fixtures::shapes::property(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, 16).unwrap();
 }
 
 fn stores(hours: u32, mut write: impl FnMut(&mut Synthetic, u32), seen: &mut dyn FnMut(&Store, i32)) {

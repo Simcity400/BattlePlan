@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use dataset::commands::{Commands, Placement, Placements};
-use replay::campaign::Replay;
-use replay::campaign::commands::{self, Index};
+use replay::campaign::commands::Index;
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;
@@ -182,56 +181,4 @@ fn window_placements(links: &Result<Arc<Recording>, String>, stretches: &[(u32, 
         }
     }
     placed
-}
-
-pub fn load(replay: &Replay, branch: u64, stretches: &[(u32, i32, i32)]) -> Commands {
-    match commands::index_branch(replay, branch, || Ok(())) {
-        Ok(index) => from_index(replay.recording(), stretches, &index),
-        Err(error) => Commands::unavailable(format!("Command index could not be read: {error}")),
-    }
-}
-
-#[cfg(test)]
-mod window_tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use dataset::CHUNK_HOURS;
-    use dataset::commands::Placement;
-    use dataset::testing::{recording, snapshot};
-    use replay_data::rows::{CountryLinkRow, TableId};
-
-    fn answer(placements: &[(u32, Vec<(i32, Placement)>)], raw: u32, hour: i32) -> Option<Placement> {
-        let runs = &placements.iter().find(|(id, _)| *id == raw)?.1;
-        let at = runs.partition_point(|(first, _)| *first <= hour);
-        at.checked_sub(1).map(|i| runs[i].1.clone())
-    }
-
-    #[test]
-    fn placements_read_per_window_answer_what_the_whole_branch_answers_at_every_hour() {
-        let held = recording(14, |synthetic, hour| {
-            if (5000..5003).contains(&hour) {
-                return;
-            }
-            let slot = if hour < 4400 { 5 } else if hour < 9000 { 6 } else { 7 };
-            let mut rows = vec![CountryLinkRow { id: 300, canonical_slot: slot }];
-            if hour % 3000 < 1500 {
-                rows.push(CountryLinkRow { id: 301, canonical_slot: 9 });
-            }
-            snapshot(synthetic, TableId::CountryLinks, &rows);
-        });
-        let stretches = [(0, 10, 4000), (0, 4500, 8700), (0, 8701, 10_000)];
-        let raws = [300, 301, 302];
-        let whole = super::resolve_placements(&held, &stretches, &raws);
-        let links: Result<Arc<_>, String> = Ok(Arc::new(held.selecting(&[TableId::CountryLinks]).unwrap()));
-        let mut windows = BTreeMap::new();
-        for hour in 0..=10_100_i32 {
-            let from = hour.div_euclid(CHUNK_HOURS) * CHUNK_HOURS;
-            let placed = windows.entry(from).or_insert_with(|| super::window_placements(&links, &stretches, &raws, from, from + CHUNK_HOURS - 1));
-            for raw in raws {
-                assert_eq!(answer(placed, raw, hour), answer(&whole, raw, hour), "country {raw} at hour {hour}");
-            }
-        }
-        assert_eq!(windows.len(), 3, "three windows were read, each once");
-    }
 }

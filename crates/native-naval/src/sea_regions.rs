@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn sea_regions_list_every_recorded_region_but_land_named_as_the_game_does_and_refuse_an_incomplete_hour() {
         let (campaign, names, definitions) = sea_campaign();
-        let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &SEA_REGIONS.instance(SEA_REGIONS.defaults()));
+        let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &SEA_REGIONS.instance(SEA_REGIONS.defaults()));
 
         let keys = |hour: i32| -> Vec<String> { states[&hour].table.rows().iter().map(|r| r.key.as_str().to_owned()).collect() };
         let name = |hour: i32, region: &str| states[&hour].table.cell(states[&hour].table.position(&RowKey::new(region)).unwrap(), 0).clone();
@@ -265,14 +265,6 @@ mod tests {
         assert!(matches!(name(1, "9"), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "Region 9"));
 
         assert!(states[&2].missing.as_deref().is_some_and(|why| why.starts_with("Sea regions are not known at this hour")));
-    }
-
-    #[test]
-    fn sea_regions_are_a_function_of_the_recording_and_pinned() {
-        let (campaign, ..) = sea_campaign();
-        let instance = SEA_REGIONS.instance(SEA_REGIONS.defaults());
-        bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[1]).unwrap();
-        bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[1], 1, "576 bytes 14c2283b7f35522d114586af02dd4afd0d02f27629c310d2204bd1545fa083d9");
     }
 
     #[test]

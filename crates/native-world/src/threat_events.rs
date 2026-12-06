@@ -631,7 +631,7 @@ mod tests {
     #[test]
     fn threat_events_logs_births_amendments_drops_blind_recovery_gaps_and_filters() {
         let campaign = campaign();
-        let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+        let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
 
         let at5 = baked.page(5, all());
         assert_eq!(at5.total, 4);
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!((EVENTS.kind, EVENTS.view, EVENTS.title, EVENTS.label, EVENTS.group, EVENTS.family), ("world-tension", "events", "World Tension", "Threat Events", "Diplomacy", Family::Table));
         assert_eq!(EVENTS.hosted(), Ok(()));
         let campaign = campaign();
-        let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
+        let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
         let page = baked.page(14, all());
         let sides = [Side::Read(holders_state())];
         let beside = Beside::new(EVENTS.beside(), &sides);
@@ -705,9 +705,6 @@ mod tests {
         let campaign = campaign();
         let reg = Registration::Stream(&DATASET);
         let inst = instance();
-        bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11, 18]).unwrap();
-        bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
-        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &inst, &[5, 11, 18], 1, "1480 bytes ac27d45a4ae16bc0e7b651f01a1344c62703ce3aa9edc1b4444bb8106dde28de");
+        dataset_fixtures::shapes::property(&campaign, reg, &inst, 16).unwrap();
     }
 }

@@ -1,5 +1,5 @@
 use dataset::testing::{Campaign, recording, snapshot};
-use dataset::{Registration, art};
+use dataset::art;
 use replay_data::rows::{LendLeaseAgreementRow, TableId};
 use timeline::Span;
 use views::{Beside, Program};
@@ -7,7 +7,7 @@ use widget_core::model::{Cell, RowKey};
 use widget_core::{Direction, Fixed, Value};
 
 use super::*;
-use crate::lend_lease::{DATASET, Fuel, LAST_UNKNOWN, LEND_LEASE, NO_DELIVERY, last_delivery};
+use crate::lend_lease::{DATASET, Fuel, LAST_UNKNOWN, NO_DELIVERY, last_delivery};
 use crate::lend_lease_view::LEND_LEASE_VIEW;
 
 const AGREEMENTS_GONE: u32 = 10;
@@ -143,11 +143,3 @@ fn lend_lease_view_leads_with_the_giver_and_sorts_by_delivered() {
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("delivered").unwrap()).unwrap(), Direction::Descending)));
 }
 
-#[test]
-fn economy_lend_lease_stored_bytes_and_version_pin() {
-    let campaign = campaign();
-    let registration = Registration::Chain(&DATASET);
-    let instance = LEND_LEASE.instance(LEND_LEASE.defaults());
-    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "12563 bytes 501dd6b302f53b16c9afb6afea4f6b2e96700ac01ff16bb694dd9387c69b20c2");
-}

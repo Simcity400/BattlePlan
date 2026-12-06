@@ -36,7 +36,7 @@ replay-frame.workspace = true
 widget-core.workspace = true
 
 [dev-dependencies]
-bake = { workspace = true, features = ["test-support"] }
+dataset-fixtures.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
 engagement-fold = { workspace = true, features = ["test-support"] }
 fold-shapes.workspace = true

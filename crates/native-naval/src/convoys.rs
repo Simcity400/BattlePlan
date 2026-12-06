@@ -665,7 +665,6 @@ impl Fold for ConvoyFold {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
 
         self.shown.settle()
@@ -818,9 +817,8 @@ mod tests {
         };
         let reg = Registration::Chain(&DATASET);
         let instance = CONVOYS.instance(CONVOYS.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[2, 5]).unwrap();
-        let states = bake::testing::states(&campaign, reg, &instance);
-        let series = bake::testing::series(&campaign, reg, &instance);
+        let states = dataset_fixtures::states(&campaign, reg, &instance);
+        let series = dataset_fixtures::series(&campaign, reg, &instance);
 
         assert_eq!(series.at(0, series_key(1, 10)), Held::Value(72_500));
         assert_eq!(series.at(0, series_key(1, 11)), Held::Value(SCALE));
@@ -844,61 +842,4 @@ mod tests {
         assert_eq!(series.at(6, series_key(1, 10)), Held::Value(50_000));
     }
 
-    #[test]
-    fn naval_convoys_stored_bytes_and_version_pin() {
-        let rec = recording(1, |s, h| {
-            if h >= 72 {
-                return;
-            }
-            let links: Vec<CountryLinkRow> = (0_u32..4).map(|i| CountryLinkRow { id: 1000 + i, canonical_slot: i }).collect();
-            let day = i64::from(h / 24);
-            let mut effs = Vec::new();
-            let mut clients = Vec::new();
-            let mut routes = Vec::new();
-            for i in 0_u32..4 {
-                effs.push(RegionalConvoyEfficiencyRow {
-                    country: 1000 + i,
-                    region: 10 + (i % 3),
-                    efficiency: 70_000 + i64::from(i) * 5_000 - day * 3_000,
-                });
-                clients.push(ConvoyClientRow {
-                    handle: i + 1,
-                    category: IMPORT,
-                    owner: 1000 + i,
-                    other: 1000 + ((i + 1) % 4),
-                    route_class: 1,
-                    route_country: 1000 + i,
-                    route_other: 1000 + ((i + 1) % 4),
-                    convoys_assigned: 8,
-                    ..Default::default()
-                });
-                routes.push(TradeRouteRow {
-                    country: 1000 + i,
-                    class: 1,
-                    other: 1000 + ((i + 1) % 4),
-                    kind: NAVAL_ROUTE,
-                    from: 1,
-                    to: 2,
-                    path: vec![10 + (i % 3), 13],
-                    ..Default::default()
-                });
-            }
-            snapshot(s, TableId::CountryLinks, &links);
-            snapshot(s, TableId::RegionalConvoyEfficiency, &effs);
-            snapshot(s, TableId::ConvoyClients, &clients);
-            snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
-            snapshot(s, TableId::TradeRoutes, &routes);
-        });
-        let campaign = Campaign {
-            facts: test_facts(),
-            recording: rec,
-            stretches: vec![(0, 0, 71)],
-            span: Span::new(0, 71).unwrap(),
-            witnessed: BTreeMap::new(),
-        };
-        let reg = Registration::Chain(&DATASET);
-        let instance = CONVOYS.instance(CONVOYS.defaults());
-        bake::testing::check_dataset(&campaign, reg, &instance, &[24, 48]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "3483 bytes f68876198d7970c0d25f27d887088b593c40206f6d2d21da9b6b20c83540e8c8");
-    }
 }
