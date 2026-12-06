@@ -12,8 +12,6 @@ The main and drill charts share playback when opened from a following widget. Th
 
 Supply health has three share and count series per country. Any missing share in a bin leaves a gap. At the head use current followed values only after the last missing hour in that bin, and clip at the actual head. Read all three counts for a point and distinguish a recorded zero from a missing count. Follow all three counts before painting the head breakdown. A pushed answer can repaint a head without creating a new tile. Hold one point read at a time as the hover moves. Plots keep the newest tiles outside React and wake the painter as answers arrive. A standalone multi-country drill requires a selected actor. It uses the country's tag at the drill origin and follows its recorded identity spans afterward.
 
-[Stability widget](../../ui/src/widgets/stability/StabilityWidget.tsx) · [Parts](../../ui/src/widgets/stability/partsData.ts) · [Breakdown data](../../ui/src/widgets/stability/stabilityData.ts) · [Supply](../../ui/src/widgets/supply-health/supplyHealthData.ts)
-
 ## Keep political history, observed identity and execution causes separate
 
 Ruling-party popularity uses recorded `party-popularity` parts under the keys that supplied the data. Keep series requests in content order so a ruling-party change only reorders the existing bands and legend. Place the ruling party's band first. Use a content ideology hue toned by the active palette's lightness and chroma, with theme-dependent categorical colors for absent hues. Unknown ideology tokens follow named ones in content order. Exact popularity is pending until read, and unknown when the recording withheld it. Cache joined tiles by identity and repaint when tiles land. The header renders on government, leader, party-name or availability changes, while the live value paints along the clock even when a paused hour receives a new answer. Name a known leader even when popularity is missing. Read popularity to assistive technology when its value is absent from the compact visual header.
@@ -24,4 +22,4 @@ Stability's event markers use only enabled histories and clip to recorded group 
 
 For law markers, the law is the idea and not the slot it occupied. A law slot can hold a designer. Keep the same law across compatible country identities and the same character across role changes within its seat. A later identification does not turn the previous appointment into a new one or name an unidentified prior holder. An initial idea or a run after a gap is not a witnessed change. Date subsequent changes by the first read that saw them. Focus completions are occurrence-based, including repeated completions first seen in the same read, and use their first observed bounds. Only scoped focus titles require a dated title read.
 
-[Ruling-party data](../../ui/src/widgets/ruling-party/partyData.ts) · Government data · Stability markers · Marker tests
+Government data · Stability markers · Marker tests

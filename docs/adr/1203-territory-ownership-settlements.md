@@ -12,7 +12,7 @@ Filter transfers at each endpoint's supplied date and show outcomes only once th
 
 A held view opens a drill at the shown moment. Follow can inherit the clock. New pins bind the native holder, campaign and branch. Continue to honor older link-based pins and name absent links. The transfer table keeps its own sort. Earlier saved flow-diagram settings remain stored and unused. Request labels only for mounted rows or the open tooltip.
 
-[Territory breakdown](../../ui/src/widgets/territory-breakdown/territoryBreakdownProjection.ts) · [Territory share](../../ui/src/widgets/territory/territoryShareProjection.ts) · Transfers · Transfer drill
+Transfers · Transfer drill
 
 ## Join inferred war-end settlements only to an unambiguous conference
 
@@ -24,4 +24,4 @@ Use gaps in the hourly finalizer and ownership reads to report periods when conf
 
 The shared table pages treaty, recipient and term rows from the branch occurrence index. Playback reveals the treaty and its children at publication. The recording lacks an unambiguous war name, so the war column shows it as missing.
 
-[Peace deals](../../ui/src/widgets/peace-deals/peaceDealsProjection.ts) · [Treaty index and tests](../../crates/dashboard-wars/src/products/peace/tail.rs)
+[Treaty index and tests](../../crates/dashboard-wars/src/products/peace/tail.rs)

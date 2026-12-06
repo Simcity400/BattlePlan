@@ -20,24 +20,6 @@ After the eight-byte header, every part has a four-byte byte length followed by 
 
 Each state is a one-key map: `{ "answer": <the exact JSON reply> }` or `{ "refused": <the named refusal text> }`. Refusals returned through `QueryError::Refused` carry the same text. Missing fields and not-recorded states inside a successful reply remain inside `answer`, unchanged. Failures that are not named refusals are errors of the strip request, never fabricated keyframes.
 
-## Patches
-
-A patch is a MessagePack array of operations, applied in order. Every operation is a one-key map with one of these shapes:
-
-| Operation | Meaning |
-|---|---|
-| `{ "replace": [path, value] }` | Replace the target, or insert an object member at the last path part. An empty path replaces the whole state. |
-| `{ "remove": path }` | Remove an existing object member. The path is nonempty and ends in a string key. |
-| `{ "splice": [path, index, removed, inserted] }` | At the target array, remove `removed` elements starting at `index`, then insert the `inserted` array there. |
-
-A path is an array of string object keys and nonnegative integer array indices. Strings are literal: `"0"` addresses an object key, while `0` addresses an array element. Empty strings, slashes and tildes need no escaping. Every intermediate target must exist and match its path part's type. Replace cannot append an array element; splice may insert at its length. A splice's removed range must be within the target array. Patch values use only JSON-compatible MessagePack: null, booleans, strings, numbers, arrays and maps with string keys; there are no extension or binary values.
-
-The differ removes absent object keys, then visits the destination object's keys. Arrays retain the longest equal prefix and non-overlapping equal suffix. When each middle contains only objects with unique string `key` members, the differ retains a longest order-preserving subsequence of shared keys and patches each retained row at its destination index. Splices remove the other rows and insert their full destination values. Splice indices refer to the array after the preceding operations.
-
-Other middles use a longest common subsequence of equal values, found by hash and confirmed by value, with a 262,144-cell limit. Above that limit the entire middle becomes one hunk. Unequal-count hunks use one splice, including when one side is empty. For equal-count hunks, each pair uses the nested patch when it encodes smaller than a whole replacement. All other unequal values are replaced, and equal values produce an empty patch. Each direction uses its own diff. Map member order has no meaning. A decoder must retain integer precision while applying patches.
-
-The existing product reply budget covers the base64 JSON reply. The encoder also bounds the binary stream before appending parts, accounting for base64 expansion, and returns the existing named size refusal. The shared fixture stores the encoder's raw bytes as integer arrays ready for `Uint8Array.from`. The dashboard decodes strips in its lanes and checks them against the shared fixture. [Strip decoder](../../ui/src/dashboard/strip/decode.ts)
-
 ## Disk cache
 
 The desktop dashboard service stores finished recordings' completed groups under the user's viewer cache. The development browser bridge answers strips without a disk cache. A recording whose latest capture cursor is unfinished bypasses all disk reads and writes. Its current strips live in memory.
@@ -48,4 +30,4 @@ The shared catalogue cache verifies the key and BLAKE3 checksum and publishes fi
 
 Each campaign keeps one recording revision. Its allowance is `PAGE_STRIP_BYTES`, the same 64 MiB of raw BPST bytes that the strip lane holds in memory. A cache hit updates the file's time through the writer. Eviction removes the least recently used groups first, so switching between two heavy pages can cause groups from the previous page to be rebuilt. One additional slot holds the latest recording outside the library. When a write opens a cache slot, the writer sweeps removed campaigns after it successfully reads the currently configured library directory. An unavailable library directory leaves the disk cache untouched. An unreadable remembered recording keeps its slot while the writer sweeps the other removed campaigns and stores groups for the current recording.
 
-[Patch codec](../../crates/dashboard/src/strip/patch.rs) · [Strip answer](../../crates/dashboard/src/strip.rs) · [Shared bytes fixture](../../ui/src/dashboard/strip/messages.fixture.json)
+[Patch codec](../../crates/dashboard/src/strip/patch.rs) · [Strip answer](../../crates/dashboard/src/strip.rs)
