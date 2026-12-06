@@ -344,7 +344,7 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     let decision = row(&page, "Decision selected");
     assert_eq!(words(&decision.cells[column::EVENT]).as_deref(), Some("Vossic Tidal Dam"));
     assert_eq!(why(&decision.cells[column::EVENT]), None, "decision name resolved through cosmetic tag and ruling group");
-    assert!(matches!(&decision.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_decision_synth_dec_dam"));
+    assert!(matches!(&decision.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "stand-in/1/GFX_decision_unknown/sprite/1/0/GFX_decision_synth_dec_dam"));
     assert_eq!(why(&decision.cells[column::TARGET]).as_deref(), Some(feed::NO_ROLE), "no target is not applicable, never a guess");
     assert_eq!(words(&detail(decision, "Decision category")[column::EVENT]).as_deref(), Some("Civic Works"), "the category from the recording's definitions");
     assert_eq!(detail(decision, "Timer, days")[column::AMOUNT], Cell::Value(Value::known(Fixed::from(20))));

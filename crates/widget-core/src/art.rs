@@ -128,18 +128,15 @@ pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, r
                 out.b.rect(key.child("edge"), rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(edge, cx.ink(cx.styles.frame.art_edge)));
             }
         },
-        None => {
-            if sprite.is_none() && art.why_missing().is_none() {
-                out.want_art(&art.handle, size);
-            }
-            out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.frame.art_band)).radius(radius));
-            let label = cx.shape(&art.short, TypeRole::Micro, Some(rect.width()));
-            if !label.truncated && label.width <= rect.width() {
-                let x = (rect.centre().x - f32::midpoint(label.width, 0.0)).round();
-                out.b.text(key.child("short"), Point::new(x, baseline(rect.y0, rect.height(), &label)), &label, cx.ink(cx.styles.frame.art_label_ink));
-            }
-        }
+        None if sprite.is_none() && art.why_missing().is_none() => out.want_art(&art.handle, size),
+        None => not_recorded(out, key, rect, cx),
     }
+}
+
+pub fn not_recorded<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    let dash = cx.shape(crate::missing::DASH, TypeRole::Micro, Some(rect.width()));
+    let x = (rect.centre().x - f32::midpoint(dash.width, 0.0)).round();
+    out.b.text(key.child("missing"), Point::new(x, baseline(rect.y0, rect.height(), &dash)), &dash, cx.ink(ColourRole::Missing));
 }
 
 #[cfg(test)]

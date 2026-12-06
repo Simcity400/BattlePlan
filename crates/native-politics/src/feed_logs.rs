@@ -105,7 +105,7 @@ const CHOICE_INPUTS: [Input; 3] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 2,
+    version: 3,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -135,7 +135,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 2,
+    version: 3,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
@@ -663,7 +663,8 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
             let short = title.text().map_or(token, |t| t.as_str());
             let art = match ev.picture {
                 Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
-                Ok(None) | Err(_) => Cell::Empty,
+                Ok(None) => Cell::Empty,
+                Err(why) => Cell::Art(widget_core::Art::missing(short, &why)),
             };
             let options = Ok(ev
                 .option_keys
@@ -722,12 +723,11 @@ pub(crate) fn resolve_event_option(definitions: &Definitions, names: &Names, tok
 }
 
 pub(crate) fn decision_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {
+    let short = name.text().map_or(token, |t| t.as_str());
     match definitions.decision_icon(token) {
-        Ok(Some(sprite)) => {
-            let short = name.text().map_or(token, |t| t.as_str());
-            Cell::Art(dataset::art::sprite(&sprite, short))
-        }
-        Ok(None) | Err(_) => Cell::Empty,
+        Ok(Some(sprite)) => Cell::Art(dataset::art::standing_in(dataset::art::DECISION_UNKNOWN, dataset::art::sprite(&sprite, short))),
+        Ok(None) => Cell::Art(dataset::art::sprite(dataset::art::DECISION_UNKNOWN, short)),
+        Err(why) => Cell::Art(widget_core::Art::missing(short, &why)),
     }
 }
 

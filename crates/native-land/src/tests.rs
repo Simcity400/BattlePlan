@@ -196,7 +196,7 @@ fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_i
     let alpha = format!("{one}/0");
     assert_eq!(known(cell(at, &alpha, "parent")), Some(one.clone()), "a trait row names its commander");
     assert_eq!(known(cell(at, &alpha, "name")).as_deref(), Some("Alpha Knack"), "a trait is named from the recording's localisation");
-    assert!(matches!(cell(at, &alpha, "art"), Cell::Art(art) if &*art.handle == "sprite/1/0/GFX_trait_ztrait_alpha"), "a trait's art is its sprite handle: {:?}", cell(at, &alpha, "art"));
+    assert!(matches!(cell(at, &alpha, "art"), Cell::Art(art) if &*art.handle == "stand-in/1/GFX_trait_unknown/sprite/1/0/GFX_trait_ztrait_alpha"), "a trait's art is its sprite handle, standing in with the game's trait placeholder: {:?}", cell(at, &alpha, "art"));
     let beta = cell(at, &format!("{one}/1"), "name");
     assert!(matches!(beta, Cell::Text(TextValue::Known(t)) if t.as_str().starts_with("ztrait_")), "a trait the recording does not name shows its key: {beta:?}");
     assert_eq!(missing(cell(at, &two, "skill")).as_deref(), Some("The commander's skill was not recorded at this hour"), "a skill not recorded is missing, never zero");

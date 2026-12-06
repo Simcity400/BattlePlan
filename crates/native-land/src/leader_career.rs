@@ -83,7 +83,7 @@ pub const COLUMNS: [ColumnSpec; 23] = [
 
 pub static LEADER_CAREER: Descriptor = Descriptor {
     name: "land.leader-career",
-    version: 1,
+    version: 2,
     title: "Commander career snapshot",
     shape: Shape::Table,
     key: "One leader row per army or navy commander serving at the hour keyed by its 64-bit reference, plus held trait rows (<ref>/t/<ordinal>) and trait-training rows (<ref>/x/<ordinal>)",
@@ -316,7 +316,7 @@ fn tag_key(tag: Option<&str>) -> NameKey {
 
 fn held_trait_cells(names: &Names, definitions: &Definitions, token: &[u8], tag: Option<&str>) -> (Cell, Cell) {
     match std::str::from_utf8(token) {
-        Ok(spelling) if !spelling.is_empty() => (Cell::Text(trait_name(names, definitions, spelling, tag)), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{spelling}"), spelling))),
+        Ok(spelling) if !spelling.is_empty() => (Cell::Text(trait_name(names, definitions, spelling, tag)), Cell::Art(dataset::art::leader_trait(spelling))),
         _ => (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty),
     }
 }
