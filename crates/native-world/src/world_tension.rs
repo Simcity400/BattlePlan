@@ -430,25 +430,6 @@ fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
     series::step(&SHARE_LOOK, &stack_lines(options, beside), slice, model, gains, hour)
 }
 
-fn data_paint(paint: Option<Paint>) -> Option<Paint> {
-    match paint {
-        Some(Paint::Role(_)) | None => None,
-        Some(other) => Some(other),
-    }
-}
-
-fn bar_who(labels: &Labels, slot: u64) -> BarWho {
-    let (name, paint, art) = labels.who(slot);
-    let who = match data_paint(paint) {
-        Some(paint) => BarWho::new(name, paint),
-        None => BarWho::unpainted(name),
-    };
-    match art {
-        Some(art) => who.art(art),
-        None => who,
-    }
-}
-
 pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
@@ -526,12 +507,10 @@ pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     }
     for slot in slots {
         let row_key = labels.row_key(slot).unwrap_or_else(|| format!("#{slot}"));
-        let who = bar_who(&labels, slot);
-        b.row(&row_key, who, by_slot[&slot].clone());
+        b.row(&row_key, series::bar_who(&labels, slot), by_slot[&slot].clone());
     }
     for (tag, val) in missing_rows {
-        let who = BarWho::unpainted(TextValue::from_option(Some(tag.as_str()), reason(NO_COUNTRY_READING)));
-        b.row(&tag, who, val);
+        b.row(&tag, series::pinned_who(&labels, &tag), val);
     }
     let shared: Vec<Value> = by_slot.iter().filter(|(slot, _)| labels.shared(**slot)).map(|(_, v)| v.clone()).collect();
     if chosen.is_empty() && series::real(&shared) {
