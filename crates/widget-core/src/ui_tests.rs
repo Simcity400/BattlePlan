@@ -996,6 +996,29 @@ fn axis_tick_labels_never_overlap_while_the_axis_eases() {
 }
 
 #[test]
+fn the_date_stamp_slot_keeps_one_width_and_its_parts_hold_still_as_the_date_changes() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let first = crate::date::first_hour_of_month(1936, 1).expect("1 Jan 1936");
+    let slots: Vec<crate::date::DateSlots> = (0..crate::date::DAYS_PER_YEAR * 24).step_by(7).filter_map(|h| crate::states::stamp_slots(first + h, &cx)).collect();
+    assert!(slots.len() > 1000);
+    let width = slots[0].width;
+    assert!(slots.iter().all(|s| (s.width - width).abs() < 0.01), "one width for every date and hour, sized for the widest");
+    let x_of = |s: &crate::date::DateSlots, part: crate::date::Part| s.parts.iter().find(|p| p.part == part).map(|p| p.x);
+    for part in [crate::date::Part::Month, crate::date::Part::Year, crate::date::Part::Time] {
+        let x = x_of(&slots[0], part);
+        assert!(slots.iter().all(|s| x_of(s, part) == x), "{part:?} starts at the same place for every date");
+    }
+    let day_end = |s: &crate::date::DateSlots| {
+        let day = s.parts.iter().find(|p| p.part == crate::date::Part::Day).unwrap();
+        day.x + cx.shape(&day.text, crate::states::STAMP_ROLE, None).width
+    };
+    assert!(slots.iter().all(|s| (day_end(s) - day_end(&slots[0])).abs() < 0.01), "the day is right-aligned in its slot");
+    let wide = crate::date::date_slots(first, true, 4.0, |_, t| t.chars().count() as f32 * 8.0).unwrap();
+    assert_eq!(wide.width, 2.0 * 8.0 + 4.0 + 3.0 * 8.0 + 4.0 + 4.0 * 8.0 + 4.0 + 7.0 * 8.0, "day, month, year and '· 23:00' slots, each a gap apart");
+}
+
+#[test]
 fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_when_paused_after_two() {
     use crate::pose::seconds;
     use crate::states::{HeldLook, held_look};
