@@ -129,6 +129,7 @@ fn clipped_name_runs(runs: &[(i32, TextValue)], first: i32, last: i32) -> Vec<(i
 
 struct MemberLane {
     key: String,
+    slot: u64,
     first: i32,
     ongoing: bool,
     name: TextValue,
@@ -192,6 +193,26 @@ struct FactionEntry {
 fn leader_of(members: &[MemberLane]) -> Option<(TextValue, Option<widget_core::Art>)> {
     let leads = |lane: &&MemberLane| lane.runs.iter().filter(|run| run.id == 1).map(|run| run.end.map_or(i32::MAX, |end| end.max(run.start))).max();
     members.iter().filter_map(|lane| Some((leads(&lane)?, lane))).max_by_key(|(last, _)| *last).map(|(_, lane)| (lane.name.clone(), lane.art.clone()))
+}
+
+fn member_spans(members: &[MemberLane], through: i32) -> BTreeMap<String, TextValue> {
+    let named = |lane: &MemberLane| lane.name.text().map(|text| text.as_str().to_owned());
+    let shared = |lane: &MemberLane| {
+        members.iter().any(|other| other.key != lane.key && (other.slot == lane.slot || (named(other).is_some() && named(other) == named(lane))))
+    };
+    members
+        .iter()
+        .filter(|lane| shared(lane))
+        .map(|lane| {
+            let span = if lane.ongoing {
+                format!("Since {}", widget_core::date::format_day(lane.first))
+            } else {
+                let last = lane.runs.iter().map(|run| run.end.unwrap_or(through).max(run.start)).max().unwrap_or(lane.first);
+                widget_core::date::format_date_range(lane.first, last)
+            };
+            (lane.key.clone(), TextValue::Known(Text::new(span).expect("a date span")))
+        })
+        .collect()
 }
 
 fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, TextValue> {
@@ -298,7 +319,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
                 let entry = by_member.entry(mkey.clone()).or_insert_with(|| {
                     (
                         country_idx,
-                        MemberLane { key: mkey, first: seg.start, ongoing: false, name, paint, art, runs: Vec::new() },
+                        MemberLane { key: mkey, slot: seg.key, first: seg.start, ongoing: false, name, paint, art, runs: Vec::new() },
                     )
                 });
                 entry.1.first = entry.1.first.min(seg.start);
@@ -419,9 +440,13 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
             let _ = fac_run;
         }
 
+        let spans = member_spans(&entry.members, hour);
         for member in entry.members {
             let lane_key = format!("{fac_key}:{}", member.key);
             let mut lane = b.lane(&lane_key, member.name).within(&fac_key).blank(TextValue::Known(Text::new(NOT_MEMBER).expect("a fixed state"))).detail(DETAIL, &fac_subject);
+            if let Some(span) = spans.get(&member.key) {
+                lane = lane.sub(span.clone());
+            }
             if let Some(paint) = member.paint {
                 lane = lane.swatch(paint);
             }
@@ -639,6 +664,14 @@ mod tests {
         for id in [COBALT, AMBER] {
             assert!(model.lanes.cell(lane(id), L::Flag.at()).art().is_some(), "faction {id} shows its leader's flag");
         }
+        let at70 = project(&DEFAULT.options(Vec::new()).unwrap(), &Slice { window: Window::new(Base::History { from: 0 }, 0, 70, history_gains()), through: 70 }, &Beside::new(DEFAULT.beside(), &[Side::Read(Arc::new(holders[&70].clone())), Side::Read(Arc::new(fac_names[&70].clone()))]), 70).unwrap();
+        let sub = |member: &str| {
+            let at = at70.lanes.position(&RowKey::from(format!("fac:{COBALT}:{member}").as_str())).unwrap();
+            at70.lanes.cell(at, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
+        };
+        let (velis, vost) = (sub("c:V01"), sub("c:V05"));
+        assert!(velis.is_some() && vost.is_some() && velis != vost, "two members who held the same seat each say when they were members: {velis:?} {vost:?}");
+        assert_eq!(sub("c:V00"), None, "a member no other lane can be mistaken for keeps a single line");
     }
 
     #[test]
