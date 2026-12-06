@@ -60,6 +60,8 @@ pub struct Pose {
     seen: HashSet<Key>,
     ranks: HashMap<Key, Placing>,
     leaving: Vec<Leaving>,
+    order: HashMap<Key, f32>,
+    order_age: f32,
     hour: Option<i32>,
     quick: f32,
     timing: Option<scene_style::RankCue>,
@@ -214,16 +216,18 @@ impl Pose {
             }
         }
         let rows: HashSet<Key> = picture.ranked.iter().flat_map(Ranked::keys).collect();
+        self.hold_order(picture, &rows, clock, settle, snap || quick);
         let mut posed: HashMap<Key, (Transform, f32, f32)> = HashMap::with_capacity(rows.len());
 
         let mut seen = std::mem::take(&mut self.seen);
         seen.clear();
         for m in &picture.moving {
+            let target = self.order.get(&m.key).copied().unwrap_or(m.y);
             let y = if m.glide {
-                let fresh = Follower { position: entering.get(&m.key).copied().unwrap_or(m.y), velocity: 0.0 };
+                let fresh = Follower { position: entering.get(&m.key).copied().unwrap_or(target), velocity: 0.0 };
                 let before = self.glides.get(&m.key).copied().unwrap_or(fresh);
                 let f = self.glides.entry(m.key).or_insert(fresh);
-                *f = if snap { Follower { position: m.y, velocity: 0.0 } } else { spring.step(*f, m.y, clock.dt) };
+                *f = if snap { Follower { position: target, velocity: 0.0 } } else { spring.step(*f, target, clock.dt) };
                 moved |= before != *f;
                 seen.insert(m.key);
                 f.position
@@ -243,7 +247,7 @@ impl Pose {
             let transform = Transform { translate: Point::new(m.x, (m.offset + y).round()), scale: Point::new(sx, 1.0), opacity: m.opacity };
             scene.set_transform(m.key, transform);
             if rows.contains(&m.key) {
-                posed.insert(m.key, (transform, m.y, m.offset));
+                posed.insert(m.key, (transform, target, m.offset));
             }
         }
         self.glides.retain(|k, _| seen.contains(k));
@@ -265,6 +269,19 @@ impl Pose {
             scene.set_wave(p.key, live.then(|| Wave::between(p.low, p.high, p.period).phased(p.phase)));
         }
         moved
+    }
+
+    fn hold_order<T>(&mut self, picture: &Picture<T>, rows: &HashSet<Key>, clock: &Clock, settle: f32, fresh: bool) {
+        let wanted: HashMap<Key, f32> = picture.moving.iter().filter(|m| rows.contains(&m.key)).map(|m| (m.key, m.y)).collect();
+        self.order_age = if fresh { f32::INFINITY } else { self.order_age + clock.dt };
+        if wanted == self.order {
+            return;
+        }
+        let same_rows = self.order.len() == wanted.len() && wanted.keys().all(|key| self.order.contains_key(key));
+        if fresh || !same_rows || self.order_age >= settle {
+            self.order = wanted;
+            self.order_age = if fresh { f32::INFINITY } else { 0.0 };
+        }
     }
 
     fn ease_lengths<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, snap: bool) -> (HashMap<Key, f32>, HashMap<AxisKey, f32>, bool) {
