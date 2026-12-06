@@ -24,4 +24,4 @@ Use gaps in the hourly finalizer and ownership reads to report periods when conf
 
 The shared table pages treaty, recipient and term rows from the branch occurrence index. Playback reveals the treaty and its children at publication. The recording lacks an unambiguous war name, so the war column shows it as missing.
 
-[Treaty index and tests](../../crates/dashboard-wars/src/products/peace/tail.rs)
+[Territory transfers](../../crates/native-wars/src/territory_transfers.rs)

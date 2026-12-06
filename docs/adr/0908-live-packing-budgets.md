@@ -4,5 +4,4 @@ Live packing owns its workers and caps playing work at four active CPU credits a
 
 Offline helper work consumes available credits while retaining one for the calling thread. Credits are returned even if work ends early. A failed helper spawn leaves work for the remaining lanes. Workers complete their batches without waiting for the coordinator to feed or accept entries. Errors, panics and ordinary results are observed in item order. Closing a lane always wakes its workers to stop.
 
-[Packing budget](../../crates/replay-settings/src/packing.rs) · [Progress gate](../../crates/replay-settings/src/progress.rs) · [Recompression](../../crates/replay-files/src/recompress.rs) · [Recompression tests](../../crates/replay-files/src/recompress/tests.rs)
-
+[Packing budget](../../crates/replay-settings/src/packing.rs) · [Progress gate](../../crates/replay-settings/src/progress.rs)
