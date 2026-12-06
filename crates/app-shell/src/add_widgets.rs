@@ -309,20 +309,17 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     if !typing_elsewhere && !ctx.memory(|memory| memory.has_focus(search_id)) && ctx.input(|input| input.key_pressed(egui::Key::Slash) && !input.modifiers.ctrl && !input.modifiers.alt) {
         ctx.memory_mut(|memory| memory.request_focus(search_id));
     }
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-        if searching {
-            events.push(PagesEvent::Query(String::new()));
-        } else {
-            close = true;
-        }
+    if searching && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        events.push(PagesEvent::Query(String::new()));
     }
 
     let config = crate::menu::Modal { id, label: TITLE, size: shape.size, radius: kit.c.catalogue_radius };
+    let whole = Style { align_items: AlignItems::STRETCH, ..grow(row(0.0)) };
     let preview_key = id.with("preview");
     let tile_key = |kind: &str| id.with(("tile", kind));
     let body_key = id.with("body");
     let mut typed: Option<String> = None;
-    let out = crate::menu::modal(ctx, kit, config, |m| {
+    let out = crate::menu::modal(ctx, kit, &config, |m| m.boxed(whole, |m| {
         let c = m.kit.c;
         if shape.side {
             let side = Style { size: Size { width: length(c.catalogue_side_width), height: auto() }, padding: pad(c.catalogue_side_pad_x, c.catalogue_side_pad_y), flex_shrink: 0.0, ..column(1.0) };
@@ -471,7 +468,8 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                 }
             });
         });
-    });
+    }));
+    close |= out.dismissed;
 
     let mut live: Vec<Preview> = Vec::new();
     if gallery {
@@ -513,7 +511,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
             data.remove::<Session>(session_id);
             data.remove::<Shown>(previews_id());
         });
-        crate::menu::modal_closed(ctx, id);
+        crate::menu::modal::closed(ctx, id);
         acts.push(pages(PagesEvent::Back));
     } else {
         ctx.data_mut(|data| data.insert_temp(session_id, session));
