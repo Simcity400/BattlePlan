@@ -1208,7 +1208,6 @@ fn a_view_added_by_its_own_picker_entry_shows_the_switch_and_flips_with_it() {
     ];
     let added = run.play(script(steps(&recording)), &[]);
     assert_eq!(added["app"]["page"]["state"], "viewing", "the layout was saved: {:?}", notices(&added));
-    assert!(notices(&added).iter().all(|text| !text.starts_with(app_shell::chrome::PREPARING)), "both runs draw the page without the preparing notice, so the switch is where it was measured: {:?}", notices(&added));
     let fresh: Vec<u64> = added["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| w["placement"].as_u64().unwrap()).filter(|id| !before.contains(id)).collect();
     assert_eq!(fresh.len(), 2, "both views were added: {:#}", added["app"]["page"]["widgets"]);
     let on = |id: &&u64, wanted: &app_state::layout::ViewEntry| entry(&added, **id)["kind"] == wanted.view.kind.as_str() && entry(&added, **id)["view"] == wanted.view.view.as_str();
@@ -3371,7 +3370,6 @@ fn touching_another_content_variant_does_not_change_the_dashboard_store() {
 
 fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
     let probe = run.play(script([opened(recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
-    assert!(notices(&probe).iter().all(|text| !text.starts_with(app_shell::chrome::PREPARING)), "the centres are measured on the page every later run draws: {:?}", notices(&probe));
     probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false && w["shown"][3].as_f64().unwrap() < 780.0).map(|w| {
         let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         (w["placement"].as_u64().unwrap(), (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)

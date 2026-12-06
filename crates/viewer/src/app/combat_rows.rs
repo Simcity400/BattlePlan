@@ -42,12 +42,11 @@ pub(crate) struct Hover<T> {
     reads: Option<Reads<Hovered, T>>,
     loading: Loading,
     asked: bool,
-    times: Option<Vec<u64>>,
 }
 
 impl<T: Clone + Send + 'static> Hover<T> {
     fn new(name: &'static str) -> Self {
-        Self { name, at: AtHead::learning(name), reads: None, loading: Loading::default(), asked: false, times: None }
+        Self { name, at: AtHead::learning(name), reads: None, loading: Loading::default(), asked: false }
     }
 
     fn ask(&mut self, views: Head<'_>, (target, exact): ([u64; 3], impl FnOnce(&DecodedFrame) -> u64), build: impl FnOnce(&DecodedFrame) -> T + Send + 'static, wake: impl Fn() + Send + 'static) -> Option<T> {
@@ -66,14 +65,7 @@ impl<T: Clone + Send + 'static> Hover<T> {
             rows
         };
         let key = Hovered { target, exact: exact(&frame), frame: Arc::downgrade(&frame) };
-        let (name, timing) = (self.name, self.times.is_some());
-        let reads = self.reads.get_or_insert_with(|| {
-            let reads = Reads::new(name);
-            if timing {
-                reads.time();
-            }
-            reads
-        });
+        let reads = self.reads.get_or_insert_with(|| Reads::new(self.name));
         reads.ask(key, move || build(&frame), wake);
         self.latest(target)
     }
@@ -85,27 +77,11 @@ impl<T: Clone + Send + 'static> Hover<T> {
     fn end_frame(&mut self) {
         if !std::mem::take(&mut self.asked) {
             self.loading = Loading::default();
-            if let Some(reads) = self.reads.take()
-                && let Some(times) = &mut self.times
-            {
-                times.extend(reads.times());
-            }
+            self.reads = None;
         }
         self.at.end_frame();
     }
 
-    fn time(&mut self) {
-        self.times.get_or_insert_with(Vec::new);
-        if let Some(reads) = &self.reads {
-            reads.time();
-        }
-    }
-
-    fn times(&self) -> Vec<u64> {
-        let mut times = self.times.clone().unwrap_or_default();
-        times.extend(self.reads.as_ref().map(Reads::times).unwrap_or_default());
-        times
-    }
 }
 
 pub(crate) struct CombatRows {
@@ -180,35 +156,6 @@ impl CombatRows {
         let hovers = [&self.land_marker, &self.naval_marker, &self.division_panel, &self.terrain].into_iter().filter_map(|hover| hover.loading.reason(&format!("the {}", hover.name)));
         let more = [self.window_loading.as_ref().map(|state| format!("the combat window: loading: {state}")), self.infrastructure.loading.reason("the infrastructure hover"), self.raid_loading.reason("the raid tooltip")];
         hovers.chain(more.into_iter().flatten()).map(|reason| (reason, 1)).collect()
-    }
-
-    pub(crate) fn learned(&mut self, name: &str, tables: &[TableId]) {
-        let at = match name {
-            "land_marker" => &mut self.land_marker.at,
-            "naval_marker" => &mut self.naval_marker.at,
-            "division_panel" => &mut self.division_panel.at,
-            "terrain" => &mut self.terrain.at,
-            "infrastructure" => &mut self.infrastructure.at,
-            _ => return,
-        };
-        at.learn(tables);
-    }
-
-    pub(crate) fn time(&mut self) {
-        for hover in [&mut self.land_marker, &mut self.naval_marker, &mut self.division_panel, &mut self.terrain] {
-            hover.time();
-        }
-        self.infrastructure.time();
-    }
-
-    pub(crate) fn times(&self) -> [(&'static str, Vec<u64>); 5] {
-        [
-            ("land_marker", self.land_marker.times()),
-            ("naval_marker", self.naval_marker.times()),
-            ("division_panel", self.division_panel.times()),
-            ("terrain", self.terrain.times()),
-            ("infrastructure", self.infrastructure.times()),
-        ]
     }
 
     #[expect(clippy::too_many_arguments, reason = "the tooltip's inputs, each from another owner")]

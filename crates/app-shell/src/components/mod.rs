@@ -698,27 +698,6 @@ pub fn any_popover_open(ctx: &egui::Context) -> bool {
     active || managed_map(ctx).into_iter().any(|(_, state)| state.open)
 }
 
-pub fn popover_motion_out(ctx: &egui::Context, id: egui::Id, kit: &Kit) -> Option<(f32, f32)> {
-    let state = managed_map(ctx).into_iter().find(|(entry, _)| *entry == id).map(|(_, state)| state)?;
-    if state.open {
-        return None;
-    }
-    let duration = f64::from(kit.tokens.motion.overlay_out.seconds());
-    if kit.reduced || duration <= 0.0 {
-        set_managed(ctx, id, None);
-        return None;
-    }
-    let now = ctx.input(|input| input.time);
-    let elapsed = (now - state.changed_at).max(0.0);
-    if elapsed >= duration {
-        set_managed(ctx, id, None);
-        return None;
-    }
-    let eased = kit.tokens.motion.overlay_out.progress(elapsed as f32);
-    ctx.request_repaint();
-    Some((1.0 - eased, -kit.c.popover_out_offset * eased))
-}
-
 pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Ui, &mut PopoverScope, &Kit) -> R) -> PopoverResponse<R> {
     let c = &kit.c;
     let frame_nr = ctx.cumulative_frame_nr();
@@ -823,109 +802,6 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         record_active_popover(ctx, config.id, true);
     }
     PopoverResponse { inner: area.inner, rect, closed, close_reason }
-}
-
-pub fn popover_heading(ui: &mut Ui, kit: &Kit, title: &str, actions: PopoverHeadingActions<'_>) -> PopoverHeadingOutcome {
-    let c = &kit.c;
-    let mut out = PopoverHeadingOutcome::default();
-    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), c.popover_heading_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = c.menu_item_gap;
-        if popover_icon_action(ui, kit, Icon::Close, actions.close, false).clicked() {
-            out.close = true;
-        }
-        if let Some(delete_label) = actions.delete {
-            let delete = popover_icon_action(ui, kit, Icon::Trash, delete_label, true);
-            let wanted = egui::Id::new(FOCUS_DELETE);
-            if ui.ctx().data(|data| data.get_temp::<bool>(wanted)).unwrap_or(false) {
-                if delete.has_focus() {
-                    ui.ctx().data_mut(|data| data.remove::<bool>(wanted));
-                } else {
-                    delete.request_focus();
-                }
-            }
-            out.delete = delete.clicked();
-        }
-        if let Some(reset_label) = actions.reset
-            && popover_reset_button(ui, kit, reset_label).clicked()
-        {
-            out.reset = true;
-        }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.label(kit.text(title, c.heading_font, c.overlay_ink));
-        });
-    });
-    ui.add_space(c.popover_gap);
-    out
-}
-
-fn popover_icon_action(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, danger: bool) -> Response {
-    let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(c.popover_action_size), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    let active = response.hovered() || response.has_focus();
-    let radius = kit.radius(c.chip_radius);
-    let fill = if !active {
-        Color32::TRANSPARENT
-    } else if danger {
-        kit.faded(c.danger_band, c.danger_opacity)
-    } else if response.is_pointer_button_down_on() {
-        kit.ink(c.button_press_band)
-    } else {
-        kit.ink(c.row_hover_band)
-    };
-    if fill != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, radius, fill);
-    }
-    if response.has_focus() {
-        focus_ring(ui, kit, rect, radius);
-    }
-    let ink = if danger && active {
-        kit.ink(c.negative_ink)
-    } else if active {
-        kit.ink(c.overlay_ink)
-    } else {
-        kit.ink(c.overlay_quiet_ink)
-    };
-    let box_ = egui::Rect::from_center_size(rect.center(), Vec2::splat(c.menu_icon_size));
-    icons::paint(ui.painter(), box_, icon, ink);
-    on_hover_tooltip(response, kit, label, false)
-}
-
-fn popover_reset_button(ui: &mut Ui, kit: &Kit, label: &str) -> Response {
-    let c = &kit.c;
-    let text = kit.text("Reset", TypeRole::Ui, c.overlay_quiet_ink);
-    let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
-    let width = (c.popover_reset_pad_x + c.popover_reset_pad_x + c.popover_icon_slot + c.popover_reset_gap + galley.size().x).ceil();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.popover_reset_height), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    let active = response.hovered() || response.has_focus();
-    let radius = kit.radius(c.chip_radius);
-    if active {
-        let fill = if response.is_pointer_button_down_on() { kit.ink(c.button_press_band) } else { kit.ink(c.row_hover_band) };
-        ui.painter().rect_filled(rect, radius, fill);
-    }
-    if response.has_focus() {
-        focus_ring(ui, kit, rect, radius);
-    }
-    let ink = if active { kit.ink(c.overlay_ink) } else { kit.ink(c.overlay_quiet_ink) };
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + c.popover_reset_pad_x + f32::midpoint(c.popover_icon_slot, 0.0), rect.center().y),
-        Vec2::splat(c.popover_small_icon_size),
-    );
-    icons::paint(ui.painter(), icon_rect, Icon::Refresh, ink);
-    let text_pos = egui::pos2(icon_rect.right() + c.popover_reset_gap, rect.center().y - f32::midpoint(galley.size().y, 0.0));
-    ui.painter().galley(text_pos, galley, ink);
-    on_hover_tooltip(response, kit, label, false)
-}
-
-pub fn menu_separator(ui: &mut Ui, kit: &Kit) {
-    let c = &kit.c;
-    ui.add_space(c.menu_separator_pad_y);
-    let width = ui.available_width().max(0.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, c.control_stroke), Sense::hover());
-    let line = egui::Rect::from_min_max(egui::pos2(rect.left() + c.menu_separator_inset_x, rect.top()), egui::pos2((rect.right() - c.menu_separator_inset_x).max(rect.left()), rect.bottom()));
-    ui.painter().rect_filled(line, CornerRadius::ZERO, kit.ink(c.divider_line));
-    ui.add_space(c.menu_separator_pad_y);
 }
 
 pub fn menu_row(ui: &mut Ui, kit: &Kit, item: &MenuItem<'_>) -> Response {
@@ -1372,25 +1248,6 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, id: &str, add: impl FnOnce(&mut 
     egui::Modal::new(egui::Id::new(id)).frame(egui::Frame::NONE).backdrop_color(kit.faded(c.scrim_band, c.scrim_opacity)).show(ctx, |ui| {
         floating(ui, kit, frame, |ui, kit| {
             ui.set_max_width(c.modal_width);
-            add(ui, kit)
-        })
-    })
-}
-
-pub fn modal_window<R>(ctx: &egui::Context, kit: &Kit, id: &str, label: &str, size: Vec2, add: impl FnOnce(&mut Ui, &Kit) -> R) -> egui::ModalResponse<R> {
-    let c = &kit.c;
-    let frame = overlay_plate(kit, SurfaceLevel::Window);
-    egui::Modal::new(egui::Id::new(id)).frame(egui::Frame::NONE).backdrop_color(kit.faded(c.scrim_band, c.scrim_opacity)).show(ctx, |ui| {
-        if !label.is_empty() {
-            ctx.accesskit_node_builder(ui.unique_id(), |node| {
-                node.set_role(egui::accesskit::Role::Dialog);
-                node.set_label(label);
-            });
-        }
-        floating(ui, kit, frame, |ui, kit| {
-            ui.set_width(size.x);
-            ui.set_min_size(size);
-            ui.set_max_size(size);
             add(ui, kit)
         })
     })

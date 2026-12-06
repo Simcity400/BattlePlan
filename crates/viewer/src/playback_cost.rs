@@ -11,7 +11,7 @@ use std::{
     time::Instant,
 };
 
-#[cfg_attr(not(test), expect(dead_code, reason = "standalone viewer fixed-turn driver invoked by qualification tests and awaiting Package 1 runner hookup"))]
+#[cfg(test)]
 pub(crate) mod fixed_turn;
 pub(crate) mod flight;
 pub(crate) mod paced;
