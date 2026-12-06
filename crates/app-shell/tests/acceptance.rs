@@ -5323,7 +5323,7 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
         vec![frames(2), json!({ "snapshot": run.path("nav.json") })],
         vec![json!({ "press": "About & Data" }), frames(2), json!({ "snapshot": run.path("updates.json") })],
         vec![
-            json!({ "press": SEARCH_SETTINGS }),
+            json!({ "press": app_shell::settings_page::SEARCH_SETTINGS_LABEL }),
             frames(1),
             json!({ "text": "f" }),
             frames(1),

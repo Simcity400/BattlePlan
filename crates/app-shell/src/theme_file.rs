@@ -330,13 +330,13 @@ mod tests {
         }
         let mut theme = app_state::look::built_in_theme(app_state::look::built_in("prism").unwrap());
         theme.name = "Prism Copy".into();
-        theme.dark.colours.insert("negative".into(), "rgba(220,40,60,0.9)".into());
-        theme.light.series.insert(19, "#0e977a".into());
+        theme.dark.colours.insert("negative".into(), "#ff6b78".into());
+        theme.light.series.insert(19, "#a4480a".into());
         theme.style.backdrop = Backdrop::Image("abc.png".into());
         theme.style.corners = theme.style.corners.with(CornerRole::Mark, Corner::Points(0));
         theme.style.fonts.figures = "IBM Plex Mono".into();
         let text = text(&theme).unwrap();
-        assert!(text.contains("\"format\": \"battleplan-theme\"") && text.contains("\"version\": 1") && text.contains("\"20\": \"#0e977a\""), "{text}");
+        assert!(text.contains("\"format\": \"battleplan-theme\"") && text.contains("\"version\": 1") && text.contains("\"20\": \"#a4480a\""), "{text}");
         let read = parse(text.as_bytes(), "file").unwrap();
         assert_eq!(Theme { id: theme.id.clone(), ..read.clone() }, theme);
         assert_eq!(read.id, parse(text.as_bytes(), "other").unwrap().id, "the id comes from the bytes");
