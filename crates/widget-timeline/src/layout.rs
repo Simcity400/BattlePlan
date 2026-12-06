@@ -620,7 +620,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         Some((a, g, l, p, e, f)) => (Some(a), Some(g), l, Some(p), e, Some(f)),
         None => (None, None, None, None, None, None),
     };
-    let axis_step = scale.map(|s| step_before.unwrap_or_else(|| (s.bucket, crate::axis::step_for(window, s, cx))));
+    let axis_step = scale.map(|s| step_before.unwrap_or_else(|| (s.bucket, crate::axis::step_for(window, s, geo.compact, cx))));
     let axis = match axis_b {
         Some(a) if same_view => a,
         a => Decor::keep(axis_marks(&ctx, axis_step.map_or(1, |(_, k)| k), chip_rect), a),
@@ -756,7 +756,7 @@ fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue,
         }
         return (stub.extent.x1, shown);
     }
-    let text = cx.fit_label(&f.drawn, font, width.max(0.0));
+    let Some(text) = cx.fit_words(&f.drawn, None, false, font, width.max(0.0)) else { return (x, shown) };
     let end = x + text.width;
     let y = baseline(mid - st.bar_height, st.bar_height + st.bar_height, &text);
     marks.push(Mark::Text { origin: Tween::from(Point::new(x.round(), y)), text, ink });
