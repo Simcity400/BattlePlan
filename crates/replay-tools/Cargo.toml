@@ -6,39 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-[lib]
-doctest = false
-
-[features]
-default = ["journal"]
-journal = ["dep:replay-journal", "replay-journal/journal"]
-test-support = []
-memory-labels = ["engine-allocation/memory-labels"]
-
 [dependencies]
-blake3.workspace = true
-engine-allocation.workspace = true
-rayon.workspace = true
-serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
-replay.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
-replay-frame.workspace = true
-replay-journal = { workspace = true, optional = true }
-replay-lanes.workspace = true
 replay-recording.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
-
-[dev-dependencies]
-recorder-derive.workspace = true
-replay-journal = { workspace = true, features = ["test-support"] }
-
-[[bin]]
-name = "columnar-staging"
-required-features = ["journal"]
+serde_json.workspace = true
 
 [lints]
 workspace = true
@@ -47,61 +19,21 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
-content-reader-country-names = { workspace = true, features = ["test-support"] }
-content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
-content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
-content-reader-events = { workspace = true, features = ["test-support"] }
-content-reader-focus = { workspace = true, features = ["test-support"] }
-content-reader-gfx = { workspace = true, features = ["test-support"] }
-content-reader-gui = { workspace = true, features = ["test-support"] }
-content-reader-key-names = { workspace = true, features = ["test-support"] }
-content-reader-localisation = { workspace = true, features = ["test-support"] }
-content-reader-map = { workspace = true, features = ["test-support"] }
-content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
-content-reader-politics = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
-content-reader-regions = { workspace = true, features = ["test-support"] }
-content-reader-states = { workspace = true, features = ["test-support"] }
-content-reader-wargoals = { workspace = true, features = ["test-support"] }
-dataset = { workspace = true, features = ["test-support"] }
-engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
-replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
+replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
+replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
-unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-content-reader-country-names = { workspace = true, features = ["test-support"] }
-content-reader-division-names = { workspace = true, features = ["layer-fixtures", "test-support"] }
-content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
-content-reader-events = { workspace = true, features = ["test-support"] }
-content-reader-focus = { workspace = true, features = ["test-support"] }
-content-reader-gfx = { workspace = true, features = ["test-support"] }
-content-reader-gui = { workspace = true, features = ["test-support"] }
-content-reader-key-names = { workspace = true, features = ["test-support"] }
-content-reader-localisation = { workspace = true, features = ["test-support"] }
-content-reader-map = { workspace = true, features = ["test-support"] }
-content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
-content-reader-politics = { workspace = true, features = ["test-support"] }
-content-reader-province-area = { workspace = true, features = ["test-support"] }
-content-reader-regions = { workspace = true, features = ["test-support"] }
-content-reader-states = { workspace = true, features = ["test-support"] }
-content-reader-wargoals = { workspace = true, features = ["test-support"] }
-dataset = { workspace = true, features = ["test-support"] }
-engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
-replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
+replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
+replay-recording = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-either = { workspace = true }
-unify-smallvec = { workspace = true }

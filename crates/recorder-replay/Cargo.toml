@@ -22,7 +22,6 @@ replay-journal = { workspace = true, features = ["recording"] }
 replay-recording.workspace = true
 replay-settings.workspace = true
 blake3.workspace = true
-rayon.workspace = true
 recorder-derive.workspace = true
 replay-columnar.workspace = true
 content-reader-country-names.workspace = true

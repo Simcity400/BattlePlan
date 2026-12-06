@@ -1,5 +1,5 @@
 use crate::{Piece, invalid};
-use replay_recording::columnar_frames::{Damage, Open, Recording, SharedEntry};
+use replay_recording::columnar_frames::{Damage, Recording, SharedEntry};
 use replay_columnar::{
     envelope::SPAN_BLOCKS,
     manifest::Status,
@@ -14,13 +14,8 @@ use replay_data::rows::TableId;
 use std::{
     io,
     ops::Deref,
-    path::Path,
     sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
-    time::Instant,
 };
-
-#[cfg(test)]
-mod tests;
 
 #[derive(Clone)]
 pub struct EntryRef(EntryInner);
@@ -289,36 +284,19 @@ pub trait Pages: Send + Sync {
 pub enum Span {
     Whole,
     Run(usize),
-    Hours { from: Hour, hours: u32 },
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Opened {
-    pub ns: u64,
-    pub blocks: usize,
 }
 
 pub struct WorldPages {
     recording: Recording,
     runs: Vec<Run>,
-    first_blocks: Vec<u32>,
     recorded: Vec<u32>,
     branches: Vec<BranchId>,
     pieces: Vec<Piece>,
     kinds: Vec<Vec<Kind>>,
-    opened: Opened,
 }
 
 impl WorldPages {
-    pub fn open(path: &Path, span: Span) -> io::Result<Self> {
-        let started = Instant::now();
-        let mut pages = Self::over(Recording::open_path_as(path, Open::Saved)?, span)?;
-        pages.opened.ns = started.elapsed().as_nanos() as u64;
-        Ok(pages)
-    }
-
     pub fn over(recording: Recording, span: Span) -> io::Result<Self> {
-        let started = Instant::now();
         let mut kinds = replay_recording::schema::schema()?;
         for &(table, _) in recording.withheld() {
             kinds[table].clear();
@@ -330,34 +308,17 @@ impl WorldPages {
                 recording.run(u32::try_from(run).unwrap_or(u32::MAX))?;
                 vec![run as u32]
             }
-            Span::Hours { from, .. } => {
-                let run = readable.into_iter().find(|&run| recording.run(run).is_ok_and(|run| run.ordinal(from).is_some()));
-                vec![run.ok_or_else(|| invalid(format!("No readable run of the recording holds game hour {from}")))?]
-            }
         };
-        let (mut runs, mut first_blocks, mut branches, mut pieces) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut runs, mut branches, mut pieces) = (Vec::new(), Vec::new(), Vec::new());
         let recorded = wanted.clone();
-        let mut total_blocks = 0usize;
         for index in wanted {
             let held = recording.run(index)?;
-            let (first_hour, blocks) = (held.first_hour, held.pages() as u32);
-            let last = held.last_hour();
-            let (first, to) = match span {
-                Span::Hours { from, hours } => (from, (i64::from(from) + i64::from(hours.max(1)) - 1).min(i64::from(last)) as Hour),
-                _ => (first_hour, last),
-            };
-            let from_block = first_block_for(&recording, index, (first - first_hour) as u32 / BLOCK)?;
-            let to_block = ((to - first_hour) as u32 / BLOCK + 1).min(blocks);
-            let block_hours: Box<[u16]> = (from_block..to_block).map(|block| held.block(block as usize).1 as u16).collect();
-            total_blocks += block_hours.len();
-            let run = Run::recorded(first_hour + (from_block * BLOCK) as Hour, block_hours)?;
-            pieces.push(Piece { run: runs.len(), first, last: to });
-            runs.push(run);
-            first_blocks.push(from_block);
+            let hours = (0..held.pages()).map(|block| held.block(block).1 as u16).collect();
+            pieces.push(Piece { run: runs.len(), first: held.first_hour, last: held.last_hour() });
+            runs.push(Run::recorded(held.first_hour, hours)?);
             branches.push(held.branch);
         }
-        let opened = Opened { ns: started.elapsed().as_nanos() as u64, blocks: total_blocks };
-        Ok(Self { recording, runs, first_blocks, recorded, branches, pieces, kinds, opened })
+        Ok(Self { recording, runs, recorded, branches, pieces, kinds })
     }
 
     pub fn shared(recording: &Recording) -> io::Result<Arc<Self>> {
@@ -391,10 +352,6 @@ impl WorldPages {
         &self.branches
     }
 
-    pub fn opened(&self) -> Opened {
-        self.opened
-    }
-
     pub fn schema(&self) -> &[Vec<Kind>] {
         &self.kinds
     }
@@ -418,39 +375,6 @@ pub fn name(recording: &Recording) -> String {
     format!("{digest}:{}:{:x}", revision.length, recording.pages_id())
 }
 
-fn first_block_for(recording: &Recording, run: u32, from: u32) -> io::Result<u32> {
-    if from == 0 {
-        return Ok(0);
-    }
-    let tables = recording.tables();
-    let mut found = vec![false; tables];
-    let mut remaining = tables;
-    let mut first = from;
-    while first > 0 && remaining > 0 {
-        first -= 1;
-        if let Some(open) = recording.open_block_shared(run, first)? {
-            for (table, entry) in open.tables.iter().enumerate() {
-                if !found[table] && (entry.unit.restore.is_some() || entry.unit.first.is_some()) {
-                    found[table] = true;
-                    remaining -= 1;
-                }
-            }
-        } else {
-            for (table, seen) in found.iter_mut().enumerate() {
-                if *seen {
-                    continue;
-                }
-                let entry = recording.table_entry(run, first, table)?;
-                if entry.unit.restore.is_some() || entry.unit.first.is_some() {
-                    *seen = true;
-                    remaining -= 1;
-                }
-            }
-        }
-    }
-    Ok(first)
-}
-
 impl Pages for WorldPages {
     fn extents(&self, _run: usize) -> &dyn Extents {
         self.recording.extents()
@@ -466,7 +390,7 @@ impl Pages for WorldPages {
         if block >= held.blocks() {
             return Err(invalid(format!("Run {run} holds no block {block}")));
         }
-        let rec_block = self.first_blocks[run] + block as u32;
+        let rec_block = block as u32;
         self.recording.table_entry(recorded, rec_block, table).map(EntryRef::recorded)
     }
 
@@ -507,17 +431,15 @@ impl Pages for WorldPages {
         let mut run_restored = vec![false; tables];
         for (run_idx, run) in self.runs.iter().enumerate() {
             let recorded_run = self.recorded[run_idx];
-            let first_block = self.first_blocks[run_idx];
-            let end_block = first_block + run.blocks() as u32;
+            let end_block = run.blocks() as u32;
             let closed_blocks = self.recording.run(recorded_run).map_or(0, |held| held.directory().spans.len() as u32 * SPAN_BLOCKS);
             run_restored.fill(false);
 
             let closed_end = end_block.min(closed_blocks);
-            if first_block < closed_end {
-                let first_span = first_block / SPAN_BLOCKS;
+            if closed_end > 0 {
                 let last_span = (closed_end - 1) / SPAN_BLOCKS;
-                for span in first_span..=last_span {
-                    let span_start = (span * SPAN_BLOCKS).max(first_block);
+                for span in 0..=last_span {
+                    let span_start = span * SPAN_BLOCKS;
                     let span_end = ((span + 1) * SPAN_BLOCKS).min(closed_end);
                     let mut any_needed = false;
                     for table in 0..available_tables {
@@ -534,7 +456,7 @@ impl Pages for WorldPages {
                                 run_restored[table] = true;
                             }
                             if !any_recorded[table] {
-                                let local_block = rec_block - first_block;
+                                let local_block = rec_block;
                                 if entry_recorded(entry, run.first_hour + (local_block * BLOCK) as Hour) {
                                     any_recorded[table] = true;
                                 }
@@ -550,7 +472,7 @@ impl Pages for WorldPages {
                 }
             }
 
-            let open_start = first_block.max(closed_blocks);
+            let open_start = closed_blocks;
             for rec_block in open_start..end_block {
                 if !(0..available_tables).any(|table| candidates[table] && (!run_restored[table] || !any_recorded[table])) {
                     break;
@@ -558,7 +480,7 @@ impl Pages for WorldPages {
                 let Ok(Some(open)) = self.recording.open_block_shared(recorded_run, rec_block) else {
                     continue;
                 };
-                let block_first = run.first_hour + ((rec_block - first_block) * BLOCK) as Hour;
+                let block_first = run.first_hour + (rec_block * BLOCK) as Hour;
                 for table in 0..available_tables {
                     if !candidates[table] || (run_restored[table] && any_recorded[table]) {
                         continue;
@@ -607,8 +529,7 @@ impl Pages for WorldPages {
                 continue;
             }
             let recorded_run = self.recorded[run_idx];
-            let rec_block = self.first_blocks[run_idx];
-            match self.recording.open_block_shared(recorded_run, rec_block) {
+            match self.recording.open_block_shared(recorded_run, 0) {
                 Ok(Some(open)) => {
                     for table in 0..available_tables {
                         if matches!(written[table], TableWritten::Unwritten | TableWritten::Damaged(_))
@@ -625,7 +546,7 @@ impl Pages for WorldPages {
                         if matches!(written[table], TableWritten::Written | TableWritten::Withheld(_)) || self.kinds(table).is_none() {
                             continue;
                         }
-                        match self.recording.table_entry(recorded_run, rec_block, table) {
+                        match self.recording.table_entry(recorded_run, 0, table) {
                             Ok(entry) if entry.unit.first.is_some() => {
                                 written[table] = TableWritten::Written;
                                 remaining -= 1;
@@ -657,15 +578,13 @@ impl Pages for WorldPages {
         }
         for (run_idx, run) in self.runs.iter().enumerate() {
             let recorded_run = self.recorded[run_idx];
-            let first_block = self.first_blocks[run_idx];
-            let end_block = first_block + run.blocks() as u32;
+            let end_block = run.blocks() as u32;
             let closed_blocks = self.recording.run(recorded_run).map_or(0, |held| held.directory().spans.len() as u32 * SPAN_BLOCKS);
             let closed_end = end_block.min(closed_blocks);
-            if first_block < closed_end {
-                let first_span = first_block / SPAN_BLOCKS;
+            if closed_end > 0 {
                 let last_span = (closed_end - 1) / SPAN_BLOCKS;
-                for span in first_span..=last_span {
-                    let span_start = (span * SPAN_BLOCKS).max(first_block);
+                for span in 0..=last_span {
+                    let span_start = span * SPAN_BLOCKS;
                     let span_end = ((span + 1) * SPAN_BLOCKS).min(closed_end);
                     let Ok(row) = self.recording.table_span(recorded_run, span, table) else {
                         continue;
@@ -678,7 +597,7 @@ impl Pages for WorldPages {
                     }
                 }
             }
-            for rec_block in first_block.max(closed_blocks)..end_block {
+            for rec_block in closed_blocks..end_block {
                 if self.recording.table_entry(recorded_run, rec_block, table).is_ok_and(|entry| {
                     !entry.unit.parts.is_empty() || entry.unit.first.is_some() || entry.unit.restore.is_some()
                 }) {
