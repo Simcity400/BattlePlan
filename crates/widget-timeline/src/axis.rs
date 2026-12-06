@@ -12,13 +12,6 @@ pub struct Tick {
     pub labelled: bool,
 }
 
-const QUARTERS_BELOW_YEARS: i32 = 3;
-const QUARTER: i32 = 3;
-
-pub fn short_year(year: i32) -> String {
-    format!("'{:02}", year.rem_euclid(100))
-}
-
 fn months_in_year() -> i32 {
     i32::try_from(MONTH_NAMES.len()).unwrap_or(i32::MAX)
 }
@@ -34,7 +27,8 @@ pub fn step_for(span: Span, scale: Scale, cx: &Ctx<'_>) -> i32 {
     let year_w = cx.text.width(&year_tick(sample), &font);
     let month_w = MONTH_NAMES.iter().enumerate().map(|(m, _)| cx.text.width(short_month(u8::try_from(m + 1).unwrap_or(1)), &font)).fold(0.0f32, f32::max);
     let years = f64::from(span.hours()) / (month_hours() * f64::from(months_in_year()));
-    let floor = if years < f64::from(QUARTERS_BELOW_YEARS) { QUARTER } else { months_in_year() };
+    let quarter = i32::try_from(st.quarter_months_count).unwrap_or(i32::MAX);
+    let floor = if years < f64::from(st.quarters_below_years_count) { quarter } else { months_in_year() };
     let steps: Vec<f32> = st.month_steps.iter().copied().filter(|&s| s as i32 >= floor).collect();
     for &s in &steps {
         let months = s as i32;
@@ -69,7 +63,7 @@ pub fn ticks(span: Span, step: i32, plot: (f32, f32), short: bool, cx: &Ctx<'_>)
         if hour >= span.start {
             let first = month == 1;
             let text = match (first, short) {
-                (true, true) => short_year(year),
+                (true, true) => widget_core::date::short_year(year),
                 (true, false) => year_tick(year),
                 (false, _) => short_month(month).to_owned(),
             };
