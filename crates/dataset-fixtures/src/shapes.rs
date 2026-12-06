@@ -344,13 +344,13 @@ pub fn fold(campaign: &Campaign, registration: Registration, instance: &Instance
             });
             Hours::Chain(states)
         }
-        Some(kind) => streamed(campaign, registration, instance, stretches, hours, kind),
+        Some(kind) => streamed(campaign, registration, instance, stretches, hours, None, kind),
     }
 }
 
 pub fn fold_joined(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: &[i32]) -> Hours {
-    if registration.streams().filter(|_| !registration.chain()).is_some() {
-        return fold(campaign, registration, instance, stretches, hours);
+    if let Some(kind) = registration.streams().filter(|_| !registration.chain()) {
+        return streamed(campaign, registration, instance, stretches, hours, Some(joins), kind);
     }
     let mut states = Vec::new();
     feed_joined(campaign, registration, instance, stretches, hours, Some(joins), |_, fold| {
@@ -360,14 +360,14 @@ pub fn fold_joined(campaign: &Campaign, registration: Registration, instance: &I
     Hours::Chain(states)
 }
 
-pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Hours {
-    streamed(campaign, registration, instance, stretches, hours, Kind::Series)
+pub fn series(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>) -> Hours {
+    streamed(campaign, registration, instance, stretches, hours, joins, Kind::Series)
 }
 
-fn streamed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, kind: Kind) -> Hours {
+fn streamed(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>, joins: Option<&[i32]>, kind: Kind) -> Hours {
     let first = *hours.start();
     let mut bytes = Vec::new();
-    feed(campaign, registration, instance, stretches, hours, |hour, fold| {
+    feed_joined(campaign, registration, instance, stretches, hours, joins, |hour, fold| {
         bytes.push((hour, fold.stream_bytes(hour == first)));
     });
     replay(kind, &bytes)
