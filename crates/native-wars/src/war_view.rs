@@ -16,6 +16,7 @@ const SCORES: usize = 6;
 const RULES: usize = 7;
 const LOCAL: usize = 8;
 pub const FIRST_FREE: usize = 9;
+pub const WORLD: [usize; 4] = [LINKS, RELATIONS, OWNED, FACTIONS];
 
 pub const INPUTS: [Input; 9] = [
     HOLDER_TABLES[0],
@@ -86,9 +87,12 @@ pub struct Read {
 
 impl Read {
     pub fn key(&self, p: Pair) -> RelationKey {
-        let relation = &self.world.relations[&p];
-        relation_key((p.0, self.ids[&p.0]), (p.1, self.ids[&p.1]), relation.start_hour)
+        key_of(&self.world, &self.ids, p)
     }
+}
+
+pub fn key_of(world: &World, ids: &HashMap<u32, u32>, p: Pair) -> RelationKey {
+    relation_key((p.0, ids[&p.0]), (p.1, ids[&p.1]), world.relations[&p].start_hour)
 }
 
 fn sorted(input: &In<'_>) -> Vec<(u32, u128)> {
@@ -130,19 +134,75 @@ impl Reader {
         self.fields.canonical
     }
 
-    pub fn read(&self, at: &Hour<'_>) -> Result<Read, String> {
-        let held = at.holders();
-        if let Some(why) = held.holding().refused() {
+    fn tables(&self, at: &Hour<'_>) -> Result<(), String> {
+        if let Some(why) = at.holders().holding().refused() {
             return Err(why.to_owned());
         }
-        let f = self.fields;
-        let input = |index: usize| at.input(index);
         for (index, table) in [(LINKS, TableId::CountryLinks), (RELATIONS, TableId::WarRelations), (OWNED, TableId::WarOwnedRelations), (FACTIONS, TableId::FactionMembers)] {
-            let read = input(index);
+            let read = at.input(index);
             if !read.complete() {
                 return Err(format!("Not recorded: {}", read.refusal(table)));
             }
         }
+        Ok(())
+    }
+
+    fn relations(&self, at: &Hour<'_>, add: &mut dyn FnMut(u32) -> Result<u32, String>) -> Result<World, String> {
+        let f = self.fields;
+        let number = |read: &In<'_>, column: usize, row: u32| read.number(column, row).ok_or(CELL_NOT_RECORDED);
+        let owned_rows = at.input(OWNED);
+        let mut owned: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (row, key) in sorted(&owned_rows) {
+            let owner = add((key >> 32) as u32)?;
+            let a = add(number(&owned_rows, f.owned_first, row)? as u32)?;
+            let b = add(number(&owned_rows, f.owned_second, row)? as u32)?;
+            if a == b || (owner != a && owner != b) {
+                return Err("Not recorded: owned war endpoints disagree with owner".into());
+            }
+            owned.entry(owner).or_default().push(if owner == a { b } else { a });
+        }
+        let mut world = World { owned, ..World::default() };
+        let relations = at.input(RELATIONS);
+        for (row, key) in sorted(&relations) {
+            let (a, b) = (add((key >> 32) as u32)?, add(key as u32)?);
+            let start = number(&relations, f.start, row)? as i32;
+            let instigator = number(&relations, f.instigator, row)? as u8;
+            let p = pair(a, b);
+            let relation = Relation { first_country: a, second_country: b, start_hour: start, first_was_instigator: instigator };
+            if p.0 == p.1 || world.relations.insert(p, relation).is_some() {
+                return Err("Not recorded: duplicate canonical active war pair".into());
+            }
+            world.adjacent.entry(p.0).or_default().push(p.1);
+            world.adjacent.entry(p.1).or_default().push(p.0);
+        }
+        let factions = at.input(FACTIONS);
+        for (row, key) in sorted(&factions) {
+            let country = add(key as u32)?;
+            let faction = number(&factions, f.faction, row)? as u64;
+            if world.factions.insert(country, faction).is_some() {
+                return Err("Not recorded: a country has multiple faction memberships".into());
+            }
+        }
+        Ok(world)
+    }
+
+    pub fn world(&self, at: &Hour<'_>) -> Result<(World, HashMap<u32, u32>), String> {
+        self.tables(at)?;
+        let (held, links, canonical) = (at.holders(), at.input(LINKS), self.fields.canonical);
+        let mut ids: HashMap<u32, u32> = HashMap::new();
+        let world = self.relations(at, &mut |raw| {
+            let slot = resolve(&links, canonical, held, raw)?;
+            ids.entry(slot).or_insert_with(|| identity(held, slot, raw));
+            Ok(slot)
+        })?;
+        Ok((world, ids))
+    }
+
+    pub fn read(&self, at: &Hour<'_>) -> Result<Read, String> {
+        self.tables(at)?;
+        let held = at.holders();
+        let f = self.fields;
+        let input = |index: usize| at.input(index);
         let rules = input(RULES);
         if !rules.complete() {
             return Err("Not recorded: war overview viewpoint".to_owned());
@@ -169,39 +229,7 @@ impl Reader {
             None
         };
         let view = recorded_view.ok_or("Not recorded: local playing/observer country")?;
-        let owned_rows = input(OWNED);
-        let mut owned: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (row, key) in sorted(&owned_rows) {
-            let owner = add((key >> 32) as u32)?;
-            let a = add(number(&owned_rows, f.owned_first, row)? as u32)?;
-            let b = add(number(&owned_rows, f.owned_second, row)? as u32)?;
-            if a == b || (owner != a && owner != b) {
-                return Err("Not recorded: owned war endpoints disagree with owner".into());
-            }
-            owned.entry(owner).or_default().push(if owner == a { b } else { a });
-        }
-        let mut world = World { owned, ..World::default() };
-        let relations = input(RELATIONS);
-        for (row, key) in sorted(&relations) {
-            let (a, b) = (add((key >> 32) as u32)?, add(key as u32)?);
-            let start = number(&relations, f.start, row)? as i32;
-            let instigator = number(&relations, f.instigator, row)? as u8;
-            let p = pair(a, b);
-            let relation = Relation { first_country: a, second_country: b, start_hour: start, first_was_instigator: instigator };
-            if p.0 == p.1 || world.relations.insert(p, relation).is_some() {
-                return Err("Not recorded: duplicate canonical active war pair".into());
-            }
-            world.adjacent.entry(p.0).or_default().push(p.1);
-            world.adjacent.entry(p.1).or_default().push(p.0);
-        }
-        let factions = input(FACTIONS);
-        for (row, key) in sorted(&factions) {
-            let country = add(key as u32)?;
-            let faction = number(&factions, f.faction, row)? as u64;
-            if world.factions.insert(country, faction).is_some() {
-                return Err("Not recorded: a country has multiple faction memberships".into());
-            }
-        }
+        let mut world = self.relations(at, &mut add)?;
         let mut listed = sorted(&rules).into_iter();
         let (Some((row, 0)), None) = (listed.next(), listed.next()) else {
             return Err("Not recorded: war overview viewpoint row absent or repeated".into());
