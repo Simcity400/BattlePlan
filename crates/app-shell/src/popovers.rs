@@ -293,8 +293,7 @@ pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], 
 fn undo_toast(ctx: &egui::Context, kit: &Kit, spots: &[Spot], placement: PlacementId, left: f64, acts: &mut Vec<Act>) {
     let title = spots.iter().find(|spot| spot.placement == placement).map(|spot| spot.title.clone()).unwrap_or_default();
     let text = format!("“{title}” was reset.");
-    let undo = format!("{UNDO} ({})", left.ceil().max(0.0) as u32);
-    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(&undo), lasts: false };
+    let shown = crate::menu::toast::Toast { id: Id::new("undo toast"), icon: Icon::Undo, tone: kit.c.overlay_quiet_ink, text: &text, action: Some(UNDO), countdown: Some(left.ceil().max(0.0) as u32), lasts: false };
     if crate::menu::toast::toast(ctx, kit, &shown) == crate::menu::toast::Outcome::Action {
         acts.push(frames(FramesEvent::Undo));
     }
