@@ -72,6 +72,8 @@ CHROME = (
     "crates/app-shell/src/settings_page.rs",
     "crates/app-shell/src/shield_flag.rs",
     "crates/app-shell/src/style.rs",
+    "crates/app-shell/src/theme_editor.rs",
+    "crates/app-shell/src/theme_library.rs",
 )
 NON_VISUAL = {
     "crates/widget-core/src/body.rs": "the body-state decision table and its sentences; drawing them is states.rs",

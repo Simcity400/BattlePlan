@@ -2,7 +2,7 @@ mod atlas;
 mod fonts;
 
 pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
-pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, bundled_fonts, tabular_primary_font};
+pub use fonts::{BundledFont, Catalogue, FontData, FontRole, InstalledFamily, ThemeFace, bundled_fonts, tabular_primary_font, theme_faces};
 
 use fonts::{Fonts, Source};
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};
@@ -410,7 +410,7 @@ impl Inner {
     }
 
     fn numeral_width(&mut self, text: &str, style: &Style) -> Option<f32> {
-        if !(style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) {
+        if !(style.tabular && style.tracking == 0.0 && text.chars().all(|c| TABULAR_SAFE.contains(c))) || self.fonts.first(style.family, style.weight).is_some() {
             return None;
         }
         let mut pen = 0.0f32;

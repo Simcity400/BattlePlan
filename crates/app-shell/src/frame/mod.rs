@@ -134,7 +134,6 @@ pub struct Side {
     pub pages: Vec<PageRow>,
     pub library: Vec<LibLine>,
     pub settings_current: bool,
-    pub settings_nav: bool,
     pub update: bool,
 }
 
