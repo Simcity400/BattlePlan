@@ -728,7 +728,7 @@ fn place_side(b: &Builder<'_>, side: &super::Side, brand: Option<scene_marks::Ar
 }
 
 fn settings_below(items: &[Placed], from: usize, height: f32) -> bool {
-    items[from..].iter().any(|p| matches!(p.kind, Kind::Control(Ctl::Settings, _)) && p.rect.y1 > height + 0.5)
+    items[from..].iter().any(|p| matches!(p.kind, Kind::Control(Ctl::Settings, _)) && p.rect.y1.round() > height.round())
 }
 
 fn region(items: &[Placed], from: usize, region: Region) -> Option<usize> {
