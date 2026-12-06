@@ -1677,23 +1677,42 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
 }
 
 #[test]
-fn a_recording_whose_game_ran_every_score_multiplier_at_zero_says_so_in_the_score_views() {
+fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views() {
     let state = scores_state();
-    let multipliers = |navy: i64| {
+    let multipliers = |raw: [i64; 6]| {
         let mut t = Table::new(crate::score_multipliers::MULTIPLIERS.iter().map(|c| Column::new(c.key, c.label)).collect());
-        t.push(RowKey::from("multipliers"), (0..6).map(|i| Cell::Value(widget_core::Value::known(Fixed::from(if i == 2 { navy } else { 0 })))).collect()).unwrap();
+        t.push(RowKey::from("multipliers"), raw.iter().map(|&r| Cell::Value(widget_core::Value::known(Fixed::new(i128::from(r), 5).unwrap()))).collect()).unwrap();
         Arc::new(State::new(t))
     };
     assert_eq!(crate::game_score::LINES.hosted(), Ok(()));
     let race = &crate::game_score::RACE;
     let table = &crate::game_score::TABLE;
     let (Program::Stamped(views::Stamped::Bars(race_fn)), Program::Stamped(views::Stamped::Table(table_fn))) = (race.program, table.program) else { panic!("game-score race and table are stamped") };
-    for (navy, said) in [(0, true), (1, false)] {
-        let sides = [views::Side::Read(multipliers(navy))];
-        let bars = race_fn(&race.options(Vec::new()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
-        assert_eq!(bars.spec.0.empty.as_deref().is_some_and(|e| e.contains("multipliers at 0")), said, "the race says the recorded multipliers zero the score only when all six are 0");
-        let rows = table_fn(&table.options(Vec::new()).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
-        assert_eq!(rows.spec().empty.as_ref().is_some_and(|e| e.message.contains("multipliers at 0")), said, "and so does the table");
+    let one = 100_000;
+    let mod_zeroing_four = [one, 0, 0, 0, 0, 10_000];
+    let cases: [([i64; 6], &str, Option<&str>); 8] = [
+        (mod_zeroing_four, "total", Some("army, navy and air score multipliers at 0")),
+        (mod_zeroing_four, "industry", Some("industry score multiplier at 0")),
+        (mod_zeroing_four, "land", None),
+        ([one, 0, one, 0, 0, one], "total", None),
+        ([one, 0, one, 0, 0, one], "army", Some("army score multiplier at 0")),
+        ([0, one, one, one, one, one], "total", Some("total score multiplier at 0")),
+        ([0; 6], "total", Some("total score multiplier at 0")),
+        ([one; 6], "total", None),
+    ];
+    for (raw, by, said) in cases {
+        let sides = [views::Side::Read(multipliers(raw))];
+        let rank = [("rankBy".to_owned(), OptionValue::Choice(Arc::from(by)))];
+        let bars = race_fn(&race.options(rank.clone()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
+        let named = |empty: Option<&str>| match said {
+            Some(said) => empty.is_some_and(|e| e.contains(said)),
+            None => !empty.is_some_and(|e| e.contains("multiplier")),
+        };
+        let empty = bars.spec.0.empty.as_deref().map(str::to_owned);
+        assert!(named(empty.as_deref()), "the race ranked by {by} under {raw:?} blames the multipliers that zero that score, and only those: {empty:?}");
+        let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
+        let empty = rows.spec().empty.as_ref().map(|e| e.message.to_string());
+        assert!(named(empty.as_deref()), "and so does the table ranked by {by} under {raw:?}: {empty:?}");
     }
 }
 
