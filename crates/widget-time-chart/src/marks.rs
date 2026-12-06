@@ -5,6 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::series::{Summary, flag};
 use widget_core::paint::{LegendEntry, hatch, legend};
+use widget_core::out::Eased;
 use widget_core::{Drawn, Fade, Leader, Out, Projection, Shown, Stack, StackItem, Window};
 
 use crate::layout::{ChartLayout, ChartTarget, EndLabel, LinePlace, Raw, chunk_origin, split, uneven};
@@ -324,7 +325,10 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
     out.b.select_slot(bars);
     let faded = if col.open { st.month_partial_opacity } else { 1.0 };
     for (i, p) in col.parts.iter().enumerate().filter(|(_, p)| p.hi > p.lo) {
-        out.b.band(key.child(i), s.bar, BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo }, &BandStyle::solid(p.colour.with_alpha(p.opacity * faded)));
+        let edges = BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo };
+        out.eased(Eased::band(key.child((i, "eased")), bars, Tween::from(edges)));
+        out.b.band(key.child(i), s.bar, edges, &BandStyle::solid(p.colour.with_alpha(p.opacity * faded)));
+        out.b.select_slot(bars);
     }
 }
 
@@ -757,8 +761,10 @@ fn date_chip(key: Key, chip: &crate::layout::DateChip, plate: Color, ink: Color,
     }
     out.b.rect(key.child("plate"), chip.rect, &style);
     let r = chip.rect;
-    let x = f32::midpoint(r.x0, r.x1) - f32::midpoint(chip.text.width, 0.0);
-    out.b.text(key.child("text"), Point::new(x.round(), baseline(r.y0, r.height(), &chip.text)), &chip.text, ink);
+    let x = r.x0 + cx.styles.time_chart.date_chip_pad;
+    for (i, (text, at)) in chip.date.parts.iter().enumerate() {
+        out.b.text(key.child(("text", i)), Point::new((x + at).round(), baseline(r.y0, r.height(), text)), text, ink);
+    }
 }
 
 fn heads(l: &ChartLayout, slots: &Slots, out: &mut Out<ChartTarget>) {

@@ -3,7 +3,7 @@ use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRang
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{BandEdges, Key, Point, Rect, Transform, Tween, Wave};
+use crate::{BandEdges, Key, Nudge, Point, Rect, Transform, Tween, Wave};
 
 fn fresh_epoch() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -87,6 +87,7 @@ pub struct ReconcileStats {
 struct SlotState {
     key: Key,
     base: Transform,
+    nudge: Nudge,
     wave: Option<Wave>,
     fade: f32,
     rate: f32,
@@ -909,7 +910,7 @@ impl Scene {
             if self.slot_map[at + 1] != 0 {
                 continue;
             }
-            let st = SlotState { key: *key, base: *t, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation };
+            let st = SlotState { key: *key, base: *t, nudge: Nudge::NONE, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation };
             let idx = match self.slot_free.pop() {
                 Some(i) => {
                     self.slots[usize::from(i)] = Some(st);
@@ -1060,6 +1061,16 @@ impl Scene {
         true
     }
 
+    pub fn set_nudge(&mut self, key: Key, nudge: Nudge) -> bool {
+        let Some(&idx) = self.slot_index.get(&key) else { return false };
+        let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
+        if st.nudge != nudge {
+            st.nudge = nudge;
+            self.dirty_slots.push(u32::from(idx));
+        }
+        true
+    }
+
     pub fn set_wave(&mut self, key: Key, wave: Option<Wave>) -> bool {
         let Some(&idx) = self.slot_index.get(&key) else { return false };
         let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
@@ -1115,6 +1126,9 @@ impl Scene {
                 opacity: st.base.opacity * st.fade,
                 wave: st.wave.map_or([0.0, 0.0], |w| [w.low, w.period]),
                 phase: st.wave.map_or(0.0, |w| w.phase),
+                nudge: st.nudge.by,
+                shade: st.nudge.shade,
+                pad: [0.0; 3],
             },
             None => SlotRecord::IDENTITY,
         }

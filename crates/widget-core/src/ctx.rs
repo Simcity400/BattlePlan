@@ -183,5 +183,6 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
 pub fn readable_on(fill: Color, light: Color, dark: Color) -> Color {
     let srgb = |c: Color| scene_style::Srgb8 { r: c.r(), g: c.g(), b: c.b() };
     let f = srgb(fill);
-    if scene_style::contrast_ratio(srgb(light), f) >= scene_style::contrast_ratio(srgb(dark), f) { light } else { dark }
+    let on_light = scene_style::contrast_ratio(srgb(light), f);
+    if on_light >= scene_style::mark_floor() || on_light >= scene_style::contrast_ratio(srgb(dark), f) { light } else { dark }
 }

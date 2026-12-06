@@ -101,7 +101,7 @@ pub struct Resize {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
     Band { rect: Rect, role: ColourRole },
-    Fill { rect: Tween<Rect>, colour: Color, radius: f32 },
+    Fill { rect: Tween<Rect>, colour: Color, radius: f32, eased: bool },
     Ring { rect: Rect, colour: Color, width: f32, radius: f32 },
     Focus { rect: Rect },
     Rule { rect: Rect, role: ColourRole },
@@ -1169,7 +1169,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
     }
     if r.followed {
-        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(st.accent_mark), radius: 0.0 }));
+        p.marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, x0 + st.selected_edge, height)), colour: cx.ink(st.accent_mark), radius: 0.0, eased: false }));
     }
     if r.rule && !info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));

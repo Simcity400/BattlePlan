@@ -320,7 +320,10 @@ fn whole_campaign_shades_the_future_past_the_playback_date() {
     assert_eq!((hour, at), (H1936 + 10 * 24, (10 * 24) as f32));
     let x = d.layout.to_px(at);
     assert!(x > d.layout.plot.x0 && x < d.layout.plot.x1);
-    assert_eq!(d.layout.playhead.as_ref().map(|c| c.label.clone()), Some(widget_core::date::format_day(H1936 + 10 * 24)), "the date chip follows playback");
+    assert_eq!(d.layout.playhead.as_ref().map(|c| c.date.label.clone()), Some(widget_core::date::format_day(H1936 + 10 * 24)), "the date chip follows playback");
+    let chips: Vec<crate::layout::DateChip> = (1..=12).map(|month| crate::layout::date_chip(widget_core::date::first_hour_of_month(1936, month).unwrap(), x, &d.layout, None, &kit.cx())).collect();
+    let placed = |c: &crate::layout::DateChip| (c.rect.width(), c.date.parts.iter().map(|(_, at)| *at).collect::<Vec<f32>>());
+    assert!(chips.iter().all(|c| placed(c) == placed(&chips[0])), "in every month the chip keeps one width and its day, month and year start in the same places");
     assert!(d.layout.labels.iter().all(|e| e.key.as_str() == "ITA" || e.key.as_str() == "GER"), "the lines still end at the recording's end");
     let end = draw(&kit, &m, None, &ChartState { playback: Some(m.hour()), ..ChartState::default() }, 800.0, 320.0);
     assert!(end.layout.playback.is_none(), "at the end nothing lies in the future");
