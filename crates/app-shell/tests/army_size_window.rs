@@ -37,7 +37,7 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
     let shared = opened.native.live(branch).unwrap();
     let reader = opened.native.reader().clone();
     let army_instance = dataset::army::ARMY.instance(dataset::army::ARMY.defaults());
-    let dashboard = shared.apart().expect("the dashboard's reader of the same recording");
+    let dashboard = shared.apart();
     let dataset_at = |hour: i32| dashboard.answer(&[Ask { instance: army_instance.clone(), at: dashboard.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).ok().map(|answer| answer.state);
     let (hour, state) = [12, 24, 47, 0].into_iter().find_map(|hour| dataset_at(hour).filter(|state| state.table.len() > 0).map(|state| (hour, state))).expect("the campaign records an army at some hour");
     drop(dashboard);
@@ -73,8 +73,8 @@ fn an_army_size_window_reads_its_first_picture_once_through_its_own_reader_and_l
 
     let wanted = window.follow(&details, None, &mut renderer);
     assert_eq!(wanted.len(), 1, "the window asks for its first picture");
-    let live = Arc::new(app_shell::details::reading::Handle::over(&shared).expect("a new-format recording gives a window its own reader"));
-    let on = Arc::clone(live.live().reader().expect("read through the recording's reader"));
+    let live = Arc::new(app_shell::details::reading::Handle::over(&shared));
+    let on = Arc::clone(live.live().reader());
     let (batches, hours) = (on.counts().batches, on.counts().hours_read);
     let read = army::read_detail(live.live(), &wanted[0].kind);
     let first = (on.counts().batches - batches, on.counts().hours_read - hours);

@@ -435,7 +435,7 @@ fn a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stal
     let live = bench.leaders.reading(id, branch, || native.window_live(branch)).expect("the window is open").unwrap();
     let again = bench.leaders.reading(id, branch, || panic!("the window keeps its own handle")).unwrap().unwrap();
     assert!(Arc::ptr_eq(&live, &again));
-    let on = Arc::clone(live.reader().expect("the window reads through the reader"));
+    let on = Arc::clone(live.reader());
     let read = leaders::read_dossier(&live, &wanted[0].subject, wanted[0].hour);
     let counts = on.counts();
     assert!(matches!(&read, Read::Ready(dossier) if dossier.reference == subject(1)), "{read:?}");

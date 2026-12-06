@@ -4,8 +4,7 @@ use std::time::Instant;
 
 use dataset::country_series::CountrySeries;
 pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Recorded, Revision, Standing};
-use dataset::stream::StreamDataset;
-use dataset::{Dataset, Instance, Registration, State};
+use dataset::{ Instance, Registration, State};
 pub use replay_recording::columnar_frames::Recording;
 use timeline::Quality;
 use views::{Scope, Slice};
@@ -13,7 +12,7 @@ use views::{Scope, Slice};
 use crate::core::{Content, Delivery, Found, Request, Wanted};
 pub use crate::on_reader::{Counts, OnReader};
 pub use crate::windows::{Buckets, Coverage, Shut};
-use crate::windows::{FromRecording, Line, Series, Stock};
+use crate::windows::Stock;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
@@ -85,25 +84,6 @@ const SPANS_KEPT: usize = 64;
 
 pub type SeriesOf = fn(&Instance) -> Option<CountrySeries>;
 
-#[derive(Clone, Copy)]
-enum Route {
-    Folded(&'static Dataset),
-    Series(&'static StreamDataset, CountrySeries),
-}
-
-fn route(registered: fn(&str) -> Option<Registration>, series: SeriesOf, instance: &Instance) -> Option<Route> {
-    let registration = registered(instance.name())?;
-    dataset::live::serves(registration).map(Route::Folded).or_else(|| dataset::live::charted(registration, series(instance)).map(|(stream, series)| Route::Series(stream, series)))
-}
-
-pub fn serves(registered: fn(&str) -> Option<Registration>, series: SeriesOf, instance: &Instance, request: &Request) -> bool {
-    match (route(registered, series, instance), &request.window) {
-        (Some(Route::Folded(_) | Route::Series(..)), None) => true,
-        (Some(Route::Series(..)), Some(scope)) => scope.log.is_none(),
-        (Some(Route::Folded(_)), Some(_)) | (None, _) => false,
-    }
-}
-
 fn refused(name: &'static str, detail: String) -> Refusal {
     Refusal::Refused { name, detail: Arc::from(detail) }
 }
@@ -118,67 +98,37 @@ fn guarded_window<T>(instance: &Instance, hour: i32, work: impl FnOnce() -> Resu
     }
 }
 
-enum Source {
-    Old(Arc<dyn Recorded>),
-    Reader(Arc<OnReader>),
-}
-
 const LOGS_KEPT: usize = 64;
 
 pub struct Live {
-    source: Source,
+    on: Arc<OnReader>,
     registered: fn(&str) -> Option<Registration>,
     series: SeriesOf,
-    folded: Mutex<Vec<dataset::live::States>>,
     windows: Mutex<Vec<((Instance, u32), Stock)>>,
     spans: Mutex<Vec<((Revision, Instance, i32), (Arc<views::Window>, recorder_forms::windows::HistoryCursor))>>,
     logs: Mutex<Vec<((Revision, Instance, Scope), recorder_forms::windows::LogCursor)>>,
     raw_logs: Mutex<Vec<((Revision, Instance, Scope), crate::reader_windows::RawLogCursor)>>,
-    work: Mutex<()>,
 }
 
 impl Live {
-    pub fn new(recorded: Arc<dyn Recorded>, registered: fn(&str) -> Option<Registration>, series: SeriesOf) -> Self {
-        Self { source: Source::Old(recorded), registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()), spans: Mutex::new(Vec::new()), logs: Mutex::new(Vec::new()), raw_logs: Mutex::new(Vec::new()), work: Mutex::new(()) }
-    }
-
     pub fn on_reader(on: Arc<OnReader>, registered: fn(&str) -> Option<Registration>, series: SeriesOf) -> Self {
-        Self { source: Source::Reader(on), registered, series, folded: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()), spans: Mutex::new(Vec::new()), logs: Mutex::new(Vec::new()), raw_logs: Mutex::new(Vec::new()), work: Mutex::new(()) }
+        Self { on, registered, series, windows: Mutex::new(Vec::new()), spans: Mutex::new(Vec::new()), logs: Mutex::new(Vec::new()), raw_logs: Mutex::new(Vec::new()) }
     }
 
-    pub fn apart(&self) -> Option<Self> {
-        match &self.source {
-            Source::Old(_) => None,
-            Source::Reader(on) => Some(Self::on_reader(Arc::new(OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone())), self.registered, self.series)),
-        }
+    pub fn apart(&self) -> Self {
+        Self::on_reader(Arc::new(OnReader::new(self.on.reader().clone(), self.on.line().clone(), self.on.facts().clone())), self.registered, self.series)
     }
 
-    pub fn recorded(&self) -> Option<&Arc<dyn Recorded>> {
-        match &self.source {
-            Source::Old(recorded) => Some(recorded),
-            Source::Reader(_) => None,
-        }
-    }
-
-    pub fn reader(&self) -> Option<&Arc<OnReader>> {
-        match &self.source {
-            Source::Old(_) => None,
-            Source::Reader(on) => Some(on),
-        }
+    pub fn reader(&self) -> &Arc<OnReader> {
+        &self.on
     }
 
     pub fn at(&self, hour: i32) -> At {
-        match &self.source {
-            Source::Old(recorded) => recorded.at(hour),
-            Source::Reader(on) => on.at(hour),
-        }
+        self.on.at(hour)
     }
 
     pub fn frontier(&self) -> Frontier {
-        match &self.source {
-            Source::Old(recorded) => recorded.frontier(),
-            Source::Reader(on) => on.frontier(),
-        }
+        self.on.frontier()
     }
 
     pub fn answer(&self, asks: &[Ask], generation: &Generation) -> Vec<Result<Answer, Refusal>> {
@@ -186,104 +136,7 @@ impl Live {
     }
 
     pub fn answer_by(&self, asks: &[Ask], generation: &Generation, deadline: Option<Instant>) -> Vec<Result<Answer, Refusal>> {
-        self.working(|| self.answered(asks, generation, deadline).into_iter().map(|(answer, _)| answer).collect())
-    }
-
-    fn working<T>(&self, work: impl FnOnce() -> T) -> T {
-        match &self.source {
-            Source::Old(_) => {
-                let _working = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-                work()
-            }
-            Source::Reader(on) => on.scoped(work),
-        }
-    }
-
-    fn answered(&self, asks: &[Ask], asked: &Generation, deadline: Option<Instant>) -> Vec<(Result<Answer, Refusal>, Option<Arc<State>>)> {
-        match &self.source {
-            Source::Old(recorded) => self.answered_old(recorded, asks, asked),
-            Source::Reader(on) => on.answer(asks, asked, deadline, self.registered),
-        }
-    }
-
-    fn answered_old(&self, recorded: &Arc<dyn Recorded>, asks: &[Ask], asked: &Generation) -> Vec<(Result<Answer, Refusal>, Option<Arc<State>>)> {
-        let generation = asked.load();
-        let mut out: Vec<Option<(Result<Answer, Refusal>, Option<Arc<State>>)>> = asks.iter().map(|_| None).collect();
-        let here = recorded.at(0);
-        let mut hours: Vec<i32> = Vec::new();
-        for (slot, ask) in out.iter_mut().zip(asks) {
-            if (ask.at.revision, ask.at.line) != (here.revision, here.line) {
-                *slot = Some((Err(refused(ANOTHER_LINE, format!("{} was asked of another recording or line than the one opened", ask.instance))), None));
-                continue;
-            }
-            match (route(self.registered, self.series, &ask.instance), recorded.place(ask.at.hour)) {
-                (None, _) => *slot = Some((Err(refused(NOT_LIVE, format!("{} is not read live at an hour", ask.instance))), None)),
-                (_, Place::Outside { first, last }) => *slot = Some((Err(Refusal::Outside { first, last }), None)),
-                (_, Place::Beyond { through }) => *slot = Some((Err(Refusal::Beyond { through }), None)),
-                (Some(_), Place::Recorded { .. } | Place::Gap(_)) => hours.push(ask.at.hour),
-            }
-        }
-        hours.sort_unstable();
-        hours.dedup();
-        for hour in hours {
-            let at: Vec<usize> = (0..asks.len()).filter(|&at| out[at].is_none() && asks[at].at.hour == hour).collect();
-            if asked.load() != generation {
-                at.iter().for_each(|&at| out[at] = Some((Err(Refusal::Cancelled), None)));
-                continue;
-            }
-            let routed: Vec<(usize, Route)> = at.iter().filter_map(|&at| route(self.registered, self.series, &asks[at].instance).map(|route| (at, route))).collect();
-            let folded: Vec<(usize, &'static Dataset)> = routed
-                .iter()
-                .filter_map(|&(at, route)| match route {
-                    Route::Folded(dataset) => Some((at, dataset)),
-                    Route::Series(..) => None,
-                })
-                .collect();
-            let gap = match recorded.place(hour) {
-                Place::Gap(gap) => Some(gap),
-                Place::Recorded { .. } | Place::Outside { .. } | Place::Beyond { .. } => None,
-            };
-            let frontier = recorded.frontier();
-            let publish = |index: usize, read: Result<dataset::live::Read, String>| match (read, &gap) {
-                (Ok(read), Some(gap)) => (Err(Refusal::Gap(gap.clone())), Some(read.state)),
-                (Ok(read), None) => {
-                    let frontier = (frontier.live && hour == frontier.through).then_some(frontier.through);
-                    (Ok(Answer { at: asks[index].at, generation, standing: read.standing, sampled: None, frontier, state: read.state }), None)
-                }
-                (Err(why), _) => (Err(refused(UNREADABLE, why)), None),
-            };
-            let reads: Vec<(&'static Dataset, &Instance)> = folded.iter().map(|&(at, dataset)| (dataset, &asks[at].instance)).collect();
-            for (&(index, _), read) in folded.iter().zip(self.state_at(recorded, &reads, hour)) {
-                out[index] = Some(publish(index, read));
-            }
-            for &(index, route) in &routed {
-                if let Route::Series(stream, _) = route {
-                    out[index] = Some(publish(index, self.series_at(recorded, stream, &asks[index].instance, hour)));
-                }
-            }
-        }
-        out.into_iter().map(|answer| answer.unwrap_or_else(|| (Err(refused(UNREADABLE, "no answer was made".to_owned())), None))).collect()
-    }
-
-    fn state_at(&self, recorded: &Arc<dyn Recorded>, asked: &[(&'static Dataset, &Instance)], hour: i32) -> Vec<Result<dataset::live::Read, String>> {
-        if asked.is_empty() {
-            return Vec::new();
-        }
-        let mut states = self.folded.lock().unwrap_or_else(PoisonError::into_inner).pop().unwrap_or_else(|| dataset::live::States::new(recorded.stretches().to_vec(), recorded.facts().clone()));
-        let mut out = Vec::new();
-        recorded.scoped(&mut || out = states.at(recorded.recording(), asked, hour));
-        self.folded.lock().unwrap_or_else(PoisonError::into_inner).push(states);
-        out
-    }
-
-    fn series_at(&self, recorded: &Arc<dyn Recorded>, stream: &'static StreamDataset, instance: &Instance, hour: i32) -> Result<dataset::live::Read, String> {
-        let mut out = Err(format!("{instance} could not be read at hour {hour}"));
-        recorded.scoped(&mut || {
-            out = dataset::live::walk(recorded.recording(), recorded.stretches(), recorded.facts(), stream, instance, hour, hour)
-                .map(|walked| dataset::live::Read { state: views::series::state(instance.descriptor, &walked.state), standing: walked.standing })
-                .map_err(|why| format!("{instance} could not be read at hour {hour}: {why}"));
-        });
-        out
+        self.on.scoped(|| self.on.answer(asks, generation, deadline, self.registered).into_iter().map(|(answer, _)| answer).collect())
     }
 
     fn take_stock(&self, instance: &Instance, shift: u32, _span_first: i32) -> Stock {
@@ -306,28 +159,19 @@ impl Live {
     }
 
     pub fn windows(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
-        self.working(|| self.windowed(asks, generation))
-    }
-
-    fn windowed(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
-        match &self.source {
-            Source::Old(recorded) => self.windowed_old(recorded, asks, generation),
-            Source::Reader(on) => self.windowed_reader(on, asks, generation),
-        }
+        self.on.scoped(|| self.windowed(asks, generation))
     }
 
     pub fn serves(&self, instance: &Instance, request: &Request) -> bool {
-        match &self.source {
-            Source::Old(_) => serves(self.registered, self.series, instance, request),
-            Source::Reader(_) => match &request.window {
-                None => (self.registered)(instance.name()).is_some_and(|registration| crate::on_reader::way(registration).is_ok()),
-                Some(scope) => crate::reader_windows::windowed(self.registered, self.series, instance, scope).is_ok(),
-            },
+        match &request.window {
+            None => (self.registered)(instance.name()).is_some_and(|registration| crate::on_reader::way(registration).is_ok()),
+            Some(scope) => crate::reader_windows::windowed(self.registered, self.series, instance, scope).is_ok(),
         }
     }
 
-    fn windowed_reader(&self, on: &Arc<OnReader>, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
+    fn windowed(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
         use crate::reader_windows::{FromReader, Windowed};
+        let on = &self.on;
         let started = generation.load();
         let here = on.at(0);
         let going = || generation.load() == started;
@@ -493,72 +337,21 @@ impl Live {
             .collect()
     }
 
-    fn windowed_old(&self, recorded: &Arc<dyn Recorded>, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
-        let started = generation.load();
-        let here = recorded.at(0);
-        let going = || generation.load() == started;
-        asks.iter()
-            .map(|ask| {
-                if (ask.at.revision, ask.at.line) != (here.revision, here.line) {
-                    return Err(refused(ANOTHER_LINE, format!("{} was asked of another recording or line than the one opened", ask.instance)));
-                }
-                let Some(Route::Series(stream, series)) = route(self.registered, self.series, &ask.instance).filter(|_| ask.scope.log.is_none()) else {
-                    return Err(refused(NOT_LIVE, format!("{} is not read live as a window", ask.instance)));
-                };
-                match recorded.place(ask.at.hour) {
-                    Place::Outside { first, last } => return Err(Refusal::Outside { first, last }),
-                    Place::Beyond { through } => return Err(Refusal::Beyond { through }),
-                    Place::Recorded { .. } | Place::Gap(_) => {}
-                }
-                if !going() {
-                    return Err(Refusal::Cancelled);
-                }
-                let series = Series::of(stream, &series, &ask.instance);
-                let span = recorded.span();
-                let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
-                let mut stock = self.take_stock(&ask.instance, shift, span.first());
-                let mut charted = Err(Refusal::Cancelled);
-                recorded.scoped(&mut || {
-                    let line = Line { recording: recorded.recording(), stretches: recorded.stretches(), span, facts: recorded.facts() };
-                    let mut source = FromRecording { line, series: &series };
-                    charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
-                        Ok(Some(charted)) => Ok(charted),
-                        Ok(None) => Err(Refusal::Cancelled),
-                        Err(why) => Err(refused(UNREADABLE, why)),
-                    };
-                });
-                self.put_stock(ask.instance.clone(), shift, stock);
-                let charted = charted?;
-                let frontier = recorded.frontier();
-                Ok(WindowAnswer {
-                    at: ask.at,
-                    generation: started,
-                    frontier: (frontier.live && charted.last >= frontier.through).then_some(frontier.through),
-                    first: charted.first,
-                    last: charted.last,
-                    shift: charted.shift,
-                    coverage: Arc::from(charted.coverage),
-                    slice: charted.slice,
-                })
-            })
-            .collect()
-    }
-
     pub fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
         let (at, generation) = (self.at(request.hour), Generation::new(request.generation));
-        self.working(|| match &request.window {
+        self.on.scoped(|| match &request.window {
             Some(scope) => windowed_found(self.windowed(&[WindowAsk { instance: instance.clone(), at, scope: scope.clone() }], &generation).remove(0), request.hour),
             None => {
-                let (answer, gapped) = self.answered(&[Ask { instance: instance.clone(), at, sort: None, rows: None }], &generation, None).remove(0);
+                let (answer, gapped) = self.on.answer(&[Ask { instance: instance.clone(), at, sort: None, rows: None }], &generation, None, self.registered).remove(0);
                 found(answer, gapped, request.hour)
             }
         })
     }
 
     pub fn ask(&self, questions: &[Question], generation: &Generation) -> Vec<Reply> {
-        self.working(|| {
+        self.on.scoped(|| {
             let tables: Vec<Ask> = questions.iter().filter(|q| q.request.window.is_none()).map(|q| Ask { instance: q.instance.clone(), at: q.at, sort: None, rows: None }).collect();
-            let mut tables = self.answered(&tables, generation, None).into_iter().map(|(answer, _)| answer);
+            let mut tables = self.on.answer(&tables, generation, None, self.registered).into_iter().map(|(answer, _)| answer);
             questions
                 .iter()
                 .map(|q| match &q.request.window {
@@ -573,7 +366,7 @@ impl Live {
         if !asks.iter().any(|(_, request)| wanted.wants(request)) {
             return Vec::new();
         }
-        self.working(|| self.delivered(asks, wanted))
+        self.on.scoped(|| self.delivered(asks, wanted))
     }
 
     fn delivered(&self, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
@@ -589,12 +382,10 @@ impl Live {
             let (windowed, at_hour): (Vec<&(Instance, Request)>, Vec<&(Instance, Request)>) = held.into_iter().partition(|(_, request)| request.window.is_some());
             if !at_hour.is_empty() {
                 let questions: Vec<Ask> = at_hour.iter().map(|(instance, _)| Ask { instance: instance.clone(), at: self.at(hour), sort: None, rows: None }).collect();
-                let answered = self.answered(&questions, &Generation::new(generation), None);
+                let answered = self.on.answer(&questions, &Generation::new(generation), None, self.registered);
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((_, request), (answer, gapped))| found(answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
-            if windowed.len() > 1
-                && let Source::Reader(on) = &self.source
-            {
+            if windowed.len() > 1 {
                 let mut groups: Vec<(Instance, Vec<&(Instance, Request)>)> = Vec::new();
                 for item in windowed {
                     if let Some(group) = groups.iter_mut().find(|(inst, _)| inst == &item.0) {
@@ -603,7 +394,7 @@ impl Live {
                         groups.push((item.0.clone(), vec![item]));
                     }
                 }
-                let results = on.reader().spread(groups, |(_, items)| {
+                let results = self.on.reader().spread(groups, |(_, items)| {
                     let mut local = Vec::with_capacity(items.len());
                     for (instance, request) in items {
                         let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };

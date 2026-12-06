@@ -49,7 +49,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let reader = opened.native.reader().clone();
     let hour = 30;
     let instance = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
-    let dashboard = shared.apart().expect("the dashboard's reader of the same recording");
+    let dashboard = shared.apart();
     let state = dashboard.answer(&[Ask { instance, at: dashboard.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).expect("research.projects at the hour").state;
     drop(dashboard);
     let row = state.table.rows().iter().position(|row| row.key.as_str().contains("/p/701/1")).expect("the campaign records the project");
@@ -223,7 +223,7 @@ fn a_factory_parts_window_reads_once_shows_the_bars_counts_and_every_recorded_pa
     let reader = opened.native.reader().clone();
     let hour = 30;
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let dashboard = shared.apart().expect("the dashboard's reader");
+    let dashboard = shared.apart();
     let state = dashboard.answer(&[Ask { instance, at: dashboard.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).expect("world.factories at the hour").state;
     drop(dashboard);
     let row = state.table.rows().iter().position(|row| row.key.as_str().ends_with("#7")).expect("the campaign records the country's factories");

@@ -11,7 +11,6 @@ use replay::campaign::recorded::Recorded;
 static OPEN: Mutex<Vec<Weak<Recorded>>> = Mutex::new(Vec::new());
 
 pub const NO_CAMPAIGN: &str = "The recording names no campaign, so BattlePlan cannot tell which campaign it belongs to";
-pub const NOT_BAKED: &str = "This recording format is read directly, not through prepared tables, and what reads prepared tables is not read from it yet";
 pub const NO_HISTORY: &str = "The recording holds no history the map could show";
 
 pub fn readers_open() -> usize {
@@ -166,7 +165,7 @@ fn notices(recorded: &Recorded) -> Vec<Notice> {
 
 impl Native {
     pub fn open(path: &Path, campaign: RecordingId, joins: &Joins) -> Result<Opened, String> {
-        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path(path)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
+        let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path(path)).map_err(|error| error.to_string())?;
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
         let identity = dataset::revision_identity(recorded.reader().revision());
         let (choices, chosen_runs) = chosen(recorded.reader(), joins)?;
@@ -212,7 +211,7 @@ impl Native {
 
     pub fn memory(&self) -> (recording::ReaderMemory, usize) {
         let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
-        let kept = lives.values().filter_map(|held| held.as_ref().ok()).filter_map(|(live, _)| live.reader()).map(|on| on.kept_bytes()).sum();
+        let kept = lives.values().filter_map(|held| held.as_ref().ok()).map(|(live, _)| live.reader()).map(|on| on.kept_bytes()).sum();
         (self.reader().memory(), kept)
     }
 
@@ -229,7 +228,7 @@ impl Native {
 
     pub fn window_live(&self, branch: u64) -> Result<Arc<Live>, String> {
         let shared = self.live(branch)?;
-        let on = shared.reader().ok_or(NOT_BAKED)?;
+        let on = shared.reader();
         let own = Arc::new(OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone()));
         Ok(Arc::new(Live::on_reader(own, catalogue::dataset, catalogue::recorded_series)))
     }

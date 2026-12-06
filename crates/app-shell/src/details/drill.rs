@@ -512,7 +512,7 @@ mod tests {
         let path = folder.0.join("native.battleplan");
         bakeable_fuel_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, true);
         let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
-        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
         let (q, g) = (day::QUANTITY, day::GAIN);
         let burned = 98_304 * g;
         let dash = crate::missing::DASH.to_owned();
@@ -700,7 +700,7 @@ mod tests {
     fn the_stability_drill_names_every_part_by_the_old_rule_and_shows_its_recorded_effect_at_every_hour() {
         let (_folder, opened) = stability_window("stability-figures");
         let (native, recording) = (&opened.native, &opened.recording);
-        let window = Handle::over(&native.live(recording.branches[0].id).unwrap()).unwrap();
+        let window = Handle::over(&native.live(recording.branches[0].id).unwrap());
         let mut changes = 0;
         let mut last = Vec::new();
         for hour in 0..dashboard_base::test_fixtures::STABILITY_HOURS {

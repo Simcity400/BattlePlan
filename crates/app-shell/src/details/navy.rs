@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn the_navy_window_shows_each_standing_order_from_the_recording_at_every_hour() {
         let (_folder, opened) = opened("figures");
-        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        let window = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap());
         let mut changes = 0;
         let mut last = Vec::new();
         for hour in 0..NAVY_HOURS {
