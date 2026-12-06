@@ -30,6 +30,7 @@ pub static TYPE_CHOICES: Choices = Choices {
     group: None,
     choose: "Choose equipment",
     find: "Find an equipment type",
+    every: None,
     unset: Unset::Every,
 };
 

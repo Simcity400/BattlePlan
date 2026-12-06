@@ -10,6 +10,7 @@ use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, TextValue,
 
 use crate::layout::{Cols, Side, cell, name_of, unrecorded};
 use crate::model::{BarsModel, BarsSpec, Form};
+use crate::ratio::{self, Ratio};
 
 pub const PARTS_EXCEED: &str = "The parts add up to more than the whole, so no share of it can be drawn.";
 pub const SHORTFALL: &str = "Shortfall";
@@ -92,7 +93,7 @@ pub enum About {
 pub enum Shape<'a> {
     Race { value: Fact<'a>, target: Option<Fact<'a>>, shortfall: Option<Fact<'a>>, parts: Vec<Part<'a>> },
     Shares { whole: Fact<'a>, parts: Vec<Part<'a>> },
-    Sides { left: Fact<'a>, right: Fact<'a> },
+    Sides { left: Fact<'a>, right: Fact<'a>, ratio: Option<(Ratio, u8)> },
     Split { ours: Option<Fact<'a>>, theirs: Option<(Option<&'a TextValue>, Fact<'a>)>, opponent: Option<&'a RowKey> },
     Net { value: Fact<'a>, inflow: Option<Fact<'a>>, outflow: Option<Fact<'a>>, caption: Option<&'a TextValue> },
 }
@@ -210,7 +211,11 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
             }
             Shape::Shares { whole, parts }
         }
-        Form::Paired | Form::StackedPair => Shape::Sides { left: required(cols.left, &INTEGER), right: required(cols.right, &INTEGER) },
+        Form::Paired | Form::StackedPair => {
+            let (left, right) = (required(cols.left, &INTEGER), required(cols.right, &INTEGER));
+            let ratio = spec.ratio.filter(|_| form == Form::Paired).map(|(_, decimals)| (Ratio::of(left.value(), right.value()), decimals));
+            Shape::Sides { left, right, ratio }
+        }
         Form::Split => {
             let ours = held(t, i, cols.value);
             let theirs = held(t, i, cols.opp_value).map(|f| (cell(t, i, cols.opp_name).text(), f));
@@ -301,7 +306,10 @@ impl Facts<'_> {
                 said.push(spoken_as(&whole));
                 said.extend(parts.iter().map(part_said));
             }
-            Shape::Sides { left, right } => said.extend([spoken_as(&left), spoken_as(&right)]),
+            Shape::Sides { left, right, ratio } => {
+                said.extend([spoken_as(left), spoken_as(right)]);
+                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::RATIO, r.text(*decimals))));
+            }
             Shape::Split { ours, theirs, .. } => {
                 said.extend(ours.iter().map(|f| f.text().spoken.clone()));
                 if let Some((name, f)) = theirs {
@@ -336,8 +344,16 @@ impl Facts<'_> {
                     part_rows(p, &mut rows);
                 }
             }
-            Shape::Sides { left, right } => {
+            Shape::Sides { left, right, ratio } => {
                 rows.extend([(About::Side(Side::Left), tip_row(left)), (About::Side(Side::Right), tip_row(right))]);
+                if let Some((r, decimals)) = ratio {
+                    let value = match r {
+                        Ratio::Of(_) => TipValue::Figure(r.text(*decimals)),
+                        Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
+                        Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
+                    };
+                    rows.push((About::Row, TipRow::new(ratio::RATIO, value)));
+                }
             }
             Shape::Split { ours, theirs, .. } => match (opponent, theirs) {
                 (true, Some((_, f))) => rows.push(row_of(f)),

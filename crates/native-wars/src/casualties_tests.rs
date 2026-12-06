@@ -299,7 +299,7 @@ fn bar_name(model: &widget_bars::BarsModel, row_key: &str) -> String {
 }
 
 #[test]
-fn the_butterfly_and_the_race_rank_by_total_support_unknown_attackers_and_show_departed_identities() {
+fn the_butterfly_and_the_race_rank_by_casualties_taken_support_unknown_attackers_and_show_departed_identities() {
     let totals = states(&casualty_totals::DATASET);
     for view in [&crate::casualties::BUTTERFLY, &crate::casualties::RACE] {
         assert_eq!((view.kind, view.title, view.group), ("casualties", "Casualties", "Army"), "the old app's kind, title and page");
@@ -313,7 +313,13 @@ fn the_butterfly_and_the_race_rank_by_total_support_unknown_attackers_and_show_d
     let top = |view: &'static View| view.options([("top".to_owned(), OptionValue::Count(Some(3)))]).unwrap();
     let state = &totals[&10];
     let model = butterfly(&top(&crate::casualties::BUTTERFLY), state, &dataset::rows::population(state), &empty_beside, 10).unwrap();
-    assert_eq!(keys(&model.rows), [key(6), key(5), key(4)], "the countries with the most dealt + taken first");
+    let mut by_taken: Vec<(i128, String)> = (0..state.table.len())
+        .filter_map(|i| Some((state.table.cell(i, state.table.column(casualty_totals::TAKEN.key)?).value()?.measured()?.trunc(), state.table.rows()[i].key.as_str().to_owned())))
+        .collect();
+    by_taken.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let expected: Vec<String> = by_taken.into_iter().take(3).map(|(_, k)| k).collect();
+    assert_eq!(keys(&model.rows), expected, "the countries with the most casualties taken first, as the footer says");
+    assert_eq!((model.spec.0.order, model.spec.0.foot.as_deref(), model.spec.0.ratio), (Some(widget_bars::Head::Left), Some("Top 3 By Casualties Taken"), Some((widget_bars::RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS))));
     let (left, right) = (model.rows.column(widget_bars::col::LEFT).unwrap(), model.rows.column(widget_bars::col::RIGHT).unwrap());
     assert_eq!(model.rows.cell(0, left).value().and_then(Value::measured), Some(Fixed::from(taken(6, 10))), "casualties taken on the left");
     assert_eq!(model.rows.cell(0, right).value().and_then(Value::measured), Some(Fixed::from(dealt(6, 10))), "casualties dealt on the right");
@@ -373,12 +379,13 @@ fn the_butterfly_and_the_race_rank_by_total_support_unknown_attackers_and_show_d
     let r_opts = crate::casualties::RACE.options(Vec::new()).unwrap();
     let b_rank = butterfly(&b_opts, &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_rank = race(&r_opts, &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
-    assert_eq!(keys(&b_rank.rows), ["KAA#0", "KBB#1", "KCC#2"], "butterfly ranks by taken + dealt (9100 > 600 > 300)");
+    assert_eq!(keys(&b_rank.rows), ["KBB#1", "KCC#2", "KAA#0"], "butterfly ranks by taken (500 > 300 > 100)");
     assert_eq!(keys(&r_rank.rows), ["KBB#1", "KCC#2", "KAA#0"], "race ranks by taken (500 > 300 > 100)");
     let unknown = |view: &'static View| view.options([("includeUnknown".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let b_unknown = butterfly(&unknown(&crate::casualties::BUTTERFLY), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
     let r_unknown = race(&unknown(&crate::casualties::RACE), &custom, &dataset::rows::population(&custom), &empty_beside, 10).unwrap();
-    assert_eq!(keys(&b_unknown.rows), ["KAA#0", "KBB#1", "KCC#2"], "with unknown attackers shown the butterfly still ranks by attributed taken + dealt");
+    assert_eq!(keys(&b_unknown.rows), ["KBB#1", "KCC#2", "KAA#0"], "with unknown attackers shown the butterfly still ranks by attributed taken");
+    assert_eq!((b_unknown.spec.0.order, b_unknown.spec.0.foot.as_deref()), (None, Some("Top 10 By Casualties Taken From Known Attackers")), "the footer names what the rows are ranked by, and no head claims the order");
     assert_eq!(keys(&r_unknown.rows), ["KBB#1", "KCC#2", "KAA#0"], "with unknown attackers shown the race still ranks by attributed taken");
     let value = r_unknown.rows.column(widget_bars::col::VALUE).unwrap();
     assert_eq!(r_unknown.rows.cell(1, value).value().and_then(Value::measured), Some(Fixed::from(1_300)), "and KCC's bar shows its taken with the unknown share added");

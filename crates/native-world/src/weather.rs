@@ -279,7 +279,7 @@ pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Category(CODES), decimals:
 
 const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset: &WEATHER, params: &[] }];
 
-pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose regions", find: "Find a region", unset: Unset::Every };
+pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose regions", find: "Find a region", every: None, unset: Unset::Every };
 pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
 const OPTIONS: &[OptionSpec] = &[REGIONS, views::chart::follow(true), views::chart::days(7)];
 

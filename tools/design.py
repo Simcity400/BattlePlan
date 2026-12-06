@@ -45,8 +45,7 @@ rules. It is measured on the composite of the colours with their alphas packed t
 of 1/255) and the backdrop shader's saturation, before the render target rounds the composite to
 8 bits: rgba(194,194,194,0.6) on black measures 4.5188 there, and its 8-bit pixel #747474
 measures 4.49295. Nothing else is covered: a colour a widget composes for itself, such as the
-label ink widget-core's readable_on picks over a fill or the paired left bar fill the bars widget
-mixes by leftTintRatio, is outside the gate. `tools/check-widget-literals.py --colour-roles`
+label ink widget-core's readable_on picks over a fill, is outside the gate. `tools/check-widget-literals.py --colour-roles`
 lists those uses, and for now reports them rather than refusing them.
 """
 import argparse

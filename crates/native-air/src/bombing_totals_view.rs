@@ -20,8 +20,7 @@ fn project(options: &Options, state: &State, population: &Population, _: &Beside
         right_label: DEALT_COL.label,
         unit: "Building Levels",
         format: Format::Number(NumberFormat::new(2)),
-        stacked: false,
-        ratio: false,
+        ratio: None,
         no_row: ABSENT,
     };
     paired_bars::project(&spec, options, state, population, hour)

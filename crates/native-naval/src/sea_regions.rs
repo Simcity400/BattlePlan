@@ -42,6 +42,7 @@ pub static SEA_CHOICES: Choices = Choices {
     group: None,
     choose: "Choose sea regions",
     find: "Find a sea region",
+    every: None,
     unset: Unset::Every,
 };
 

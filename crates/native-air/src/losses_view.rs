@@ -4,7 +4,7 @@ use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP, countries};
 use views::series::{self, Drawn, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Slice, Stepping, View};
-use widget_bars::{BarsModel, Bind};
+use widget_bars::{BarsModel, Bind, RatioTone};
 use widget_core::model::Valid;
 use widget_core::{Format, NumberFormat};
 use widget_time_chart::{Role, TimeChartModel};
@@ -22,7 +22,7 @@ pub const MEASURE: OptionSpec = OptionSpec {
 pub const DETAIL: &str = "air:loss-causes";
 pub const RANK_BY: OptionSpec = OptionSpec { name: MEASURE.name, label: "Rank By", kind: MEASURE.kind };
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES, views::chart::RATIO];
 const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, RANK_BY, REGIONS, CAUSES, views::chart::follow(true), views::chart::days(21), views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG];
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, REGIONS, CAUSES];
 const FILTERED: Read = Read { dataset: &LOSSES, params: &[("regions", Param::Rows("regions")), ("causes", Param::Rows("causes"))] };
@@ -52,7 +52,7 @@ fn rank_column(options: &Options) -> &'static str {
     if options.choice(MEASURE.name) == "dealt" { DEALT_COL.key } else { TAKEN_COL.key }
 }
 
-fn pair_spec(options: &Options, stacked: bool) -> PairedSpec {
+fn pair_spec(options: &Options) -> PairedSpec {
     PairedSpec {
         left_col: TAKEN_COL.key,
         right_col: DEALT_COL.key,
@@ -61,8 +61,7 @@ fn pair_spec(options: &Options, stacked: bool) -> PairedSpec {
         right_label: DEALT_COL.label,
         unit: "Aircraft",
         format: Format::Number(NumberFormat::new(0)),
-        stacked,
-        ratio: true,
+        ratio: Some(RatioTone::HigherIsBetter),
         no_row: ABSENT,
     }
 }
@@ -72,11 +71,7 @@ fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, St
 }
 
 fn butterfly(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    linked(state, paired_bars::project(&pair_spec(options, false), options, state, population, hour)?)
-}
-
-fn paired(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    linked(state, paired_bars::project(&pair_spec(options, true), options, state, population, hour)?)
+    linked(state, paired_bars::project(&pair_spec(options), options, state, population, hour)?)
 }
 
 fn breakdown_bind(options: &Options) -> Bind {
@@ -116,19 +111,6 @@ pub static BUTTERFLY: View = View {
     options: OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::Bars(butterfly)),
-};
-
-pub static PAIRED: View = View {
-    kind: "air-kills-losses",
-    view: "paired",
-    title: "Air Kills & Losses",
-    group: "Air",
-    label: "Paired Bars",
-    family: Family::Bars,
-    reads: BAR_READS,
-    options: OPTIONS,
-    choose: None,
-    program: Program::Stamped(views::Stamped::Bars(paired)),
 };
 
 pub static BREAKDOWN: View = View {

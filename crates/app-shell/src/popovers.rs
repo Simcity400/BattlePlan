@@ -1464,20 +1464,9 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     for option in data {
         match option.kind {
             OptionKind::Row { unset } | OptionKind::Rows { unset } => {
-                kit_ui::group(ui, kit, &option.label);
-                let listed = chooser.listed(id, &option.name).and_then(|listed| listed.as_ref().ok());
-                let label_of = |key: &str| listed.and_then(|rows| rows.iter().find(|row| row.key == key)).map_or_else(|| key.to_owned(), |row| row.label.clone());
-                let summary = match placement.options.get(&option.name) {
-                    Some(OptionValue::Row(Some(key))) => label_of(key),
-                    Some(OptionValue::Rows(keys)) if !keys.is_empty() => keys.iter().map(|key| label_of(key)).collect::<Vec<_>>().join(", "),
-                    _ => automatic(&placement.view, &option.name).map_or_else(|| unset_summary(unset, &option.label), str::to_owned),
-                };
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(kit.text(summary, TypeRole::Body, c.overlay_quiet_ink));
-                    if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &format!("Change {}…", option.label)).clicked() {
-                        acts.push(frames(FramesEvent::Open(id, Popover::Countries)));
-                    }
-                });
+                if let Some(next) = rows_option(ui, kit, placement, option, unset, chooser, scope) {
+                    acts.push(set(Change::Option(option.name.clone(), next)));
+                }
             }
             _ => {
                 if let Some(value) = option_control(ui, kit, &placement.view, option, placement.options.get(&option.name), scope) {
@@ -1571,6 +1560,126 @@ fn zoom_row(ui: &mut Ui, kit: &Kit, zoom: u16) -> Option<u16> {
     slider.widget_info(|| WidgetInfo::slider(true, f64::from(value), ZOOM));
     let next = value.round() as u16;
     (slider.changed() && next != zoom).then_some(next)
+}
+
+pub const CHOSEN: &str = "Chosen";
+
+pub fn chosen_head(label: &str, chosen: usize) -> String {
+    if chosen == 0 { label.to_owned() } else { format!("{label} \u{b7} {chosen} {CHOSEN}") }
+}
+
+pub fn chosen_first<'a, T>(rows: &'a [T], chosen: &[&str], key: impl Fn(&T) -> &str) -> Vec<&'a T> {
+    let mut ordered: Vec<&T> = chosen.iter().filter_map(|want| rows.iter().find(|row| key(row) == *want)).collect();
+    ordered.extend(rows.iter().filter(|row| !chosen.contains(&key(row))));
+    ordered
+}
+
+fn rows_option(ui: &mut Ui, kit: &Kit, placement: &Placement, option: &OptionEntry, unset: app_state::layout::Unset, chooser: &CountryChooser<'_>, scope: &mut PopoverScope) -> Option<OptionValue> {
+    use crate::components::picker::{self, PickerConfig, PickerEntry};
+    let c = &kit.c;
+    let (spec, choices) = crate::catalogue::choices(&placement.view, &option.name)?;
+    let multi = matches!(option.kind, OptionKind::Rows { .. });
+    let chosen: Vec<&str> = match placement.options.get(&option.name) {
+        Some(OptionValue::Row(Some(key))) => vec![key.as_str()],
+        Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let (listed, error) = match chooser.listed(placement.id, &option.name) {
+        Some(Ok(listed)) => (listed.as_ref(), None),
+        Some(Err(why)) => (&[][..], Some(why.as_str())),
+        None => (&[][..], Some(NOT_READ_YET)),
+    };
+    let label_of = |key: &str| listed.iter().find(|row| row.key == key).map_or_else(|| key.to_owned(), |row| named(row).into_owned());
+    let unset_label = match (choices.every, multi, unset) {
+        (Some((every, _)), ..) => every.to_owned(),
+        (None, true, _) => CLEAR_COUNTRIES.to_owned(),
+        (None, false, app_state::layout::Unset::Follow) => automatic(&placement.view, &option.name).map_or_else(|| unset_summary(unset, &option.label), str::to_owned),
+        (None, false, _) => CLEAR_COUNTRY.to_owned(),
+    };
+    let summary = match chosen.as_slice() {
+        [] => choices.every.map_or_else(|| automatic(&placement.view, &option.name).map_or_else(|| unset_summary(unset, &option.label), str::to_owned), |(_, all)| all.to_owned()),
+        [one] => label_of(one),
+        many => format!("{} {CHOSEN}", many.len()),
+    };
+    let menu_id = ui.make_persistent_id(("rows menu", placement.id.0, option.name.as_str()));
+    let button = setting_row(ui, kit, &option.label, |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &summary));
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{}: {summary}", option.label)));
+    if button.clicked() {
+        kit_ui::popover_toggle(ui.ctx(), menu_id, Some(button.id));
+    }
+    if !kit_ui::popover_is_open(ui.ctx(), menu_id) {
+        return None;
+    }
+    let labels: Vec<std::borrow::Cow<'_, str>> = listed.iter().map(named).collect();
+    let rows: Vec<(&views::choices::Listed, &str)> = listed.iter().zip(labels.iter().map(AsRef::as_ref)).collect();
+    let mut entries: Vec<PickerEntry<'_>> = Vec::with_capacity(rows.len() + 1);
+    entries.push(picker::unset_entry(&unset_label, Icon::Globe, chosen.is_empty()));
+    for (row, label) in chosen_first(&rows, &chosen, |(row, _)| row.key.as_str()) {
+        let selected = chosen.contains(&row.key.as_str());
+        if !chooser.offered(placement.id, &option.name, row, selected) {
+            continue;
+        }
+        entries.push(PickerEntry {
+            key: row.key.as_str(),
+            name: Some(label),
+            name_missing: None,
+            tag: None,
+            accessible: std::borrow::Cow::Borrowed(label),
+            search: format!("{} {}", label.to_lowercase(), row.key.to_lowercase()),
+            art: row.art.as_ref().map(|art| &art.handle),
+            leading_icon: None,
+            selected,
+            is_unset: false,
+        });
+    }
+    let gone: Vec<String> = if listed.is_empty() {
+        Vec::new()
+    } else {
+        chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect()
+    };
+    let head = chosen_head(&option.label, chosen.len());
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).width(c.widget_countries_width).padding(Vec2::splat(c.menu_pad)).opener(Some(button.id));
+    let mut out = None;
+    let sub = kit_ui::popover(ui.ctx(), kit, config, |ui, sub_scope, kit| {
+        let action = picker::picker(
+            ui,
+            kit,
+            sub_scope,
+            PickerConfig {
+                id: menu_id.with("picker"),
+                search_label: choices.find,
+                search_placeholder: choices.find,
+                max_height: kit.c.picker_row_height * kit.c.picker_shown_rows_count as f32,
+                multi,
+                loading: false,
+                error,
+                empty_message: NOTHING_TO_CHOOSE,
+                no_match: &|query| format!("{query} isn’t among the choices at this hour."),
+                gone: &gone,
+                autofocus_search: true,
+                retry: false,
+                head: Some(&head),
+            },
+            &entries,
+            chooser.flags,
+        );
+        if let Some(action) = action.filter(|action| !matches!(action, crate::components::picker::PickerAction::Retry)) {
+            out = Some(apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows));
+            if !multi {
+                sub_scope.close();
+            }
+        }
+    });
+    if ui.ctx().input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
+        scope.keep_open();
+    }
+    if sub.closed {
+        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
+            scope.consume_escape();
+        }
+        kit_ui::popover_close(ui.ctx(), menu_id, false);
+    }
+    out
 }
 
 pub fn option_control(ui: &mut Ui, kit: &Kit, view: &ViewRef, option: &OptionEntry, value: Option<&OptionValue>, scope: &mut PopoverScope) -> Option<OptionValue> {
@@ -1904,6 +2013,7 @@ fn always_show(ui: &mut Ui, kit: &Kit, placement: &Placement, follow: &OptionEnt
                 no_match: &|query| format!("{query} isn’t in this recording at this date."),
                 gone: &[],
                 autofocus_search: false,
+                head: None,
                 retry: true,
             },
             &entries,
@@ -2021,6 +2131,7 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
             no_match: &|query| format!("{query} isn’t in this recording at this date."),
             gone: &gone,
             autofocus_search: true,
+            head: None,
             retry: true,
         },
         &entries,
@@ -2112,6 +2223,7 @@ fn group_choice(ui: &mut Ui, kit: &Kit, placement: &Placement, chooser: &Country
             no_match: &|query| format!("{query} isn’t in this recording at this date."),
             gone: &[],
             autofocus_search: false,
+            head: None,
             retry: error.is_some(),
         },
         &entries,
@@ -2191,6 +2303,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                         no_match: &|query| format!("{query} isn’t in this recording at this date."),
                         gone: &gone,
                         autofocus_search: index == 0,
+                        head: None,
                         retry: error.is_some(),
                     },
                     &entries,
@@ -2296,6 +2409,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                         no_match: &|query| format!("{query} isn’t among the choices at this hour."),
                         gone: &gone,
                         autofocus_search: index == 0,
+                        head: None,
                         retry: false,
                     },
                     &entries,
