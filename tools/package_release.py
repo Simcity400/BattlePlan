@@ -219,14 +219,20 @@ def shared_problems(index, listings):
     return problems
 
 
+def notice_files(index=None, root=ROOT):
+    """The repository paths of every file a package's notices ship."""
+    index = index or load_index()
+    windows = rpw.load_shipped_spec(root / index["platforms"]["windows-x86_64"]["manifest"])
+    linux = json.loads((root / index["notices"]["linux"]).read_text(encoding="utf-8"))
+    return {Path(name).as_posix() for spec in (windows, linux)
+            for component in spec.get("notices", spec)["components"] for name in component["files"]}
+
+
 def notices_problems(index=None, root=ROOT):
     """Every licence file in LICENSES/ is shipped by a package's notices or named as retired, and
     every retired one still exists and ships nowhere."""
     index = index or load_index()
-    windows = rpw.load_shipped_spec(root / index["platforms"]["windows-x86_64"]["manifest"])
-    linux = json.loads((root / index["notices"]["linux"]).read_text(encoding="utf-8"))
-    shipped = {Path(name).as_posix() for spec in (windows, linux)
-               for component in spec.get("notices", spec)["components"] for name in component["files"]}
+    shipped = notice_files(index, root)
     retired = set(index["notices"]["retired"])
     present = {f"LICENSES/{path.name}" for path in (root / "LICENSES").iterdir()} if (root / "LICENSES").is_dir() else set()
     problems = [f"{name} is in no package's notices and is not named retired in tools/shipped.json"
