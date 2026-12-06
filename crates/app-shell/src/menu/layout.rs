@@ -149,11 +149,12 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
         style.max_size = Size { width: length(bounds.max.0), height: length(bounds.max.1) };
         let _ = tree.set_style(root, style);
     }
+    let wrap_at = bounds.width.unwrap_or(if bounds.min_width > 0.0 { bounds.min_width } else { bounds.max.0 });
     let available = Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent };
     let measured = tree.compute_layout_with_measure(root, available, |inputs, _, context, style| {
         let at = context.map(|at| *at);
         taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, |known, available| match at.and_then(|at| nodes.get(at)).map(|node| &node.kind) {
-            Some(Kind::Text { text: words, role, lines, .. }) => text.size(words, *role, *lines, known, available, bounds.width.unwrap_or(bounds.min_width)),
+            Some(Kind::Text { text: words, role, lines, .. }) => text.size(words, *role, *lines, known, available, wrap_at),
             _ => Size::ZERO,
         })
     });
