@@ -23,7 +23,7 @@ use crate::menu::{Menu, build};
 
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
 pub const CAMPAIGN: &str = "Campaign";
-pub const DEFAULT_CAMPAIGN: &str = "Default Campaign";
+pub const THIS_CAMPAIGN: &str = "This Campaign";
 pub const CURRENT_CAMPAIGN: &str = "Current Campaign";
 pub const OPEN_CAMPAIGNS: &str = "Open";
 pub const OPEN_ANOTHER: &str = "Open Another Recording";
@@ -36,7 +36,7 @@ pub const NOT_LOADED: &str = "(not loaded)";
 
 pub fn campaign_label(app: &App, reads: Reads) -> String {
     match reads {
-        Reads::Shown => DEFAULT_CAMPAIGN.to_owned(),
+        Reads::Shown => THIS_CAMPAIGN.to_owned(),
         Reads::Role(role) => match app.campaigns().slot(role).map(Slot::state) {
             Some(Campaign::Open { recording, .. }) => app.notes().value().name(recording).to_owned(),
             _ => format!("Campaign {} {NOT_LOADED}", role.0),
@@ -937,14 +937,14 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     let pop_id = Id::new(("widget popover", id.0, popover as u8));
     let base = PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).padding(Vec2::splat(c.widget_menu_pad));
     let config = match popover {
-        Popover::Settings => base.width(c.widget_settings_width),
+        Popover::Settings => base.min_width(c.widget_settings_width),
         Popover::View => base.min_width(c.widget_menu_min_width),
-        Popover::Countries => base.width(c.widget_countries_width),
+        Popover::Countries => base.min_width(c.widget_countries_width),
         Popover::Time => match (placement.time, shown) {
             (TimeMode::Range { .. }, Some(entry)) if entry.times.contains(&TimeKind::Range) => base.width(c.time_popover_width),
             _ => base.min_width(c.widget_menu_min_width),
         },
-        Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).width(c.widget_countries_width),
+        Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).min_width(c.widget_countries_width),
         Popover::Measure => base.align(PopoverAlign::Start).min_width(c.widget_menu_min_width),
     };
     let out = crate::menu::popover(ctx, kit, config, |m| {
@@ -1314,7 +1314,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let ctx = m.ctx();
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
-    let field = setting_row(m, TITLE, |m| m.field(field_id, &mut named, TITLE, "", None));
+    let field = setting_row(m, TITLE, |m| m.field(field_id, &mut named, TITLE, &entry.title, None));
     keep(&ctx, field_id, &named);
     let given = (!named.trim().is_empty()).then(|| named.trim().to_owned());
     if field.lost_focus() && given != placement.title {
@@ -1428,7 +1428,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
     }
     let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| format!("{}.", views::choices::absent(spec, &[key]))).collect() };
     let head = chosen_head(&option.label, chosen.len());
-    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).min_width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
     sub_popover(m, config, |s| {
         let action = picker::picker(
             s,
@@ -1696,7 +1696,6 @@ fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool
 pub const NO_COUNTRIES_HERE: &str = "No countries at this date.";
 
 fn top_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    let c = m.kit.c;
     match entry.options.iter().find(|option| option.name == views::common::TOP.name) {
         Some(option) => {
             m.caption(&option.label);
@@ -1725,13 +1724,11 @@ fn top_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, cho
     if let Some(follow) = entry.options.iter().find(|option| option.kind == OptionKind::Country && option.name == views::common::FOLLOW.name) {
         always_show(m, placement, follow, chooser, acts, set);
     }
-    let ranked = crate::catalogue::measure_label(&placement.view, &placement.options).map_or_else(|| RANKED.to_owned(), |measure| format!("{RANKED_BY} {} {ON_THE_DATE}", measure.to_lowercase()));
-    m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.popover_compact_pad), ..build::column(0.0) }, |m| m.note(&ranked));
 }
 
-pub const RANKED: &str = "Ranked on the playback date.";
-pub const RANKED_BY: &str = "Ranked By";
-pub const ON_THE_DATE: &str = "on the playback date.";
+fn shows_top(entry: &ViewEntry) -> bool {
+    entry.options.iter().any(|option| option.name == views::common::TOP.name)
+}
 
 fn always_show(m: &mut Menu<'_>, placement: &Placement, follow: &OptionEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker;
@@ -1802,10 +1799,9 @@ fn multi_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, o
         Some(OptionValue::Countries(tags)) => tags.iter().map(String::as_str).collect(),
         _ => Vec::new(),
     };
-    let ranked = crate::catalogue::find(&placement.view).is_some_and(views::View::ranked);
     let opening = if grouped {
         MultiMode::Groups
-    } else if chosen.is_empty() && ranked {
+    } else if chosen.is_empty() && shows_top(entry) {
         MultiMode::Top
     } else {
         MultiMode::Choose
@@ -1830,7 +1826,16 @@ fn multi_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, o
     if m.scope.just_opened {
         ctx.data_mut(|data| data.insert_temp(adding_key, false));
     }
-    let adding = chosen.is_empty() || ctx.data(|data| data.get_temp::<bool>(adding_key)).unwrap_or(false);
+    let adding = ctx.data(|data| data.get_temp::<bool>(adding_key)).unwrap_or(false);
+    if chosen.is_empty() && !adding {
+        if !shows_top(entry) {
+            padded(m, |m| m.note(EVERY_COUNTRY));
+        }
+        if padded(m, |m| m.button_as(adding_key.with("button"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_COUNTRY, true)).clicked() {
+            ctx.data_mut(|data| data.insert_temp(adding_key, true));
+        }
+        return;
+    }
     if !chosen.is_empty() {
         let chosen_rows: Vec<ChosenCountry<'_>> = chosen
             .iter()
@@ -1844,7 +1849,7 @@ fn multi_countries(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, o
             acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(next))));
         }
         if !adding {
-            let add = padded(m, |m| m.button_as(adding_key.with("button"), Kind::Quiet, Size::Small, None, ADD_COUNTRY, true));
+            let add = padded(m, |m| m.button_as(adding_key.with("button"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_COUNTRY, true));
             if add.clicked() {
                 ctx.data_mut(|data| data.insert_temp(adding_key, true));
             }
@@ -2506,7 +2511,7 @@ fn campaign_field(m: &mut Menu<'_>, app: &App, placement: &Placement, acts: &mut
         let name = |recording: &app_state::session::Recording| app.notes().value().name(recording).to_owned();
         let hint = app.campaigns().shown().map_or_else(|| CURRENT_CAMPAIGN.to_owned(), |(recording, _)| format!("Now {}", name(recording)));
         let shown = placement.reads == Reads::Shown;
-        if s.item(&MenuItem::new(DEFAULT_CAMPAIGN).icon(Icon::Star).hint(&hint).checked(shown)).clicked() {
+        if s.item(&MenuItem::new(THIS_CAMPAIGN).icon(Icon::Star).hint(&hint).checked(shown)).clicked() {
             if !shown {
                 acts.push(set(Change::Reads(Reads::Shown)));
             }

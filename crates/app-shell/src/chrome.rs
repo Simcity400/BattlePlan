@@ -822,7 +822,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
     let gone_notes: Vec<String> = if header.gone { header.chosen.as_ref().map(|chosen| app_state::country::gone(&chosen.tag)).into_iter().collect() } else { Vec::new() };
     let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger), "Choose Country")
         .align(kit_ui::PopoverAlign::Start)
-        .width(kit.c.header_picker_width)
+        .min_width(kit.c.header_picker_width)
         .padding(egui::Vec2::splat(kit.c.picker_pad))
         .opener(kit_ui::popover_opener(ctx, pop_id));
     let out = crate::menu::popover(ctx, kit, config, |m| {
