@@ -1,4 +1,4 @@
-use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
+use scene_marks::{Area, AreaPaint, ClipId, Color, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{AxisKey, Moving, Out};
@@ -58,7 +58,27 @@ fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
         Mark::Art { rect, art: a, radius } => art(out, at, *rect, a, *radius, cx),
         Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
         Mark::Plate { rect, radius, ink, edge } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius).stroke(cx.hairline(), *edge)),
+        Mark::Diamond { centre, half, fill, edge, stroke } => diamond(out, at, *centre, *half, (*fill, *edge), *stroke),
         Mark::Own(_) | Mark::Area { .. } | Mark::Node { .. } | Mark::Shown { .. } => {}
+    }
+}
+
+fn diamond(out: &mut Out<TimelineTarget>, at: Key, c: Point, r: f32, (fill, edge): (Color, Color), stroke: f32) {
+    let seam = f32::midpoint(0.0, 1.0);
+    let paint = AreaPaint::Solid(fill);
+    let halves = [
+        Area { x0: c.x - r, x1: c.x + seam, top0: c.y, top1: c.y - r - seam, bottom: c.y + seam },
+        Area { x0: c.x - r, x1: c.x + seam, top0: c.y, top1: c.y + r + seam, bottom: c.y - seam },
+        Area { x0: c.x - seam, x1: c.x + r, top0: c.y - r - seam, top1: c.y, bottom: c.y + seam },
+        Area { x0: c.x - seam, x1: c.x + r, top0: c.y + r + seam, top1: c.y, bottom: c.y - seam },
+    ];
+    for (n, area) in halves.into_iter().enumerate() {
+        out.b.area(at.child(("fill", n)), area, &paint);
+    }
+    let e = (r - stroke * std::f32::consts::FRAC_1_SQRT_2).max(0.0);
+    let corners = [Point::new(c.x - e, c.y), Point::new(c.x, c.y - e), Point::new(c.x + e, c.y), Point::new(c.x, c.y + e)];
+    for n in 0..corners.len() {
+        out.b.line(at.child(("edge", n)), (corners[n], corners[(n + 1) % corners.len()]), stroke, edge);
     }
 }
 
@@ -117,6 +137,11 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
             out.project(Projection { key: a.key, x: Some(window), y: rows, point: Some(Tween::from(Point::new(a.at, 0.0))), fade: None, opacity: 1.0 });
             let group = a.key.child("group");
             out.group(group, a.stamp, |out| art(out, group.child("art"), a.rect, &a.art, cx.styles.timeline.icon_radius, cx));
+        }
+        for point in &p.points {
+            out.project(Projection { key: point.key, x: Some(window), y: rows, point: Some(Tween::from(Point::new(point.at, 0.0))), fade: None, opacity: 1.0 });
+            let group = point.key.child("group");
+            out.group(group, point.stamp, |out| draw(out, group.child("marks"), &point.marks, cx));
         }
     }
     out.b.set_clip(plot_clip);
