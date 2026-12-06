@@ -4331,10 +4331,10 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert_eq!(widget(&gone, 1)["reason"], "Faction faction#2 is not in this recording at this hour, so this view draws nothing", "naming its key, and never another faction");
     assert!(!shows(&gone, roads), "no other faction's goals stand in");
 
-    let restarted = run.play(script([opened(&recording), at(10), vec![json!({ "a11y-click": "Configure Faction goals" }), frames(2)]]), &[]);
+    let restarted = run.play(script([opened(&recording), at(10), vec![json!({ "a11y-click": "Configure Faction Goals" }), frames(2)]]), &[]);
     assert_eq!(widget(&restarted, 1)["body"], "picture", "after a restart the choice is kept: {:#}", widget(&restarted, 1));
     assert!(shows(&restarted, ports), "and draws the chosen faction's goals: {:?}", rows(&restarted));
-    assert!(spoken(&restarted, "Bexmark Compact") && find(&restarted, "Change faction…").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
+    assert!(find(&restarted, "Faction: Bexmark Compact").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
 }
 
 #[test]
