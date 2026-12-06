@@ -1490,13 +1490,13 @@ fn a_dataset_this_recording_cannot_give_is_refused_plainly_never_as_a_failure_to
     let plan = recorded_whole(plans().new_tree(&mut TestRunner::deterministic()).expect("a generated plan").current());
     let (_, live) = dual(&plan, 7, false).on_reader(None);
     let hour = plan.first_hour();
-    for name in ["intelligence.decryption"] {
+    for name in ["intelligence.decryption", "air.bombing"] {
         let registration = catalogue::dataset(name).unwrap_or_else(|| panic!("{name} is catalogued"));
         let instance = registration.descriptor().instance(registration.descriptor().defaults());
         let answer = live.answer(&[Ask { instance: instance.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1)).remove(0);
         assert!(answer.is_ok(), "{instance} is written by the recorder and read with its names resolved: {:?}", answer.err());
     }
-    for name in ["intelligence.decryption"] {
+    for name in ["intelligence.decryption", "air.bombing"] {
         let registration = catalogue::dataset(name).unwrap_or_else(|| panic!("{name} is catalogued"));
         let instance = registration.descriptor().instance(registration.descriptor().defaults());
         let refusal = crate::on_reader::refusal(back::unwritten(registration, "an older recorder wrote no form for this dataset"));
