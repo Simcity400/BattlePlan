@@ -56,6 +56,50 @@ pub fn format_date_time(hour: i32) -> String {
 
 pub const WIDEST_DAY: &str = "30 Sep 1948";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Day,
+    Month,
+    Year,
+    Time,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedPart {
+    pub part: Part,
+    pub text: String,
+    pub x: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DateSlots {
+    pub parts: Vec<PlacedPart>,
+    pub width: f32,
+}
+
+pub fn date_slots(hour: i32, time: bool, gap: f32, width: impl Fn(Part, &str) -> f32) -> Option<DateSlots> {
+    let date = game_date(hour)?;
+    let widest = |part: Part, texts: &mut dyn Iterator<Item = String>| texts.map(|t| width(part, &t)).fold(0.0_f32, f32::max);
+    let day_slot = widest(Part::Day, &mut (1..=31).map(|d: u8| d.to_string()));
+    let month_slot = widest(Part::Month, &mut (1..=12).map(|m: u8| short_month(m).to_owned()));
+    let day = date.day.to_string();
+    let year = date.year.to_string();
+    let mut parts = vec![
+        PlacedPart { part: Part::Day, x: day_slot - width(Part::Day, &day), text: day },
+        PlacedPart { part: Part::Month, text: short_month(date.month).to_owned(), x: day_slot + gap },
+    ];
+    let year_x = day_slot + gap + month_slot + gap;
+    let mut end = year_x + width(Part::Year, &year);
+    parts.push(PlacedPart { part: Part::Year, text: year, x: year_x });
+    if time {
+        let text = format!("· {}", format_time(date.hour));
+        let x = end + gap;
+        end = x + width(Part::Time, &text);
+        parts.push(PlacedPart { part: Part::Time, text, x });
+    }
+    Some(DateSlots { parts, width: end })
+}
+
 pub fn format_day(hour: i32) -> String {
     match game_date(hour) {
         Some(date) => format_date(date),
