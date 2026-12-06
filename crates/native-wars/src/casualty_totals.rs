@@ -256,12 +256,14 @@ impl IdentityBook {
     }
 
     fn resolve_tag(&mut self, number: u32, own: Option<&[u8]>, names: &In<'_>) -> Arc<str> {
-        if let Some(held) = self.tags.get(&number) {
-            return Arc::clone(held);
+        let spelled = own.filter(|t| !t.is_empty()).or_else(|| names.find(u128::from(number)).and_then(|s| names.text(self.name_col, s))).filter(|t| !t.is_empty());
+        let Some(bytes) = spelled else {
+            return self.tags.get(&number).map_or_else(|| Arc::from(format!("tag {number}")), Arc::clone);
+        };
+        let text: Arc<str> = Arc::from(String::from_utf8_lossy(bytes).as_ref());
+        if self.tags.get(&number) != Some(&text) {
+            self.tags.insert(number, Arc::clone(&text));
         }
-        let bytes = own.filter(|t| !t.is_empty()).or_else(|| names.find(u128::from(number)).and_then(|s| names.text(self.name_col, s))).filter(|t| !t.is_empty());
-        let text: Arc<str> = bytes.map_or_else(|| Arc::from(format!("tag {number}")), |t| Arc::from(String::from_utf8_lossy(t).as_ref()));
-        self.tags.insert(number, Arc::clone(&text));
         text
     }
 
