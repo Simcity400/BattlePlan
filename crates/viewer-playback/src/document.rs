@@ -202,27 +202,6 @@ fn load_sprawl(
     })
 }
 
-pub const EARLY_PENDING_PARTS: &[&str] = &[
-    "icons and interface",
-    "unit models",
-    "aircraft",
-    "supply trains",
-    "map buildings",
-    "railway bridges",
-    "orders and arrows",
-    "weather effects",
-    "map names",
-    "map labels",
-    "unit counters",
-    "rivers",
-    "trees",
-    "urban sprawl",
-    "railways",
-    "map frame",
-    "tooltips",
-    "audio",
-];
-
 pub struct EarlyMap {
     pub map: Arc<content_reader_map::map::MapData>,
     pub strategic_regions: Arc<BTreeMap<u32, content_reader_regions::regions::StrategicRegion>>,
@@ -237,7 +216,6 @@ pub struct EarlyMap {
     pub on: Arc<crate::on_reader::OnReader>,
     pub branch: replay_data::BranchId,
     pub hour: replay_data::Hour,
-    pub pending: &'static [&'static str],
 }
 
 pub struct Content {
@@ -2617,7 +2595,6 @@ impl Document {
                         on,
                         branch,
                         hour,
-                        pending: EARLY_PENDING_PARTS,
                     });
                 })?;
             } else {

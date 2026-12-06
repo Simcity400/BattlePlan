@@ -187,6 +187,7 @@ pub struct Bar {
     pub page_actions: PageActions,
     pub aircraft: Option<AircraftChip>,
     pub exporting: Option<ExportChip>,
+    pub map_loading: bool,
     pub tools: Option<Tools>,
 }
 

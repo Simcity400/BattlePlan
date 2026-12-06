@@ -1432,6 +1432,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         },
         aircraft: aircraft_chip(shown),
         exporting: export_chip(app),
+        map_loading: location == Location::Map && shown.map_loading,
         tools: frame_tools(shown),
     };
     Model {
@@ -1906,9 +1907,6 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
             _ => {
                 crate::access::graft(ui, shown.map_access.as_ref(), acts);
-                if shown.map_loading {
-                    kit.busy(ui, ui.max_rect());
-                }
                 if let Some(refused) = shown.map_refused {
                     map_refused_note(ui, kit, refused);
                 }

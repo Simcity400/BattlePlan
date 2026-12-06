@@ -17,7 +17,7 @@ use viewer_playback::document::EarlyMap;
 use viewer_runtime::retirement::Dropper;
 use viewer_world::scene::{Overlay, Request, Scene, SceneInput};
 
-use super::{PRESENTATION_FILTER, Presented, Stamp, hud};
+use super::{PRESENTATION_FILTER, Presented, Stamp};
 
 #[derive(Default)]
 pub(super) struct EarlyState {
@@ -119,7 +119,7 @@ impl EarlyState {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "paints the progressive terrain-and-borders scene using Viewer's own target, stamp and style handles")]
+    #[expect(clippy::too_many_arguments, reason = "paints the progressive terrain-and-borders scene using Viewer's own target and stamp handles")]
     pub(super) fn paint(
         &mut self,
         ui: &mut egui::Ui,
@@ -130,7 +130,6 @@ impl EarlyState {
         postfx: bool,
         scene_target: &mut Presented,
         placed: &mut Option<Stamp>,
-        style: &hud::OverlayStyle,
     ) -> bool {
         let Some(ready) = self.ready.as_mut() else {
             return false;
@@ -229,7 +228,6 @@ impl EarlyState {
         };
         scene_target.stamp = Some(stamp);
         *placed = Some(stamp);
-        paint_pending_notice(ui, rect, ready.map.pending, style);
         if sample.is_some_and(|sample| sample.playing || sample.hour() != ready.hour) {
             ui.ctx().request_repaint();
         } else {
@@ -391,41 +389,6 @@ fn apply_political(
         scene.set_border_plans(device, &classes, &zone)?;
     }
     Ok(())
-}
-
-fn paint_pending_notice(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    pending: &[&str],
-    style: &hud::OverlayStyle,
-) {
-    if pending.is_empty() {
-        return;
-    }
-    let margin = 12.0;
-    let max_width = (rect.width() - margin * 2.0).clamp(180.0, 420.0);
-    let anchor = egui::pos2(rect.left() + margin, rect.bottom() - margin);
-    let text = format!("Loading: {}", pending.join(", "));
-    let area = egui::Rect::from_min_size(
-        egui::pos2(anchor.x, (anchor.y - 180.0).max(rect.top() + margin)),
-        egui::vec2(max_width, 180.0),
-    );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            egui::Frame::NONE
-                .fill(style.plate)
-                .stroke(egui::Stroke::new(1.0, style.border))
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.set_max_width(max_width - 20.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(egui::Spinner::new().size(12.0));
-                        ui.label(egui::RichText::new(text).size(style.label_size).color(style.ink));
-                    });
-                });
-        });
-    });
 }
 
 fn retire<T: Send + 'static>(dropper: Option<&Dropper>, value: T) {
