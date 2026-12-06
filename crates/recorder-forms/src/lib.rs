@@ -416,6 +416,7 @@ impl Forms for RecordedForms {
                 (None, _) => Ok(()),
                 (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name).and_then(|(records, read)| {
                     dataset.fold.import(&records)?;
+                    dataset.fold.joined(!carry::gaps(read, begin.start.first).is_empty());
                     for hour in carry::gaps(read, begin.start.first) {
                         dataset.fold.gap(hour);
                     }

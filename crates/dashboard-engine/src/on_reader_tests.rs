@@ -244,7 +244,9 @@ fn hourly_states(old: &Campaign, registration: Registration, instance: &Instance
     let mut prior: Option<dataset_fixtures::shapes::Rows> = None;
     for (at, &(_, first, last)) in old.stretches.iter().enumerate() {
         let (from, earlier) = if seeded { (old.stretches[0].1, &old.stretches[..=at]) } else { (first, &old.stretches[at..=at]) };
-        let Hours::Chain(states) = dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
+        let joins: Vec<i32> = earlier.iter().skip(1).map(|&(_, first, _)| first).collect();
+        let folded = if seeded { dataset_fixtures::shapes::fold_joined(old, registration, instance, earlier, from..=last, &joins) } else { dataset_fixtures::shapes::fold(old, registration, instance, earlier, from..=last) };
+        let Hours::Chain(states) = folded else { continue };
         let own = &states[usize::try_from(first - from).expect("a stretch starts at or after the line")..];
         match prior.as_ref().filter(|_| unites) {
             Some(earlier_rows) => out.extend((first..=last).zip(own).map(|(hour, state)| (hour, dataset_fixtures::shapes::state_of(&union(earlier_rows, &dataset_fixtures::shapes::table_of(state)))))),

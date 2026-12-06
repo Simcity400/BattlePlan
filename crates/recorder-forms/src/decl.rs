@@ -80,6 +80,8 @@ pub const DECLS: &[Decl] = &[
     decl("politics.decisions", Shape::Log, Carry::Concatenate, &["decision", "category", "place", "token"]),
     decl("politics.event-choices", Shape::Log, Carry::Concatenate, &["event", "option", "description", "letter", "token"]),
     decl("production.construction-log", Shape::Log, Carry::Concatenate, &["building", "place"]),
+    decl("production.spending", Shape::Points, Carry::None, &[]),
+    decl("production.construction", Shape::Points, Carry::None, &[]),
     decl("production.spending-months", Shape::Total, Carry::None, &[]),
     decl("production.spending-month-totals", Shape::Points, Carry::None, &[]),
     decl("production.produced", Shape::Total, Carry::Local, &[]),

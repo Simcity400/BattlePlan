@@ -1041,6 +1041,10 @@ pub fn recording(units: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Reco
     Recording::generate(&[(0, units * replay_columnar::envelope::UNIT_ORDINALS)], |synthetic, _, ordinal| write(synthetic, ordinal))
 }
 
+pub fn recording_runs(runs: &[(i32, u32)], write: impl FnMut(&mut Synthetic, u32, u32)) -> Recording {
+    Recording::generate(runs, write)
+}
+
 pub type Buckets = BTreeMap<i64, BTreeMap<u64, crate::level::Bucket>>;
 
 fn content(sum: &crate::level::Sum) -> bool {
