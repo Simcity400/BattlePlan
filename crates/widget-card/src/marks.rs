@@ -1,7 +1,7 @@
 use scene_marks::{AreaPaint, ClipId, Color, Key, Node, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
-use widget_core::out::{Moving, Out};
+use widget_core::out::{Eased, Moving, Out};
 use widget_core::paint::{band, focus_ring};
 
 use crate::draw::Mark;
@@ -30,6 +30,12 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx
             Mark::Line { from, to, width, ink } => out.b.line(k, (*from, *to), *width, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
             Mark::Wedge { area, ink } => out.b.area(k, *area, &AreaPaint::Solid(*ink)),
+            Mark::Flip(Some((about, vertical))) => {
+                out.eased(Eased::flip(key.child("flip"), within, *about, *vertical));
+            }
+            Mark::Flip(None) => {
+                out.b.select_slot(within);
+            }
             Mark::Meter(row) => widget_meter::row::draw(out, k, row, Some(within), cx),
             Mark::Shown { .. } => {}
         }
