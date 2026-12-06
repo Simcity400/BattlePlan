@@ -642,9 +642,10 @@ fn rapid_map_option_writes_keep_each_other_and_the_header_and_map_hand_the_count
 #[test]
 fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_changes_something() {
     use crate::notice::{restored, NoticeEvent, Unreadable, Version};
-    let newer = r#"{"version":7,"document":{"whatever":true}}"#;
-    let pages = restored::<crate::layout::PagesDocument>(serde_json::from_str::<Version>(newer).map_err(|e| e.to_string()), || serde_json::from_str(newer).map_err(|e| e.to_string()));
-    assert_eq!(pages, Restored::Unreadable(Unreadable::UnknownVersion(7)), "the shell tells a newer file from a damaged one by its version alone");
+    let next = <crate::layout::PagesDocument as crate::document::Document>::VERSION + 1;
+    let newer = format!(r#"{{"version":{next},"document":{{"whatever":true}}}}"#);
+    let pages = restored::<crate::layout::PagesDocument>(serde_json::from_str::<Version>(&newer).map_err(|e| e.to_string()), || serde_json::from_str(&newer).map_err(|e| e.to_string()));
+    assert_eq!(pages, Restored::Unreadable(Unreadable::UnknownVersion(next)), "the shell tells a newer file from a damaged one by its version alone");
     let broken = r#"{"version":1,"document":{"appearance":3}}"#;
     let settings = restored::<Settings>(serde_json::from_str::<Version>(broken).map_err(|e| e.to_string()), || serde_json::from_str(broken).map_err(|e| e.to_string()));
     assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
@@ -653,7 +654,7 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
     let named: Vec<_> = app.notices().shown().iter().map(|n| n.about.clone()).collect();
     assert_eq!(named, ["pages and layouts", "settings", "campaign notes"].map(|name| crate::notice::About::Document(name.into())));
-    assert_eq!(app.notices().shown()[0].text, "Couldn’t restore your saved pages and layouts: the file is version 7, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something.");
+    assert_eq!(app.notices().shown()[0].text, format!("Couldn’t restore your saved pages and layouts: the file is version {next}, which this BattlePlan cannot read. Defaults are in use, and the file is kept until you change something."));
     let mut writes = Vec::new();
     for event in [AppEvent::Tick(1.0), AppEvent::Tick(20.0), AppEvent::Go(Location::Analytics), AppEvent::Width(700), AppEvent::Visible(false)] {
         writes.extend(app.step(event).effects().into_iter().filter(|e| matches!(e, AppEffect::Layouts(_) | AppEffect::Settings(_) | AppEffect::Notes(_))));
