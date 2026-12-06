@@ -160,6 +160,17 @@ pub fn edit_buttons(ui: &mut Ui, kit: &Kit, app: &App, narrow: bool, acts: &mut 
     });
 }
 
+pub fn arranging_extras(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+    let Some((draft, _)) = editing(app) else { return };
+    let page = app.pages().shown();
+    if draft != app.pages().catalogue().defaults(page).as_slice() && tool(ui, kit, Icon::Refresh, RESET, true, false).clicked() {
+        acts.push(pages(PagesEvent::Reset));
+    }
+    if tool(ui, kit, Icon::Close, DISCARD, true, false).clicked() {
+        acts.push(pages(PagesEvent::Discard));
+    }
+}
+
 fn tool_band(kit: &Kit, response: &egui::Response, enabled: bool) -> egui::Color32 {
     let c = &kit.c;
     if enabled && response.is_pointer_button_down_on() {

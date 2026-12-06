@@ -398,6 +398,27 @@ pub fn header_date_picker(ui: &mut Ui, kit: &Kit, sample: Option<Sample>, extent
 }
 
 pub fn date_time_picker(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, parent: Option<&mut PopoverScope>) -> DatePickerOutcome {
+    picker_with(ui, kit, config, parent, |ui, kit, config, value, available, open, draft, invalid| date_time_trigger(ui, kit, config, value, available, open, draft, invalid))
+}
+
+pub fn chip_picker(ui: &mut Ui, kit: &Kit, trigger: &Response, value: Option<i32>, bounds: Option<&CalendarBounds>) -> Option<i32> {
+    let config = DatePickerConfig {
+        id: Id::new(HEADER_DATE),
+        label: "Date",
+        hide_label: true,
+        value,
+        other_value: None,
+        bounds,
+        commit_label: "Go to Date",
+        require_armed: true,
+        muted_icon: true,
+        width: trigger.rect.width(),
+        align: PopoverAlign::Start,
+    };
+    picker_with(ui, kit, config, None, |_, _, _, _, _, _, _, _| trigger.clone()).committed
+}
+
+fn picker_with(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, parent: Option<&mut PopoverScope>, trigger: impl FnOnce(&mut Ui, &Kit, &DatePickerConfig<'_>, Option<i32>, bool, bool, bool, bool) -> Response) -> DatePickerOutcome {
     let c = &kit.c;
     let mem_key = config.id.with("calendar memory");
     let mut mem = ui.ctx().data(|data| data.get_temp::<PickerMemory>(mem_key));
@@ -416,7 +437,7 @@ pub fn date_time_picker(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, pa
         ui.add_space(c.popover_compact_pad);
     }
 
-    let trigger = date_time_trigger(ui, kit, &config, shown_value, available, is_open, has_draft, invalid);
+    let trigger = trigger(ui, kit, &config, shown_value, available, is_open, has_draft, invalid);
     if !available && is_open {
         mem = None;
         ui.ctx().data_mut(|data| data.remove::<PickerMemory>(mem_key));

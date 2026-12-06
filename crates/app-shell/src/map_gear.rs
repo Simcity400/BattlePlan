@@ -526,20 +526,11 @@ fn advanced_open_key(scope: &MapScope) -> egui::Id {
     egui::Id::new(("map settings advanced", format!("{scope:?}")))
 }
 
-pub fn gear(ui: &mut Ui, kit: &Kit, app: &App, inputs: &Inputs<'_>, acts: &mut Vec<Act>) {
-    let c = &kit.c;
-    let id = egui::Id::new("map settings popover");
-    let response = crate::icons::button(ui, kit, Icon::Settings, c.gear_size, c.gear_glyph_size, MAP_SETTINGS, true);
-    let response = if kit_ui::popover_is_open(ui.ctx(), id) { response } else { kit_ui::on_hover_tooltip(response, kit, MAP_SETTINGS, true) };
-    if response.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), id, Some(response.id));
-    }
-    if kit_ui::popover_is_open(ui.ctx(), id) {
-        popover(ui.ctx(), kit, app, inputs, id, AnchorRect::of(response.rect), acts);
-    }
+pub fn popover_id() -> egui::Id {
+    egui::Id::new("map settings popover")
 }
 
-fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, id: egui::Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+pub(crate) fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, id: egui::Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let height = (ctx.content_rect().height() - anchor.rect.bottom() - c.popover_edge - c.popover_edge).max(c.popover_min_size);
     let config = PopoverConfig::new(id, anchor, MAP_SETTINGS).align(PopoverAlign::End).width(c.popover_width).max_height(height).opener(kit_ui::popover_opener(ctx, id));

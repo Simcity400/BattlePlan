@@ -1,0 +1,299 @@
+pub mod input;
+pub mod layout;
+pub mod line;
+pub mod paint;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use app_state::app::Location;
+use app_state::layout::PageId;
+use app_state::session::Role;
+use scene_marks::Rect;
+use widget_core::art::Art;
+use widget_core::icons::Icon;
+
+pub use layout::{Kind, Laid, Placed, lay_out};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Ctl {
+    Campaign,
+    Map,
+    Analytics,
+    AddPage,
+    Page(usize),
+    AddRecording,
+    Search,
+    Line(usize),
+    Close(usize),
+    Retry(usize),
+    Settings,
+    Update,
+    Rail,
+    Collapse,
+    Country,
+    Play,
+    Speed,
+    History,
+    Edit,
+    ExportPage,
+    AddWidget,
+    Done,
+    ZoomOut,
+    Zoom,
+    ZoomIn,
+    Timeline,
+    Date,
+    Tool(Tool),
+    Minimise,
+    Maximise,
+    CloseWindow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Tool {
+    Settings,
+    PopOut,
+    NextMonitor,
+    ClosePopOut,
+    Restart,
+    Camera(usize),
+    Overlays,
+    Export,
+    Mute,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lead {
+    Flag(Art),
+    Icon(Icon),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Enter {
+    Show(Role),
+    Open(PathBuf),
+    Retry,
+    PickFolder,
+    Refresh,
+    Setup,
+    More,
+    EditsRetry,
+    EditsDismiss,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub lead: Lead,
+    pub title: String,
+    pub spoken: String,
+    pub hover: Option<String>,
+    pub current: bool,
+    pub enter: Enter,
+    pub close: Option<(Role, String)>,
+    pub retry: Option<Role>,
+    pub edit: Option<crate::library_controls::Row>,
+    pub renaming: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LibLine {
+    Row(Box<Row>),
+    Note(String),
+    Action(String, Enter),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageRow {
+    pub id: PageId,
+    pub icon: Icon,
+    pub label: String,
+    pub count: usize,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CampaignChip {
+    pub title: String,
+    pub mods: Option<String>,
+    pub flag: Option<Art>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Side {
+    pub width: f32,
+    pub peeking: bool,
+    pub campaign: Option<CampaignChip>,
+    pub map_current: bool,
+    pub analytics_open: bool,
+    pub pages: Vec<PageRow>,
+    pub library: Vec<LibLine>,
+    pub settings_current: bool,
+    pub settings_nav: bool,
+    pub update: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CountryChip {
+    pub title: String,
+    pub note: Option<String>,
+    pub flag: Option<Art>,
+    pub spoken: String,
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transport {
+    pub playing: bool,
+    pub can_play: bool,
+    pub open: bool,
+    pub speed: String,
+    pub speed_open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub sidebar_shown: bool,
+    pub breadcrumb: Option<(String, String)>,
+    pub country: Option<CountryChip>,
+    pub transport: Option<Transport>,
+    pub history: Option<String>,
+    pub page_actions: PageActions,
+    pub stub: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageActions {
+    None,
+    View,
+    Arranging,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timeline {
+    pub extent: line::Extent,
+    pub position: f64,
+    pub gaps: Vec<(f64, f64)>,
+    pub marks: Vec<(f64, f64, String)>,
+    pub prepared: Option<f32>,
+    pub enabled: bool,
+    pub playing: bool,
+    pub key: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tools {
+    pub popout: Vec<Tool>,
+    pub camera: Option<(usize, bool)>,
+    pub overlays: bool,
+    pub export: bool,
+    pub muted: Option<bool>,
+    pub top: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    pub location: Location,
+    pub side: Option<Side>,
+    pub bar: Bar,
+    pub timeline: Option<Timeline>,
+    pub tools: Option<Tools>,
+    pub maximised: bool,
+    pub brand: Option<scene_marks::ArtId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub hovered: Option<Ctl>,
+    pub pressed: Option<Ctl>,
+    pub focused: Option<Ctl>,
+    pub glow: Vec<(Ctl, f32)>,
+    pub line_hover: Option<f32>,
+    pub scrubbing: bool,
+}
+
+impl Look {
+    pub fn glow_of(&self, ctl: Ctl) -> f32 {
+        self.glow.iter().find(|(at, _)| *at == ctl).map_or(if self.hovered == Some(ctl) { 1.0 } else { 0.0 }, |(_, amount)| *amount)
+    }
+
+    pub fn step_glow(&mut self, glowing: &[Ctl], rate: f32) -> bool {
+        let mut next: Vec<(Ctl, f32)> = Vec::new();
+        for &ctl in glowing.iter().chain(self.glow.iter().map(|(ctl, _)| ctl)) {
+            if next.iter().any(|(at, _)| *at == ctl) {
+                continue;
+            }
+            let was = self.glow.iter().find(|(at, _)| *at == ctl).map_or(0.0, |(_, amount)| *amount);
+            let goal = if self.hovered == Some(ctl) { 1.0 } else { 0.0 };
+            let amount = if goal > was { (was + rate).min(goal) } else { (was - rate).max(goal) };
+            if amount > 0.0 {
+                next.push((ctl, amount));
+            }
+        }
+        let moving = next.iter().any(|(ctl, amount)| *amount < 1.0 || self.hovered != Some(*ctl));
+        self.glow = next;
+        moving
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Scroll {
+    pub pages: f32,
+    pub library: f32,
+}
+
+#[derive(Default)]
+pub struct Frame {
+    pub laid: Option<Arc<Laid>>,
+    pub look: Look,
+    pub scroll: Scroll,
+    pub view: Option<(u64, line::View, line::View)>,
+    pub stub: f32,
+    pub least: f64,
+}
+
+impl Frame {
+    pub fn view(&self, timeline: &Timeline) -> line::View {
+        match self.view {
+            Some((key, _, shown)) if key == timeline.key => shown,
+            _ => line::View::whole(timeline.extent),
+        }
+    }
+
+    pub fn goal(&self, timeline: &Timeline) -> line::View {
+        match self.view {
+            Some((key, goal, _)) if key == timeline.key => goal,
+            _ => line::View::whole(timeline.extent),
+        }
+    }
+
+    pub fn set_goal(&mut self, timeline: &Timeline, goal: line::View) {
+        let shown = self.view(timeline);
+        self.view = Some((timeline.key, goal, shown));
+    }
+
+    pub fn ease(&mut self, timeline: &Timeline, keep: f64, least: f64, follow: (f64, f64)) -> bool {
+        let mut goal = self.goal(timeline).within(timeline.extent, least);
+        let (ahead, behind) = follow;
+        let ahead_of = timeline.position > goal.from + goal.span() * ahead && goal.to < timeline.extent.last;
+        if timeline.enabled && timeline.playing && (!goal.shown(timeline.position) || ahead_of) {
+            let span = goal.span();
+            goal = line::View { from: timeline.position - span * behind, to: timeline.position - span * behind + span }.within(timeline.extent, least);
+        }
+        let shown = self.view(timeline).within(timeline.extent, least).eased(goal, keep);
+        self.view = Some((timeline.key, goal, shown));
+        shown != goal
+    }
+}
+
+pub fn contains(rect: Rect, x: f32, y: f32) -> bool {
+    x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1
+}
+
+pub fn half(value: f32) -> f32 {
+    f32::midpoint(value, 0.0)
+}
+
+pub fn mid(a: f32, b: f32) -> f32 {
+    f32::midpoint(a, b)
+}

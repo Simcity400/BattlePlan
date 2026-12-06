@@ -112,6 +112,7 @@ fn run_chrome(
     let draft_refused = DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
+    let text = scene_text::TextSystem::bundled_only();
     let shown = Shown {
         app,
         map: map.as_ref(),
@@ -143,6 +144,9 @@ fn run_chrome(
         export: app_shell::export::dialog::Shown::default(),
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         encoders: None,
+        text: &text,
+        brand: None,
+        maximised: false,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }

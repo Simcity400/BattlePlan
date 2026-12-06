@@ -104,6 +104,11 @@ pub enum Icon {
     Person,
     Cube,
     Filter,
+    ZoomIn,
+    ZoomOut,
+    WindowMinimise,
+    WindowMaximise,
+    WindowRestore,
 }
 
 impl Icon {
@@ -201,6 +206,11 @@ impl Icon {
         Icon::Person,
         Icon::Cube,
         Icon::Filter,
+        Icon::ZoomIn,
+        Icon::ZoomOut,
+        Icon::WindowMinimise,
+        Icon::WindowMaximise,
+        Icon::WindowRestore,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -298,6 +308,11 @@ impl Icon {
             Icon::Person => "person",
             Icon::Cube => "cube",
             Icon::Filter => "filter",
+            Icon::ZoomIn => "zoom-in",
+            Icon::ZoomOut => "zoom-out",
+            Icon::WindowMinimise => "window-minimise",
+            Icon::WindowMaximise => "window-maximise",
+            Icon::WindowRestore => "window-restore",
         }
     }
 

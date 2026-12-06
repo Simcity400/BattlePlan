@@ -449,6 +449,12 @@ pub struct Shell {
     naval_hover_key: Option<(app_state::layout::PlacementId, app_state::details::ReadKey)>,
     lent: Option<(app_state::details::DetailId, dashboard_core::protocol::MapOptions)>,
     popout_asks: Vec<app_state::map::PopOutEffect>,
+    window_asks: Vec<crate::chrome::WindowAsk>,
+    renderer_size: Pixels,
+    maximised: bool,
+    frame_scenes: Vec<(crate::frame::paint::Plane, scene_render::WidgetId, scene_marks::Scene, bool)>,
+    frame_wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
+    brand_art: Option<scene_marks::ArtId>,
     pub popout_drawn: u64,
     popout_chrome: Option<Chrome>,
     battle_pressed: Option<(app_state::details::DetailId, crate::details::battle::Hit)>,
@@ -761,6 +767,12 @@ impl Shell {
             naval_hover_key: None,
             lent: None,
             popout_asks: Vec::new(),
+            window_asks: Vec::new(),
+            renderer_size: [0, 0],
+            maximised: false,
+            frame_scenes: Vec::new(),
+            frame_wants: Vec::new(),
+            brand_art: None,
             popout_drawn: 0,
             popout_chrome: None,
             battle_pressed: None,
@@ -1332,6 +1344,7 @@ impl Shell {
         }
         self.details_pass(location);
         self.passes.end(Pass::Details);
+        self.paint_frame(dt);
         if let Some(target) = target {
             let map_clip = self.map_clip();
             self.draw(target, map_clip, analytics);
@@ -1447,6 +1460,9 @@ impl Shell {
                 (*rec == shown_rec.id && *branch == shown_branch.id && progress.hours > 0 && progress.hours_baked < progress.hours)
                     .then(|| progress.hourly().clamp(0.0, 1.0) as f32)
             }),
+            text: &*self.text,
+            brand: self.brand_art,
+            maximised: self.maximised,
         };
         let zoom = zoom(self.app.settings().value());
         self.drawn_zoom = zoom;
@@ -1537,6 +1553,7 @@ impl Shell {
                     }
                 }
                 Act::Lifted(lifted) => lift = Some(lifted),
+                Act::Window(ask) => self.window_asks.push(ask),
                 Act::Announce(text) => {
                     self.announcement = Some(text);
                     self.redraw = true;
@@ -1638,6 +1655,7 @@ impl Shell {
             }, move |why| Done::Art(crate::art::Done::Read { token, result: Err(why), cpu_ns: 0 }));
         }
         let mut wanted_handles = self.dashboard.wanted_art();
+        wanted_handles.extend(self.frame_wants.iter().cloned());
         wanted_handles.extend(self.leaders.wanted_art());
         wanted_handles.extend(self.tables.wanted_art());
         wanted_handles.extend(self.army.wanted_art());
@@ -2460,6 +2478,7 @@ impl Shell {
         let table_windows = if shown { self.tables.order(self.app.details(), size) } else { Vec::new() };
         let army_windows = if shown { self.army.order(self.app.details(), size) } else { Vec::new() };
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
+        let page = analytics.then(|| self.main_pixels()).flatten();
         let ppp = self.pixels_per_point;
         let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
@@ -2513,7 +2532,7 @@ impl Shell {
                 panes.push(Pane::Layered { widget, clip, body, front });
             }
         }
-        let layers = crate::details::stacked(analytics, map_pass, panes, Some(&mut self.chrome));
+        let layers = crate::details::stacked(page, map_pass, panes, Some(&mut self.chrome));
         let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers };
         let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
         if let Err(why) = drawn {
@@ -2554,6 +2573,93 @@ impl Shell {
 
     pub fn take_popout(&mut self) -> Vec<app_state::map::PopOutEffect> {
         std::mem::take(&mut self.popout_asks)
+    }
+
+    pub fn take_window_asks(&mut self) -> Vec<crate::chrome::WindowAsk> {
+        std::mem::take(&mut self.window_asks)
+    }
+
+    pub fn window_maximised(&mut self, maximised: bool) {
+        if self.maximised != maximised {
+            self.maximised = maximised;
+            self.redraw = true;
+        }
+    }
+
+    fn main_pixels(&self) -> Option<crate::headless::draw::PixelClip> {
+        let (frame, _) = self.chrome.frame();
+        let main = frame.laid.as_ref()?.main;
+        let area = pixels(egui::Rect::from_min_max(egui::pos2(main.x0, main.y0), egui::pos2(main.x1, main.y1)), self.pixels_per_point);
+        (area.width() >= 1.0 && area.height() >= 1.0).then(|| crate::headless::draw::PixelClip { x: area.x0.max(0.0) as u32, y: area.y0.max(0.0) as u32, width: area.width() as u32, height: area.height() as u32 })
+    }
+
+    fn paint_frame(&mut self, dt: f64) {
+        use crate::frame::paint::{Painter, Plane};
+        if self.brand_art.is_none()
+            && let Some(image) = crate::brand::mark()
+        {
+            let id = self.art.reserve();
+            let rgba: Vec<u8> = image.pixels.iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect();
+            let queue = self.gpu.queue().clone();
+            if self.renderer.set_art(&queue, id, "brand mark", image.size[0] as u32, image.size[1] as u32, &rgba).is_ok() {
+                self.brand_art = Some(id);
+            }
+        }
+        let c = self.chrome.kit().c.clone();
+        let keep = if self.look.reduced || dt <= 0.0 { 0.0 } else { (-dt * f64::from(c.line_ease_ratio)).exp() };
+        let follow = (f64::from(c.line_follow_ahead_ratio), f64::from(c.line_follow_behind_ratio));
+        let least = f64::from(c.line_zoom_min_hours_count);
+        let (moving, view) = {
+            let (_, model) = self.chrome.frame();
+            let timeline = model.and_then(|model| model.timeline.clone());
+            (timeline.is_some(), timeline)
+        };
+        let mut easing = false;
+        if moving && let Some(timeline) = &view {
+            easing = self.chrome.frame_mut().ease(timeline, keep, least, follow);
+        }
+        if easing {
+            self.redraw = true;
+        }
+        let tier = self.renderer.tier();
+        let s = self.pixels_per_point;
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+        let (frame, model) = self.chrome.frame();
+        let (Some(laid), Some(model)) = (frame.laid.clone(), model) else { return };
+        let view = model.timeline.as_ref().map(|timeline| frame.view(timeline));
+        let painter = Painter { laid: &laid, model, look: &frame.look, view, cx: &cx, c: &c, s, tier };
+        let peeking = laid.peeking;
+        let mut wants = Vec::new();
+        let mut built = Vec::with_capacity(Plane::ALL.len());
+        for &plane in Plane::ALL {
+            let (build, art) = painter.build(plane);
+            wants.extend(art);
+            built.push((plane, build));
+        }
+        let full = scene_marks::Rect::new(0.0, 0.0, self.size[0] as f32, self.size[1] as f32);
+        for (plane, build) in built {
+            let layer = plane.layer(peeking);
+            let at = match self.frame_scenes.iter().position(|(held, ..)| *held == plane) {
+                Some(at) => at,
+                None => {
+                    let Ok(id) = self.renderer.add_widget(scene_render::Placement { rect: full, layer }) else { continue };
+                    self.frame_scenes.push((plane, id, scene_marks::Scene::new(), peeking));
+                    self.frame_scenes.len() - 1
+                }
+            };
+            let (_, id, scene, was) = &mut self.frame_scenes[at];
+            if *was != peeking || self.renderer_size != self.size {
+                let _ = self.renderer.set_placement(*id, scene_render::Placement { rect: full, layer });
+                *was = peeking;
+            }
+            scene.reconcile(build, scene_marks::Fades::NONE);
+            let patch = scene.patch();
+            if !patch.is_empty() && let Err(why) = self.renderer.apply(*id, &patch) {
+                self.post(About::Fact(FRAME.into()), why.to_string(), Dismissal::ByUser);
+            }
+        }
+        self.renderer_size = self.size;
+        self.frame_wants = wants;
     }
 
     pub fn popout_reply(&mut self, event: app_state::map::PopOutEvent) {
