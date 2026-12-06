@@ -360,6 +360,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let geometry = Geometry::of(c, tl, frame.view(timeline), timeline.position);
         let knob = geometry.knob_rect(c, tl, 1.0);
         responses.push((Ctl::Date, ui.interact(egui_rect(knob), id_of(Ctl::Date), sense(Ctl::Date))));
+        timeline_marks(ui, kit, timeline, tl, &geometry);
     }
     if let Some(rail) = rail(&laid, c.rail_width) {
         responses.push((Ctl::Rail, ui.interact(egui_rect(rail), id_of(Ctl::Rail), sense(Ctl::Rail)).on_hover_cursor(egui::CursorIcon::ResizeHorizontal)));
@@ -437,6 +438,26 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         ctx.request_repaint();
     }
     frame.look = look;
+}
+
+fn timeline_marks(ui: &egui::Ui, kit: &Kit, timeline: &super::Timeline, tl: Rect, geometry: &Geometry) {
+    let c = &kit.c;
+    let (left, right) = (geometry.left, geometry.right);
+    let reach = super::half(c.line_gap_height.max(c.line_mark_width));
+    for (k, (a, z, text)) in timeline.marks.iter().enumerate() {
+        let (x0, x1) = (geometry.scale.x(*a), geometry.scale.x(*z));
+        if x1 < left || x0 > right {
+            continue;
+        }
+        let (x0, x1) = (x0.clamp(left, right), x1.clamp(left, right));
+        let at = Rect::new(tl.x0 + x0 - reach, tl.y0 + c.line_base_y - reach, tl.x0 + x1 + reach, tl.y0 + c.line_base_y + reach);
+        let response = ui.interact(egui_rect(at), egui::Id::new(("frame timeline mark", k)), egui::Sense::hover());
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(Role::Label);
+            node.set_label(text.as_str());
+        });
+        let _ = kit_ui::on_hover_tooltip(response, kit, text, true);
+    }
 }
 
 fn enabled(model: &Model, ctl: Ctl) -> bool {
