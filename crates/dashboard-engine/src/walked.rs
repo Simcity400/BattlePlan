@@ -57,7 +57,7 @@ impl Walks {
     fn step(&self, walk: &mut Walk) {
         let (first, _) = walk.stretch;
         walk.at += 1;
-        walk.fold.hour(&Hour::new(walk.at, walk.at == first, &[], &[], &[]));
+        walk.fold.hour(&Hour::without_tables(walk.at, walk.at == first));
         walk.fold.settle();
         self.hours.fetch_add(1, Ordering::Relaxed);
     }

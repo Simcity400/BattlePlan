@@ -775,9 +775,7 @@ impl DesignQuery {
 
 #[cfg(test)]
 mod tests {
-    use replay_columnar::manifest::Status;
     use replay_data::rows::{CountryAppearanceRow, CountryLinkRow, CountryRow, FactionMemberRow, FactionRow, LexicalTokenRow, PoliticalPartyRow, PoliticsRow, Recorded, StateRow, TagNameRow, VariantDefinitionRow};
-    use replay_recording::cells::TableReader;
     use widget_core::model::Paint;
 
     use super::*;
@@ -859,20 +857,7 @@ mod tests {
             snapshot(synthetic, TableId::VariantDefinitions, &variants(hour));
         });
         let inputs: Vec<Input> = HOLDER_TABLES.into_iter().chain(INPUTS).collect();
-        let mut readers: Vec<TableReader> = inputs
-            .iter()
-            .map(|input| {
-                let columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
-                let mut reader = TableReader::new(&held, 0, input.table, Some(&columns)).unwrap();
-                if input.keyed {
-                    reader.index_keys();
-                }
-                reader.seek(&held, 0).unwrap();
-                reader
-            })
-            .collect();
-        let map: Vec<usize> = (0..readers.len()).collect();
-        let mut before: Vec<Option<Status>> = vec![None; readers.len()];
+        let mut cursor = held.cursor(0, &inputs);
         let mut identities = Identities::default();
         identities.known(0, 1_000);
         for (index, tag) in (0..).zip(["KRR", "MNN", "PQQ"]) {
@@ -882,12 +867,7 @@ mod tests {
         let mut designs = Designs::new(Arc::new(names()), Arc::clone(&definitions), HOLDER_TABLES.len());
         let mut out = Vec::new();
         for hour in 0..HOURS {
-            if hour > 0 {
-                for reader in &mut readers {
-                    assert!(reader.step(&held).unwrap());
-                }
-            }
-            let at = Hour::new(i32::try_from(hour).unwrap(), hour == 0, &readers, &map, &before);
+            let at = cursor.at(hour as i32, hour == 0);
             holders.update(&at.input(0), &at.input(1), at.hour, &identities);
             let changed = designs.changes(&at, hour == 0);
             let read = [SUFFIXED, OWN_NAME, ORIGIN, NO_TOKEN, UNDEFINED, ORIGINAL_TAG, NO_APPEARANCE].map(|variant| {
@@ -896,9 +876,6 @@ mod tests {
                 (variant, design)
             });
             out.push((changed, read.to_vec()));
-            for (b, r) in before.iter_mut().zip(&readers) {
-                *b = Some(r.status());
-            }
         }
         out
     }

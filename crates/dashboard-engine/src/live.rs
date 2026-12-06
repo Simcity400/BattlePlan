@@ -3,9 +3,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use dataset::country_series::CountrySeries;
-pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Recorded, Revision, Standing};
+pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Revision, Standing};
 use dataset::{ Instance, Registration, State};
-pub use replay_recording::columnar_frames::Recording;
 use timeline::Quality;
 use views::{Scope, Slice};
 

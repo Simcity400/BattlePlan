@@ -14,7 +14,6 @@ use replay_data::event_feed_rows::{
     EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedScriptChange, EventFeedSource,
     decisions::{DecisionChange, Operation, TARGETED_TIMED, TIMED},
 };
-use replay_columnar::store::Store;
 use replay_data::rows::{CountryAppearanceRow, FeedEventRow, PoliticalPartyRow, Recorded, TableId, TagNameRow};
 use replay_journal::synthetic::Synthetic;
 use timeline::Span;
@@ -528,17 +527,7 @@ fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     dataset_fixtures::shapes::property(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, 16).unwrap();
 }
 
-fn stores(hours: u32, mut write: impl FnMut(&mut Synthetic, u32), seen: &mut dyn FnMut(&Store, i32)) {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"feed log take-up", 0), |_| {});
-    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
-    let mut synthetic = Synthetic::new(1, 0).unwrap();
-    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-        write(&mut synthetic, ordinal);
-        let recorded = ordinal < hours;
-        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
-    }
-}
+use replay_journal::synthetic::stores;
 
 fn log_taken_up_after(dataset: &'static StreamDataset, hours: u32, write: fn(&mut Synthetic, u32), stop: Option<usize>) -> Vec<(i32, Vec<u8>)> {
     let facts = Facts::default();
@@ -560,7 +549,7 @@ fn log_taken_up_after(dataset: &'static StreamDataset, hours: u32, write: fn(&mu
     let mut held: Option<(Listings, Vec<_>)> = None;
     let mut recorded = 0usize;
     let mut took = Vec::new();
-    stores(hours, write, &mut |store, hour| {
+    stores(hours, write, |store, hour| {
         let first = recorded == 0;
         let rebuilt = first || inputs.is_none();
         let mut resumed = false;

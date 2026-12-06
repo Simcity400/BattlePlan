@@ -1,8 +1,7 @@
 use super::*;
-use crate::{columnar_file::HourWriter, fixtures};
+use crate::synthetic::JournalStore;
 use replay_frame::frame::{DecodedFrame, FrameDecoder, FrameEncoder, TableSegment};
 use replay_data::rows::{CountryRow, DivisionRow, ResearchInputRow, RowCodec, TableRows, sample_extended_table, tables};
-use replay_columnar::{envelope, writer::Work};
 use std::{cell::RefCell, sync::Arc};
 
 thread_local! {
@@ -28,7 +27,7 @@ fn written(hour: &FrameHour) {
 }
 
 struct Applied {
-    writer: HourWriter<std::io::Cursor<Vec<u8>>>,
+    writer: JournalStore,
     tables: Vec<TableId>,
     mode: CaptureMode,
     running: bool,
@@ -36,7 +35,7 @@ struct Applied {
 
 impl Applied {
     fn new(tables: &[TableId], mode: CaptureMode) -> Self {
-        Self { writer: fixtures::writer(recorder_derive::writers(), fixtures::identity(b"native frame", mode.byte()), |_| {}), tables: tables.to_vec(), mode, running: false }
+        Self { writer: JournalStore::new(recorder_derive::writers()), tables: tables.to_vec(), mode, running: false }
     }
 
     fn cut(&mut self) {
@@ -45,12 +44,19 @@ impl Applied {
 
     fn hour(&mut self, input: &FrameInput, prepared: &FrameHour) -> DecodedFrame {
         if !self.running {
-            self.writer.start_run(input.branch, envelope::epoch::START, input.hour).unwrap();
+            self.writer.begin(input.hour);
             self.running = true;
         }
         let sections: Vec<u8> = prepared.sections().flat_map(|(_, bytes)| bytes.iter().copied()).collect();
-        self.writer.hour(&prepared.manifest, &sections).unwrap();
-        let mut frame = self.writer.frame(&self.tables, (input.branch, input.hour), self.mode).unwrap();
+        let store = self.writer.apply(&prepared.manifest, &sections);
+        let mut frame = replay_frame::frame::stored_frame(self.tables.iter().map(|&table| (table, store.view(table.index()))), (input.branch, input.hour), self.mode, replay_data::FORMAT_VERSION).unwrap();
+        for &table in &self.tables {
+            let view = store.view(table.index());
+            if matches!(view.status(), replay_columnar::manifest::Status::Complete) {
+                let held = std::mem::replace(&mut frame.tables[table.index()], replay_frame::frame::not_selected());
+                frame.tables[table.index()] = held.with_sampled_at(view.sampled_at());
+            }
+        }
         let columns: Vec<usize> = replay_recording::schema::schema().unwrap().iter().map(Vec::len).collect();
         let manifest = replay_columnar::manifest::Manifest::read(&prepared.manifest, &columns).unwrap();
         frame.metrics.total_ns = manifest.total_ns;
@@ -176,6 +182,62 @@ impl Lanes for Threads {
             }
             job();
         });
+    }
+}
+
+use replay_columnar::{state::{Column, Table}, restart::Last};
+
+struct RestartState {
+    bytes: Vec<u8>,
+    ids: Vec<u32>,
+}
+
+fn referenced_ids(table: &Table, refusal: Option<u32>) -> io::Result<Vec<u32>> {
+    let mut ids = Vec::new();
+    if let Some(id) = refusal {
+        engine_allocation::reserve(&mut ids, 1)?;
+        ids.push(id);
+    }
+    for column in 0..table.kinds().count() {
+        if let Some(Column::Bytes(texts)) = table.column(column) {
+            for slot in table.live().ones() {
+                if table.recorded(column, slot)
+                    && let Some(&id) = texts.get(slot as usize)
+                {
+                    engine_allocation::reserve(&mut ids, 1)?;
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    Ok(ids)
+}
+
+impl FrameWriter {
+    fn restart(&mut self) -> io::Result<(Vec<Box<[u8]>>, Vec<RestartState>)> {
+        if self.poisoned {
+            return Err(invalid("A failed hour ended this columnar run"));
+        }
+        if self.pending {
+            return Err(invalid("A restart follows the last hour's commit"));
+        }
+        let mut tables = Vec::new();
+        engine_allocation::reserve(&mut tables, self.tables.len())?;
+        for writer in &self.tables {
+            let mut ids = referenced_ids(writer.table(), writer.acquisition().refusal)?;
+            if let Some(Last::Apart(apart, _)) = writer.last() {
+                let more = referenced_ids(apart, None)?;
+                engine_allocation::reserve(&mut ids, more.len())?;
+                ids.extend(more);
+            }
+            tables.push(RestartState {
+                bytes: writer.restart()?,
+                ids,
+            });
+        }
+        let appends = self.dictionary.slice_from(self.since_restart_from)?;
+        self.since_restart_from = self.dictionary.len() as u32;
+        Ok((appends, tables))
     }
 }
 
@@ -678,10 +740,6 @@ fn complete_tables_in_their_held_order_walk_to_the_row_recordings_views() {
     paths.check(4, hour(2..=22, |_| 500, 900_000));
     paths.check(5, hour(2..=22, |id| i64::from(id % 3), 900_000));
     paths.check(6, hour(2..=22, |id| i64::from(id % 3), 900_000));
-}
-
-fn works(writer: &FrameWriter) -> Vec<Work> {
-    writer.tables().iter().map(TableWriter::work).collect()
 }
 
 struct Converters {

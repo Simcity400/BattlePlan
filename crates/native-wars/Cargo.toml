@@ -29,8 +29,6 @@ widget-timeline.workspace = true
 dataset-fixtures.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
-recorder-derive-framework.workspace = true
-replay-columnar.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }
 timeline.workspace = true
 

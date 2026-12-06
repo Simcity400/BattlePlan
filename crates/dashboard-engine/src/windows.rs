@@ -5,7 +5,7 @@ use std::sync::Arc;
 use dataset::chart_read::{self, Read};
 use dataset::fold::refusal_of;
 use dataset::level::{Bucket, Held, RECORDED, Sum, bucket_of, bucket_start};
-use dataset::live::{GAP, Walked};
+use dataset::live::GAP;
 use dataset::stream::Dark;
 use dataset::Instance;
 use replay_columnar::manifest::Status;
@@ -23,6 +23,11 @@ pub struct Coverage {
     pub recorded: u32,
     pub unrecorded: u32,
     pub gap: u32,
+}
+
+pub struct Walked {
+    pub first: BTreeMap<u64, Held>,
+    pub hours: Vec<(i32, Vec<(u64, Held)>)>,
 }
 
 pub type Shut = (BTreeMap<u64, Bucket>, Coverage);

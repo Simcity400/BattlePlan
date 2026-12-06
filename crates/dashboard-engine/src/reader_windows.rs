@@ -6,7 +6,7 @@ use dataset::chart_read::{self, Changes};
 use dataset::country_series::{CountrySeries, Key, Part, Said};
 use dataset::fold::{Holding, Seed};
 use dataset::level::{Held, RECORDED, bucket_start};
-use dataset::live::Walked;
+use crate::windows::Walked;
 use dataset::stream::{Dark, Kind, Reading};
 use dataset::{Instance, Registration};
 use recorder_forms::back::{self, Route};
@@ -182,8 +182,8 @@ impl Buckets for FromForm<'_> {
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
         let Some(timeline) = self.timeline(from, through)? else { return Err(format!("{} was cancelled", self.name)) };
         self.on.counted(2, 0, 0);
-        let (first, hours, state) = chart_read::walked_of(&timeline, from, through);
-        Ok(Walked { first, hours, state, standing: recording::Standing::Complete })
+        let (first, hours, _) = chart_read::walked_of(&timeline, from, through);
+        Ok(Walked { first, hours })
     }
 }
 
@@ -231,8 +231,8 @@ impl Buckets for FromWalk<'_> {
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
         let timeline = self.timeline(from, through)?;
-        let (first, hours, state) = chart_read::walked_of(&timeline, from, through);
-        Ok(Walked { first, hours, state, standing: recording::Standing::Complete })
+        let (first, hours, _) = chart_read::walked_of(&timeline, from, through);
+        Ok(Walked { first, hours })
     }
 }
 
@@ -740,8 +740,8 @@ impl Buckets for FromReader<'_> {
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
         let Some(timeline) = self.timeline(from, through)? else { return Err(format!("{} was cancelled", self.cells.instance)) };
         self.on.counted(2, 0, 0);
-        let (first, hours, state) = chart_read::walked_of(&timeline, from, through);
-        Ok(Walked { first, hours, state, standing: recording::Standing::Complete })
+        let (first, hours, _) = chart_read::walked_of(&timeline, from, through);
+        Ok(Walked { first, hours })
     }
 }
 

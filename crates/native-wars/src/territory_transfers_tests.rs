@@ -491,17 +491,7 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
 
 type Taken = Vec<(i32, Vec<u8>, Vec<(u128, Vec<u8>)>)>;
 
-fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
-    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"territory take-up", 0), |_| {});
-    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
-    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
-    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
-        write(&mut synthetic, ordinal);
-        let recorded = ordinal < hours;
-        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
-    }
-}
+use replay_journal::synthetic::stores;
 
 fn transfers_taken_up_after(hours: u32, write: impl Fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Taken {
     use dataset::fold::{self, Hour};
@@ -526,7 +516,7 @@ fn transfers_taken_up_after(hours: u32, write: impl Fn(&mut replay_journal::synt
     let mut held: Option<(Listings, Vec<_>)> = None;
     let mut recorded = 0usize;
     let mut took = Vec::new();
-    stores(hours, write, &mut |store, hour| {
+    stores(hours, write, |store, hour| {
         let first = recorded == 0;
         let rebuilt = first || inputs.is_none();
         let mut resumed = false;

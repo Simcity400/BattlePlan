@@ -19,8 +19,6 @@ recording-facts.workspace = true
 recording-identities.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
-replay-lanes.workspace = true
-replay-recording.workspace = true
 scene-marks.workspace = true
 timeline.workspace = true
 unheld.workspace = true
@@ -42,10 +40,8 @@ catalogue.workspace = true
 content-reader-layers.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
-native-diplomacy.workspace = true
 native-world.workspace = true
 proptest.workspace = true
-recorder-derive-framework.workspace = true
 recording-format.workspace = true
 recording-writer.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }

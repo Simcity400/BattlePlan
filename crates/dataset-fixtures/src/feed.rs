@@ -2,8 +2,7 @@ use std::ops::RangeInclusive;
 
 use dataset::fold::{HOLDER_TABLES, Holders, column};
 use dataset::testing::Campaign;
-use dataset::{Fold, Hour, Instance, Registration, Seed, Stream};
-use replay_recording::cells::TableReader;
+use dataset::{Fold, Instance, Registration, Seed, Stream};
 
 pub(crate) enum Folding {
     Chain(Box<dyn Fold>),
@@ -60,36 +59,19 @@ pub(crate) fn feed(campaign: &Campaign, registration: Registration, instance: &I
         fields.sort_unstable();
         fields
     }).collect();
-    let map: Vec<_> = (0..inputs.len()).collect();
     let holder_map: Option<Vec<_>> = HOLDER_TABLES.iter().map(|h| inputs.iter().position(|input| {
         h.table == input.table && (!h.keyed || input.keyed) && h.columns.iter().all(|c| input.columns.contains(c))
     })).collect();
     let mut holders = Holders::default();
-    let mut readers = Vec::<TableReader>::new();
+    let mut cursor = None;
     let mut stretch = None;
     for hour in start..=*hours.end() {
         let index = stretches.partition_point(|&(_, _, last)| last < hour);
-        if let Some(&(run, a, _)) = stretches.get(index).filter(|&&(_, a, _)| a <= hour) {
+        if let Some(&(run, _, _)) = stretches.get(index).filter(|&&(_, a, _)| a <= hour) {
             let fresh = stretch != Some(index);
-            let before = if fresh {
-                let base = campaign.recording.run(run).expect("fixture run").first_hour;
-                let ordinal = u32::try_from(i64::from(hour) - i64::from(base)).expect("fixture hour in run");
-                readers = inputs.iter().zip(&fields).map(|(input, fields)| {
-                    let mut reader = TableReader::new(&campaign.recording, run, input.table, Some(fields)).expect("fixture table");
-                    if input.keyed { reader.index_keys(); }
-                    reader.seek(&campaign.recording, ordinal).expect("fixture hour");
-                    reader
-                }).collect();
-                vec![None; readers.len()]
-            } else {
-                let before = readers.iter().map(|reader| Some(reader.status())).collect();
-                for reader in &mut readers {
-                    assert!(reader.step(&campaign.recording).expect("fixture table reads"), "fixture stretch starting at {a} ended before {hour}");
-                }
-                before
-            };
+            if fresh { cursor = Some(campaign.recording.cursor(run, inputs)); }
             stretch = Some(index);
-            let at = Hour::new(hour, fresh, &readers, &map, &before).projecting(&fields);
+            let at = cursor.as_mut().expect("fixture stretch").at(hour, fresh).projecting(&fields);
             let at = if let Some(indices) = &holder_map {
                 holders.update(&at.input(indices[0]), &at.input(indices[1]), hour, &campaign.facts.identities);
                 at.lending(&holders)

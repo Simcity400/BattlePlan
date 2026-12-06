@@ -6,7 +6,6 @@ use replay_columnar::state::Kind;
 use replay_data::codec::invalid_static;
 use replay_data::rows::{Field, List, NativeValue, Opaque, TableId};
 use replay_columnar::store::Store;
-use replay_recording::cells::{TableReader, list_column};
 use scene_style::ColourRole;
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Reason, Text, TextValue};
@@ -133,17 +132,12 @@ pub trait Fold: Send {
 }
 
 #[derive(Clone, Copy)]
-enum Tables<'a> {
-    Readers(&'a [TableReader]),
-    Store(&'a [StoreInput], &'a Store),
-}
-
-#[derive(Clone, Copy)]
 pub struct Hour<'a> {
     pub hour: i32,
     pub fresh: bool,
     pub resumed: bool,
-    tables: Tables<'a>,
+    inputs: &'a [StoreInput],
+    store: Option<&'a Store>,
     map: &'a [usize],
     before: &'a [Option<Status>],
     holders: Option<&'a Holders>,
@@ -151,12 +145,12 @@ pub struct Hour<'a> {
 }
 
 impl<'a> Hour<'a> {
-    pub fn new(hour: i32, fresh: bool, readers: &'a [TableReader], map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, resumed: false, tables: Tables::Readers(readers), map, before, holders: None, fields: None }
+    pub fn stored(hour: i32, fresh: bool, inputs: &'a [StoreInput], store: &'a Store, map: &'a [usize], before: &'a [Option<Status>]) -> Self {
+        Self { hour, fresh, resumed: false, inputs, store: Some(store), map, before, holders: None, fields: None }
     }
 
-    pub fn stored(hour: i32, fresh: bool, inputs: &'a [StoreInput], store: &'a Store, map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, resumed: false, tables: Tables::Store(inputs, store), map, before, holders: None, fields: None }
+    pub fn without_tables(hour: i32, fresh: bool) -> Self {
+        Self { hour, fresh, resumed: false, inputs: &[], store: None, map: &[], before: &[], holders: None, fields: None }
     }
 
     pub fn resuming(self) -> Self {
@@ -181,10 +175,7 @@ impl<'a> Hour<'a> {
 
     pub fn input(&self, at: usize) -> In<'a> {
         let shared = self.map[at];
-        let src = match self.tables {
-            Tables::Readers(readers) => Source::Reader(&readers[shared]),
-            Tables::Store(inputs, store) => Source::Store(&inputs[shared], store),
-        };
+        let src = Source { input: &self.inputs[shared], store: self.store.expect("an hour with inputs holds their store") };
         In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), resumed: src.resumed(), fields: self.fields.map(|fields| fields[at].as_slice()) }
     }
 }
@@ -288,14 +279,14 @@ impl<'a> In<'a> {
     }
 
     pub fn list(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
-        self.kind(column, list_column, "a list");
+        self.kind(column, |k| matches!(k, Kind::U32List | Kind::U64List | Kind::Opaque), "a list");
         self.src.view().list(column, slot)
     }
 
     pub fn opaque<T: NativeValue>(&self, column: usize, slot: u32) -> Option<std::io::Result<T>> {
         self.kind(column, |kind| kind == Kind::Opaque, "an opaque value");
         let bytes = self.src.view().list(column, slot)?;
-        Some(T::from_field(Field::Opaque(Opaque::Encoded(bytes, self.src.format()))))
+        Some(T::from_field(Field::Opaque(Opaque::Encoded(bytes, replay_data::FORMAT_VERSION))))
     }
 
     pub fn u32s(&self, column: usize, slot: u32) -> Option<std::io::Result<Vec<u32>>> {
