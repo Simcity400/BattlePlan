@@ -108,7 +108,7 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
         EVENT => "Event",
         war_windows::FACTION => "Faction",
         war_windows::CONTRIBUTOR => "War Contribution",
-        war_windows::LOSSES => "Army Losses by Month",
+        war_windows::LOSSES => native_land::losses_months_view::DEFAULT.title,
         DECISION => "Decision",
         other => return super::drill::title(other),
     })
@@ -730,6 +730,11 @@ mod tests {
         }
         assert!(readers.follow(&details).is_empty());
         assert_eq!(reader.interest_held(), before, "closing every window leaves no interest of theirs");
+    }
+
+    #[test]
+    fn a_window_opened_from_a_widget_is_titled_as_the_widget_is() {
+        assert_eq!(title(war_windows::LOSSES), Some(native_land::losses_months_view::DEFAULT.title));
     }
 
     #[test]
