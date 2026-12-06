@@ -250,7 +250,7 @@ impl Family for Breakdown {
 
 fn verb_label(model: &BreakdownModel) -> String {
     let spec = &model.spec.0;
-    facts::measure_words(spec.noun.as_deref().or(spec.unit.as_deref()), &spec.label)
+    facts::measure_words(spec.unit.as_deref(), &spec.label)
 }
 
 fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
@@ -299,8 +299,9 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
     let hour = Some(model.hour);
     match target {
         Piece::Whole => {
-            let mut rows = vec![figure_row(model, &spec.whole)];
-            let note = facts::missing_reason(&spec.whole).or_else(|| facts::lower(&spec.whole)).map(str::to_owned);
+            let whole = layout::shown_whole(model, &layout.level);
+            let mut rows = vec![figure_row(model, whole)];
+            let note = facts::missing_reason(whole).or_else(|| facts::lower(whole)).map(str::to_owned);
             if let Some(n) = note {
                 rows.push(TipRow::new("", TipValue::Text(n)));
             }
