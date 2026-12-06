@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use scene_marks::{Color, Corners, Key, Point, Rect, Stamp, Tween};
-use widget_core::fit::{Priority, Slot, allocate, sample_widest_with, use_alt_for_group_with};
+use widget_core::fit::{Priority, Slot, allocate, sample_widest_with};
 use widget_core::stamp::{row_stamp, unchanged};
 use widget_core::value::Text;
 use widget_core::{Look, Shown, TextValue, Value};
@@ -65,8 +65,7 @@ pub fn steady(c: &Ctx2<'_, '_>, pm: &BreakdownModel, i: usize) -> bool {
     n == descendants(&pm.rows, c.cols.parent, j) && (0..=n).all(|m| unchanged(Some((t, top + m)), Some((&pm.rows, j + m)), None))
 }
 
-#[expect(clippy::too_many_arguments, reason = "list area carries its column geometry for cache validation alongside row placement")]
-pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], columns: (f32, f32, f32, f32), use_tags: bool, prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Spoken)) -> (ListArea, Vec<Entry>) {
+pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], columns: (f32, f32, f32, f32), prior: Option<&mut Prior<'_>>, steady_too: impl Fn(&BreakdownModel) -> bool, mut place: impl FnMut(&Line) -> (Vec<Mark>, Spoken)) -> (ListArea, Vec<Entry>) {
     let mut tops = Vec::with_capacity(lines.len());
     let mut y = 0.0;
     for l in lines {
@@ -78,7 +77,7 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], columns: (f32, f32, f3
     let scroll = c.state.list.scroll.clamp(0.0, (extent - viewport).max(0.0));
     let (pm, mut old, settled) = match prior {
         Some(p) if p.same => {
-            let same_columns = p.layout.list.as_ref().is_some_and(|l| l.columns == columns && l.use_tags == use_tags);
+            let same_columns = p.layout.list.as_ref().is_some_and(|l| l.columns == columns);
             (Some(p.model), p.layout.list.as_mut().map(|l| std::mem::take(&mut l.rows)).unwrap_or_default(), p.layout.composition == c.composition() && same_columns)
         }
         _ => (None, Vec::new(), false),
@@ -123,22 +122,7 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], columns: (f32, f32, f3
     }
     let entries = lines.iter().zip(&tops).map(|(l, span)| Entry { piece: l.piece.clone(), name: name_at(c, l), span: *span, node: None }).collect();
     let pieces = lines.iter().map(|l| l.piece.clone()).collect();
-    (ListArea { rect, extent, scroll, tops, pieces, rows, columns, use_tags }, entries)
-}
-
-pub fn in_view(lines: &[Line], viewport: f32, scroll: f32) -> Vec<Line> {
-    let extent: f32 = lines.iter().map(|l| l.height).sum();
-    let scroll = scroll.clamp(0.0, (extent - viewport.max(0.0)).max(0.0));
-    let mut y = 0.0;
-    lines
-        .iter()
-        .filter(|l| {
-            let top = y;
-            y += l.height;
-            top + l.height > scroll && top < scroll + viewport
-        })
-        .cloned()
-        .collect()
+    (ListArea { rect, extent, scroll, tops, pieces, rows, columns }, entries)
 }
 
 pub fn rows_below(c: &Ctx2<'_, '_>, i: usize) -> usize {
@@ -174,7 +158,6 @@ pub struct Columns {
     pub value_w: f32,
     pub share_x: f32,
     pub share_w: f32,
-    pub use_tags: bool,
 }
 
 pub fn expanded(c: &Ctx2<'_, '_>, visible_rows: usize, narrow: bool) -> Vec<bool> {
@@ -393,46 +376,8 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let value_x = bar_x + bar_w + gap;
     let share_x = if narrow { value_x + value_w } else { value_x + value_w + gap };
 
-    let in_view = in_view(&lines, rect.height(), c.state.list.scroll);
-    let use_tags = use_alt_for_group_with(
-        &in_view,
-        sample,
-        |line| {
-            let Some(i) = line.row else { return 0 };
-            if facts::country_of(t, &c.cols, i).is_none() {
-                return 0;
-            }
-            t.cell(i, c.cols.name).text().and_then(TextValue::text).map_or(0, |s| s.as_str().len()) + usize::from(line.depth)
-        },
-        |line| {
-            let i = line.row?;
-            let _ = facts::country_of(t, &c.cols, i)?;
-            let tv = t.cell(i, c.cols.name).text()?;
-            let f = facts::name_of(tv);
-            if f.look.is_missing() {
-                return Some(true);
-            }
-            let indent = match line.depth {
-                0 => 0.0,
-                1 => st.parts_child_indent,
-                _ => st.parts_item_indent,
-            };
-            let has_art = facts::art_of(t, &c.cols, i).is_some() && !narrow && line.depth < 1 + 1;
-            let lead = if has_art {
-                st.flag_w + st.flag_gap
-            } else if line.depth == 0 {
-                st.parts_swatch + st.parts_swatch_gap
-            } else {
-                0.0
-            };
-            let font = if line.depth > 1 { &item_style } else { &name_style };
-            let room = (name_w - indent - lead).max(0.0);
-            Some(cx.text.width(&f.drawn, font) <= room)
-        },
-    );
-
-    let cols = Columns { band_x0: rect.x0, band_x1: rect.x1, name_x, name_w, bar_x, bar_w, value_x, value_w, share_x, share_w, use_tags };
-    let (list, mut entries) = area(c, rect, &lines, (name_w, bar_w, value_w, share_w), use_tags, prior, |pm| parts_max(pm) == max, |line| part_row(c, line, &cols, (max, next_max), narrow));
+    let cols = Columns { band_x0: rect.x0, band_x1: rect.x1, name_x, name_w, bar_x, bar_w, value_x, value_w, share_x, share_w };
+    let (list, mut entries) = area(c, rect, &lines, (name_w, bar_w, value_w, share_w), prior, |pm| parts_max(pm) == max, |line| part_row(c, line, &cols, (max, next_max), narrow));
     entries.insert(0, Entry { piece: Piece::Whole, name: label(&c.model.spec.0.label), span: (0.0, 0.0), node: Some((total.figure, whole_spoken(c))) });
     if c.whole.unsplit.is_some() {
         let mut m = Vec::new();
@@ -534,8 +479,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
         x = sw.x1 + st.parts_swatch_gap;
     }
     let font = if line.depth > 1 { st.item_font } else { st.name_font };
-    let tag = (!name.look.is_missing()).then(|| facts::country_of(&c.model.rows, &c.cols, i)).flatten();
-    let nt = cx.fit_group_label(&name.drawn, tag, g.use_tags, font, (g.name_x + g.name_w - x).max(0.0));
+    let nt = cx.fit_label(&name.drawn, font, (g.name_x + g.name_w - x).max(0.0));
     let name_ink = if name.look.is_missing() || line.depth > 1 { ink.secondary } else { ink.primary };
     marks.push(text_mark(k("name"), x, 0.0, h, nt, name_ink));
     shown(&mut marks, &subject, "name", name.look);

@@ -2619,7 +2619,7 @@ fn a_bar_part_takes_the_pointer_over_the_full_height_of_its_row() {
 }
 
 #[test]
-fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overflows() {
+fn paired_bars_keep_every_country_name_and_shorten_one_that_overflows_never_to_its_tag() {
     let kit = Kit::new();
     let uk = "United Kingdom";
     let long = "Democratic Republic of the Very Long Federation Name";
@@ -2630,7 +2630,6 @@ fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overfl
     let l = layout_of(&kit, &fitting, None, 404.0, 200.0);
     assert!(l.geo.name_w >= kit.styles.bars.paired_name_narrow, "paired name column keeps at least its narrow width: {}", l.geo.name_w);
     assert_eq!(l.geo.gutter_left, kit.styles.bars.paired_value_narrow, "short values keep the narrow value column, so the sides line up");
-    assert!(!l.geo.use_tags, "when every country fits, keep full names");
     let uk_drawn: String = l.visible[0]
         .marks
         .iter()
@@ -2650,7 +2649,6 @@ fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overfl
     let overflow = b2.build().unwrap();
 
     let l2 = layout_of(&kit, &overflow, None, 404.0, 200.0);
-    assert!(l2.geo.use_tags, "one overflowing country switches country group to tags");
     let drawn_of = |key: &str| -> String {
         let row = l2.visible.iter().find(|r| r.key == RowKey::from(key)).unwrap();
         row.marks
@@ -2663,9 +2661,10 @@ fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overfl
             })
             .expect("label drawn")
     };
-    assert_eq!(drawn_of("uk"), "ENG", "group consistency switches all tagged countries to their tags");
-    assert_eq!(drawn_of("long"), "DRC", "overflowing country draws its tag, never an ellipsis");
-    assert!(drawn_of("untagged").ends_with('\u{2026}'), "untagged row keeps ellipsis fallback");
+    assert_eq!(drawn_of("uk"), uk, "a country that fits keeps its name beside one that overflows");
+    let shortened = drawn_of("long");
+    assert!(shortened.ends_with('\u{2026}') && long.starts_with(shortened.trim_end_matches('\u{2026}')), "an overflowing country keeps the start of its name, never its tag: {shortened}");
+    assert!(drawn_of("untagged").ends_with('\u{2026}'), "a row with no tag shortens the same way");
 
     let long_row = l2.visible.iter().find(|r| r.key == RowKey::from("long")).unwrap();
     assert_eq!(long_row.spoken.name, long, "accessible name remains the full country name");
@@ -2693,7 +2692,7 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
 }
 
 #[test]
-fn a_pair_too_long_for_its_row_draws_its_short_label_never_an_ellipsis_and_is_no_country() {
+fn a_pair_too_long_for_its_row_keeps_the_start_of_its_names_never_its_tags_and_is_no_country() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Operatives", Format::Integer);
     b.row("AUS>PNG", who("Australia → Papua New Guinea", 1), known(3)).short("AUS → PNG");
@@ -2710,7 +2709,11 @@ fn a_pair_too_long_for_its_row_draws_its_short_label_never_an_ellipsis_and_is_no
             })
         })
         .collect();
-    assert_eq!(drawn, ["AUS → PNG", "ISR → SYR"], "the pairs switch to their short labels together");
+    assert_eq!(drawn.len(), 2);
+    for (shown, full) in drawn.iter().zip(["Australia → Papua New Guinea", "Israel → Syria"]) {
+        assert!(full.starts_with(shown.trim_end_matches('\u{2026}')), "a pair keeps its names, shortened at the end if it must be, never its tags: {shown}");
+    }
+    assert!(drawn[0].ends_with('\u{2026}'), "the long pair is shortened: {}", drawn[0]);
     assert_eq!(l.visible[0].spoken.name, "Australia → Papua New Guinea", "the full pair stays the accessible name");
     assert!(m.rows.column(crate::col::COUNTRY).is_none_or(|c| m.rows.cell(0, c).text().is_none()), "a short label is not a country to show");
 }
