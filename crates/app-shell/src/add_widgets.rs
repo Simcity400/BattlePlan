@@ -33,10 +33,17 @@ pub const NOTHING_ON_PAGE: &str = "No Widgets On This Page Yet";
 pub const ADD: &str = "Add";
 pub const LIST: &str = "List";
 pub const GALLERY: &str = "Gallery";
+const ONE: &str = "1";
 const TWO: &str = "2";
 const THREE: &str = "3";
+pub const ONE_PER_ROW: &str = "One Per Row";
 pub const TWO_PER_ROW: &str = "Two Per Row";
 pub const THREE_PER_ROW: &str = "Three Per Row";
+pub const NEEDS_WIDER: &str = "Needs A Wider Window";
+pub const MAP_STILL: &str = "Still Picture";
+pub const MAP_LIVE_ON_PAGE: &str = "the map draws live once it is on the page";
+pub const MAP_DRAWING: &str = "Drawing The Map…";
+pub const MAP_NO_STILL: &str = "No Map Picture";
 const MAP_LABEL: &str = "Map";
 const SHOWN_VIEWS: usize = 3;
 
@@ -252,22 +259,81 @@ fn flashing(at: Option<f64>, now: f64, ms: u32) -> bool {
     at.is_some_and(|at| now - at < f64::from(ms) / 1000.0)
 }
 
-pub fn columns(chosen: GalleryColumns, width: f32, kit: &Kit) -> usize {
-    let wanted = match chosen {
+fn wanted(chosen: GalleryColumns) -> usize {
+    match chosen {
         GalleryColumns::Two => 2,
         GalleryColumns::Three => 3,
-    };
+    }
+}
+
+pub fn fitting(width: f32, kit: &Kit) -> usize {
     let c = &kit.c;
     let room = width - c.catalogue_gallery_pad - c.catalogue_gallery_pad + c.catalogue_gallery_gap_x;
-    let fits = (room / (c.catalogue_tile_min_width + c.catalogue_gallery_gap_x)).floor().max(1.0) as usize;
-    wanted.min(fits)
+    (room / (c.catalogue_tile_min_width + c.catalogue_gallery_gap_x)).floor().max(1.0) as usize
+}
+
+pub fn columns(chosen: GalleryColumns, width: f32, kit: &Kit) -> usize {
+    wanted(chosen).min(fitting(width, kit))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnFace {
+    pub text: &'static str,
+    pub name: &'static str,
+    pub choice: Option<GalleryColumns>,
+    pub fits: bool,
+    pub shown: bool,
+}
+
+pub fn column_faces(chosen: GalleryColumns, fits: usize) -> Vec<ColumnFace> {
+    let shown = wanted(chosen).min(fits);
+    let one = (fits < 2).then_some(ColumnFace { text: ONE, name: ONE_PER_ROW, choice: None, fits: true, shown: true });
+    one.into_iter()
+        .chain([(TWO, TWO_PER_ROW, GalleryColumns::Two), (THREE, THREE_PER_ROW, GalleryColumns::Three)].map(|(text, name, choice)| {
+            let count = wanted(choice);
+            ColumnFace { text, name, choice: Some(choice), fits: count <= fits, shown: count == shown }
+        }))
+        .collect()
 }
 
 fn inside(rect: egui::Rect, view: egui::Rect) -> bool {
     rect.width() >= 1.0 && rect.height() >= 1.0 && view.contains_rect(rect)
 }
 
-pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option<&ViewRef>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
+pub(crate) fn search_id() -> Id {
+    Id::new("picker query")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MapStill {
+    Drawing,
+    Shown { texture: egui::TextureId, size: [u32; 2], hour: i32 },
+    Failed(String),
+}
+
+impl MapStill {
+    pub fn caption(&self) -> String {
+        match self {
+            MapStill::Drawing => MAP_DRAWING.to_owned(),
+            MapStill::Shown { hour, .. } => format!("{MAP_STILL} · {} · {MAP_LIVE_ON_PAGE}", widget_core::date::format_date_time(*hour)),
+            MapStill::Failed(why) => format!("{MAP_NO_STILL}: {why}"),
+        }
+    }
+}
+
+pub struct Offer<'a> {
+    pub unavailable: &'a BTreeMap<ViewRef, String>,
+    pub map: Option<&'a MapStill>,
+}
+
+fn cover_uv(image: [u32; 2], frame: Vec2) -> egui::Rect {
+    let (image, frame) = (image[0].max(1) as f32 / image[1].max(1) as f32, frame.x.max(1.0) / frame.y.max(1.0));
+    let (w, h) = if image > frame { (frame / image, 1.0) } else { (1.0, image / frame) };
+    egui::Rect::from_center_size(egui::pos2(0.5, 0.5), Vec2::new(w, h))
+}
+
+pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option<&ViewRef>, offer: &Offer<'_>, acts: &mut Vec<Act>) {
+    let unavailable = offer.unavailable;
     let id = Id::new("add widgets");
     let session_id = id.with("session");
     let viewport = ctx.content_rect();
@@ -299,16 +365,12 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     }
     let slot = |kind: &str| all.iter().position(|card| card.kind == kind).map_or(0, |at| u32::try_from(at + 1).unwrap_or(u32::MAX));
 
-    let search_id = Id::new("picker query");
+    let search_id = search_id();
     let mut events: Vec<PagesEvent> = Vec::new();
     let mut close = false;
     let mut flash: Option<String> = None;
     let mut ready_flash: Option<PresetId> = None;
     let mut chosen_look = look;
-    let typing_elsewhere = ctx.memory(|memory| memory.focused().is_some_and(|focused| focused != search_id && egui::text_edit::TextEditState::load(ctx, focused).is_some()));
-    if !typing_elsewhere && !ctx.memory(|memory| memory.has_focus(search_id)) && ctx.input(|input| input.key_pressed(egui::Key::Slash) && !input.modifiers.ctrl && !input.modifiers.alt) {
-        ctx.memory_mut(|memory| memory.request_focus(search_id));
-    }
     if searching && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         events.push(PagesEvent::Query(String::new()));
     }
@@ -319,8 +381,10 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     let tile_key = |kind: &str| id.with(("tile", kind));
     let body_key = id.with("body");
     let mut typed: Option<String> = None;
+    let mut layer = None;
     let out = crate::menu::modal(ctx, kit, &config, |m| m.boxed(whole, |m| {
         let c = m.kit.c;
+        layer = Some(m.ui.layer_id());
         if shape.side {
             let side = Style { size: Size { width: length(c.catalogue_side_width), height: auto() }, padding: pad(c.catalogue_side_pad_x, c.catalogue_side_pad_y), flex_shrink: 0.0, ..column(1.0) };
             let radius = m.kit.tokens.radius.get(c.catalogue_radius);
@@ -363,12 +427,15 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                 m.label(&crumb(query, &filter), TypeRole::BodyStrong, c.overlay_ink, false);
                 m.row(c.catalogue_switch_gap, |m| {
                     if gallery {
-                        let picked = switch(m, id.with("columns"), &[(None, TWO), (None, THREE)], &[TWO_PER_ROW, THREE_PER_ROW], usize::from(look.columns == GalleryColumns::Three));
-                        if let Some(at) = picked {
-                            chosen_look.columns = if at == 0 { GalleryColumns::Two } else { GalleryColumns::Three };
+                        let held = column_faces(look.columns, fitting(shape.main, &m.kit));
+                        let faces: Vec<Face<'_>> = held.iter().map(|face| Face { icon: None, text: face.text, name: face.name, fits: face.fits }).collect();
+                        let shown = held.iter().position(|face| face.shown).unwrap_or(0);
+                        if let Some(choice) = switch(m, id.with("columns"), &faces, shown).and_then(|at| held[at].choice) {
+                            chosen_look.columns = choice;
                         }
                     }
-                    let picked = switch(m, id.with("look"), &[(Some(Icon::List), ""), (Some(Icon::Grid), "")], &[LIST, GALLERY], usize::from(gallery));
+                    let faces = [Face { icon: Some(Icon::List), text: "", name: LIST, fits: true }, Face { icon: Some(Icon::Grid), text: "", name: GALLERY, fits: true }];
+                    let picked = switch(m, id.with("look"), &faces, usize::from(gallery));
                     if let Some(at) = picked {
                         chosen_look.look = if at == 0 { CatalogueLook::List } else { CatalogueLook::Gallery };
                     }
@@ -409,7 +476,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                                     m.boxed(Style { align_items: AlignItems::FLEX_START, ..row(c.catalogue_gallery_gap_x) }, |m| {
                                         for card in line {
                                             let ticked = added_kind.as_deref() == Some(card.kind);
-                                            if tile(m, id.with(("tile add", card.kind)), tile_key(card.kind), card, query, card.placed(placed), Vec2::new(width, preview), ticked, unavailable) {
+                                            if tile(m, id.with(("tile add", card.kind)), tile_key(card.kind), card, query, card.placed(placed), Vec2::new(width, preview), ticked, offer) {
                                                 events.push(PagesEvent::Add(card.first(unavailable).view.clone()));
                                                 flash = Some(card.kind.to_owned());
                                             }
@@ -457,7 +524,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                         let width = shape.main - shape.list - c.catalogue_details_pad - c.catalogue_details_pad;
                         let tall = (width * c.catalogue_preview_ratio).min((height - c.catalogue_details_pad - c.catalogue_details_pad) * c.catalogue_preview_max_ratio).floor();
                         if let (Some(card), Some(view)) = (selected, selected_view) {
-                            let did = details_pane(m, id, preview_key, card, view, catalogue, unavailable, card.placed(placed), readied.as_ref(), Vec2::new(width, tall));
+                            let did = details_pane(m, id, preview_key, card, view, catalogue, offer, card.placed(placed), readied.as_ref(), Vec2::new(width, tall));
                             events.extend(did.events);
                             if did.added {
                                 flash = Some(card.kind.to_owned());
@@ -485,6 +552,25 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     }
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|data| data.insert_temp(previews_id(), Shown { previews: live, pass }));
+    if let (Some(MapStill::Shown { texture, size, .. }), Some(layer)) = (offer.map, layer) {
+        let painter = ctx.layer_painter(layer);
+        let inset = kit.c.control_stroke;
+        let paint = |rect: egui::Rect, clip: egui::Rect| {
+            let rect = rect.shrink(inset);
+            painter.with_clip_rect(clip).image(*texture, rect, cover_uv(*size, rect.size()), egui::Color32::WHITE);
+        };
+        if gallery {
+            if let Some(view) = out.rect_of(body_key) {
+                for card in shown.iter().filter(|card| card.available(unavailable) && card.views[0].map) {
+                    if let Some(rect) = out.whole_rect_of(tile_key(card.kind)).filter(|rect| rect.intersects(view)) {
+                        paint(rect, view);
+                    }
+                }
+            }
+        } else if let (Some(_), Some(rect)) = (selected_view.filter(|view| shape.details && addable(view, unavailable) && view.map), out.rect_of(preview_key)) {
+            paint(rect, rect);
+        }
+    }
 
     if let Some(text) = typed {
         if !matches!(filter, Filter::OnPage) && query.trim().is_empty() {
@@ -518,29 +604,38 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     }
 }
 
-fn switch(m: &mut Menu<'_>, id: Id, faces: &[(Option<Icon>, &str)], names: &[&str], selected: usize) -> Option<usize> {
+struct Face<'a> {
+    icon: Option<Icon>,
+    text: &'a str,
+    name: &'a str,
+    fits: bool,
+}
+
+fn switch(m: &mut Menu<'_>, id: Id, faces: &[Face<'_>], selected: usize) -> Option<usize> {
     let c = m.kit.c;
     let chip = m.kit.tokens.radius.get(c.chip_radius);
     let mut chosen = None;
     let track = m.add(Style { padding: pad(c.tab_track_pad, c.tab_track_pad), ..row(c.tab_gap) }, Kind::Fill { role: c.tab_track_band, radius: chip, opacity: 1.0 });
     m.inside(track, |m| {
-        for (at, (icon, text)) in faces.iter().enumerate() {
+        for (at, face) in faces.iter().enumerate() {
             let on = at == selected;
             let style = Style { size: Size { width: length(c.catalogue_switch_width), height: length(c.catalogue_switch_height) }, ..centred(row(0.0)) };
             let (response, ()) = m.hit(id.with(at), Look::Segment { selected: on }, Sense::click(), style, |m, _| {
                 let ink = if on { c.tab_selected_ink } else { c.tab_ink };
-                match icon {
-                    Some(icon) => m.icon(*icon, c.catalogue_switch_glyph_size, ink, false),
-                    None => m.text(text, c.tab_font, ink),
+                match face.icon {
+                    Some(icon) => m.icon(icon, c.catalogue_switch_glyph_size, ink, !face.fits),
+                    None => {
+                        m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: face.text.to_owned(), role: c.tab_font, ink, lines: Lines::One, dim: !face.fits });
+                    }
                 }
             });
-            let name = names.get(at).copied().unwrap_or(text);
             response.widget_info(|| {
-                let mut info = WidgetInfo::labeled(WidgetType::Button, true, name);
+                let mut info = WidgetInfo::labeled(WidgetType::Button, face.fits, face.name);
                 info.selected = on.then_some(true);
                 info
             });
-            if crate::components::on_hover_tooltip(response, &m.kit, name, false).clicked() && !on {
+            let tip = if face.fits { face.name.to_owned() } else { format!("{} · {NEEDS_WIDER}", face.name) };
+            if crate::components::on_hover_tooltip(response, &m.kit, &tip, false).clicked() && face.fits && !on {
                 chosen = Some(at);
             }
         }
@@ -549,16 +644,19 @@ fn switch(m: &mut Menu<'_>, id: Id, faces: &[(Option<Icon>, &str)], names: &[&st
 }
 
 #[expect(clippy::too_many_arguments, reason = "a gallery tile draws its kind, the query marks, its page count and its preview slot")]
-fn tile(m: &mut Menu<'_>, id: Id, key: Id, card: &Card<'_>, query: &str, placed: usize, size: Vec2, ticked: bool, unavailable: &BTreeMap<ViewRef, String>) -> bool {
+fn tile(m: &mut Menu<'_>, id: Id, key: Id, card: &Card<'_>, query: &str, placed: usize, size: Vec2, ticked: bool, offer: &Offer<'_>) -> bool {
     let c = m.kit.c;
-    let available = card.available(unavailable);
+    let available = card.available(offer.unavailable);
+    let still = offer.map.filter(|_| card.views[0].map);
     let control = m.kit.tokens.radius.get(c.control_radius);
     let mut added = false;
     m.boxed(Style { size: Size { width: length(size.x), height: auto() }, ..column(c.catalogue_tile_gap) }, |m| {
         let face = Style { size: sq(size.x, size.y), ..centred(column(c.catalogue_section_gap)) };
         if available {
             let at = m.keyed(key, face, Kind::Shape { fill: Some(c.row_hover_band), line: Some(c.control_line), radius: control, corners: Corners::ROUND });
-            m.inside(at, |m| m.icon(card.glyph(), c.catalogue_preview_glyph_size, c.overlay_quiet_ink, false));
+            if !matches!(still, Some(MapStill::Shown { .. })) {
+                m.inside(at, |m| m.icon(card.glyph(), c.catalogue_preview_glyph_size, c.overlay_quiet_ink, false));
+            }
         } else {
             let at = m.keyed(key, face, Kind::Hatch { radius: control });
             m.inside(at, |m| m.text(NOT_IN_RECORDING, TypeRole::LabelStrong, c.warning_ink));
@@ -573,6 +671,9 @@ fn tile(m: &mut Menu<'_>, id: Id, key: Id, card: &Card<'_>, query: &str, placed:
                         m.text(&note, TypeRole::LabelStrong, c.catalogue_mark_ink);
                     }
                 });
+                if let Some(still) = still.filter(|_| available) {
+                    m.note(&still.caption());
+                }
             });
             if available {
                 let add = m.button_as(id, ButtonKind::Secondary, ButtonSize::Small, Some(if ticked { Icon::Check } else { Icon::Plus }), ADD, true);
@@ -713,19 +814,26 @@ struct DetailsDid {
 }
 
 #[expect(clippy::too_many_arguments, reason = "the details pane shows one card's chosen view, its ready-mades and the preview slot the dashboard fills")]
-fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view: &ViewEntry, catalogue: &Catalogue, unavailable: &BTreeMap<ViewRef, String>, placed: usize, readied: Option<&PresetId>, preview: Vec2) -> DetailsDid {
+fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view: &ViewEntry, catalogue: &Catalogue, offer: &Offer<'_>, placed: usize, readied: Option<&PresetId>, preview: Vec2) -> DetailsDid {
     let c = m.kit.c;
+    let unavailable = offer.unavailable;
     let mut did = DetailsDid { events: Vec::new(), added: false, readied: None };
     let why = unavailable.get(&view.view);
+    let still = offer.map.filter(|_| view.map && why.is_none());
     let control = m.kit.tokens.radius.get(c.control_radius);
     let slot = Style { size: sq(preview.x, preview.y), flex_shrink: 0.0, ..centred(column(c.catalogue_section_gap)) };
     let at = m.keyed(preview_key, slot, Kind::Shape { fill: Some(c.row_hover_band), line: Some(c.control_line), radius: control, corners: Corners::ROUND });
     m.inside(at, |m| {
-        m.icon(card.glyph(), c.catalogue_preview_glyph_size, c.overlay_quiet_ink, false);
+        if !matches!(still, Some(MapStill::Shown { .. })) {
+            m.icon(card.glyph(), c.catalogue_preview_glyph_size, c.overlay_quiet_ink, false);
+        }
         if why.is_some() {
             m.text(NOT_IN_RECORDING, TypeRole::Label, c.warning_ink);
         }
     });
+    if let Some(still) = still {
+        m.note(&still.caption());
+    }
     m.row(c.catalogue_title_gap, |m| {
         m.text(card.title, c.heading_font, c.overlay_ink);
         m.text(card.category, TypeRole::Body, c.overlay_quiet_ink);
@@ -877,5 +985,27 @@ mod tests {
         let opened: BTreeSet<PlacementId> = [PlacementId(3)].into();
         assert_eq!(newest(&opened, &placements), Some(PlacementId(12)));
         assert_eq!(newest(&[3, 9, 12].map(PlacementId).into(), &placements), None);
+    }
+
+    #[test]
+    fn a_map_still_covers_its_frame_and_says_why_it_is_not_live() {
+        let wide = super::cover_uv([960, 540], egui::vec2(400.0, 400.0));
+        assert!((wide.width() - 0.5625).abs() < 1e-4 && (wide.height() - 1.0).abs() < 1e-4 && (wide.center().x - 0.5).abs() < 1e-4, "{wide:?}");
+        let tall = super::cover_uv([960, 540], egui::vec2(800.0, 300.0));
+        assert!((tall.width() - 1.0).abs() < 1e-4 && tall.height() < 1.0, "{tall:?}");
+        let shown = super::MapStill::Shown { texture: egui::TextureId::default(), size: [960, 540], hour: 0 };
+        assert!(shown.caption().starts_with(super::MAP_STILL) && shown.caption().ends_with(super::MAP_LIVE_ON_PAGE));
+        assert!(super::MapStill::Failed("the map is still loading".into()).caption().contains("the map is still loading"));
+    }
+
+    #[test]
+    fn the_column_switch_shows_the_columns_drawn_and_holds_back_what_does_not_fit() {
+        use app_state::settings::GalleryColumns::{Three, Two};
+        let seen = |chosen, fits| super::column_faces(chosen, fits).iter().map(|face| (face.text, face.fits, face.shown)).collect::<Vec<_>>();
+        assert_eq!(seen(Three, 3), [("2", true, false), ("3", true, true)]);
+        assert_eq!(seen(Three, 2), [("2", true, true), ("3", false, false)], "three chosen but two fit: two is what is drawn, and three can't be chosen");
+        assert_eq!(seen(Three, 1), [("1", true, true), ("2", false, false), ("3", false, false)], "one column is named even though it is never a choice");
+        assert_eq!(seen(Two, 1), seen(Three, 1));
+        assert_eq!(super::column_faces(Three, 1)[0].choice, None);
     }
 }

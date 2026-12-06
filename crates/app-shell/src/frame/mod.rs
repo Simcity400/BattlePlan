@@ -194,13 +194,17 @@ pub struct Bar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageActions {
     None,
-    View,
+    View { narrow: bool },
     Arranging { reset: bool },
 }
 
 impl PageActions {
     pub fn arranging(self) -> bool {
         matches!(self, PageActions::Arranging { .. })
+    }
+
+    pub fn held_back(self, ctl: Ctl) -> Option<&'static str> {
+        (ctl == Ctl::Edit && self == PageActions::View { narrow: true }).then_some(app_state::layout::WIDEN_TO_EDIT)
     }
 }
 

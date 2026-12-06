@@ -7,6 +7,7 @@ struct Lights {
     colours: array<vec4f, 4>,
     pattern: vec4f,
     ink: vec4f,
+    image: vec4f,
 };
 
 struct Pass {
@@ -47,10 +48,22 @@ fn erf_approx(x: f32) -> f32 {
     return s - s / (r * r);
 }
 
+fn cover(uv: vec2f, page: f32, image: f32) -> vec2f {
+    if page > image {
+        return vec2f(uv.x, (uv.y - 0.5) * image / page + 0.5);
+    }
+    return vec2f((uv.x - 0.5) * page / image + 0.5, uv.y);
+}
+
 @fragment
 fn generate(v: V) -> @location(0) vec4f {
     let p = v.uv * lights.page;
     var col = lights.canvas.rgb;
+    if lights.image.x > 0.5 {
+        let at = cover(v.uv, lights.page.x / max(lights.page.y, 1.0), lights.image.z);
+        let seen = textureSampleLevel(src, lin, at, 0.0);
+        col = mix(mix(lights.canvas.rgb, seen.rgb, seen.a), lights.canvas.rgb, lights.image.y);
+    }
     for (var i = 0u; i < lights.count; i = i + 1u) {
         let r = lights.rects[i];
         let c = (r.xy + r.zw) * 0.5 * lights.page;

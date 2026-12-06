@@ -7,7 +7,7 @@ mod plates;
 
 pub use apply::{Buffer, PatchError};
 pub use art::ArtError;
-pub use backdrop::{BackdropSpec, Light, PassStats};
+pub use backdrop::{BackdropImage, BackdropSpec, Light, PassStats};
 pub use lens::{Bend, Lens, LensFill, Sheen, Specular};
 pub use plates::{Plate, ShellGlass};
 pub use scene_style::GlassTier;

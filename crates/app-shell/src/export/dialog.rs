@@ -633,14 +633,16 @@ fn preview_pane(m: &mut Menu<'_>, job: &Job, preview: Option<&Preview>, shown: &
         let frame = fit(room - Vec2::new(0.0, tools_room + c.popover_gap + c.button_small_height), size);
         let radius = m.kit.tokens.radius.get(c.control_radius);
         let sense = if whole { Sense::drag() } else { Sense::hover() };
+        let image = shown.preview.filter(|(_, drawn)| whole || u64::from(drawn[0]) * u64::from(size[1]) == u64::from(drawn[1]) * u64::from(size[0]));
         let (response, ()) = m.hit(Id::new("export preview frame"), Look::Bare, sense, Style { flex_direction: FlexDirection::Column, ..build::fixed(frame.x, frame.y) }, |m, _| {
-            if shown.preview.is_none() {
+            if image.is_none() {
                 m.add(Style { flex_grow: 1.0, ..Default::default() }, Kind::Hatch { radius });
             }
         });
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, PREVIEW));
-        if let Some((texture, _)) = shown.preview {
-            m.ui.painter().image(texture, response.rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        if let Some((texture, _)) = image {
+            let tint = if preview.is_some() { egui::Color32::WHITE } else { egui::Color32::WHITE.gamma_multiply(c.disabled_opacity) };
+            m.ui.painter().image(texture, response.rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
         }
         if whole {
             cropped(m, job, &response, acts);
