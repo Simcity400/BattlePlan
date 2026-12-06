@@ -50,6 +50,12 @@ fn wars(h: u32) -> Vec<(u32, u32, i32)> {
     if (30..45).contains(&h) {
         wars.extend([(0, 3, 30), (2, 3, 30)]);
     }
+    if (47..50).contains(&h) {
+        wars.extend([(0, 5, 47), (2, 5, 47)]);
+    }
+    if h >= 60 {
+        wars.extend([(0, 3, 60), (2, 3, 60)]);
+    }
     wars
 }
 
@@ -239,7 +245,8 @@ fn war_labels_name_each_war_from_its_goal_and_countries_and_keep_its_capitulatio
     assert!(fallen.table.rows().iter().all(|row| !row.key.as_str().starts_with("c:10.0")), "a country capitulates only in the wars it fought");
     let later = at(70);
     assert!(text(cell(later, "w:10.0", "label")).is_some() && text(cell(later, "w:30.0", "label")).is_some(), "a war keeps its label after it ends and across a gap");
-    assert_eq!(text(cell(later, "w:55.0", "label")).as_deref(), Some("Y00-zq_red_adj claim on Vale Eleven"), "a war seen again after a gap is a new war");
+    assert!(later.table.position(&RowKey::from("w:55.0")).is_none(), "a war seen again after a gap or a load, holding a relation it held before, is the same war");
+    assert_eq!(text(cell(later, "w:60.0", "label")).as_deref(), Some("Y00-zq_red_adj against Y03-zq_red_adj"), "a war between the same countries that began after it is another war, though named alike");
     assert_eq!(later.table.rows().iter().filter(|row| row.key.as_str().starts_with("c:")).count(), 1, "a capitulation dated before its identity was seen again is not counted twice");
     assert_eq!(hours.get(&52).map(|state| state.table.len()), Some(at(49).table.len()), "a gap changes no label");
 
@@ -262,7 +269,7 @@ fn war_labels_number_capitulations_first_seen_in_one_hour_alike_whichever_order_
 }
 
 #[test]
-fn war_participants_follow_each_wars_sides_and_start_anew_after_a_gap() {
+fn war_participants_follow_each_wars_sides_and_the_same_war_after_a_gap() {
     let history = dataset_fixtures::history(&campaign(ORDINARY), Registration::Stream(&HISTORY), &history_instance());
     let open = |h: i32| -> BTreeSet<(String, u32, i64)> { history.at(h).open.iter().map(|run| (war_history::war_of(run.lane).text(), war_history::run_slot(run.key), run.id)).collect() };
     let war = |name: &str, members: &[(u32, i64)]| members.iter().map(|&(slot, side)| (name.to_owned(), slot, side)).collect::<BTreeSet<_>>();
@@ -272,11 +279,13 @@ fn war_participants_follow_each_wars_sides_and_start_anew_after_a_gap() {
     assert_eq!(open(35), both, "a second war has its own lane");
     assert_eq!(open(46), war("10.0", &[(0, 0), (1, 0), (4, 0), (2, 1)]), "an ended war's runs end");
     assert!(history.at(52).dark.is_some(), "a recording gap is dark");
-    assert_eq!(open(60), war("55.0", &[(0, 0), (1, 0), (4, 0), (2, 1)]), "after a gap the war is followed anew");
+    assert_eq!(open(58), war("10.0", &[(0, 0), (1, 0), (4, 0), (2, 1)]), "after a gap the war that holds the same relations is the same war");
+    let later: BTreeSet<_> = war("10.0", &[(0, 0), (1, 0), (4, 0), (2, 1)]).union(&war("60.0", &[(0, 0), (3, 1)])).cloned().collect();
+    assert_eq!(open(60), later, "a war between countries that fought before the gap, begun after it, is another war");
     let ended = history.runs().iter().find(|run| war_history::war_of(run.lane).text() == "30.0" && war_history::run_slot(run.key) == 3).unwrap();
     assert_eq!((ended.start, ended.end, ended.unseen), (30, Some(44), false), "a war's end seen in the recording is seen");
     let cut = history.runs().iter().find(|run| war_history::war_of(run.lane).text() == "10.0" && war_history::run_slot(run.key) == 0).unwrap();
-    assert!(cut.unseen, "a war cut by a gap ends unseen");
+    assert!(cut.unseen && cut.end == Some(49), "a war's run cut by a gap ends unseen, and the war's next run begins after it");
 }
 
 #[test]
@@ -351,18 +360,19 @@ fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_colou
     };
 
     let wars = project(&GANTT, Vec::new());
-    for war in ["war:10.0", "war:30.0", "war:55.0"] {
+    for war in ["war:10.0", "war:30.0", "war:60.0"] {
         let at = wars.lanes.position(&RowKey::from(war)).unwrap_or_else(|| panic!("{war} has a lane"));
         assert_eq!(kind_of(&wars.lanes.rows()[at]), Some(Kind::Group));
     }
+    assert!(wars.lanes.position(&RowKey::from("war:55.0")).is_none(), "a war fought across a gap is one lane");
     assert_eq!(lane_text(&wars, "war:10.0", L::Name).as_deref(), Some("Y00-zq_red_adj claim on Vale Eleven"), "a war is shown by its name");
     let opens = |key: &str| widget_timeline::opens_of(&wars.lanes.rows()[wars.lanes.position(&RowKey::from(key)).unwrap()]);
-    assert_eq!((opens("war:55.0"), opens("war:10.0")), (Some(widget_timeline::Opens::Open), Some(widget_timeline::Opens::Closed)), "the war being fought opens; ended wars wait closed");
+    assert_eq!((opens("war:10.0"), opens("war:30.0")), (Some(widget_timeline::Opens::Open), Some(widget_timeline::Opens::Closed)), "the war being fought opens; ended wars wait closed");
     assert_eq!(crate::war_histories::opened(&[false, false]), [true, true], "with no war being fought, every war opens rather than leaving closed rows");
     assert_eq!(crate::war_histories::opened(&[true, false, true]), [true, false, true]);
-    assert!(lane_text(&wars, "war:55.0", L::Sub).is_some_and(|text| text.ends_with("\u{2013} Ongoing")), "{:?}", lane_text(&wars, "war:55.0", L::Sub));
-    assert!(lane_text(&wars, "war:10.0", L::Sub).is_some_and(|text| text.contains("Last Recorded")), "a war cut by a gap was last recorded, not ended");
-    assert!(["war:10.0", "war:30.0", "war:55.0"].iter().all(|war| lane_text(&wars, war, L::Outcome).is_none() && lane_text(&wars, war, L::Pair).is_none()), "a war's row is its name and dates");
+    assert!(lane_text(&wars, "war:10.0", L::Sub).is_some_and(|text| text.ends_with("\u{2013} Ongoing")), "the war fought across the gap is ongoing: {:?}", lane_text(&wars, "war:10.0", L::Sub));
+    assert!(lane_text(&wars, "war:47.0", L::Sub).is_some_and(|text| text.contains("Last Recorded")), "a war cut by a gap and not seen after it was last recorded, not ended");
+    assert!(["war:10.0", "war:30.0", "war:60.0"].iter().all(|war| lane_text(&wars, war, L::Outcome).is_none() && lane_text(&wars, war, L::Pair).is_none()), "a war's row is its name and dates");
     let fall = wars.runs.row(&run_key("war:30.0", "cap:3@40")).expect("the capitulation is marked on the war");
     assert_eq!(fall.cells[R::Shape.at()], Cell::Int(1), "as a mark, not a span");
     assert!(fall.cells[R::Label.at()].text().and_then(TextValue::text).is_some_and(|t| t.as_str().starts_with("Yland 3 capitulated")), "its hover names who fell");
@@ -383,8 +393,8 @@ fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_colou
     assert!(at(&viewed, "war:10.0:0:c:Y04") < at(&viewed, "war:10.0:0:c:Y00"), "the chosen country leads its side in each war it fights");
 
     let countries = project(&COUNTRIES, Vec::new());
-    assert_eq!(lane_text(&countries, "country:c:Y00", L::Sub).as_deref(), Some("1 War Ongoing"));
-    assert_eq!(lane_text(&countries, "country:c:Y03", L::Sub).as_deref(), Some("1 War"));
+    assert_eq!(lane_text(&countries, "country:c:Y00", L::Sub).as_deref(), Some("2 Wars Ongoing"), "the war fought across the gap and the later war of the same name");
+    assert_eq!(lane_text(&countries, "country:c:Y03", L::Sub).as_deref(), Some("1 War Ongoing"), "Y03 fights the later war of the same name");
     let fought = countries.runs.row(&run_key("country:c:Y03", "30.0:30")).expect("a country's run in a war");
     assert_eq!(fought.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Y00-zq_red_adj against Y03-zq_red_adj"), "a country's run is named by its war");
     let defended = countries.runs.row(&run_key("country:c:Y02", "10.0:10")).expect("a defender's run");

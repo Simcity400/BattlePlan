@@ -353,16 +353,6 @@ pub struct Follow {
 }
 
 impl Follow {
-    pub fn reset(&mut self) {
-        self.open.clear();
-        self.view = None;
-    }
-
-    pub fn restart(&mut self) {
-        self.wars = 0;
-        self.reset();
-    }
-
     pub fn parts(first: u8) -> [u8; 2] {
         [first, first + 1]
     }
