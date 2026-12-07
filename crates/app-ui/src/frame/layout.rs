@@ -609,7 +609,7 @@ impl Builder<'_> {
             chip.style.flex_shrink = 0.0;
             right.push(chip);
         }
-        if let Some(worst) = bar.notices {
+        if let Some((worst, _)) = bar.notices {
             right.push(self.inked_ghost(Ctl::Notices, c.bar_ghost_size, false, (Icon::Alert, Ink::Notice(worst)), c.bar_icon_size));
         }
         let clear = c.caption_width * CAPTIONS as f32 - c.bar_pad_right;

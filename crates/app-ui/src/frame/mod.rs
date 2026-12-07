@@ -198,7 +198,7 @@ pub struct Bar {
     pub exporting: Option<ExportChip>,
     pub map_loading: bool,
     pub tools: Option<Tools>,
-    pub notices: Option<crate::components::Severity>,
+    pub notices: Option<(crate::components::Severity, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1532,7 +1532,10 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         exporting: export_chip(app),
         map_loading: location == Location::Map && shown.map_loading,
         tools: frame_tools(shown),
-        notices: notice_lines(app).first().map(|line| line.tone),
+        notices: {
+            let lines = notice_lines(app);
+            lines.first().map(|line| (line.tone, lines.len()))
+        },
     };
     Model {
         location,
