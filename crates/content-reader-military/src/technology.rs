@@ -583,6 +583,12 @@ pub struct FolderDefinition {
     pub available: Option<Vec<Item>>,
 }
 
+impl FolderDefinition {
+    pub fn shown(&self, dlcs: &std::collections::BTreeSet<String>) -> Option<bool> {
+        self.available.as_deref().map_or(Some(true), |items| content_reader_script::triggers::dlc_decided(items, dlcs))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Folders {
     pub folders: Vec<FolderDefinition>,
@@ -1242,6 +1248,29 @@ mod tests {
         assert!(folders[2].available.is_some());
         assert!(notes.iter().any(|(kind, note)| *kind == content_reader_parser::DiagnosticKind::Refused
             && note == "research folder infantry_folder is defined again; its first definition is used"));
+    }
+
+    #[test]
+    fn a_folder_shows_by_its_dlc_trigger_and_any_other_condition_stays_undecided() {
+        content_reader_script::test_game::enter();
+        let (folders, _) = parse_folders(
+            b"technology_folders = { plain = { ledger = army } armour_folder = { available = { NOT = { has_dlc = \"No Step Back\" } } } nsb_armour_folder = { available = { has_dlc = \"No Step Back\" } } special_forces_doctrine_folder = { available = { OR = { has_dlc = \"Arms Against Tyranny\" has_dlc = \"No Compromise, No Surrender\" } } } fixed = { available = { always = no } } scripted = { available = { has_country_flag = example } } }",
+            &KeyNames::default(),
+        )
+        .unwrap();
+        let dlcs: std::collections::BTreeSet<String> = ["No Step Back".to_owned(), "No Compromise, No Surrender".to_owned()].into();
+        let shown: Vec<(&str, Option<bool>)> = folders.iter().map(|f| (f.key.as_str(), f.shown(&dlcs))).collect();
+        assert_eq!(
+            shown,
+            [
+                ("plain", Some(true)),
+                ("armour_folder", Some(false)),
+                ("nsb_armour_folder", Some(true)),
+                ("special_forces_doctrine_folder", Some(true)),
+                ("fixed", Some(false)),
+                ("scripted", None),
+            ]
+        );
     }
 
     #[test]
