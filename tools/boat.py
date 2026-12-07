@@ -23,7 +23,7 @@ import uuid
 import zlib
 
 import ci
-from cache_warmer import hold_lock, write_json
+from build_state import git_directory, hold_lock, write_json
 
 TOOLS = Path(__file__).resolve().parent
 
@@ -236,10 +236,6 @@ def quick(vmid, *args):
     if event["exitCode"] and event.get("stderr"):
         say(event["stderr"].rstrip())
     return event["exitCode"], event.get("stdout") or ""
-
-
-def git(worktree, *args):
-    return subprocess.run(["git", "-C", str(worktree), *args], check=True, capture_output=True, text=True, creationflags=NO_CONSOLE).stdout.strip()
 
 
 class Lease:
@@ -738,11 +734,11 @@ def check_start():
 
 
 def run(argv):
-    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
+    root = git_directory("--show-toplevel").resolve()
     mode, cargo, out = arguments(argv, root)
     if mode == "test" and os.name != "nt":
         raise Refused("Boat compiles Windows tests; run this helper from Windows to execute them")
-    common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    common = git_directory("--git-common-dir")
     state = Path(os.environ.get("BOAT_STATE_DIR") or common / "boat").resolve()
     for folder in protected_folders():
         if root.is_relative_to(folder) or folder.is_relative_to(root):
