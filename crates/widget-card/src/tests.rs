@@ -584,8 +584,10 @@ fn a_dated_row_acts_at_its_own_date_and_a_row_with_a_detail_opens_it() {
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 3);
     assert!(intents.contains(&Intent::Seek { hour: HOUR - 720 }), "{intents:?}");
     let _ = p.key(&cx, Nav::Down, Mods::default(), 4);
-    assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:1"))), "the heading between is skipped");
-    let intents = p.key(&cx, Nav::Activate, Mods::default(), 5);
+    assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("__undated"))), "the heading between is a stop, as it folds its section");
+    let _ = p.key(&cx, Nav::Down, Mods::default(), 5);
+    assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:1"))));
+    let intents = p.key(&cx, Nav::Activate, Mods::default(), 6);
     assert!(intents.is_empty(), "an undated row has no date of its own to act at: {intents:?}");
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.item("p", text("Project")).detail("project:p");
@@ -1120,13 +1122,9 @@ proptest! {
                 continue;
             }
             let got = d.scene.hit(Point::new(w * fx, y)).and_then(|k| d.picture.target(k));
-            if p.kind == RowKind::Section {
-                prop_assert!(got.is_none(), "a heading is no target: {:?}", got);
-            } else {
-                match got {
-                    Some(Target::Body(CardTarget::Row(k))) => prop_assert_eq!(&k, &p.key),
-                    other => prop_assert!(false, "nothing hit at row {:?}: {:?}", p.key, other),
-                }
+            match got {
+                Some(Target::Body(CardTarget::Row(k))) => prop_assert_eq!(&k, &p.key, "a heading is its section's fold control, a row its own target"),
+                other => prop_assert!(false, "nothing hit at row {:?}: {:?}", p.key, other),
             }
         }
         for h in &d.layout.head.heroes {
@@ -1633,7 +1631,7 @@ fn special_projects_name_column_takes_slack_never_collapses_to_bare_ellipsis_and
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 390.0, 260.0);
     let cx = kit.cx();
-    let title_w = crate::draw::title_width(&d.layout.geo, (false, true), &cx);
+    let title_w = crate::draw::title_width(&d.layout.geo, false, &cx);
     assert!(title_w >= 100.0, "title column should reclaim slack from short columns, got {title_w}");
     let row = placed(&d.layout, "sp:1");
     let title_x = d.layout.geo.title_x(&cx);
@@ -1794,4 +1792,36 @@ fn a_partial_name_is_drawn_whole_with_the_amber_dot_after_it_and_its_reason_on_h
         assert!(tip.rows.iter().any(|r| r.label == "Name" && matches!(&r.value, TipValue::Partial { reason, .. } if reason == "Scripted name")), "{key}: {:?}", tip.rows);
     }
     assert!(dots("plain").is_empty(), "a whole name has no dot");
+}
+
+#[test]
+fn a_hairline_rule_sits_above_every_section_that_follows_content_and_a_folded_section_keeps_it() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &cx.styles.card;
+    let rule = |l: &CardLayout, key: &str| -> Option<Rect> {
+        placed(l, key).marks.iter().find_map(|mk| match mk {
+            crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.section_rule) => Some(*rect),
+            _ => None,
+        })
+    };
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.section("first", text("Traits"));
+    b.item("a", text("Brilliant Strategist"));
+    b.section("second", text("Trait Experience"));
+    b.item("b", text("Panzer Leader"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 420.0, 400.0);
+    assert_eq!(rule(&d.layout, "first"), None, "nothing above the first section, so no rule");
+    let below = rule(&d.layout, "second").expect("a rule between sections");
+    let slot = placed(&d.layout, "second").slot;
+    assert_eq!(below, Rect::new(slot.x0.round(), 0.0, slot.x1.round(), cx.hairline()), "one hairline across the content width, at the section's top, on whole pixels");
+
+    let headed = glance([known(412), known(1), known(2)], [known(400), known(1), known(2)]);
+    let d = draw(&kit, &headed, 640.0, 400.0);
+    let first = d.layout.visible.iter().find(|p| p.kind == RowKind::Section).expect("the glance holds a section");
+    assert!(rule(&d.layout, first.key.as_str()).is_some(), "the head counts as content above, so the first section is ruled off from it");
+
+    let folded = draw_with(&kit, &cx, &m, None, &CardState::default().toggled(&RowKey::from("second")), Rect::new(0.0, 0.0, 420.0, 400.0));
+    assert!(rule(&folded.layout, "second").is_some(), "a folded section keeps its rule");
 }

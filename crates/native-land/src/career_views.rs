@@ -52,7 +52,9 @@ const DOSSIER_READS: &[Read] = &[
 ];
 
 pub const TRAITS_SECTION: &str = "traits";
-pub const BADGE_FONT: &str = "hoi_30header";
+pub const BADGE_WINDOW: &str = "unitleader_trait_tree_window";
+pub const BADGE_ICON: &str = "skill_bg";
+pub const BADGE_LEVEL: &str = "skill";
 pub const BADGE_ALPHA_PERMILLE: u32 = 1540;
 pub const TRAINING_SECTION: &str = "training";
 
@@ -288,10 +290,11 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     {
         let mut badge = b.hero("skill", "Skill", Format::Integer, cell_value(t.cell(row, skill_c), "Commander skill was not recorded")).look(HeroLook::Badge);
         if let Some(art) = skill_sprite(leaders, 0) {
-            badge = badge.art(dataset::art::alpha(BADGE_ALPHA_PERMILLE, &art));
-        }
-        if let Some(level) = skill {
-            badge = badge.numeral(dataset::art::glyphs(BADGE_FONT, &level.to_string()));
+            let lifted = dataset::art::alpha(BADGE_ALPHA_PERMILLE, &art);
+            badge = badge.art(match skill {
+                Some(level) => dataset::art::badge(BADGE_WINDOW, BADGE_ICON, BADGE_LEVEL, &level.to_string(), &lifted),
+                None => lifted,
+            });
         }
         let maximum = max_skill.map_or_else(|| TextValue::NotRecorded(reason("The maximum skill was not recorded")), |m| known_text(&m.to_string()));
         let _ = badge.tip_row(named("Maximum"), maximum, Tone::Default).tip_row(named("Experience"), experience_text, Tone::Default);

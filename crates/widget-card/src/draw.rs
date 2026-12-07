@@ -32,7 +32,6 @@ pub enum Field {
     Gutter,
     Items,
     Portrait,
-    Numeral,
 }
 
 impl Field {
@@ -55,7 +54,6 @@ impl Field {
             Field::Gutter => "gutter",
             Field::Items => "items",
             Field::Portrait => "portrait",
-            Field::Numeral => "numeral",
         }
     }
 }
@@ -380,21 +378,18 @@ fn skill_hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> He
 fn badge_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
-    if let Some(a) = facts.art {
+    let v = facts.value.text();
+    let drawn = facts.art.filter(|a| !widget_core::art::missing(a, cx));
+    if let Some(a) = drawn {
         pen.marks.push(Mark::Emblem { rect, art: a.clone() });
+    }
+    if let Some(a) = facts.art {
         pen.shows(Field::Art, if unshown(a, cx).is_some() { Shown::Missing } else { Shown::Exact });
     }
-    let v = facts.value.text();
-    let centre = Point::new(rect.x0 + rect.width() * st.badge_centre_x_ratio, rect.y0 + rect.height() * st.badge_centre_y_ratio);
-    let glyphs = facts.numeral.filter(|a| !v.look.is_missing() && !widget_core::art::missing(a, cx));
-    if let Some(a) = glyphs {
-        let side = rect.height() * st.badge_numeral_ratio;
-        let slot = Rect::new(centre.x - side, centre.y - f32::midpoint(side, 0.0), centre.x + side, centre.y + f32::midpoint(side, 0.0));
-        pen.marks.push(Mark::Emblem { rect: slot, art: a.clone() });
-        pen.shows(Field::Numeral, if unshown(a, cx).is_some() { Shown::Missing } else { Shown::Exact });
-    } else if v.look.is_missing() {
+    let centre = rect.centre();
+    if v.look.is_missing() {
         let _ = pen.stub(rect, v, false);
-    } else {
+    } else if drawn.is_none() {
         let shaped = cx.shape(&v.drawn, st.badge_font, None);
         let x = centre.x - f32::midpoint(shaped.width, 0.0);
         let edge = cx.hairline();
@@ -453,10 +448,13 @@ fn figure_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: v.drawn.clone(), spoken: facts.speech() } }
 }
 
-fn section(s: &SectionFacts<'_>, slot: Slot, folded: bool, cx: &Ctx<'_>) -> DrawnRow {
+fn section(s: &SectionFacts<'_>, slot: Slot, (folded, ruled): (bool, bool), cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
     let (x0, x1) = (slot.x0, slot.x1);
+    if ruled {
+        pen.marks.push(Mark::Fill { rect: Rect::new(x0.round(), 0.0, x1.round(), cx.hairline()), radius: 0.0, ink: cx.ink(st.section_rule) });
+    }
     let cy = f32::midpoint(slot.height, 0.0);
     let chevron = Rect::from_size(x1 - st.chevron_size, (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
     pen.marks.push(Mark::Icon { rect: chevron, icon: if folded { Icon::ChevronRight } else { Icon::ChevronDown }, ink: cx.ink(st.chevron_ink) });
@@ -485,7 +483,7 @@ fn columns(name: f32, figure: f32, height: f32) -> Columns {
     Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false }
 }
 
-fn partial_reserve(f: &Formatted, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn partial_reserve(f: &Formatted, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 }
 }
@@ -503,11 +501,11 @@ pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &C
     (lines.len() > 1).then_some(lines)
 }
 
-fn reading_width(geo: &Geo, (meter, figure): (bool, bool), cx: &Ctx<'_>) -> f32 {
+fn reading_width(geo: &Geo, meter: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     let gap = |w: f32| if w > 0.0 { w + st.gap } else { 0.0 };
-    let meter_w = if meter && !geo.stacked { gap(geo.meter_w) } else if meter { gap(geo.item_meter_figure) } else { 0.0 };
-    gap(geo.state_w) + gap(geo.date_w) + if figure { gap(geo.figure_w) } else { 0.0 } + meter_w
+    let meter_w = if meter && !geo.stacked { geo.meter_w + st.gap } else { 0.0 };
+    gap(geo.state_w) + gap(geo.date_w) + gap(geo.figure_w) + meter_w
 }
 
 fn left_width(geo: &Geo, cx: &Ctx<'_>) -> f32 {
@@ -515,8 +513,8 @@ fn left_width(geo: &Geo, cx: &Ctx<'_>) -> f32 {
     (if geo.flag { st.item_flag_w + st.gap } else { 0.0 }) + geo.art.map_or(0.0, |(w, _)| w + st.gap)
 }
 
-pub fn title_width(geo: &Geo, has: (bool, bool), cx: &Ctx<'_>) -> f32 {
-    (geo.x1 - geo.x0 - left_width(geo, cx) - reading_width(geo, has, cx)).max(0.0)
+pub fn title_width(geo: &Geo, meter: bool, cx: &Ctx<'_>) -> f32 {
+    (geo.x1 - geo.x0 - left_width(geo, cx) - reading_width(geo, meter, cx)).max(0.0)
 }
 
 pub fn lead_title_lines(title: &Formatted, geo: &Geo, cx: &Ctx<'_>) -> Vec<ShapedText> {
@@ -632,7 +630,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, m
     let has_meter = i.meter.is_some();
     let stacked = has_meter && geo.stacked;
     let mid = if stacked { f32::midpoint(height, 0.0) - st.title_up } else { f32::midpoint(height, 0.0) };
-    let centred = |h: f32| (mid - f32::midpoint(h, 0.0)).round();
+    let centred = |h: f32| (f32::midpoint(height, -h)).round();
     let mut x = slot.x0;
     if geo.flag {
         if let Some(a) = i.flag {
@@ -817,9 +815,9 @@ fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&widget_meter::Facts<'_>>,
     DrawnRow { marks: pen.marks, spoken: Spoken { name: r.name(), printed, spoken: r.speech() }, unshown }
 }
 
-pub fn row(f: &mut RowFacts<'_>, later: Option<&widget_meter::Facts<'_>>, specs: (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, (slot, folded): (Slot, bool), cx: &Ctx<'_>) -> DrawnRow {
+pub fn row(f: &mut RowFacts<'_>, later: Option<&widget_meter::Facts<'_>>, specs: (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, (slot, folded, ruled): (Slot, bool, bool), cx: &Ctx<'_>) -> DrawnRow {
     match f {
-        RowFacts::Section(s) => section(s, slot, folded, cx),
+        RowFacts::Section(s) => section(s, slot, (folded, ruled), cx),
         RowFacts::Item(i) => item(i, later, specs, geo, slot, cx),
         RowFacts::List(l) => list(l, geo, slot.height, cx),
         RowFacts::Meter(m) => meter_row(m, later, specs.1, geo, slot.height, cx),

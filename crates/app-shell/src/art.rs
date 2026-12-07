@@ -45,9 +45,9 @@ pub trait Loader: Send + Sync {
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
 
-    fn glyphs(&self, font: &str, text: &str) -> Result<Image, Unavailable> {
-        let _ = (font, text);
-        Err(unavailable("This loader reads no game fonts"))
+    fn badge(&self, window: &str, icon: &str, text_box: &str, text: &str, base: Image) -> Result<Image, Unavailable> {
+        let _ = (window, icon, text_box, text, base);
+        Err(unavailable("This loader reads no game interface"))
     }
     fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 }
@@ -65,7 +65,7 @@ pub fn dispatch(loader: &dyn Loader, handle: &str, size: ArtSize) -> Result<Imag
             dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
             dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
             dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
-            dataset::art::Handle::Glyphs { font, text } => loader.glyphs(font, text),
+            dataset::art::Handle::Badge { window, icon, text_box, text, inner } => dispatch(loader, inner, [u32::MAX, u32::MAX]).and_then(|base| loader.badge(window, icon, text_box, text, base)),
             dataset::art::Handle::Alpha { permille, inner } => dispatch(loader, inner, size).map(|image| lifted(image, permille)),
         },
     };
@@ -194,10 +194,13 @@ impl Loader for Installed {
         decode_resolution(self.in_scope(|| resolve_text_icon(catalogue, name, edge)))
     }
 
-    fn glyphs(&self, font: &str, text: &str) -> Result<Image, Unavailable> {
+    fn badge(&self, window: &str, icon: &str, text_box: &str, text: &str, base: Image) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
-        let image = self.in_scope(|| dashboard_base::catalogue::glyph_image(catalogue, font, text)).map_err(|error| unavailable(format!("The game font {font} could not draw {text:?}: {error}")))?;
-        Ok(Image { name: format!("{font}:{text}"), width: image.width, height: image.height, rgba: image.pixels, fallback: None })
+        let sprite = content_reader_image::Rgba8Image { width: base.width, height: base.height, pixels: base.rgba };
+        let image = self
+            .in_scope(|| dashboard_base::catalogue::gui_badge(catalogue, window, icon, text_box, text, &sprite))
+            .map_err(|error| unavailable(format!("The game's {window} could not place {text:?} on its {icon}: {error}")))?;
+        Ok(Image { name: format!("{window}:{icon}:{text}"), width: image.width, height: image.height, rgba: image.pixels, fallback: None })
     }
 
     fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {

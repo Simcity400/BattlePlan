@@ -77,7 +77,7 @@ pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<St
         [] if single => choices.choose.to_owned(),
         [] if choices.every.is_none() && let Some(n) = shown => format!("{n} {many}"),
         [] => choices.every.map_or(spec.label, |(every, _)| every).to_owned(),
-        [one] => name_of(one).unwrap_or_else(|| (*one).to_owned()),
+        [one] => name_of(one).unwrap_or_else(|| widget_core::missing::NOT_RECORDED.to_owned()),
         keys => format!("{} {many}", keys.len()),
     })
 }
@@ -646,6 +646,15 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::{CATEGORIES, VIEW_ORDER, category, place};
+
+    #[test]
+    fn a_chosen_commander_whose_name_is_not_known_reads_not_recorded_on_its_chip_never_its_raw_key() {
+        use app_state::layout::{OptionValue, ViewRef};
+        let dossier = ViewRef { kind: "general-career".to_owned(), view: "dossier".to_owned() };
+        let chosen = std::collections::BTreeMap::from([("leader".to_owned(), OptionValue::Row(Some("2671469662825".into())))]);
+        assert_eq!(super::header_rows_label(&dossier, &chosen, |_| None, None).as_deref(), Some(widget_core::missing::NOT_RECORDED));
+        assert_eq!(super::header_rows_label(&dossier, &chosen, |_| Some("Fedor von Bock".to_owned()), None).as_deref(), Some("Fedor von Bock"));
+    }
 
     #[test]
     fn a_saved_option_the_view_no_longer_offers_is_dropped_instead_of_refusing_the_widget() {

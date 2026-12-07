@@ -1501,7 +1501,7 @@ fn render_sprite_frame_png(
 mod glyphs;
 mod shield;
 mod sprite;
-pub use glyphs::glyph_image;
+pub use glyphs::gui_badge;
 pub use shield::MaskedShield;
 
 fn native_frame(

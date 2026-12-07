@@ -143,7 +143,7 @@ pub fn emblem<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art
     let sprite = cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
     match sprite.filter(|&sprite| !cx.art.placeholder(sprite)) {
         Some(sprite) => {
-            let fitted = cx.art.look(sprite).map_or(rect, |look| contained(rect, look.size));
+            let fitted = cx.art.look(sprite).map_or(rect, |look| snapped(contained(rect, look.size)));
             out.b.art(key, fitted, sprite, 0.0, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
         }
         None if sprite.is_none() && art.why_missing().is_none() => out.want_art(&art.handle, size),
