@@ -19,6 +19,7 @@ const PERIODS: &[(&str, &str)] = &[(RATE, "Rate"), (TOTAL, "Total")];
 
 pub const PERIOD: OptionSpec = OptionSpec { name: "flow-period", label: "Period", kind: OptionKind::Choice { choices: PERIODS, default: RATE } };
 pub const SINCE: OptionSpec = OptionSpec { name: "flow-since", label: "Since", kind: OptionKind::Number { min: i32::MIN as i64, max: i32::MAX as i64 } };
+pub const UNTIL: OptionSpec = OptionSpec { name: "flow-until", label: "Until", kind: OptionKind::Number { min: i32::MIN as i64, max: i32::MAX as i64 } };
 
 pub const fn period(when: When) -> OptionSpec {
     OptionSpec { kind: OptionKind::Shown { when, kind: Plain::Choice { choices: PERIODS, default: RATE } }, ..PERIOD }
@@ -31,7 +32,7 @@ pub const fn between(choices: &'static [(&'static str, &'static str); 2]) -> Opt
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Period {
     Rate,
-    Total { since: Option<i32> },
+    Total { since: Option<i32>, until: Option<i32> },
 }
 
 impl Period {
@@ -39,7 +40,8 @@ impl Period {
         if options.choice(PERIOD.name) != TOTAL {
             return Period::Rate;
         }
-        Period::Total { since: options.number(SINCE.name).and_then(|h| i32::try_from(h).ok()) }
+        let hour = |option: &OptionSpec| options.number(option.name).and_then(|h| i32::try_from(h).ok());
+        Period::Total { since: hour(&SINCE), until: hour(&UNTIL) }
     }
 }
 

@@ -332,14 +332,16 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     assert!(words.iter().any(|w| w == "In") && words.iter().any(|w| w == "Out") && words.last().map(String::as_str) == Some("Units Per Day"), "Total In n, Out n and the unit: {words:?}");
 
     let totals = dataset_fixtures::states(&campaign, Registration::Chain(&crate::trade::TOTALS_DATASET), &crate::trade::TRADE_TOTALS.instance(crate::trade::TRADE_TOTALS.defaults()));
-    let ranged = FLOW_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("flow-period".to_owned(), OptionValue::Choice(Arc::from("total"))), ("flow-since".to_owned(), OptionValue::Number(Some(6)))]).unwrap();
+    let ranged = FLOW_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("ic"))), ("flow-period".to_owned(), OptionValue::Choice(Arc::from("total"))), ("flow-since".to_owned(), OptionValue::Number(Some(6))), ("flow-until".to_owned(), OptionValue::Number(Some(9)))]).unwrap();
     let h9 = at(&states, 9);
     let sides = [Side::Read(Arc::new(at(&countries, 9).clone())), Side::Read(Arc::new(at(&totals, 9).clone())), Side::Read(Arc::new(at(&totals, 6).clone()))];
     let totalled = Beside::new(FLOW_VIEW.beside(), &sides);
-    let total = program(&ranged, h9, &h9.population, &totalled, 9).unwrap();
+    let total = program(&ranged, h9, &h9.population, &totalled, views::stamp::UNSTAMPED).unwrap();
     let r = total.edges.position(&widget_flow::edge_key("l:0", "r:1")).unwrap();
     assert_eq!(total.edges.cell(r, total.edges.column(flow_col::AMOUNT).unwrap()).value(), Some(&Value::known(Fixed::from_i64(35, 1).unwrap())), "a date range totals the IC paid between its dates, three hours at 28 IC per day");
     assert_eq!(total.spec.0.unit.as_deref(), Some("IC"), "a total says IC, not IC Per Day");
+    let amber = total.parts.position(&RowKey::from("ic:zq_amber")).unwrap();
+    assert_eq!(total.parts.cell(amber, total.parts.column(flow_col::PART_NAME).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Zeqq Amber"), "a total's resources are named as the hour's trade names them");
 
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&options, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
@@ -497,4 +499,5 @@ fn trade_totals_count_each_hours_paid_ic_across_the_branch_and_a_range_subtracts
     assert!(cell(state, "0>1", crate::totals::SINCE) != &Cell::Empty, "the form keeps the hour the rate last changed");
     assert!(matches!(total(29), Value::Partial { .. }), "a gap leaves the total at least what was counted");
     assert!(total(29).measured().unwrap() > total(13).measured().unwrap(), "the pair keeps counting after the gap");
+
 }

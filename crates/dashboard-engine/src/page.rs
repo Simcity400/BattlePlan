@@ -1175,3 +1175,18 @@ fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnM
     }
     out
 }
+
+#[cfg(test)]
+mod side_tests {
+    use super::{TimeBind, sides_bound};
+
+    #[test]
+    fn a_range_start_side_reads_at_the_ranges_first_hour_and_every_other_side_reads_with_the_widget() {
+        let starts = [false, true];
+        let range = sides_bound(TimeBind::Range { from: 10, to: 40 }, &starts);
+        assert_eq!((range(0), range(1)), (TimeBind::Pin(40), TimeBind::Pin(10)), "the range's end for its own sides, its start for a start side");
+        let campaign = sides_bound(TimeBind::Campaign, &starts);
+        assert_eq!((campaign(0), campaign(1)), (TimeBind::Campaign, TimeBind::Campaign), "outside a range a start side reads with the widget, so it costs no other read");
+        assert_eq!(sides_bound(TimeBind::Follow, &starts)(1), TimeBind::Follow);
+    }
+}
