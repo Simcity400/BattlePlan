@@ -23,7 +23,7 @@ pub static LEDGER: Descriptor = Descriptor {
     key: "One occurrence for every market contract or request the recording saw begin, from its first event; its child rows are the contract's dated events",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the request was posted or the contract accepted; the hour of its first recorded event when neither was seen. On a child row, the hour the event happened").label("Date"),
-        ColumnSpec::new("equipment", CellKind::Text, "The first design the contract's terms list, else the first design delivered, from the recording's own design definitions and localisation; on a child row the event's design or what the event was").label("Equipment"),
+        ColumnSpec::new("equipment", CellKind::Text, "The first design the contract's terms list, else the first design delivered, from the recording's own design definitions and localisation, followed by +N when the terms and deliveries name N other designs; on a child row the event's design or what the event was").label("Equipment"),
         ColumnSpec::new("equipment-art", CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment Icon"),
         ColumnSpec::new("seller", CellKind::Value, "The seller's holder slot when the contract began; not recorded with the reason when the recording names no country").label("Seller"),
         ColumnSpec::new("buyer", CellKind::Value, "The buyer's holder slot, from the first event naming one; not applicable while a request has no buyer").label("Buyer"),
@@ -205,6 +205,7 @@ impl Contract {
 
     fn cells(&self) -> Vec<Cell> {
         let (name, art) = equipment_cells(self.named.as_ref().map(|(name, art, _)| (name, art)));
+        let name = with_others(name, self.named.as_ref().map_or(0, |(_, _, key)| others(key)));
         let contracted = match &self.contracted {
             Some(items) => Cell::Value(known(items.iter().fold(0i64, |sum, &(_, amount)| sum.saturating_add(amount)))),
             None => Cell::Value(Value::NotRecorded(reason(NO_TERMS))),
@@ -231,12 +232,57 @@ fn equipment_cells(named: Option<(&Cell, &Cell)>) -> (Cell, Cell) {
     named.map_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_EQUIPMENT))), Cell::Empty), |(name, art)| (name.clone(), art.clone()))
 }
 
+const SEVERAL_DESIGNS: u8 = 2;
+
+fn designs_of(key: &NameKey) -> &[NameKey] {
+    match key {
+        NameKey::List(parts) => match parts.as_slice() {
+            [NameKey::Code(SEVERAL_DESIGNS), NameKey::List(keys)] => keys,
+            _ => std::slice::from_ref(key),
+        },
+        single => std::slice::from_ref(single),
+    }
+}
+
+fn others(key: &NameKey) -> usize {
+    designs_of(key).len().saturating_sub(1)
+}
+
+fn with_others(name: Cell, others: usize) -> Cell {
+    if others == 0 {
+        return name;
+    }
+    let more = |text: &widget_core::Text| widget_core::Text::new(format!("{} +{others}", text.as_str()));
+    match name {
+        Cell::Text(TextValue::Known(text)) => Cell::Text(more(&text).map_or(TextValue::Known(text), TextValue::Known)),
+        Cell::Text(TextValue::Partial { text, reason, bound }) => match more(&text) {
+            Ok(joined) => Cell::Text(TextValue::Partial { text: joined, reason, bound }),
+            Err(_) => Cell::Text(TextValue::Partial { text, reason, bound }),
+        },
+        other => other,
+    }
+}
+
+fn with_design(named: &mut Option<(Cell, Cell, NameKey)>, design: Option<(Cell, Cell, NameKey)>) {
+    let Some(design) = design else { return };
+    match named {
+        None => *named = Some(design),
+        Some((_, _, key)) => {
+            let mut keys = designs_of(key).to_vec();
+            keys.push(design.2);
+            *key = NameKey::List(vec![NameKey::Code(SEVERAL_DESIGNS), NameKey::List(keys)]);
+        }
+    }
+}
+
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let (name, art) = match key? {
         NameKey::Code(NO_EQUIPMENT_KEY) => equipment_cells(None),
         key => {
-            let design = designs::design_of_key(&facts.names, &facts.definitions, key)?;
-            equipment_cells(Some((&design.name_cell(), &design.art_cell())))
+            let first = designs_of(key).first()?;
+            let design = designs::design_of_key(&facts.names, &facts.definitions, first)?;
+            let (name, art) = equipment_cells(Some((&design.name_cell(), &design.art_cell())));
+            (with_others(name, others(key)), art)
         }
     };
     Some(Named::Cells(vec![name, art]))
@@ -568,7 +614,15 @@ impl Ledger {
         let (seller, seller_slot) = self.party(at, event.seller, "The recording names no seller");
         let (buyer, buyer_slot) = self.party(at, event.buyer, NO_BUYER);
         let contracted = event.agreement.and_then(|agreement| self.terms(terms, event.seller, agreement, request));
-        let named = contracted.as_ref().and_then(|items| items.first()).map(|&(variant, _)| variant).map(|variant| self.design(at, holders, variant));
+        let mut named = None;
+        let mut seen: Vec<u64> = Vec::new();
+        for &(variant, _) in contracted.iter().flatten() {
+            if !seen.contains(&variant) {
+                seen.push(variant);
+                let design = self.design(at, holders, variant);
+                with_design(&mut named, Some(design));
+            }
+        }
         let id = self.next;
         self.next += 1;
         let pending_countries = [seller_slot, buyer_slot].into_iter().flatten().collect();
@@ -707,8 +761,9 @@ impl Ledger {
         }
         let unavailable = (event.kind == 34).then(|| refusal(event.ordinal));
         let (name, art, design) = named.as_ref().map_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_DESIGN))), Cell::Empty, None), |(name, art, key)| (name.clone(), art.clone(), Some(key.clone())));
-        if contract.named.is_none() {
-            contract.named.clone_from(&named);
+        let another = event.variant.is_some_and(|variant| !contract.designs.contains_key(&variant) && !contract.contracted.iter().flatten().any(|&(listed, _)| listed == variant));
+        if contract.named.is_none() || another {
+            with_design(&mut contract.named, named.clone());
         }
         match event.variant {
             None => contract.refused = Some(Arc::from(unavailable.unwrap_or(NO_DESIGN))),

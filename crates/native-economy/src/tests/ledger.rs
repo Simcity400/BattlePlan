@@ -123,6 +123,7 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
     assert_eq!(later.total, 4, "a delivery in the next session begins its contract again");
     let again = &later.rows[0].occurrence;
     assert!(matches!(value(&again.cells[ledger::DELIVERED]), Value::Partial { reason, .. } if reason.as_str() == ledger::START_UNSEEN), "and says it began before its first recorded event");
+    assert_eq!(named(&again.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2 +1"), "a contract of two designs names the first and counts the other, as its totals cover both");
 
     let before_buyer = baked.page(5, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 1)), ..all() });
     assert_eq!(before_buyer.total, 2, "before hour 6, the contract whose buyer is not yet known is not in a buyer filter");
