@@ -15,7 +15,7 @@ pub const UNDATED: &str = "The focus was already complete when the list was firs
 pub const NO_ROW: &str = "No focus row was recorded for this country";
 pub const INCOMPLETE: &str = "The country's completed focus list was not recorded whole";
 pub const UNREAD: &str = "The country's focus row was not recorded at this hour";
-pub const NONE_IN_PROGRESS: &str = "No focus is in progress";
+pub const NONE_IN_PROGRESS: &str = "No focus is in progress; the game saves the progress made meanwhile, up to NFocus.MAX_SAVED_FOCUS_PROGRESS, for the next focus";
 pub const NO_DURATION: &str = game_model::focus::NO_DURATION;
 pub const NO_GAIN: &str = game_model::focus::NO_GAIN;
 
@@ -32,7 +32,7 @@ pub static FOCUS: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new("name", CellKind::Text, "The focus's name from the recording's own focus definitions and localisation, else its token as a localisation key, and the key itself where the localisation has no entry for it, as the game shows it; partial with the key where the localisation needs scripted text; not applicable on /current while no focus is in progress").label("Focus"),
         ColumnSpec::new("role", CellKind::Value, "0 for a completed focus, 1 for the national focus in progress (or none), 2 for a continuous focus").label("Role"),
-        ColumnSpec::new("progress", CellKind::Value, "Days of progress on the focus in progress, as recorded; not recorded naming why; empty on a completed or continuous focus").label("Progress").unit("Days").decimals(5),
+        ColumnSpec::new("progress", CellKind::Value, "Days of progress on the focus in progress, as recorded, or, with none in progress, the progress the game saves for the next focus; not recorded naming why; empty on a completed or continuous focus").label("Progress").unit("Days").decimals(5),
         ColumnSpec::new("paused", CellKind::Value, "1 where the focus in progress is paused, else 0; empty on a completed focus").label("Paused"),
         ColumnSpec::new("completed", CellKind::Value, "The game hour a completed focus was first seen in the completed list after the list was read at the hour before: the hour by which it was completed, kept across gaps and carried across loads; not recorded naming why when its completion was not seen").label("Completed"),
         ColumnSpec::new("listed", CellKind::Value, "On /current, the number of completed focuses; not recorded naming why where the completed list was not recorded whole, and then no /done rows are given").label("Completed Focuses"),
