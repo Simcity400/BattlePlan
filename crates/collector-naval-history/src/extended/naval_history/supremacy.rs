@@ -188,15 +188,19 @@ fn copy_supremacy_tables(
     let mut batch_dom_ptrs = [0_usize; BATCH];
     while ordinal < regions.count {
         let chunk = ((regions.count - ordinal) as usize).min(BATCH);
-        let ptr_addr = (ordinal as usize)
+        let Some(ptr_addr) = (ordinal as usize)
             .checked_mul(8)
-            .and_then(|offset| regions.data.checked_add(offset));
-        let ptrs_start = match sspan(log, memory, ptr_addr, chunk * 8, SUPREMACY_MASK) {
-            Some(start) => start,
-            None => return,
+            .and_then(|offset| regions.data.checked_add(offset))
+        else {
+            return;
+        };
+        let Some((ptrs_start, ptrs_copied)) =
+            log.take_array_entries(memory, ptr_addr, 8, chunk, SUPREMACY_MASK)
+        else {
+            return;
         };
         let mut valid = 0_usize;
-        for i in 0..chunk {
+        for i in 0..ptrs_copied {
             let word = supremacy_pool_u64(log, ptrs_start + i * 8);
             if let Ok(pointer) = usize::try_from(word)
                 && pointer != 0
@@ -313,6 +317,9 @@ fn copy_supremacy_tables(
                     return;
                 }
             }
+        }
+        if ptrs_copied < chunk {
+            return;
         }
         let _ = SUPREMACY_MIRROR_BATCH;
         ordinal += chunk as u32;

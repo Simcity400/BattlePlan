@@ -105,8 +105,7 @@ fn entries_with_layout(
     if count == 0 {
         return Ok(Vec::new());
     }
-    let mut result = engine_allocation::vec(count)
-        .map_err(|_| "variant design allocation failed")?;
+    let mut result = Vec::new();
     let mut buf = [0_u8; 64 * 16];
     let mut ordinal = 0_u32;
     while (ordinal as usize) < count {
@@ -118,6 +117,8 @@ fn entries_with_layout(
         if !engine_native_memory::read_slice(memory, addr, slice) {
             return Err("variant stat entry unreadable");
         }
+        engine_allocation::reserve(&mut result, take)
+            .map_err(|_| "variant design allocation failed")?;
         for bytes in slice.chunks_exact(16) {
             result.push(VariantStatEntry {
                 index: u32::from_le_bytes(
@@ -304,8 +305,6 @@ fn read_design_fields(
     let named = array(memory, object, NAMED_BONUSES, 4)?;
     if named.count != 0 {
         let count = named.count as usize;
-        engine_allocation::reserve(&mut result.named_bonuses, count)
-            .map_err(|_| "variant design allocation failed")?;
         let mut buf = [0_u8; 64 * 4];
         let mut ordinal = 0_u32;
         while (ordinal as usize) < count {
@@ -317,6 +316,8 @@ fn read_design_fields(
             if !engine_native_memory::read_slice(memory, addr, slice) {
                 return Err("variant named bonus unreadable");
             }
+            engine_allocation::reserve(&mut result.named_bonuses, take)
+                .map_err(|_| "variant design allocation failed")?;
             for bytes in slice.chunks_exact(4) {
                 result
                     .named_bonuses
@@ -344,10 +345,6 @@ fn read_design_fields(
     let sources = array(memory, object, BONUS_SOURCES, 8)?;
     if sources.count != 0 {
         let count = sources.count as usize;
-        engine_allocation::reserve(&mut source_links, count)
-            .map_err(|_| "variant source binding allocation failed")?;
-        engine_allocation::reserve(&mut result.bonus_sources, count)
-            .map_err(|_| "variant design allocation failed")?;
         let mut buf = [0_u8; 64 * 8];
         let mut ordinal = 0_u32;
         while (ordinal as usize) < count {
@@ -359,6 +356,10 @@ fn read_design_fields(
             if !engine_native_memory::read_slice(memory, addr, slice) {
                 return Err("variant bonus source unreadable");
             }
+            engine_allocation::reserve(&mut source_links, take)
+                .map_err(|_| "variant source binding allocation failed")?;
+            engine_allocation::reserve(&mut result.bonus_sources, take)
+                .map_err(|_| "variant design allocation failed")?;
             for bytes in slice.chunks_exact(8) {
                 let pointer = u64::from_le_bytes(bytes.try_into().unwrap()) as usize;
                 let source = read_bonus_source(memory, base, pointer)?;
@@ -548,8 +549,7 @@ fn scalar_array<T: engine_native_memory::memory::Raw>(
     if count == 0 {
         return Ok(Vec::new());
     }
-    let mut result = engine_allocation::vec(count)
-        .map_err(|_| "variant design allocation failed")?;
+    let mut result = Vec::new();
     let chunk_elems = (512 / elem.max(1)).max(1);
     let mut buf = [0_u8; 512];
     let mut ordinal = 0_u32;
@@ -562,6 +562,8 @@ fn scalar_array<T: engine_native_memory::memory::Raw>(
         if !engine_native_memory::read_slice(memory, addr, &mut buf[..byte_len]) {
             return Err("variant design array entry unreadable");
         }
+        engine_allocation::reserve(&mut result, take)
+            .map_err(|_| "variant design allocation failed")?;
         for i in 0..take {
             let mut value = std::mem::MaybeUninit::<T>::uninit();
             // SAFETY: `T: Raw` is plain-old-data, and `buf` holds `elem` initialized bytes for slot `i`.
@@ -584,26 +586,49 @@ fn module_exclusions(
     base: usize,
     object: usize,
 ) -> Result<Vec<VariantModuleMissionExclusion>, &'static str> {
+    const FIELDS: [RecordField; 2] = [
+        RecordField {
+            source_offset: 0,
+            destination_offset: 0,
+            len: 8,
+        },
+        RecordField {
+            source_offset: 8,
+            destination_offset: 8,
+            len: 4,
+        },
+    ];
+    const LAYOUT: RecordLayout<'static> =
+        RecordLayout::new(&FIELDS, 12).expect("valid module exclusion layout");
     let source = array(memory, object, MODULE_MISSION_EXCLUSIONS, 16)?;
     let count = source.count as usize;
     if count == 0 {
         return Ok(Vec::new());
     }
     let expected_vtable = site(base, engine_native_parts::cequipment_module::VTABLE_RVA)? as u64;
-    let mut result = engine_allocation::vec(count)
-        .map_err(|_| "variant design allocation failed")?;
-    let mut buf = [0_u8; 64 * 16];
+    let mut result = Vec::new();
+    let mut buf = [0_u8; 64 * 12];
     let mut ordinal = 0_u32;
     while (ordinal as usize) < count {
         let take = (count - ordinal as usize).min(64);
         let addr = source
             .element(ordinal, 16)
             .ok_or("variant design address overflow")?;
-        let slice = &mut buf[..take * 16];
-        if !engine_native_memory::read_slice(memory, addr, slice) {
-            return Err("variant design array entry unreadable");
+        let completed = memory.copy_records(
+            RecordSources::Strided {
+                base: addr,
+                stride: 16,
+                count: take,
+            },
+            &LAYOUT,
+            &mut buf[..take * 12],
+        );
+        let full = completed / FIELDS.len();
+        if full != 0 {
+            engine_allocation::reserve(&mut result, full)
+                .map_err(|_| "variant design allocation failed")?;
         }
-        for bytes in slice.chunks_exact(16) {
+        for bytes in buf[..full * 12].chunks_exact(12) {
             let module = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
             let header = word::<[u8; 12]>(memory, module, 0)?;
             if u64::from_le_bytes(header[..8].try_into().unwrap()) != expected_vtable {
@@ -615,6 +640,17 @@ fn module_exclusions(
                 module_token: token,
                 mask,
             });
+        }
+        if full < take {
+            if completed % FIELDS.len() == 1 {
+                let bytes = &buf[full * 12..full * 12 + 8];
+                let module = u64::from_le_bytes(bytes.try_into().unwrap()) as usize;
+                let header = word::<[u8; 12]>(memory, module, 0)?;
+                if u64::from_le_bytes(header[..8].try_into().unwrap()) != expected_vtable {
+                    return Err("variant excluded module identity mismatch");
+                }
+            }
+            return Err("variant design array entry unreadable");
         }
         ordinal += take as u32;
     }

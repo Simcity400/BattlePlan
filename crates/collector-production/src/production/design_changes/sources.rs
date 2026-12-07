@@ -283,6 +283,7 @@ fn bind(
         engine_allocation::reserve_map(held, 1)
             .map_err(|_| "design source binding allocation failed")?;
         held.insert(row.identity.id, binding);
+        REVERSE_DIRTY.store(true, Ordering::Release);
     }
     let Some(links) = &row.source_links else {
         return held

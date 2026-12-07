@@ -14,7 +14,7 @@ pub struct TechnologyDispatch<'a> {
 pub struct DelayedCensusPart {
     pub(super) context: collector_observers::event_feed_observer::DelayedCensus,
     pub(super) countries: Vec<(engine_native_memory::country_identity::Country, [bool; 2])>,
-    pub(super) results: Vec<Result<collector_observers::event_feed_observer::PreparedOwner, &'static str>>,
+    pub(super) results: Vec<collector_observers::event_feed_observer::PreparedRegistries>,
 }
 impl DelayedCensusPart {
     pub fn capture(&mut self, memory: &impl Memory) {

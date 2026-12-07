@@ -1475,7 +1475,7 @@ fn air_bases_parallel_succeeds_without_fallback_on_coherent_carrier() {
             Some(shards)
         },
     );
-    assert!(report.is_ok(), "parallel air bases fell back to serial: {:?}", report.err());
+    assert!(report.raw_ok, "parallel air bases overflowed");
     let (mut air, mut fog) = coherent_carrier_parts();
     air.bases_raw_mode = true;
     fog.registrations_raw_mode = true;

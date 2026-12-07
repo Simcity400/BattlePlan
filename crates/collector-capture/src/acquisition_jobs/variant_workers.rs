@@ -597,72 +597,80 @@ impl Dispatch {
             && let Some(_fanout) = Fanout::enter(&calibration.cold_parents, lanes)
         {
             let count = parts.len();
-            let mut pending = Children {
-                executor: &executor,
-                calibration,
-                tickets: engine_allocation::vec(count).ok()?,
-            };
-            let mut slots: Vec<Option<Work>> = Vec::with_capacity(count);
-            let mut ticket_indices: Vec<usize> = Vec::with_capacity(count);
-            for _ in 0..count {
-                slots.push(None);
-            }
-            let mut locals: Vec<(usize, Work)> = Vec::new();
-            for (index, work) in parts.into_iter().enumerate() {
-                let role = work.role();
-                let mut request = Some(Job::VariantPart(Request { base, part: work }));
-                // SAFETY: this parent drains every submitted child before returning its live lease.
-                let submitted = unsafe {
-                    executor.submit_with_priority(&mut request, self.priority, true, true)
+            let prepared = engine_allocation::advisory(|| {
+                let tickets = engine_allocation::vec(count)?;
+                let mut slots: Vec<Option<Work>> = engine_allocation::vec(count)?;
+                slots.resize_with(count, || None);
+                let ticket_indices: Vec<usize> = engine_allocation::vec(count)?;
+                let locals: Vec<(usize, Work)> = engine_allocation::vec(count)?;
+                let out: Vec<Work> = engine_allocation::vec(count)?;
+                Ok::<_, std::io::Error>((tickets, slots, ticket_indices, locals, out))
+            });
+            if let Ok((tickets, mut slots, mut ticket_indices, mut locals, mut out)) = prepared {
+                let mut pending = Children {
+                    executor: &executor,
+                    calibration,
+                    tickets,
                 };
-                note_dispatch(&pending.calibration.roles[role as usize], submitted.is_ok());
-                match submitted {
-                    Ok(ticket) => {
-                        pending.tickets.push(Some(ticket));
-                        ticket_indices.push(index);
-                    }
-                    Err(_) => {
-                        let Some(Job::VariantPart(request)) = request else {
-                            unreachable!()
-                        };
-                        locals.push((index, request.part));
+                for (index, work) in parts.into_iter().enumerate() {
+                    let role = work.role();
+                    let mut request = Some(Job::VariantPart(Request { base, part: work }));
+                    // SAFETY: this parent drains every submitted child before returning its live lease.
+                    let submitted = unsafe {
+                        executor.submit_with_priority(&mut request, self.priority, true, true)
+                    };
+                    note_dispatch(&pending.calibration.roles[role as usize], submitted.is_ok());
+                    match submitted {
+                        Ok(ticket) => {
+                            pending.tickets.push(Some(ticket));
+                            ticket_indices.push(index);
+                        }
+                        Err(_) => {
+                            let Some(Job::VariantPart(request)) = request else {
+                                unreachable!()
+                            };
+                            locals.push((index, request.part));
+                        }
                     }
                 }
-            }
-            for (index, mut work) in locals {
-                work.capture(memory, base);
-                slots[index] = Some(work);
-            }
-            run();
-            let waited = collector_primitives::clock::qpc();
-            for ticket in pending.tickets.iter().flatten() {
-                executor.run_unclaimed_child(*ticket);
-            }
-            let mut ok = true;
-            for i in 0..pending.tickets.len() {
-                let mut completed = None;
-                executor.finish_worker_into(pending.tickets[i].take().unwrap(), &mut completed);
-                let Some(completed) = completed else {
-                    ok = false;
-                    continue;
-                };
-                account_completion(pending.calibration, &completed);
-                match (completed.report, completed.request) {
-                    (Ok(Report::VariantPart), Job::VariantPart(request)) => {
-                        slots[ticket_indices[i]] = Some(request.part);
-                    }
-                    _ => ok = false,
+                for (index, mut work) in locals {
+                    work.capture(memory, base);
+                    slots[index] = Some(work);
                 }
+                run();
+                let waited = collector_primitives::clock::qpc();
+                for ticket in pending.tickets.iter().flatten() {
+                    executor.run_unclaimed_child(*ticket);
+                }
+                let mut ok = true;
+                for i in 0..pending.tickets.len() {
+                    let mut completed = None;
+                    executor.finish_worker_into(pending.tickets[i].take().unwrap(), &mut completed);
+                    let Some(completed) = completed else {
+                        ok = false;
+                        continue;
+                    };
+                    account_completion(pending.calibration, &completed);
+                    match (completed.report, completed.request) {
+                        (Ok(Report::VariantPart), Job::VariantPart(request)) => {
+                            slots[ticket_indices[i]] = Some(request.part);
+                        }
+                        _ => ok = false,
+                    }
+                }
+                collector_workers::hour_stages::record_part(
+                    wait,
+                    waited,
+                    collector_primitives::clock::qpc(),
+                );
+                if !ok {
+                    return None;
+                }
+                for slot in slots {
+                    out.push(slot?);
+                }
+                return Some(out);
             }
-            collector_workers::hour_stages::record_part(
-                wait,
-                waited,
-                collector_primitives::clock::qpc(),
-            );
-            if !ok {
-                return None;
-            }
-            return slots.into_iter().collect();
         }
         let mut parts = parts;
         for part in &mut parts {

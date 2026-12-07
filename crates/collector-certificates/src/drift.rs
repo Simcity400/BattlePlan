@@ -451,14 +451,14 @@ fn slots(memory: &impl Memory, status: usize) -> Option<Array> {
     )
 }
 
-fn copy_into<T: Clone>(held: &mut Vec<T>, rows: &[T]) -> Option<()> {
+fn copy_into<T: Clone + PartialEq>(held: &mut Vec<T>, rows: &[T]) -> Option<()> {
     held.clear();
     if held.capacity() > rows.len().saturating_mul(2).max(16) {
         *held = Vec::new();
     }
     engine_allocation::reserve_exact(held, rows.len()).ok()?;
     held.extend(rows.iter().cloned());
-    Some(())
+    (held.as_slice() == rows).then_some(())
 }
 
 const INLINE_DRIFT: usize = 16;

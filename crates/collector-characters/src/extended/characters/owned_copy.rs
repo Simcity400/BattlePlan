@@ -2664,7 +2664,7 @@ pub(super) fn copy_roster_entries(
                 let mut pos = 0usize;
                 let mut raw_buf = [0u8; ROSTER_PAGE as usize * FRESH_FUSED_STRIDE];
                 let mut commit_buf = [0u8; ROSTER_PAGE as usize * FRESH_PART0_STRIDE];
-                while pos < ptr_count && !terminal {
+                while pos < ptr_count {
                     let carried = carry_entries[pos] != u32::MAX;
                     let mut end = pos + 1;
                     while end < ptr_count && (carry_entries[end] != u32::MAX) == carried {
