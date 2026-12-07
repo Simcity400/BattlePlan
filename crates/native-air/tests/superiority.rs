@@ -685,6 +685,7 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
     let mut drilled_68 = superiority_timeline::project(&drilled, &played.slice(68), &beside, 68).unwrap();
     assert_eq!(drilled_68.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["7"], "a drilled region shows only itself");
     assert!(drilled_68.spec.0.drilled() && drilled_68.spec.0.drill.as_ref().is_some_and(|d| d.trail[0].title.as_ref() == "High Ridge Air Superiority"), "its header names the region");
+    assert_eq!(drilled_68.lanes.cell(0, name_col), &known(superiority_timeline::FRIENDLY_SHARE), "so its lane names what it shows");
     assert_eq!(drilled_68.scores, model_68.scores, "with the region's own scores");
     let rooted = superiority_timeline::project(&into(&["99"], 1, Some("Nowhere Sound")), &played.slice(68), &beside, 68);
     assert_eq!(rooted.err().as_deref(), Some("This recording has no Nowhere Sound."), "a widget rooted at a region the recording lacks says so by name");

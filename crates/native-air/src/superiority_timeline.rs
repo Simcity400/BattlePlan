@@ -23,6 +23,7 @@ pub const OPTIONS: &[OptionSpec] = &[COUNTRY, THEATRES_OPTION, PICKED_REGIONS, L
 pub const ENEMY: &str = "Enemy";
 pub const FRIENDLY: &str = "Friendly";
 pub const AIR_SCORE: &str = "Air Score";
+pub const FRIENDLY_SHARE: &str = "Friendly Share";
 pub const UNNAMED_REGION: u32 = 0;
 pub const TIMELINE_READS: &[ViewRead] = &[
     ViewRead { dataset: &SUPERIORITY, params: &[] },
@@ -405,7 +406,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let key = region.to_string();
         let label = name_of(region).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
         parts.push((Arc::from(key.as_str()), views::lanes::region_into(region, &label, TIMELINE.title)));
-        b.lane(&key, LaneHead::new(label));
+        b.lane(&key, if drilled.is_some() { LaneHead::named(FRIENDLY_SHARE) } else { LaneHead::new(label) });
         if let Some(lane) = lanes.get_mut(&region) {
             runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, region, end, tile)));
         }
