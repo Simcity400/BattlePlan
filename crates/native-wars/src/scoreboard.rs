@@ -306,7 +306,6 @@ impl Scoreboard {
     fn scalars(&self) -> Vec<u8> {
         handover::bytes(|w| {
             w.opt(&self.refused, |w, why| w.str(why));
-            w.u64(self.seen);
             for measure in &self.measures {
                 w.opt(&measure.refusal, |w, why| w.str(why));
             }
@@ -424,16 +423,15 @@ impl Fold for Scoreboard {
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the scoreboard's loose fields are not one record".to_owned());
         };
-        let (refused, seen, refusals) = handover::read("scoreboard's fields", bytes, |r| {
+        let (refused, refusals) = handover::read("scoreboard's fields", bytes, |r| {
             let refused = r.opt(|r| Ok(r.str()?.to_string()))?;
-            let seen = r.u64()?;
             let mut refusals: [Option<String>; MEASURES.len()] = Default::default();
             for refusal in &mut refusals {
                 *refusal = r.opt(|r| Ok(r.str()?.to_string()))?;
             }
-            Ok((refused, seen, refusals))
+            Ok((refused, refusals))
         })?;
-        (self.refused, self.seen) = (refused, seen);
+        self.refused = refused;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         for ((part, measure), refusal) in (VALUES..).zip(&mut self.measures).zip(refusals) {
