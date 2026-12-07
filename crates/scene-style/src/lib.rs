@@ -5,6 +5,7 @@ mod gate;
 mod generated;
 mod glass;
 mod library;
+pub mod live;
 mod motion;
 mod palette;
 mod scale;
