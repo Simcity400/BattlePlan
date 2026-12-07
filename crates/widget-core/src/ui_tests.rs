@@ -2851,6 +2851,15 @@ fn a_drilled_header_puts_back_in_the_icon_slot_takes_the_drilled_title_and_keeps
     let narrow = frame::layout(&c, 600.0, 300.0, true, &cx);
     let country = narrow.controls.iter().find(|p| p.control == FrameControl::Country).expect("country");
     assert!(matches!(&country.look, frame::Look::Chip { text: None, flag: Some(_), .. }), "below 680 px a drilled header shows the country by its flag");
+    let long = FrameContent { measure: Some("Resources".into()), ..c.clone() };
+    let chip = |l: &frame::FrameLayout| match l.measure.as_ref().map(|p| &p.look) {
+        Some(frame::Look::Chip { text: Some(t), .. }) => (t.width, t.truncated),
+        _ => (0.0, true),
+    };
+    let wide = frame::layout(&long, 900.0, 300.0, true, &cx);
+    assert!(!chip(&wide).1, "with room for the title, a drilled measure keeps its whole label");
+    let crowded = frame::layout(&FrameContent { back: Some(crate::frame::Drill { title: Some("German Reich \u{2192} Greater Italy Trade".into()), ..drill.clone() }), ..long }, 460.0, 300.0, true, &cx);
+    assert!(chip(&crowded).0 <= k.styles.frame.drilled_measure_width + 1.0, "without it, the measure shortens first: {:?}", chip(&crowded));
 }
 
 #[test]
