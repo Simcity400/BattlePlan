@@ -86,6 +86,11 @@ pub trait Family {
         None
     }
 
+    fn total(model: &Self::Model) -> Option<&crate::frame::Total> {
+        let _ = model;
+        None
+    }
+
     fn drillable(model: &Self::Model) -> Option<&crate::drill::Drillable> {
         let _ = model;
         None

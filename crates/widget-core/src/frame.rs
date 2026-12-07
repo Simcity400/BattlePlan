@@ -22,6 +22,7 @@ pub enum FrameControl {
     Back,
     Menu,
     Crumb(u8),
+    Total,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,11 +50,25 @@ impl Drill {
 }
 
 pub fn crumbs<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title: &str, rect: Rect, hover: Option<FrameControl>, cx: &Ctx<'_>) {
+    crumbs_with(out, drill, frame_title, None, rect, hover, cx);
+}
+
+pub fn crumbs_with<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title: &str, share: Option<&str>, rect: Rect, hover: Option<FrameControl>, cx: &Ctx<'_>) {
     let f = &cx.styles.frame;
     let font = f.crumb_font;
     let sep = " \u{203a} ";
     let sep_w = cx.text.width(sep, &cx.ty(font));
-    let names: Vec<&str> = std::iter::once(frame_title).chain(drill.path.iter().map(String::as_str)).collect();
+    let tiny = rect.width() < FOOT_TINY_BELOW;
+    let last_name = drill.path.last().map(|n| match share {
+        Some(s) => format!("{n} \u{b7} {s}"),
+        None => n.clone(),
+    });
+    let names: Vec<&str> = std::iter::once(frame_title)
+        .filter(|_| !tiny)
+        .chain(drill.path.iter().take(drill.path.len().saturating_sub(1)).map(String::as_str))
+        .chain(last_name.as_deref())
+        .collect();
+    let skipped = usize::from(tiny);
     let last = names.len().saturating_sub(1);
     let mut x = rect.x0;
     for (n, name) in names.iter().enumerate() {
@@ -64,7 +79,7 @@ pub fn crumbs<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title: &st
         }
         let t = cx.shape(name, font, Some((rect.x1 - x).max(0.0)));
         let w = t.width;
-        let control = FrameControl::Crumb(u8::try_from(n).unwrap_or(u8::MAX));
+        let control = FrameControl::Crumb(u8::try_from(n + skipped).unwrap_or(u8::MAX));
         let ink = if n == last { f.crumb_quiet_ink } else if hover == Some(control) { f.title_ink } else { f.crumb_ink };
         out.b.text(Key::of(("frame", "crumb", n)), Point::new(x.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(ink));
         if n < last {
@@ -77,6 +92,89 @@ pub fn crumbs<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title: &st
             break;
         }
     }
+}
+
+pub const TOTAL: &str = "Total";
+const TOTAL_NOT_RECORDED: &str = "Not Recorded";
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Total {
+    pub value: crate::Value,
+    pub format: crate::Format,
+    pub unit: Option<std::sync::Arc<str>>,
+}
+
+impl crate::model::Codec for Total {
+    fn encode(&self, w: &mut crate::model::Writer) {
+        self.value.encode(w);
+        self.format.encode(w);
+        w.opt(&self.unit, |w, u| w.str(u));
+    }
+
+    fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
+        Ok(Total { value: crate::Value::decode(r)?, format: crate::Format::decode(r)?, unit: r.opt(crate::model::Reader::str)? })
+    }
+}
+
+impl Total {
+    pub fn words(&self, compact: bool, tiny: bool) -> Vec<(String, bool)> {
+        let v = &self.value;
+        let mut out = Vec::new();
+        if !tiny {
+            out.push((TOTAL.to_owned(), false));
+        }
+        if v.measured().is_none() {
+            out.push((TOTAL_NOT_RECORDED.to_owned(), false));
+            return out;
+        }
+        let full = crate::fact::printed(v, &self.format);
+        let drawn = match v.measured().and_then(|f| crate::format::format_compact(f, &self.format).ok()) {
+            Some(c) if compact && c.compacted && !full.look.is_missing() => c.text,
+            _ => full.drawn,
+        };
+        let at_least = matches!(v, crate::Value::Partial { bound: crate::Bound::AtLeast, .. });
+        out.push((if at_least { format!("\u{2265} {drawn}") } else { drawn }, true));
+        out.extend(self.unit.as_deref().map(|u| (u.to_owned(), false)));
+        out
+    }
+
+    pub fn lower(&self) -> Option<&str> {
+        match &self.value {
+            crate::Value::Partial { reason, .. } | crate::Value::NotRecorded(reason) => Some(reason.as_str()),
+            _ => None,
+        }
+    }
+}
+
+pub const FOOT_COMPACT_BELOW: f32 = 460.0;
+pub const FOOT_TINY_BELOW: f32 = 230.0;
+
+pub fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.breakdown;
+    let width = rect.width();
+    let words = total.words(width < FOOT_COMPACT_BELOW, width < FOOT_TINY_BELOW);
+    let gap = st.dot_gap.max(3.0);
+    let dot = total.lower().map_or(0.0, |_| st.dot_size + st.dot_gap);
+    let shaped: Vec<(ShapedText, bool)> = words.iter().map(|(t, strong)| (cx.shape(t, if *strong { st.foot_figure_font } else { st.foot_font }, None), *strong)).collect();
+    let w: f32 = shaped.iter().map(|(t, _)| t.width).sum::<f32>() + gap * shaped.len().saturating_sub(1) as f32;
+    let start = (rect.x1 - dot - w).max(rect.x0);
+    let mut x = start;
+    for (n, (t, strong)) in shaped.into_iter().enumerate() {
+        let ink = cx.ink(if strong { st.secondary_ink } else { st.tertiary_ink });
+        let tw = t.width;
+        out.b.text(Key::of(("frame", "total", n)), Point::new(x.round(), baseline(rect.y0, rect.height(), &t)), &t, ink);
+        x += tw + gap;
+    }
+    let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
+    if total.lower().is_some() {
+        let d = st.dot_size;
+        let r = Rect::new((rect.x1 - d).round(), (rect.y0 + (rect.height() - d) / 2.0).round(), rect.x1.round(), (rect.y0 + (rect.height() + d) / 2.0).round());
+        out.b.rect(Key::of(("frame", "total", "dot")), r, &RectStyle::fill(cx.ink(st.warn_mark)).radius(d));
+        out.hit_frame(FrameControl::Total, area);
+    }
+    let said = words.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
+    out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(said.clone(), said));
+    start
 }
 
 pub fn shown_title(content: &FrameContent) -> String {
@@ -706,7 +804,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             Placed { control, rect, hit, name, look: Look::Chip { text, flag: None, chevron: !is_static, mark, glyph: None, date } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
-        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
+        FrameControl::Grip | FrameControl::Icon | FrameControl::Title | FrameControl::Measure | FrameControl::Back | FrameControl::Crumb(_) | FrameControl::Total => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
     }
 }
 
