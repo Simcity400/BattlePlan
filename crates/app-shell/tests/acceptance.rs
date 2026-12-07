@@ -4671,6 +4671,45 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
 }
 
 #[test]
+fn settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_probed_uses() {
+    app_shell::install();
+    use app_shell::theme_editor::{ACCENT, INSPECT};
+    let run = Run::new("settings-layers-spotlight");
+    let recording = run.recording("campaign");
+    let layers = vec![json!({ "press": "Settings" }), frames(2), app(json!({ "Go": { "Settings": "Map" } })), frames(2), json!("settle"), frames(2), json!({ "press": "Layers" }), frames(2), json!("settle"), frames(2)];
+    let first = run.play(script([opened(&recording), layers.clone(), vec![json!({ "snapshot": run.path("layers.json") })]]), &[]);
+    assert_eq!(first["app"]["location"], json!({ "Settings": { "Map": "Layers" } }), "Map opens Graphics and Layers is its own page");
+    let borders = labels(&run.snapshot("layers.json")).into_iter().find(|label| label.starts_with("Borders · ")).unwrap_or_else(|| panic!("Borders shows its part count: {:?}", labels(&run.snapshot("layers.json"))));
+    let mut draft = serde_json::to_value(app_state::look::built_in_theme(app_state::look::reference())).unwrap();
+    draft["id"] = json!("theme-9");
+    let steps = script([
+        opened(&recording),
+        layers,
+        vec![json!({ "press": borders }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("open.json") })],
+        vec![json!({ "press": "Borders" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("off.json") })],
+        vec![app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), app(json!({ "Go": "Analytics" })), frames(2), json!("settle"), frames(2)],
+        vec![json!({ "press": ACCENT }), frames(30), json!("settle"), frames(30), json!({ "snapshot": run.path("spotlit.json") })],
+        vec![json!({ "press": INSPECT }), frames(20), json!("settle"), frames(4), json!({ "snapshot": run.path("inspecting.json") })],
+        vec![json!({ "key": { "name": "Escape" } }), frames(20), json!("settle"), frames(4)],
+    ]);
+    let end = run.play(steps, &[]);
+    let open = run.snapshot("open.json");
+    for part in ["Land Borders", "Sea Borders", "Demilitarised Zones", "Strait Crossings"] {
+        assert!(find(&open, part).is_some(), "Borders' parts open in place under it: {part} in {:?}", labels(&open));
+    }
+    let off = run.snapshot("off.json");
+    let held = find(&off, "Land Borders").expect("the parts stay listed while Borders is off");
+    assert!(!held["actions"].as_array().unwrap().iter().any(|action| action == "Click"), "with Borders off its parts are held: {held:#}");
+    let spotlit = run.snapshot("spotlit.json");
+    let uses = spotlit["colourUsage"]["uses"].as_u64().expect("the probe counted Accent's uses");
+    let header = format!("{ACCENT} · {}", if uses == 1 { "1 Use".to_owned() } else { format!("{uses} Uses") });
+    assert!(labels(&spotlit).iter().any(|label| label.ends_with(&header)), "the editor's header reports the probe's count, {header}: {:?}", labels(&spotlit).into_iter().filter(|label| label.contains(ACCENT)).collect::<Vec<_>>());
+    assert!(uses > 0 && spotlit["colourUsage"]["spotlight"] == true, "the spotlight is drawn over the uses: {:#}", spotlit["colourUsage"]);
+    assert_eq!(run.snapshot("inspecting.json")["colourUsage"]["spotlight"], false, "arming Inspect suspends the spotlight");
+    assert!(end["colourUsage"]["asked"].is_null() && !labels(&end).iter().any(|label| label.contains(&format!("{ACCENT} · "))), "Escape disarms Inspect and clears the selection: {:#}", end["colourUsage"]);
+}
+
+#[test]
 fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
     app_shell::install();
     use app_shell::arrange::{ADD_PAGE, CLOSE_PICKER, SAVE};

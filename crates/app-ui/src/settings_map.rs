@@ -22,6 +22,7 @@ pub const TECHNICAL_OVERLAY: &str = "Technical Overlay";
 pub const VERTICAL_SYNC: &str = "Vertical Sync";
 pub const INTERFACE_SCALE: &str = "Interface Scale";
 pub const MAP_SCALE: &str = "Map Interface Scale";
+pub const PARTS: &str = "Parts";
 
 pub fn on_count(on: usize, all: usize) -> String {
     format!("{on} Of {all} On")
@@ -329,7 +330,7 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Scoped, layer: &Layer<'_>, parts: &[Part
             row_label(m, &own.map_or_else(|| label.to_owned(), |switch| scoped.label(label, Choice::Switch(switch))));
             trailing(m, |m| {
                 m.text(&parts_count(on, all), TypeRole::Label, c.quiet_ink);
-                let chevron = m.ghost(egui::Id::new(("settings layer chevron", key)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, label, false, c.popover_action_size, c.popover_small_icon_size);
+                let chevron = m.ghost(egui::Id::new(("settings layer chevron", key)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, &format!("{label} {PARTS}"), false, c.popover_action_size, c.popover_small_icon_size);
                 toggle |= chevron.clicked();
                 match own {
                     Some(switch) => {

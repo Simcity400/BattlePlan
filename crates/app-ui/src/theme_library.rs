@@ -89,7 +89,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     let open = ctx.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
     let Wires { light, dark } = wires(&ctx, theme);
     let pad = c.settings_tile_pad;
-    let style = Style { padding: build::pad(pad, pad), ..build::grow(build::column(m.kit.tokens.space.get(SpaceRole::Xs))) };
+    let style = Style { padding: build::pad(pad, pad), flex_grow: 1.0, ..build::column(m.kit.tokens.space.get(SpaceRole::Xs)) };
     let mut more = None;
     let (response, ()) = m.hit(id.with("card"), Look::Tile { selected: chosen, filled: false }, Sense::click(), style, |m, response| {
         let radius = m.kit.tokens.radius.get(c.control_radius);
@@ -177,7 +177,7 @@ fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, 
     m.column(gap, |m| {
         m.text(title, c.group_font, c.quiet_ink);
         for chunk in cards.chunks(columns) {
-            m.row(gap, |m| {
+            m.boxed(Style { align_items: AlignItems::STRETCH, ..build::row(gap) }, |m| {
                 for one in chunk {
                     m.boxed(build::grow(build::column(0.0)), |m| card(m, one, settings, out, acts));
                 }
