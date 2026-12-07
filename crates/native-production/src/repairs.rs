@@ -32,7 +32,7 @@ pub static REPAIRS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The sums run from the branch's first hour, across loads. A country is listed from the first hour its total repair rate is recorded in the branch. An hour whose total rate is not recorded, whose row is missing, whose DockyardRepairRates is not complete or that the recording does not cover (a gap, or hours missed at a load) is not counted, and from then on the country's repairs are partial with that reason and an \"Unrecorded hours\" part; repair the recording did not split by design is counted as unattributed and the designs are partial. A sum that is not a whole number of hundred-thousandths of an IC is shown to six decimals, partial with that reason",
+    missing: "The sums run from the branch's first hour, across loads. A country is listed from the first hour its total repair rate is recorded in the branch. An hour whose total rate is not recorded, whose row is missing, whose DockyardRepairRates is not complete or that the recording does not cover (a gap, or hours missed at a load) is not counted, and from then on the country's repairs are partial with that reason and an \"Unrecorded hours\" part; repair the recording did not split by design is counted as unattributed and the designs are partial. A sum of hourly twenty-fourths that is not a whole number of hundred-thousandths of an IC is carried to the nearest millionth",
 };
 
 const RATE_FIELDS: [&str; 2] = ["rate", "split_known"];
@@ -66,7 +66,6 @@ pub static DATASET: Dataset = Dataset {
 
 const PER_IC: i128 = 24 * 100_000;
 const SPLIT_INCOMPLETE: &str = "Some dockyard repair spending\u{2019}s split by design is not known";
-const ROUNDED: &str = "Shown to six decimal places: the sum is not a whole number of hundred-thousandths of an IC";
 const NOTHING: &str = "Nothing repaired yet";
 const UNPLACED: &str = "Some dockyard repairs could not be placed on a country because no tag holds its country at this hour";
 
@@ -74,8 +73,8 @@ pub(crate) fn repair_ic(raw: i128) -> Value {
     if let Some(fixed) = Fixed::from_ratio(raw, PER_IC) {
         return Value::known(fixed);
     }
-    let sixths = (raw * 1_000_000 * 2 + PER_IC * raw.signum()) / (PER_IC * 2);
-    Fixed::new(sixths, 6).map_or_else(|_| not_recorded("The sum is too large to show"), |fixed| Value::partial(fixed, reason(ROUNDED), Bound::Partial))
+    let millionths = (raw * 1_000_000 * 2 + PER_IC * raw.signum()) / (PER_IC * 2);
+    Fixed::new(millionths, 6).map_or_else(|_| not_recorded("The sum is too large to show"), Value::known)
 }
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
