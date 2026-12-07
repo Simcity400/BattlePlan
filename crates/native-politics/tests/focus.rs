@@ -215,7 +215,33 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     assert_eq!(why(cell(at4, "MNN#1/current", focus::LISTED_AT)).as_deref(), Some(focus::INCOMPLETE), "a list shorter than its count is not given");
     assert!(at4.table.position(&RowKey::from("MNN#1/done/0")).is_none());
     assert_eq!(states[&10].missing, None, "the first recorded hour after a session gap is not refused");
-    assert_eq!(why(cell(&states[&10], "KRR#0/done/1", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a new stretch does not carry dates across the session gap");
+    assert_eq!(number(cell(&states[&10], "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a focus completed before the session gap keeps the date it was seen by");
+    assert_eq!(why(cell(&states[&10], "KRR#0/done/2", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "one first seen after hours not read stays undated");
+}
+
+#[test]
+fn politics_focus_carries_completion_dates_across_a_load() {
+    let mut loaded = campaign();
+    loaded.stretches = vec![(0, 0, 4), (1, 5, 9)];
+    loaded.recording = dataset::testing::recording_runs(&[(0, 5), (5, 5)], |s, run, at| {
+        let ord = run * 5 + at;
+        let h = i64::from(ord);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        let count = if ord >= 7 { 3 } else if ord >= 3 { 2 } else { 1 };
+        snapshot(s, TableId::Focus, &[FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress: h * 100_000, paused: 0, completed_count: count }]);
+        let mut list = vec![done(KRR, 0, "synth_focus_start")];
+        if ord >= 3 {
+            list.push(done(KRR, 1, "synth_focus_charter"));
+        }
+        if ord >= 7 {
+            list.push(done(KRR, 2, "synth_focus_bridge"));
+        }
+        snapshot(s, TableId::CompletedFocuses, &list);
+    });
+    let states = states(&loaded);
+    assert_eq!(number(cell(&states[&6], "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a focus completed before the load keeps its date after it");
+    assert_eq!(number(cell(&states[&8], "KRR#0/done/2", focus::COMPLETED_AT)), Some(7), "one completed after the load is dated by the hour it was seen");
 }
 
 fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_core::model::Valid<widget_card::CardModel>, String> {

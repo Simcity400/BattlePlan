@@ -35,3 +35,9 @@ A caller-owned snapshot prevents repeated full scans of one overlord's owned vec
 The serial test oracle reads each original field directly. Comparison fixtures sweep row and byte capacity, batch boundaries and persistent and one-shot faults. They include active and retired relations, unrelated types, empty or invalid roster slots and failing scalar payloads. This checks table outcomes, names, order and first failure.
 
 [Subject relation reader](../../crates/engine-native/src/crelation/subject.rs) · [Serial oracle](../../crates/engine-native/src/crelation/csubject_relation_cost_baseline.rs) · [Comparison fixtures](../../crates/engine-native/src/crelation/subject/tests.rs)
+
+## Read autonomy progress as the game's bar does
+
+The bar's ratio is the score's distance above the tier's lower bound over its distances above the lower and below the upper bound, each at least zero, clamped to 0 to 1 (FUN_1406bfc10), so a score past the last tier's upper bound reads full. `CSubjectRelation::Apply` makes a subject's autonomy object only outside the game-state flag at +0xA35, so a subject can hold none; when the Autonomy table is complete and holds no row for a subject, its autonomy is not applicable, not unrecorded.
+
+[Autonomy progress](../../crates/game-model/src/autonomy.rs) · [Autonomy levels](../../crates/native-diplomacy/src/autonomy.rs)

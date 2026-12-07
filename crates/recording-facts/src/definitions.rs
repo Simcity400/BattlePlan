@@ -634,7 +634,7 @@ impl Decoded {
                 } else if let Some(name) = found {
                     Ok(Some(name))
                 } else {
-                    match def.icon(None, |trigger| if trigger.is_empty() { Ok(true) } else { Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")) }) {
+                    match def.icon(Some(false), |trigger| if trigger.is_empty() { Ok(true) } else { Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")) }) {
                         Ok(chosen) => {
                             let candidate = chosen.unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
                             match sprites.find(candidate) {
@@ -1417,11 +1417,8 @@ impl Decoded {
     }
 
     pub fn faction_upgrade_name_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
-        let upgrade = self.faction_upgrades(from)?.upgrade(token.as_bytes())?;
-        match upgrade.name.as_deref() {
-            Some(bytes) => text_of(bytes, "The faction upgrade's name key").map(Some),
-            None => Ok(Some(token.to_owned())),
-        }
+        let name = self.faction_upgrades(from)?.screen_name(token.as_bytes())?;
+        text_of(name, "The faction upgrade's name key").map(Some)
     }
 }
 

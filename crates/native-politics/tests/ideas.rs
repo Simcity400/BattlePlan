@@ -408,6 +408,39 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!(listed_keys, ["synth_cat_design", "synth_cat_council", "synth_cat_laws"], "only political-screen categories with slots are listed as choices");
 }
 
+#[test]
+fn active_ideas_carry_each_holding_s_since_hour_across_a_load() {
+    let rec = dataset::testing::recording_runs(&[(0, 8), (8, 6)], |s, run, at| {
+        let ord = run * 8 + at;
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        let mut rows = vec![held(KRR, 0, "synth_law_open")];
+        if ord >= 3 {
+            rows.push(held(KRR, 2, "synth_spirit_mill"));
+        }
+        if ord >= 10 {
+            rows.push(held(KRR, 4, "synth_spirit_dawn"));
+        }
+        snapshot(s, TableId::ActiveIdeas, &rows);
+        snapshot(s, TableId::HiredAdvisors, &Vec::<HiredAdvisorRow>::new());
+    });
+    let stretches = vec![(0, 0, 7), (1, 8, 13)];
+    let tenures = dataset::tenures::Tenures::read(&rec, &stretches);
+    let loaded = Campaign {
+        recording: rec,
+        stretches,
+        span: Span::new(0, 13).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), tenures: Arc::new(tenures), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let active = states(&loaded, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
+    let key = |token: &str| format!("KRR#0/{}", idea_of(token));
+    let holding = |hour: i32, token: &str| (number(cell(&active[&hour], &key(token), ideas::SINCE_AT)), number(cell(&active[&hour], &key(token), ideas::HELD_BEFORE_AT)));
+    assert_eq!(holding(9, "synth_spirit_mill"), (Some(3), Some(0)), "an idea adopted before a load that missed no hours keeps its since hour after it");
+    assert_eq!(holding(9, "synth_law_open"), (Some(0), Some(1)), "one held when the branch began stays held before its first hour");
+    assert_eq!(holding(11, "synth_spirit_dawn"), (Some(10), Some(0)), "one adopted after the load is dated by its hour");
+}
+
 fn countries(campaign: &Campaign, hour: i32) -> State {
     states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES)[&hour].clone()
 }
