@@ -167,10 +167,17 @@ impl Watches {
 
 #[inline]
 fn handle(offset: usize, first: usize) -> Option<u64> {
+    use engine_native_memory::Memory;
+    if first == 0 {
+        return None;
+    }
+    let address = first.checked_add(offset)?;
+    // SAFETY: `LiveMemory` reads the current process via SEH-guarded probe.
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    first
-        .checked_add(offset)
-        .and_then(|address| engine_native_memory::read::<u64>(&memory, address))
+    let mut bytes = [0_u8; 8];
+    memory
+        .copy(address, &mut bytes)
+        .then(|| u64::from_le_bytes(bytes))
 }
 
 pub trait Changes: Sync {

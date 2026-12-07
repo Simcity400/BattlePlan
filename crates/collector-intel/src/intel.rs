@@ -2935,14 +2935,18 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[5],
                 &self.cryptology.rows,
-                |r| RowCodec::key(&cryptology_row(r)),
+                |r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country),
                 cryptology_row,
             ),
             scalar_table::<tables::IntelNetworks, _>(
                 projection.as_deref_mut(),
                 outcomes[6],
                 &self.networks.rows,
-                |r| RowCodec::key(&network_row(r)),
+                |r| {
+                    (u128::from(r.owner_country) << 64)
+                        | (u128::from(r.target_country) << 32)
+                        | u128::from(r.state_id as u32)
+                },
                 network_row,
             ),
             flags,
@@ -2952,7 +2956,7 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[10],
                 &self.assignments.rows,
-                |r| RowCodec::key(&assignment_row(r)),
+                |r| (u128::from(r.operation) << 32) | u128::from(r.ordinal),
                 assignment_row,
             ),
             TableInput::Sampled(self.operation_tokens_table(outcomes[11])),
@@ -2960,14 +2964,14 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[12],
                 &self.incoming_actions.rows,
-                |r| RowCodec::key(&action_row(r)),
+                |r| (u128::from(r.country) << 32) | u128::from(r.ordinal),
                 action_row,
             ),
             scalar_table::<tables::RelationOpinions, _>(
                 projection.as_deref_mut(),
                 outcomes[13],
                 &self.relation_opinions.rows,
-                |r| RowCodec::key(&opinion_row(r)),
+                |r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country),
                 opinion_row,
             ),
             TableInput::Sampled(self.relation_tuples_table(outcomes[14])),
@@ -2975,14 +2979,14 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[15],
                 self.country_intel.rows().unwrap_or_default(),
-                |r| RowCodec::key(&country_intel_row(r)),
+                |r| (u128::from(r.owner_country) << 32) | u128::from(r.target_index),
                 country_intel_row,
             ),
             scalar_table::<tables::CapturedOperativeReferences, _>(
                 projection.as_deref_mut(),
                 outcomes[16],
                 &self.captured_operatives.rows,
-                |r| RowCodec::key(&captured_row(r)),
+                |r| (u128::from(r.country) << 32) | u128::from(r.ordinal),
                 captured_row,
             ),
             TableInput::Sampled(self.agency_upgrades_table(outcomes[17])),
@@ -2993,7 +2997,7 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[21],
                 &self.network_summaries.rows,
-                |r| RowCodec::key(&summary_row(r)),
+                |r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country),
                 summary_row,
             ),
             certified_or(22, &mut || {
@@ -3001,7 +3005,7 @@ impl Captured {
                     projection.as_deref_mut(),
                     outcomes[22],
                     &self.propaganda.rows,
-                    |r| RowCodec::key(&propaganda_row(r)),
+                    |r| (u128::from(r.slot) << 64) | u128::from(r.sequence),
                     propaganda_row,
                 )
             }),
@@ -3748,7 +3752,7 @@ impl Captured {
         let changed = match scratch.kept {
             Some(kept) if kept.at == scopes_token.baseline() => {
                 if delta.since == Some(kept.generation) {
-                    Ok(&delta.changed[..])
+                    Ok((&delta.changed[..], &delta.seed_only[..]))
                 } else {
                     Err(AllScopes::NoCaptureDelta)
                 }
@@ -3758,21 +3762,23 @@ impl Captured {
         let mut scope_edits = ScopeEdits::new();
         let mut value_edits = ValueEdits::new();
         let decided = match changed {
-            Ok(changed) if delta.same_scopes && len == prev_scopes.len() => self.listed_edits(
-                len,
-                changed,
-                prev_scopes,
-                prev_values,
-                scratch,
-                work,
-                &mut scope_edits,
-                &mut value_edits,
-            ),
-            Ok(changed) => {
+            Ok((changed, seed_only)) if delta.same_scopes && len == prev_scopes.len() => self
+                .listed_edits(
+                    len,
+                    changed,
+                    seed_only,
+                    prev_scopes,
+                    prev_values,
+                    scratch,
+                    work,
+                    &mut scope_edits,
+                    &mut value_edits,
+                ),
+            Ok((changed, seed_only)) => {
                 work.reordered = true;
                 self.mapped_edits(
                     len,
-                    Some(changed),
+                    Some((changed, seed_only)),
                     prev_scopes,
                     prev_values,
                     scratch,
@@ -3848,6 +3854,7 @@ impl Captured {
         &self,
         len: usize,
         changed: &[u32],
+        seed_only: &[u32],
         previous: &[rows::ScriptVariablesRow],
         prev_values: &[rows::ScriptVariableValueRow],
         scratch: &mut ScriptVariableComparison,
@@ -3878,6 +3885,17 @@ impl Captured {
                 true,
             )?;
         }
+        let mut next_seed = 0;
+        for &ordinal in seed_only {
+            let ordinal = ordinal as usize;
+            if ordinal < next_seed || ordinal >= len {
+                return None;
+            }
+            next_seed = ordinal + 1;
+            let (scope, seed, _, _) = self.variable_scope(ordinal)?;
+            let index = baseline_index(previous, ordinal, scope_identity(scope))?;
+            seed_only_edit(scope, seed, &previous[index], work, scope_edits)?;
+        }
         Some(())
     }
 
@@ -3888,7 +3906,7 @@ impl Captured {
     fn mapped_edits(
         &self,
         len: usize,
-        changed: Option<&[u32]>,
+        changed: Option<(&[u32], &[u32])>,
         previous: &[rows::ScriptVariablesRow],
         prev_values: &[rows::ScriptVariableValueRow],
         scratch: &mut ScriptVariableComparison,
@@ -3899,11 +3917,16 @@ impl Captured {
         if !clear_seen(&mut scratch.scopes, previous.len()) {
             return None;
         }
-        let mut listed = changed.map(|changed| changed.iter().peekable());
+        let mut listed = changed.map(|(changed, _)| changed.iter().peekable());
+        let mut seed_listed = changed.map(|(_, seed_only)| seed_only.iter().peekable());
         for ordinal in 0..len {
             let compared = match &mut listed {
                 Some(listed) => listed.next_if(|&&next| next as usize == ordinal).is_some(),
                 None => true,
+            };
+            let seed_moved = match &mut seed_listed {
+                Some(seed_listed) => seed_listed.next_if(|&&next| next as usize == ordinal).is_some(),
+                None => false,
             };
             let (scope, seed, current, names) = self.variable_scope(ordinal)?;
             let index = baseline_index(previous, ordinal, scope_identity(scope));
@@ -3913,8 +3936,8 @@ impl Captured {
                 return None;
             }
             let row = index.map(|index| &previous[index]);
-            match (row, compared) {
-                (_, true) => scope_edit(
+            match (row, compared, seed_moved) {
+                (_, true, _) => scope_edit(
                     scope,
                     seed,
                     current,
@@ -3927,11 +3950,16 @@ impl Captured {
                     value_edits,
                     false,
                 )?,
-                (Some(_), false) => {}
-                (None, false) => return None,
+                (Some(prev), false, true) => {
+                    seed_only_edit(scope, seed, prev, work, scope_edits)?;
+                }
+                (Some(_), false, false) => {}
+                (None, false, _) => return None,
             }
         }
-        if listed.is_some_and(|mut listed| listed.next().is_some()) {
+        if listed.is_some_and(|mut listed| listed.next().is_some())
+            || seed_listed.is_some_and(|mut seed_listed| seed_listed.next().is_some())
+        {
             return None;
         }
         for (index, row) in previous.iter().enumerate() {
@@ -4568,6 +4596,33 @@ fn scope_identity(scope: cvariables::Scope) -> (u8, u32) {
         cvariables::Scope::State(id) => (STATE_SCOPE, id),
         cvariables::Scope::Character(id) => (CHARACTER_SCOPE, id),
     }
+}
+
+fn seed_only_edit(
+    scope: cvariables::Scope,
+    seed: Option<u32>,
+    previous: &rows::ScriptVariablesRow,
+    work: &mut VariableWork,
+    scope_edits: &mut ScopeEdits,
+) -> Option<()> {
+    if !previous.entries.is_empty() {
+        return None;
+    }
+    let prev_seed = previous.seed.require("ScriptVariables.seed").ok()?;
+    if *prev_seed != seed {
+        let (scope_kind, scope_id) = scope_identity(scope);
+        let row = rows::ScriptVariablesRow {
+            scope_kind,
+            scope_id,
+            entries: Vec::new(),
+            seed: rows::Recorded::Value(seed),
+        };
+        reserve(scope_edits, 1).ok()?;
+        scope_edits.push((row.key(), Some(row)));
+        work.rows_changed += 1;
+        work.rows_built += 1;
+    }
+    Some(())
 }
 
 #[expect(
@@ -6118,6 +6173,63 @@ impl Captured {
         );
         decode_ticks[usize::from(job.active[1])] += elapsed(started);
         self.relations_raw_mode = false;
+    }
+
+    pub fn decode_relations_payload_owned(
+        &mut self,
+        job: &mut RelationsJob,
+        decode_ticks: &mut [u64; 2],
+    ) {
+        self.relation_active = job.active;
+        let Some(walk) = job
+            .walk
+            .filter(|_| job.active.into_iter().any(|active| active))
+        else {
+            self.fail_relations_capture(job.active, replay_data::cadence::SKIPPED_REASON);
+            return;
+        };
+        let started = qpc();
+        let skipped = Outcome::Unavailable {
+            reason: replay_data::cadence::SKIPPED_REASON,
+        };
+        install_owned(
+            job.active[0],
+            walk.opinions,
+            &mut job.opinions,
+            &mut self.relation_opinions,
+            skipped,
+        );
+        install_owned(
+            job.active[1],
+            walk.tuples,
+            &mut job.tuples,
+            &mut self.relation_tuples,
+            skipped,
+        );
+        decode_ticks[usize::from(job.active[1])] += elapsed(started);
+        self.relations_raw_mode = false;
+    }
+}
+
+fn install_owned<R: Copy + Default>(
+    active: bool,
+    outcome: Outcome,
+    source: &mut Vec<R>,
+    rows: &mut CaptureRows<R>,
+    skipped: Outcome,
+) {
+    if !active {
+        rows.outcome = skipped;
+        return;
+    }
+    let len = outcome.len();
+    if source.len() >= len {
+        std::mem::swap(&mut rows.rows, source);
+        rows.outcome = outcome;
+    } else {
+        rows.outcome = Outcome::Unavailable {
+            reason: "relation rows exceed their buffer",
+        };
     }
 }
 
