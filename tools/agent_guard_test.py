@@ -56,6 +56,10 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("cargo test -p replay spool_recovers"), [])
         self.assertEqual(rules("cargo nextest run -p replay spool_recovers"), [])
         self.assertEqual(rules("cargo test -p replay --features test-support -- spool"), [])
+        self.assertEqual(rules("python tools/boat.py test -p replay"), ["test-suite"])
+        self.assertEqual(rules("python tools/boat.py test -p replay -- spool_recovers"), [])
+        self.assertEqual(rules("python tools/boat.py clippy -p replay --all-targets --no-deps"), [])
+        self.assertEqual(rules("python tools/boat.py build --release -p app-shell"), [])
 
     def test_the_recorder_needs_its_own_out(self):
         self.assertEqual(rules("target/release/recorder.exe record --once"), ["recorder-out"])

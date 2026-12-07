@@ -4275,6 +4275,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "engine-heap",
+ "game-base",
  "serde",
  "sha2",
  "test-unify",
@@ -5047,6 +5048,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "engine-executable",
+ "game-base",
  "game-model",
  "proptest",
  "recorder-derive-framework",

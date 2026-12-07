@@ -39,6 +39,9 @@ def cargo_subcommand(words):
         if program(word) == "cargo":
             rest = [w for w in words[index + 1:] if not w.startswith("+")]
             return (rest[0], rest[1:]) if rest else (None, [])
+    if (len(words) >= 3 and program(words[0]) in {"python", "python3", "py"}
+            and program(words[1]) == "boat.py" and words[2] == "test"):
+        return "test", words[3:]
     return None, []
 
 
