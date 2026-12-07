@@ -148,9 +148,9 @@ fn speed_tooltip(speed: Speed) -> String {
 
 pub const PLAYBACK_SPEED: &str = "Playback Speed";
 
-pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+pub(crate) fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
     let c = &kit.c;
-    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(PopoverAlign::End).min_width(c.widget_menu_min_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, PLAYBACK_SPEED).align(align).min_width(c.widget_menu_min_width).padding(Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let speeds: Vec<(Speed, String)> = Speed::all().map(|speed| (speed, speed.label())).collect();
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let c = m.kit.c;

@@ -12,6 +12,7 @@ pub mod map_controls;
 pub mod map_gear;
 pub mod map_mods;
 pub mod menu;
+pub mod overlay;
 pub mod popovers;
 pub mod recording_diagnostics;
 pub mod settings_map;

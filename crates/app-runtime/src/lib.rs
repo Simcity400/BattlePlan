@@ -8,6 +8,7 @@ pub mod headless;
 pub mod instance;
 pub mod linux_update;
 pub mod measure;
+pub mod overlay_window;
 pub mod passes;
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]

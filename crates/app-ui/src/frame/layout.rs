@@ -701,6 +701,10 @@ fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
 }
 
 pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
+    if model.full_screen {
+        let whole = Rect::new(0.0, 0.0, size.0, size.1);
+        return Laid { size, bar: Rect::new(0.0, 0.0, size.0, 0.0), main: whole, ..Laid::default() };
+    }
     let mut b = Builder { tokens, c, text, squeezed: false };
     let docked = model.side.as_ref().filter(|side| !side.peeking);
     let (mut items, mut contents) = shell(&b, model, size, Fold::default());
@@ -897,6 +901,7 @@ mod tests {
             },
             timeline: Some(Timeline { extent: line::Extent { first: 0.0, last: 10_000.0 }, position: 500.0, gaps: Vec::new(), marks: Vec::new(), enabled: true, playing: false, key: 1 }),
             maximised: false,
+            full_screen: false,
             brand: None,
         }
     }

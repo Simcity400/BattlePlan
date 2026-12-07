@@ -207,6 +207,7 @@ pub(crate) fn run(
                 None => None,
             },
             scrubbing: false,
+            apart: false,
         });
         (head, extent) = (output.head, output.extent);
         if let Some(grab) = output.grab {

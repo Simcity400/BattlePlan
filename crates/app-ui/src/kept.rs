@@ -413,6 +413,7 @@ impl Inputs {
             text: _,
             brand: _,
             maximised: _,
+            full_screen: _,
         } = shown;
         app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_access.is_none() && details.is_empty() && inks.is_empty()
     }

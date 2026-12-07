@@ -205,6 +205,7 @@ enum Message {
     Theme(bool),
     Close,
     Maximised(bool),
+    FullScreen(Option<crate::shell::FullScreen>),
     Redraw,
     Wake,
     Open(std::path::PathBuf),
@@ -230,7 +231,9 @@ enum Back {
     PopOutNext(app_state::Token),
     PopOutDrop,
     PopOutPlatform(Box<egui::PlatformOutput>),
+    PopOutAsk(crate::chrome::WindowAsk),
     Window(crate::chrome::WindowAsk),
+    OverlayPixels(crate::overlay_window::Pixels),
 }
 
 struct Popped {
@@ -307,6 +310,7 @@ struct Main {
     grab: Grab,
     grab_popout: bool,
     popout: Option<(Arc<Winit>, egui_winit::State)>,
+    overlay: Option<(crate::overlay_window::OverlayWindow, egui_winit::State)>,
     arrivals: Option<crate::instance::Arrivals>,
 }
 
@@ -429,7 +433,7 @@ impl ApplicationHandler<Back> for Main {
                 }
             }
             Back::Window(ask) => {
-                if let Some(window) = &self.window {
+                if let Some(window) = self.window.clone() {
                     use crate::chrome::WindowAsk;
                     match ask {
                         WindowAsk::Minimise => window.set_minimized(true),
@@ -437,16 +441,49 @@ impl ApplicationHandler<Back> for Main {
                         WindowAsk::Restore => window.set_maximized(false),
                         WindowAsk::Drag => drop(window.drag_window()),
                         WindowAsk::Resize(direction) => drop(window.drag_resize_window(direction)),
-                        WindowAsk::FullScreen(on) => window.set_fullscreen(on.then(|| winit::window::Fullscreen::Borderless(window.current_monitor()))),
+                        WindowAsk::FullScreen(on) => {
+                            window.set_fullscreen(on.then(|| winit::window::Fullscreen::Borderless(window.current_monitor())));
+                            self.full_screen(event_loop, &window, on.then_some(crate::shell::FullScreen::Main));
+                        }
                     }
                     if let Some(sender) = &self.sender {
                         drop(sender.send(Message::Maximised(window.is_maximized())));
                     }
                 }
             }
+            Back::PopOutAsk(ask) => {
+                if let Some((window, _)) = &self.popout {
+                    use crate::chrome::WindowAsk;
+                    let window = Arc::clone(window);
+                    match ask {
+                        WindowAsk::Minimise => window.set_minimized(true),
+                        WindowAsk::Maximise => window.set_maximized(true),
+                        WindowAsk::Restore => window.set_maximized(false),
+                        WindowAsk::Drag => drop(window.drag_window()),
+                        WindowAsk::Resize(direction) => drop(window.drag_resize_window(direction)),
+                        WindowAsk::FullScreen(on) => {
+                            window.set_fullscreen(on.then(|| winit::window::Fullscreen::Borderless(window.current_monitor())));
+                            self.full_screen(event_loop, &window, on.then_some(crate::shell::FullScreen::PopOut));
+                        }
+                    }
+                    if let Some(sender) = &self.sender {
+                        drop(sender.send(Message::PopOutWindow(window_state(&window, false))));
+                    }
+                }
+            }
+            Back::OverlayPixels(pixels) => {
+                if let Some((overlay, _)) = &mut self.overlay
+                    && let Err(why) = overlay.paint(&pixels)
+                {
+                    eprintln!("The full-screen controls couldn’t be drawn: {why}");
+                }
+            }
             Back::Platform(mut output) => {
                 if self.grab != Grab::Free {
                     output.cursor_icon = egui::CursorIcon::None;
+                }
+                if let Some((overlay, state)) = &mut self.overlay {
+                    state.handle_platform_output(&overlay.window, egui::PlatformOutput { cursor_icon: output.cursor_icon, ..Default::default() });
                 }
                 if let (Some(state), Some(window)) = (&mut self.state, &self.window) {
                     state.handle_platform_output(window, *output);
@@ -504,6 +541,7 @@ impl ApplicationHandler<Back> for Main {
             Back::Arrived => self.arrived(),
             Back::Exit => {
                 self.grab(false, self.grab_popout);
+                self.overlay = None;
                 self.popout = None;
                 event_loop.exit();
             }
@@ -511,6 +549,9 @@ impl ApplicationHandler<Back> for Main {
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.overlay.as_ref().is_some_and(|(overlay, _)| overlay.window.id() == id) {
+            return self.overlay_event(event);
+        }
         if self.popout.as_ref().is_some_and(|(window, _)| window.id() == id) {
             return self.popout_event(event);
         }
@@ -531,6 +572,11 @@ impl ApplicationHandler<Back> for Main {
             WindowEvent::RedrawRequested => send(Message::Redraw),
             WindowEvent::Resized(_) => {
                 send(Message::Maximised(window.is_maximized()));
+                if let Some((overlay, _)) = &mut self.overlay
+                    && window.fullscreen().is_some()
+                {
+                    overlay.follow(&window);
+                }
                 send(Message::Window(window_state(&window, false)))
             }
             WindowEvent::Occluded(occluded) => send(Message::Window(window_state(&window, *occluded))),
@@ -574,6 +620,37 @@ impl ApplicationHandler<Back> for Main {
 }
 
 impl Main {
+    fn full_screen(&mut self, event_loop: &ActiveEventLoop, window: &Arc<Winit>, at: Option<crate::shell::FullScreen>) {
+        self.overlay = None;
+        if at.is_some() && crate::overlay_window::NATIVE {
+            match crate::overlay_window::OverlayWindow::make(event_loop, window) {
+                Ok(overlay) => {
+                    let state = egui_winit::State::new(egui::Context::default(), egui::ViewportId::from_hash_of("full-screen controls"), event_loop, Some(overlay.window.scale_factor() as f32), overlay.window.theme(), None);
+                    self.overlay = Some((overlay, state));
+                }
+                Err(why) => eprintln!("The full-screen controls window couldn’t open: {why}"),
+            }
+        }
+        if let Some(sender) = &self.sender {
+            drop(sender.send(Message::FullScreen(at.filter(|_| window.fullscreen().is_some() || cfg!(test)))));
+        }
+        window.focus_window();
+    }
+
+    fn overlay_event(&mut self, event: WindowEvent) {
+        let (Some((overlay, state)), Some(sender)) = (&mut self.overlay, &self.sender) else { return };
+        if matches!(event, WindowEvent::RedrawRequested | WindowEvent::CloseRequested) {
+            return;
+        }
+        let _ = state.on_window_event(&overlay.window, &event);
+        let events: Vec<egui::Event> = std::mem::take(&mut state.egui_input_mut().events).into_iter().filter(|event| !matches!(event, egui::Event::PointerGone | egui::Event::WindowFocused(_))).collect();
+        if events.is_empty() {
+            return;
+        }
+        let into = if self.grab_popout || self.popout.as_ref().is_some_and(|(window, _)| window.fullscreen().is_some()) { Message::PopOutEvents(events) } else { Message::Events(events) };
+        drop(sender.send(into));
+    }
+
     fn make_popout(&mut self, event_loop: &ActiveEventLoop, token: app_state::Token) {
         let Some(sender) = self.sender.clone() else { return };
         let attributes = Winit::default_attributes().with_visible(false).with_title(crate::map::POPOUT_TITLE).with_decorations(crate::popout::DECORATED);
@@ -709,6 +786,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
                 Message::Theme(dark) => shell.system_theme(dark),
                 Message::Close => app.push(AppEvent::Leave(Leave::Close)),
                 Message::Maximised(on) => shell.window_maximised(on),
+                Message::FullScreen(at) => shell.set_full_screen(at),
                 Message::Redraw | Message::Wake => *redraw = true,
                 Message::Open(path) => app.push(AppEvent::Open(path)),
                 Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
@@ -837,6 +915,12 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         for ask in shell.take_window_asks() {
             let _ = proxy.send_event(Back::Window(ask));
         }
+        for ask in shell.take_popout_window_asks() {
+            let _ = proxy.send_event(Back::PopOutAsk(ask));
+        }
+        if let Some(pixels) = shell.take_overlay() {
+            let _ = proxy.send_event(Back::OverlayPixels(pixels));
+        }
         for ask in shell.take_popout() {
             match ask {
                 app_state::map::PopOutEffect::Make { token } => drop(proxy.send_event(Back::PopOutMake(token))),
@@ -892,7 +976,7 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
     } else {
         None
     };
-    let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, events: std::mem::take(&mut held.events) };
+    let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, maximised: held.window.is_maximized(), events: std::mem::take(&mut held.events) };
     let out = shell.popout_turn(frame, texture.as_ref().map(|texture| &texture.texture));
     if let Some(texture) = texture
         && out.drawn
@@ -924,7 +1008,7 @@ pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::scrip
         arrivals.wake_with(move || drop(proxy.send_event(Back::Arrived)));
         arrivals.refuse_when(move || leaving.committed());
     }
-    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, arrivals };
+    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free, grab_popout: false, popout: None, overlay: None, arrivals };
     let ran = event_loop.run_app(&mut main).map_err(|error| error.to_string());
     if let Some(arrivals) = &main.arrivals {
         arrivals.close();

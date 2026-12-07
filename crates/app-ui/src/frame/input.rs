@@ -609,7 +609,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 kit_ui::popover_toggle(&ctx, speed_id(), Some(response.id));
             }
             if transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
-                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), speed_id(), AnchorRect::of(response.rect), acts);
+                crate::popovers::speed_popover(&ctx, kit, app_ref.playback().speed(), speed_id(), AnchorRect::of(response.rect), kit_ui::PopoverAlign::End, acts);
             } else if !transport.is_some_and(|t| t.open) && kit_ui::popover_is_open(&ctx, speed_id()) {
                 kit_ui::popover_close(&ctx, speed_id(), false);
             }

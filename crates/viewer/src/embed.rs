@@ -160,6 +160,7 @@ pub struct View {
     pub focused: bool,
     pub sample: Option<Sample>,
     pub scrubbing: bool,
+    pub apart: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -228,6 +229,7 @@ struct Held {
     events: Vec<egui::Event>,
     textures: Deltas,
     painting: Option<Painting>,
+    apart: Option<Painting>,
     loaded: Loaded,
 }
 
@@ -305,6 +307,7 @@ impl Map {
             events: Vec::new(),
             textures: Deltas::default(),
             painting: None,
+            apart: None,
             loaded,
         }))
     }
@@ -421,6 +424,7 @@ impl Map {
         viewport.inner_rect = Some(rect);
         viewport.focused = Some(view.focused);
         held.viewer.set_scrubbing(view.scrubbing);
+        held.viewer.chrome_apart = view.apart;
         if let Some(sample) = view.sample {
             held.viewer.follow_sample(sample);
         }
@@ -471,6 +475,8 @@ impl Map {
         within(&mut primitives, rect);
         held.textures.0.append(output.textures_delta);
         held.painting = Some(Painting { primitives, pixels_per_point: output.pixels_per_point, screen: None });
+        let apart = held.viewer.take_apart_shapes();
+        held.apart = (!apart.is_empty()).then(|| Painting { primitives: held.ctx.tessellate(apart, output.pixels_per_point), pixels_per_point: output.pixels_per_point, screen: None });
         answer
     }
 
@@ -492,6 +498,40 @@ impl Map {
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         self.render_within(encoder, target, None);
+    }
+
+    pub fn has_apart(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.apart.is_some())
+    }
+
+    pub fn apart_bounds(&self) -> Option<egui::Rect> {
+        let held = self.0.as_ref()?;
+        held.apart.as_ref()?.primitives.iter().map(|primitive| primitive.clip_rect).reduce(egui::Rect::union)
+    }
+
+    pub fn prepare_apart(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
+        let held = self.held();
+        let state = &held.state;
+        let Some(painting) = &mut held.apart else { return Vec::new() };
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: painting.pixels_per_point };
+        let user = state.renderer.write().update_buffers(&state.device, &state.queue, encoder, &painting.primitives, &screen);
+        painting.screen = Some(screen);
+        user
+    }
+
+    pub fn render_apart(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let held = self.held();
+        let renderer = held.state.renderer.read();
+        let Some(Painting { primitives, screen: Some(screen), .. }) = held.apart.as_ref() else { return };
+        let pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("map drawings apart"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }, depth_slice: None })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        renderer.render(&mut pass.forget_lifetime(), primitives, screen);
     }
 
     pub fn render_within(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, scissor: Option<Area>) {

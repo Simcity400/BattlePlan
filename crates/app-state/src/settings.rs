@@ -358,6 +358,17 @@ pub struct MapSettings {
     pub muted: bool,
     #[serde(default)]
     pub choices: crate::map_settings::MapChoices,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<OverlayPlace>,
+}
+
+pub const PLACE_WHOLE: u16 = 10_000;
+pub const BAD_OVERLAY_PLACE: &str = "The full-screen controls are placed within the screen.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlayPlace {
+    pub x: u16,
+    pub y: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,7 +437,7 @@ impl Default for Settings {
             themes: Vec::new(),
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
-            map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: false, choices: crate::map_settings::MapChoices::default() },
+            map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: false, choices: crate::map_settings::MapChoices::default(), overlay: None },
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,
             catalogue: CatalogueView::default(),
@@ -467,6 +478,9 @@ impl Document for Settings {
             within(f32::from(limit), FRAME_LIMIT, "The map frame rate limit")?;
         }
         self.map.choices.check()?;
+        if self.map.overlay.is_some_and(|place| place.x > PLACE_WHOLE || place.y > PLACE_WHOLE) {
+            return Err(Refusal::new(BAD_OVERLAY_PLACE));
+        }
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for theme in &self.themes {

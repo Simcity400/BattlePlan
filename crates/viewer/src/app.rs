@@ -411,6 +411,16 @@ fn scale_style(style: &mut egui::Style, points: f32) {
     scroll.handle_min_length *= points;
 }
 
+pub(crate) fn apart_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("viewer drawings apart from the map"))
+}
+
+impl Viewer {
+    pub(crate) fn take_apart_shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        std::mem::take(&mut self.apart_shapes)
+    }
+}
+
 pub(crate) fn map_overlay(
     ui: &mut egui::Ui,
     clip: egui::Rect,
@@ -748,6 +758,8 @@ pub struct Viewer {
     mode_handover: Option<([f32; 3], f32, f32)>,
     hud: hud::Hud,
     overlay_style: hud::OverlayStyle,
+    pub(crate) chrome_apart: bool,
+    apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
     fly_footprints: crate::controls::flight::Footprints,
@@ -1333,6 +1345,8 @@ impl Viewer {
             mode_handover: None,
             hud: hud::Hud::default(),
             overlay_style: hud::OverlayStyle::default(),
+            chrome_apart: false,
+            apart_shapes: Vec::new(),
             flying: None,
             fly_clock: None,
             fly_footprints: Default::default(),
@@ -7027,6 +7041,12 @@ impl Viewer {
             || self.combat.is_loading()
             || document.icons.counters.gui.loading_window_art()
             || window_misses != document.icons.combat.gui.window_art_misses();
+        let apart = self.chrome_apart.then(apart_layer);
+        let mut apart_ui = apart.map(|layer| ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(ui.max_rect())));
+        let ui: &mut egui::Ui = match apart_ui.as_mut() {
+            Some(child) => child,
+            None => ui,
+        };
         let diagnostics = self.diagnostics_shown();
         if loading_art || diagnostics {
             let software = is_software(&state.adapter);
@@ -7138,6 +7158,7 @@ impl Viewer {
                 }
             }
         }
+        self.apart_shapes = apart.and_then(|layer| ui.ctx().graphics_mut(|graphics| graphics.get_mut(layer).map(std::mem::take))).map(|list| list.all_entries().cloned().collect()).unwrap_or_default();
         if !self.dashboard_map {
             self.ask_live(document);
         }

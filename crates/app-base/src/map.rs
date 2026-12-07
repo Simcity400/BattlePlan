@@ -281,6 +281,20 @@ impl MapView {
         }
     }
 
+    pub fn apart_bounds(&self) -> Option<egui::Rect> {
+        self.held.as_ref().and_then(|held| held.map.apart_bounds())
+    }
+
+    pub fn prepare_apart(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
+        self.held.as_mut().map(|held| held.map.prepare_apart(encoder, size)).unwrap_or_default()
+    }
+
+    pub fn render_apart(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        if let Some(held) = &mut self.held {
+            held.map.render_apart(encoder, target);
+        }
+    }
+
     pub fn options(&mut self, options: &ViewerOptions) {
         let options = host_options(options);
         if let Some(held) = self.held.as_mut().filter(|held| held.sent.as_ref() != Some(&options)) {
