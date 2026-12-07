@@ -17,7 +17,7 @@ use widget_core::{Art, Body, Clock, Ctx, Fixed, Format, FrameContent, Nav, Panel
 #[expect(dead_code, reason = "the breakdown shot borrows the panel, tooltip and comparison helpers of look-shot and none of its kinds")]
 mod look;
 
-use look::{Atlas, ICON, beside, egui_layer, icon_pixels, over, read_png};
+use look::{Atlas, ICON, beside, icon_pixels, read_png};
 
 const USAGE: &str = "usage: look-shot-breakdown <spec.json> <out folder>
 
@@ -186,10 +186,14 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
     }
     let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Page }).map_err(|e| format!("{e:?}"))?;
     off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
-    let mut shot = off.shot(gpu);
     if let Some(tip) = panel.tooltip() {
-        over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer, &[]));
+        let build = app_shell::components::tooltip_scene(&cx, &tip, pointer.map(|p| (p.x, p.y)), spec.size);
+        let over_id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Overlay }).map_err(|e| format!("{e:?}"))?;
+        let mut scene = scene_marks::Scene::new();
+        scene.reconcile(build, Fades::NONE);
+        off.renderer.apply(over_id, &scene.patch()).map_err(|e| format!("{e:?}"))?;
     }
+    let shot = off.shot(gpu);
     Ok(shot)
 }
 

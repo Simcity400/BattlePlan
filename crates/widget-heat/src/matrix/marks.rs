@@ -89,13 +89,13 @@ fn slides(m: &MatrixModel, l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
     let leaves_down = |row: &str, along| Exit { member: row_member(row), to: below, along };
     for p in &l.columns {
         let enter = l.entered_columns.contains(&p.key).then(|| (Point::new(beyond_cols, 0.0), widget_core::out::UNSCALED));
-        let leave = Some(Leave { x: Some(leaves_right(&p.key, None)), y: None });
+        let leave = Some(Leave { x: Some(leaves_right(&p.key, None)), y: None, fit: None });
         out.slide(Slide { key: column_slot(&p.key), at: Point::new(p.x, 0.0), offset: Point::new(left - p.x, 0.0), enter, leave, lift: None, opacity: 1.0 });
     }
     for p in &l.visible {
         let new_row = l.entered_rows.contains(&p.key);
         let enter = new_row.then(|| (Point::new(0.0, beyond_rows), widget_core::out::UNSCALED));
-        let leave = Some(Leave { x: None, y: Some(leaves_down(p.key.as_str(), None)) });
+        let leave = Some(Leave { x: None, y: Some(leaves_down(p.key.as_str(), None)), fit: None });
         out.slide(Slide { key: row_slot(p.key.as_str()), at: Point::new(0.0, p.y), offset: Point::new(0.0, top - p.y), enter, leave, lift: None, opacity: 1.0 });
         for (c, cell) in l.columns.iter().zip(&p.cells) {
             let shrink = l.shrink.as_ref().filter(|(r, col, _)| *r == p.key && *col == cell.column).map(|(.., bar)| {
@@ -107,7 +107,7 @@ fn slides(m: &MatrixModel, l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
                 None if new_row => Some((Point::new(c.x, beyond_rows), widget_core::out::UNSCALED)),
                 None => l.entered_columns.contains(&cell.column).then(|| (Point::new(beyond_cols, p.y), widget_core::out::UNSCALED)),
             };
-            let leave = Some(Leave { x: Some(leaves_right(&cell.column, Some(column_slot(&cell.column)))), y: Some(leaves_down(p.key.as_str(), Some(row_slot(p.key.as_str())))) });
+            let leave = Some(Leave { x: Some(leaves_right(&cell.column, Some(column_slot(&cell.column)))), y: Some(leaves_down(p.key.as_str(), Some(row_slot(p.key.as_str())))), fit: None });
             out.slide(Slide { key: cell_slot(p.key.as_str(), &cell.column), at: Point::new(c.x, p.y), offset: Point::new(left - c.x, top - p.y), enter, leave, lift: None, opacity: 1.0 });
         }
     }

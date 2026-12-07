@@ -140,7 +140,12 @@ impl Carry {
         let quiet = token.is_some()
             && token == self.certified_quiet
             && self.certified.len() == self.entries.len();
-        if !quiet {
+        if quiet {
+            self.counts.quiet = true;
+            if !self.promote && !self.carried.is_empty() {
+                return;
+            }
+        } else {
             self.certified.clear();
             self.certified_quiet = None;
         }
@@ -154,9 +159,7 @@ impl Carry {
             self.forget();
             return;
         }
-        if quiet {
-            self.counts.quiet = true;
-        } else {
+        if !quiet {
             for entry in &self.entries {
                 self.certified
                     .push(changes.sequence(entry.pointer) == Some(entry.certificate));

@@ -133,6 +133,7 @@ pub(super) struct Cache {
     leaves: Vec<Entry>,
     next: Vec<Entry>,
     lookup: Vec<(u64, u32)>,
+    last_quiet: Option<(u64, u64)>,
     #[cfg(feature = "order_membership_oracle")]
     oracle: MembershipPacket,
 }
@@ -142,6 +143,7 @@ impl Default for Cache {
             leaves: Vec::new(),
             next: Vec::new(),
             lookup: Vec::new(),
+            last_quiet: None,
             #[cfg(feature = "order_membership_oracle")]
             oracle: MembershipPacket::vacant(),
         }
@@ -170,7 +172,9 @@ impl Cache {
             .iter()
             .position(|unit| unit.failure.is_some())
             .unwrap_or(packet.units.len());
-        let mut available = signals.available();
+        let quiet_before = signals.quiet();
+        let mut available = quiet_before.is_some() || signals.available();
+        let fast_quiet = quiet_before.is_some() && quiet_before == self.last_quiet;
         self.next.clear();
         self.lookup.clear();
         if available {
@@ -202,6 +206,7 @@ impl Cache {
         let leaves = &mut self.leaves;
         let next = &mut self.next;
         let lookup = &mut self.lookup;
+        let mut fast_carried = false;
         for index in 0..count {
             let key = key_at(index, &packet.units[index])?;
             packet.units[index].has_order = None;
@@ -215,12 +220,20 @@ impl Cache {
                     index,
                     key.division,
                 );
-                let carried = match leaf
-                    .value
-                    .begin(|value| signal(signals, key, value, &mut leaf.slots))
+                let carried = if fast_quiet
+                    && let Some((value, cert)) = leaf.value.current()
+                    && cert.key == key
                 {
-                    Decision::Carried(value) => Some(value.has_order),
-                    Decision::Read => None,
+                    fast_carried = true;
+                    Some(value.has_order)
+                } else {
+                    match leaf
+                        .value
+                        .begin(|value| signal(signals, key, value, &mut leaf.slots))
+                    {
+                        Decision::Carried(value) => Some(value.has_order),
+                        Decision::Read => None,
+                    }
                 };
                 next.push(Entry {
                     division: key.division,
@@ -269,6 +282,18 @@ impl Cache {
         if available {
             std::mem::swap(&mut self.leaves, &mut self.next);
             self.next.clear();
+            let quiet_after = signals.quiet();
+            if quiet_before.is_some() && quiet_after == quiet_before {
+                self.last_quiet = quiet_after;
+            } else {
+                self.last_quiet = None;
+                if fast_carried {
+                    packet.membership.clear();
+                    return self.acquire(memory, base, seeds, packet, signals);
+                }
+            }
+        } else {
+            self.last_quiet = None;
         }
         #[cfg(feature = "order_membership_oracle")]
         {

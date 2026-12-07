@@ -163,8 +163,7 @@ pub struct Shown<'a> {
     pub grid_height: f32,
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
-    pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
-    pub tooltip_art: &'a crate::components::ArtTextures,
+    pub tooltips: &'a [(widget_core::Tooltip, egui::Rect, egui::Rect)],
     pub row_choices: Option<&'a crate::arrange::RowChoices>,
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
@@ -248,6 +247,7 @@ pub struct Chrome {
     focus_search: bool,
     drafts: BTreeMap<crate::settings_page::Folder, String>,
     scroll_by: f32,
+    scroll_to: Option<f32>,
     kit: Kit,
     mirror: crate::kept::Mirror,
     published: crate::access::Published,
@@ -294,6 +294,7 @@ impl Chrome {
             focus_search: false,
             drafts: Default::default(),
             scroll_by: 0.0,
+            scroll_to: None,
             kit: Kit::new(tokens, styles, reduced),
             mirror: Default::default(),
             published: Default::default(),
@@ -374,6 +375,10 @@ impl Chrome {
 
     pub fn catalogue_previews(&self) -> &[crate::add_widgets::Preview] {
         &self.previews
+    }
+
+    pub fn scroll_to(&mut self, points: f32) {
+        self.scroll_to = Some(points);
     }
 
     pub fn scroll_by(&mut self, points: f32) {
@@ -518,7 +523,7 @@ impl Chrome {
         self.work = crate::kept::Work::default();
         self.lay(shown, size, pixels_per_point * zoom);
         let frame = crate::kept::Frame { size, pixels_per_point, zoom, focused };
-        let keepable = crate::kept::Inputs::keepable(shown) && !self.focus_search && self.scroll_by == 0.0 && !kit_ui::any_popover_open(&self.ctx);
+        let keepable = crate::kept::Inputs::keepable(shown) && !self.focus_search && self.scroll_by == 0.0 && self.scroll_to.is_none() && !kit_ui::any_popover_open(&self.ctx);
         if events.is_empty()
             && keepable
             && let Some(out) = self.keep(shown, frame, pixels_per_point * zoom)
@@ -563,6 +568,7 @@ impl Chrome {
         let search = &mut self.search;
         let drafts = &mut self.drafts;
         let scroll_by = std::mem::take(&mut self.scroll_by);
+        let scroll_to = self.scroll_to.take();
         let mut scroll = 0.0;
         let sidebar_setting = shown.app.settings().value().sidebar;
         let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { peeking: false, width: f32::from(sidebar_setting.width), search: "" }));
@@ -589,7 +595,7 @@ impl Chrome {
                             empty_analytics_page(ui, &kit, editing, &mut acts);
                             central = ui.max_rect();
                         } else {
-                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
+                            let (rect, offset) = grid(ui, shown.grid_height, scroll_by, scroll_to);
                             central = rect;
                             scroll = offset;
                             crate::access::join(ui, editing);
@@ -615,8 +621,8 @@ impl Chrome {
                 let offer = crate::add_widgets::Offer { unavailable: shown.unavailable, map: shown.map_still };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), &offer, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
-                    for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
-                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art, size| shown.tooltip_art.get(&kit_ui::art_key(&art.handle, size, ctx.pixels_per_point())).copied());
+                    for (at, (tip, anchor, within)) in shown.tooltips.iter().enumerate() {
+                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, *within, shown.pointer);
                     }
                 }
             } else {
@@ -1749,14 +1755,19 @@ fn failed_write<T>(state: &app_state::document::Save<T>) -> Option<&str> {
     }
 }
 
-fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32) -> (egui::Rect, f32) {
+fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32, scroll_to: Option<f32>) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
         data.remove::<egui::Rect>(id);
         held
     });
-    let output = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]).show(ui, |ui| {
+    let area = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]);
+    let area = match scroll_to {
+        Some(offset) => area.vertical_scroll_offset(offset),
+        None => area,
+    };
+    let output = area.show(ui, |ui| {
         if scroll_by != 0.0 {
             ui.scroll_with_delta(egui::vec2(0.0, -scroll_by));
         }
@@ -1976,7 +1987,7 @@ mod tests {
         .0
     }
 
-    fn empty_shown<'a>(app: &'a App, empty: &'a crate::components::ArtTextures, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused, map_inputs: crate::map_gear::Inputs<'a>) -> Shown<'a> {
+    fn empty_shown<'a>(app: &'a App, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused, map_inputs: crate::map_gear::Inputs<'a>) -> Shown<'a> {
         Shown {
             app,
             map: None,
@@ -1987,7 +1998,6 @@ mod tests {
             semantics: &[],
             spots: &[],
             tooltips: &[],
-            tooltip_art: empty,
             row_choices: None,
             cells: None,
             unavailable,
@@ -2168,9 +2178,9 @@ mod tests {
 
     macro_rules! shown_for {
         ($app:expr, $shown:ident) => {
-            let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
+            let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
             let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
-            let $shown = empty_shown($app, &empty, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
+            let $shown = empty_shown($app, &unavailable, &refused, crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods });
         };
     }
 
@@ -2187,7 +2197,7 @@ mod tests {
                     if at == 1 {
                         ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::GRID_REVEAL), within));
                     }
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0).1);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, 1600.0, 0.0, None).1);
                 }).textures_delta.clear();
             }
             let shown = within.translate(egui::vec2(0.0, top - offset));

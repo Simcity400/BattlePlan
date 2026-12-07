@@ -2988,6 +2988,7 @@ fn decode_status_from(shared: Option<&Shared>) -> impl serde::Serialize + '_ {
         "propaganda_changes": collector_intel::propaganda_changes::status(),
         "intel_sources": collector_intel::source_changes::status(),
         "combat_log_history": collector_combat_log::history_events::refusals(),
+        "combat_log_prune": collector_combat_log::combat_log_prune::status(),
         "politics_changes": collector_politics::politics_changes::refusals(),
         "variant_stat_witness": collector_production::production::design_changes::stat_witness_status(),
         "supply_truck_demand_witness": collector_supply_trains::supply_trains::truck_demand_witness_status(),
@@ -5584,12 +5585,14 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
         }
         let reclaim_interval = |followups: u8| {
             if followups > 0 {
-                Duration::from_secs(15)
+                Duration::from_secs(120)
             } else {
-                Duration::from_secs(60)
+                Duration::from_secs(300)
             }
         };
-        if reclaim_now || last_reclaim.elapsed() >= reclaim_interval(followup_reclaims) {
+        if (reclaim_now && last_reclaim.elapsed() >= Duration::from_secs(60))
+            || last_reclaim.elapsed() >= reclaim_interval(followup_reclaims)
+        {
             last_reclaim = Instant::now();
             if reclaim_now {
                 followup_reclaims = followup_reclaims.max(1);

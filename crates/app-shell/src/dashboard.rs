@@ -218,6 +218,7 @@ pub struct Dashboard {
     waiting: Vec<(u64, Vec<Delivery>)>,
     hovered: Option<usize>,
     kept: Option<(PlacementId, widget_table::Saved)>,
+    kept_folds: Option<(PlacementId, Vec<String>)>,
     spawn: Option<dashboard_engine::Spawn>,
     text: Option<Arc<dyn scene_marks::TextMeasure + Send + Sync>>,
     measure: Option<(u64, dashboard_engine::Measure)>,
@@ -926,15 +927,27 @@ impl Dashboard {
         panel.state().resizing.is_none().then(|| (self.widgets[at].placement, panel.state().saved()))
     }
 
-    fn keep(&mut self, at: usize, before: Option<(PlacementId, widget_table::Saved)>) {
+    fn folds_saved(&self, at: usize) -> Option<(PlacementId, Vec<String>)> {
+        Some((self.widgets[at].placement, self.hosted(at)?.folded()?))
+    }
+
+    fn keep(&mut self, at: usize, before: (Option<(PlacementId, widget_table::Saved)>, Option<(PlacementId, Vec<String>)>)) {
         let after = self.table_saved(at);
-        if after.is_some() && after != before {
+        if after.is_some() && after != before.0 {
             self.kept = after;
+        }
+        let folds = self.folds_saved(at);
+        if folds.is_some() && folds != before.1 {
+            self.kept_folds = folds;
         }
     }
 
     pub fn take_kept(&mut self) -> Option<(PlacementId, widget_table::Saved)> {
         self.kept.take()
+    }
+
+    pub fn take_kept_folds(&mut self) -> Option<(PlacementId, Vec<String>)> {
+        self.kept_folds.take()
     }
 
     pub fn chart(&self, at: usize) -> Option<(usize, u64)> {
@@ -1060,7 +1073,7 @@ impl Dashboard {
     }
 
     pub fn input(&mut self, at: usize, cx: &Ctx<'_>, input: Input) -> dashboard_engine::Handled {
-        let before = self.table_saved(at);
+        let before = (self.table_saved(at), self.folds_saved(at));
         let handled = self.input_to(at, cx, input);
         self.keep(at, before);
         handled
@@ -1092,7 +1105,7 @@ impl Dashboard {
     }
 
     pub fn activate(&mut self, at: usize, cx: &Ctx<'_>, key: scene_marks::Key) -> Vec<Intent> {
-        let before = self.table_saved(at);
+        let before = (self.table_saved(at), self.folds_saved(at));
         let Some(widget) = self.widgets.get_mut(at) else { return Vec::new() };
         let intents = match &mut widget.drawn {
             Drawn::Alone(panel) => panel.activate(cx, key),

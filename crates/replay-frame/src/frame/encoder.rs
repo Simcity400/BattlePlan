@@ -53,6 +53,9 @@ fn validate_recorded(rows: &TableRows) -> io::Result<()> {
 
         fn rows<R: RowCodec>(self, rows: &[R]) -> io::Result<()> {
             u32::try_from(rows.len()).map_err(|_| invalid("too many rows"))?;
+            if !rows.first().is_some_and(RowCodec::has_recorded_fields) {
+                return Ok(());
+            }
             for row in rows {
                 if row.not_recorded_fields() != 0 {
                     row.visit_wire(&mut |_, field| {
@@ -620,6 +623,28 @@ impl FrameEncoder {
             bytes,
             unchanged,
             changed,
+        })
+    }
+
+    pub fn validate_unencoded_segment(
+        &self,
+        context: &FrameContext,
+        table: TableId,
+        input: &TableInput,
+    ) -> io::Result<TableSegment> {
+        if context.encoder != self.identity || context.revision != self.revision {
+            return Err(invalid("segment context does not name this encoder state"));
+        }
+        let unchanged = crate::codec::with_error_details(|| {
+            self.validate_unencoded_table(context, table, input)
+                .map_err(|error| crate::codec::error_context(error, format_args!("{table:?}")))
+        })?;
+        Ok(TableSegment {
+            context: *context,
+            table,
+            bytes: Vec::new(),
+            unchanged,
+            changed: None,
         })
     }
 

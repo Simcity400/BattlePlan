@@ -41,15 +41,11 @@ pub(crate) enum Columnar {
 
 pub(crate) struct Lanes<'a> {
     helpers: Option<collector_workers::spool_helper::Helpers<'a>>,
-    spool: std::thread::ThreadId,
 }
 
 impl<'a> Lanes<'a> {
     pub(crate) fn new(helpers: Option<collector_workers::spool_helper::Helpers<'a>>) -> Self {
-        Self {
-            helpers,
-            spool: std::thread::current().id(),
-        }
+        Self { helpers }
     }
 }
 
@@ -68,9 +64,6 @@ impl native_frame::Lanes for Lanes<'_> {
             collector_memory::terminal::context(),
         );
         let helper = || {
-            if collector_workers::tick_gate::ticking() {
-                return;
-            }
             let _phase = collector_memory::terminal::enter(phase);
             collector_memory::terminal::set_context(context);
             let _span =
@@ -84,7 +77,7 @@ impl native_frame::Lanes for Lanes<'_> {
     }
 
     fn proceeds(&self) -> bool {
-        std::thread::current().id() == self.spool || !collector_workers::tick_gate::ticking()
+        true
     }
 }
 
@@ -165,7 +158,6 @@ struct Pending {
     witness: Option<Witness>,
     manifest: Vec<u8>,
     section_bytes: Vec<u8>,
-    section_ends: Vec<u32>,
 }
 
 impl Columnar {
@@ -672,9 +664,8 @@ impl Live {
             .hour()
             .checked_add(1)
             .ok_or_else(|| invalid("Hours pass 2^31"))?;
-        let (mut section_count, mut total_bytes) = (0usize, 0usize);
+        let mut total_bytes = 0usize;
         for (_, section) in hour.sections() {
-            section_count += 1;
             total_bytes = total_bytes
                 .checked_add(section.len())
                 .ok_or_else(|| invalid("Journal hour sections exceed address space"))?;
@@ -683,10 +674,8 @@ impl Live {
             return Err(invalid("Journal hour sections exceed 32-bit length"));
         }
         let mut section_bytes = engine_allocation::vec(total_bytes)?;
-        let mut section_ends = engine_allocation::vec(section_count)?;
         for (_, section) in hour.sections() {
             section_bytes.extend_from_slice(section);
-            section_ends.push(section_bytes.len() as u32);
         }
         let pending = Pending {
             starts: run.start,
@@ -700,7 +689,6 @@ impl Live {
                 .map(|(_, witness)| witness),
             manifest: std::mem::take(&mut hour.manifest),
             section_bytes,
-            section_ends,
         };
         run.frames.commit_on(hour, lanes)?;
         run.start = None;
@@ -777,7 +765,6 @@ impl Live {
             witness: pending.witness,
             manifest: pending.manifest,
             section_bytes: pending.section_bytes,
-            section_ends: pending.section_ends,
         })
         .map_err(|error| (journal_thread::APPEND, error))?;
         self.thread.queue(&self.lane, Op::Hour(hour));

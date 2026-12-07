@@ -1325,10 +1325,11 @@ fn regions(drilled: bool) -> Valid<LanesModel> {
 }
 
 #[test]
-fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_it_then_back_and_reduced_motion_snaps() {
+fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_it_then_shrinks_back_into_it_and_reduced_motion_snaps() {
     use scene_marks::Key;
     let kit = Kit::new();
     let cx = kit.cx();
+    let fades = Fades { enter: cx.tokens.motion.enter.seconds(), exit: cx.tokens.motion.exit.seconds() };
     let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent { title: "Air Superiority".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (640.0, 360.0));
     p.set_body(widget_core::Body::Picture);
     p.set_model(regions(false), None);
@@ -1336,12 +1337,12 @@ fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_i
     p.pose(&cx, &widget_core::Clock::still(0.0));
     let slot = |k: &str| Key::of(("heat-lanes", "slot", "lane", k));
     let detail = Key::of(("heat-lanes", "slot", "detail"));
-    let y = |p: &Panel<HeatLanes>, k: &str| p.scene().transform(slot(k)).unwrap().translate.y;
+    let y = |p: &Panel<HeatLanes>, k: &str| p.scene().transform(slot(k)).unwrap_or_else(|| panic!("no slot for lane {k}")).translate.y;
     let (rest_2, rest_1, rest_3) = (y(&p, "2"), y(&p, "1"), y(&p, "3"));
     assert!(rest_2 > rest_1, "Belarus sits below Northern France at the top level");
 
     p.set_model(regions(true), None);
-    p.rebuild(&cx, Fades::NONE);
+    p.rebuild(&cx, fades);
     let step = widget_core::Clock { dt: 0.03, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
     p.pose(&cx, &step);
     let top = p.layout().unwrap().geo.rows_top;
@@ -1349,6 +1350,9 @@ fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_i
     assert!(rising > top + 1.0 && rising < rest_2, "the drilled region is on its way up to the top: {rising} between {top} and {rest_2}");
     let leaving = y(&p, "1");
     assert!(leaving > rest_1, "the other regions slide out below: {leaving} past {rest_1}");
+    assert!((y(&p, "3") - leaving - (rest_3 - rest_1)).abs() < 1.0, "together, keeping their spacing");
+    let lane = p.layout().unwrap().drill.grow.expect("a drilled lane");
+    let area = p.layout().unwrap().detail.as_ref().expect("a drilled detail").area;
     let grown = p.scene().transform(detail).unwrap().scale;
     assert!(grown.y < 0.9, "the detail grows down from the region's lane: {grown:?}");
     for _ in 0..120 {
@@ -1356,25 +1360,30 @@ fn a_drilled_region_rises_while_the_others_slide_out_and_the_detail_grows_from_i
     }
     assert!((y(&p, "2") - top).abs() < 1.0, "and settles at the top");
     assert!((p.scene().transform(detail).unwrap().scale.y - 1.0).abs() < 1e-3, "the detail at full size");
-    let shift = p.layout().unwrap().drill.shift;
-    assert!((y(&p, "1") - (rest_1 + shift)).abs() < 1.0 && (y(&p, "3") - y(&p, "1") - (rest_3 - rest_1)).abs() < 1.0, "the others out of sight below, still spaced as they were");
-    let _ = p.pointer_move(&cx, Point::new(300.0, 200.0));
-    p.rebuild(&cx, Fades::NONE);
-    assert_eq!(p.layout().unwrap().drill.leaving.len(), 2, "a hover keeps the leaving regions where they went");
+    assert!(p.scene().transform(slot("1")).is_none(), "the others have left the scene once out of sight below");
 
     p.set_model(regions(false), None);
-    p.rebuild(&cx, Fades::NONE);
+    p.rebuild(&cx, fades);
     p.pose(&cx, &step);
     let returning = y(&p, "1");
     assert!(returning > rest_1 + 1.0, "going back, the others slide in from below: {returning} below {rest_1}");
-    assert!(p.layout().unwrap().drill.leaving_detail.is_some(), "while the detail slides away");
+    let shrinking = p.scene().transform(detail).expect("the detail is held while it leaves");
+    let goal = lane.height() / area.height();
+    assert!(shrinking.scale.y < 1.0 && shrinking.scale.y > goal, "while the detail shrinks back toward the lane: {} between {goal} and 1", shrinking.scale.y);
+    let mut last = shrinking;
     for _ in 0..120 {
         p.pose(&cx, &step);
+        if let Some(t) = p.scene().transform(detail) {
+            last = t;
+        }
     }
+    let landed = Point::new(last.translate.x + area.x0 * last.scale.x, last.translate.y + area.y0 * last.scale.y);
+    assert!((last.scale.y * area.height() - lane.height()).abs() < 1.0 && (landed.y - lane.y0).abs() < 1.0, "into the lane's rectangle: {last:?}, its top at {} for {}", landed.y, lane.y0);
+    assert!(p.scene().transform(detail).is_none(), "and is gone once it is there");
     assert!((y(&p, "1") - rest_1).abs() < 1.0 && (y(&p, "2") - rest_2).abs() < 1.0, "and every region settles in its place");
 
     p.set_model(regions(true), None);
-    p.rebuild(&cx, Fades::NONE);
+    p.rebuild(&cx, fades);
     p.pose(&cx, &widget_core::Clock { reduced: true, ..step });
     assert_eq!(y(&p, "2"), top, "reduced motion snaps");
     assert_eq!(p.scene().transform(detail).unwrap().scale.y, 1.0);

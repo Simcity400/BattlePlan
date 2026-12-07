@@ -11,6 +11,7 @@ use std::{
 };
 
 static GROUPS: WatchRegistry = WatchRegistry::new();
+static PREPARED: AtomicUsize = AtomicUsize::new(0);
 static PATCHED: AtomicBool = AtomicBool::new(false);
 static FORWARDED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL: [AtomicUsize; MUTATIONS.len()] = [const { AtomicUsize::new(0) }; MUTATIONS.len()];
@@ -22,6 +23,9 @@ static UNKNOWN_OWNERS: AtomicU64 = AtomicU64::new(0);
 
 fn observe() {
     let enabled = PATCHED.load(Ordering::SeqCst) && FORWARDED.load(Ordering::SeqCst);
+    if !enabled {
+        PREPARED.store(0, Ordering::Relaxed);
+    }
     GROUPS.set_enabled(enabled);
 }
 pub fn forwarder(enabled: bool) {
@@ -46,12 +50,20 @@ impl engine_native::corders_group_member::MembershipSignals for Observer {
     fn available(&self) -> bool {
         GROUPS.quiet().is_some()
     }
+    fn quiet(&self) -> Option<(u64, u64)> {
+        GROUPS.quiet()
+    }
     fn prepare(&self, members: usize) {
+        let needed = members.saturating_mul(2);
+        if needed <= PREPARED.load(Ordering::Relaxed) {
+            return;
+        }
         if !PATCHED.load(Ordering::SeqCst) || !FORWARDED.load(Ordering::SeqCst) {
             return;
         }
         engine_allocation::advisory(|| {
-            GROUPS.offer(members.saturating_mul(2));
+            GROUPS.offer(needed);
+            PREPARED.fetch_max(needed, Ordering::Relaxed);
         });
     }
     fn group(&self, receiver: usize, slot: usize) -> Option<((u64, u64), usize)> {

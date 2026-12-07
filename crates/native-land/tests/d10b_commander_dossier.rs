@@ -148,6 +148,7 @@ fn make_leader(id: u32, owner: u32, kind: u8, category: i32, character: u32, ski
         skill_level: skill,
         components: [4, 3, 2, 1],
         experience: exp,
+        visible_state: Recorded::Value(Some(UnitLeaderRow::NO_ROLE)),
         ..Default::default()
     }
 }

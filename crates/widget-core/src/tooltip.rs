@@ -108,6 +108,7 @@ impl TipRow {
 pub struct Tooltip {
     pub title: String,
     pub art: Option<Art>,
+    pub sub: Option<String>,
     pub hour: Option<i32>,
     pub pinned: bool,
     pub rows: Vec<TipRow>,
@@ -117,11 +118,15 @@ pub struct Tooltip {
 
 impl Tooltip {
     pub fn new(title: impl Into<String>, hour: Option<i32>, rows: Vec<TipRow>, anchor: Rect) -> Self {
-        Self { title: title.into(), art: None, hour, pinned: false, rows, note: None, anchor }
+        Self { title: title.into(), art: None, sub: None, hour, pinned: false, rows, note: None, anchor }
     }
 
     pub fn art(self, art: Option<Art>) -> Self {
         Self { art, ..self }
+    }
+
+    pub fn sub(self, sub: Option<String>) -> Self {
+        Self { sub, ..self }
     }
 
     pub fn note(self, note: Option<String>) -> Self {

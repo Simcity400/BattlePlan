@@ -166,10 +166,10 @@ impl Machine for Frames {
                 }
                 let placement = current.id;
                 *self = Frames::Undoable { on: self.on().clone(), placement, before: Box::new(current), left: UNDO_SECONDS };
-                Outcome::one(FramesEffect::Change(placement, Change::Settings(default)))
+                Outcome::one(FramesEffect::Change(placement, Change::Settings(Box::new(default))))
             }
             (Frames::Undoable { placement, before, .. }, FramesEvent::Undo) => {
-                let effect = FramesEffect::Change(*placement, Change::Settings((**before).clone()));
+                let effect = FramesEffect::Change(*placement, Change::Settings(before.clone()));
                 self.rest();
                 Outcome::one(effect)
             }

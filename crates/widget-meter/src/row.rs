@@ -126,6 +126,7 @@ pub enum Mark {
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
+    Icon { rect: Rect, icon: widget_core::icons::Icon, ink: Color },
     Shown { field: Field, shown: Shown },
 }
 
@@ -184,13 +185,21 @@ impl Pen<'_, '_> {
     }
 
     fn words(&mut self, (x, width, dy): (f32, f32, f32), t: &TextValue, label: &str, (font, ink): (TypeRole, Color), field: Field) -> f32 {
+        let st = &self.cx.styles.meter;
         let f = text_of(t, label);
-        let ink = if f.look.is_missing() { self.cx.ink(self.cx.styles.meter.missing_ink) } else { ink };
-        let shaped = self.cx.fit_whole(&f.drawn, font, width.max(0.0));
+        let ink = if f.look.is_missing() { self.cx.ink(st.missing_ink) } else { ink };
+        let partial = f.reason.is_some() && !f.look.is_missing();
+        let dot = if partial { st.partial_dot + st.partial_dot_gap } else { 0.0 };
+        let shaped = self.cx.fit_whole(&f.drawn, font, (width - dot).max(0.0));
         let end = x + shaped.width;
         self.text(x, dy, shaped, ink);
+        if partial {
+            let d = st.partial_dot;
+            let rect = Rect::from_size((end + st.partial_dot_gap).round(), (f32::midpoint(self.height, -d) + dy).round(), d, d);
+            self.marks.push(Mark::Fill { rect: Tween::from(rect), radius: f32::midpoint(d, 0.0), ink: self.cx.ink(st.partial_mark) });
+        }
         self.shows(field, Shown::of(f.look));
-        end
+        end + dot
     }
 }
 
@@ -385,13 +394,17 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
     Row { marks: pen.marks, spoken: Spoken { name: facts.identity(), printed: printed.drawn, spoken: facts.speech() }, unshown: unshown_names }
 }
 
-pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, cx: &Ctx<'_>) -> Row {
+pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: bool, cx: &Ctx<'_>) -> Row {
     let st = &cx.styles.meter;
     let mut pen = Pen { cx, height, marks: Vec::new() };
     let (x0, x1) = span;
     let top_gap = (height - st.section_height - st.section_after).max(0.0);
     let dy = f32::midpoint(top_gap, -st.section_after);
-    let mut right = x1;
+    let cy = f32::midpoint(height, 0.0) + dy;
+    let chevron = Rect::from_size(x1 - st.chevron_size, (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
+    let icon = if folded { widget_core::icons::Icon::ChevronRight } else { widget_core::icons::Icon::ChevronDown };
+    pen.marks.push(Mark::Icon { rect: chevron, icon, ink: cx.ink(st.chevron_ink) });
+    let mut right = chevron.x0 - st.fold_gap;
     if let Some(c) = h.caption {
         let f = text_of(c, "Caption");
         let t = cx.fit_whole(&f.drawn, st.caption_font, (x1 - x0).max(0.0));
@@ -428,6 +441,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Opti
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
+            Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, k, *rect, *icon, *ink),
             Mark::Shown { .. } => {}
         }
     }

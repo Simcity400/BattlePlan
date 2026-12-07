@@ -1615,8 +1615,9 @@ pub use registration_store::RegistrationStore;
 use wing::WING_PACK_N;
 pub use wing::{
     AirWingCopyContext, AirWingCopyReport, AirWingJob, WING_PARTS, copy_air_refresh,
-    decode_air_payload, part_starts, retained_store_bytes,
+    decode_air_payload, decode_air_payload_owned, part_starts, retained_store_bytes,
 };
+pub use wing_map_flags::Store as WingMapFlagsStore;
 pub use wing_store::{WingReuse, WingStore};
 
 mod stats;

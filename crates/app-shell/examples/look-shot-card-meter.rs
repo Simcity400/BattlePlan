@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use app_harness::{FORMAT, Gpu, Offscreen, Shot};
-use app_shell::components::{Kit, tooltip};
+use app_harness::{Gpu, Offscreen, Shot};
 use scene_marks::{ArtId, Fades, Point, Rect};
 use scene_render::{Layer, Placement, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
@@ -216,105 +215,6 @@ fn icon_pixels(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((s.width, s.height, s.rgba))
 }
 
-fn egui_layer(gpu: &Gpu, size: (u32, u32), tokens: &Tokens, styles: &FamilyStyles, tip: &widget_core::Tooltip, pointer: Option<Point>) -> Shot {
-    let ctx = egui::Context::default();
-    ctx.set_fonts(app_shell::style::fonts());
-    let style = app_shell::style::egui_style(tokens, styles, false);
-    for theme in [egui::Theme::Dark, egui::Theme::Light] {
-        ctx.set_style_of(theme, style.clone());
-    }
-    ctx.set_theme(if tokens.mode == Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
-    let kit = Kit::new(tokens, styles, false);
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0 as f32, size.1 as f32));
-    let anchor = egui::Rect::from_min_max(egui::pos2(tip.anchor.x0, tip.anchor.y0), egui::pos2(tip.anchor.x1, tip.anchor.y1));
-    let mut textures = egui::TexturesDelta::default();
-    let mut last = None;
-    for frame in 0..4 {
-        let events = pointer.map(|p| egui::Event::PointerMoved(egui::pos2(p.x, p.y))).into_iter().collect();
-        let mut raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), events, ..Default::default() };
-        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
-        let out = ctx.run_ui(raw, |ui| {
-            let c = ui.ctx().clone();
-            tooltip(&c, &kit, egui::Id::new("look tooltip"), tip, anchor, &|_, _| None);
-        });
-        textures.append(out.textures_delta);
-        last = Some((ctx.tessellate(out.shapes, out.pixels_per_point), out.pixels_per_point));
-    }
-    let (primitives, ppp) = last.expect("a frame");
-    let mut renderer = egui_wgpu::Renderer::new(&gpu.device, FORMAT, egui_wgpu::RendererOptions::default());
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("look tooltip"),
-        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    for (id, deltas) in textures.set.drain() {
-        for delta in deltas {
-            renderer.update_texture(&gpu.device, &gpu.queue, id, &delta);
-        }
-    }
-    textures.clear();
-    let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.0, size.1], pixels_per_point: ppp };
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let extra = renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &primitives, &screen);
-    {
-        let view = texture.create_view(&Default::default());
-        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("look tooltip"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
-    }
-    gpu.queue.submit(extra.into_iter().chain([encoder.finish()]));
-    readback(gpu, &texture)
-}
-
-fn readback(gpu: &Gpu, texture: &wgpu::Texture) -> Shot {
-    let (w, h) = (texture.width(), texture.height());
-    let stride = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("look readback"), size: u64::from(stride * h), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
-        texture.size(),
-    );
-    gpu.queue.submit([encoder.finish()]);
-    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
-    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    {
-        let data = buffer.slice(..).get_mapped_range().expect("mapped readback");
-        for row in data.chunks(stride as usize).take(h as usize) {
-            rgba.extend_from_slice(&row[..(w * 4) as usize]);
-        }
-    }
-    buffer.unmap();
-    Shot { width: w, height: h, rgba }
-}
-
-fn over(base: &mut Shot, layer: &Shot) {
-    for (b, l) in base.rgba.chunks_exact_mut(4).zip(layer.rgba.chunks_exact(4)) {
-        let a = f32::from(l[3]) / 255.0;
-        for i in 0..3 {
-            b[i] = (f32::from(l[i]) + f32::from(b[i]) * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
-        }
-    }
-}
-
 fn beside(old: &Shot, new: &Shot, gap: u32, ground: [u8; 4]) -> Shot {
     let (w, h) = (old.width + gap + new.width, old.height.max(new.height));
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
@@ -422,10 +322,14 @@ fn shoot_card(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state:
     }
     let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Page }).map_err(|e| format!("{e:?}"))?;
     off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
-    let mut shot = off.shot(gpu);
     if let Some(tip) = panel.tooltip() {
-        over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
+        let build = app_shell::components::tooltip_scene(&cx, &tip, pointer.map(|p| (p.x, p.y)), spec.size);
+        let over_id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Overlay }).map_err(|e| format!("{e:?}"))?;
+        let mut scene = scene_marks::Scene::new();
+        scene.reconcile(build, Fades::NONE);
+        off.renderer.apply(over_id, &scene.patch()).map_err(|e| format!("{e:?}"))?;
     }
+    let shot = off.shot(gpu);
     Ok(shot)
 }
 
@@ -521,10 +425,14 @@ fn shoot_meter(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state
     }
     let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Page }).map_err(|e| format!("{e:?}"))?;
     off.renderer.apply(id, &panel.patch()).map_err(|e| format!("{e:?}"))?;
-    let mut shot = off.shot(gpu);
     if let Some(tip) = panel.tooltip() {
-        over(&mut shot, &egui_layer(gpu, spec.size, &tokens, &styles, &tip, pointer));
+        let build = app_shell::components::tooltip_scene(&cx, &tip, pointer.map(|p| (p.x, p.y)), spec.size);
+        let over_id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, size.0, size.1), layer: Layer::Overlay }).map_err(|e| format!("{e:?}"))?;
+        let mut scene = scene_marks::Scene::new();
+        scene.reconcile(build, Fades::NONE);
+        off.renderer.apply(over_id, &scene.patch()).map_err(|e| format!("{e:?}"))?;
     }
+    let shot = off.shot(gpu);
     Ok(shot)
 }
 

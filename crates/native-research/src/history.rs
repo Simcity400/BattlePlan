@@ -299,7 +299,11 @@ pub struct ResearchHistory {
     links: BTreeMap<u32, u32>,
     inputs: BTreeMap<u128, SlotInput>,
     readable: bool,
-    placed: BTreeMap<u64, u64>,
+    next_due: Option<i32>,
+    placed_entries: BTreeSet<u64>,
+    placed_covered: BTreeSet<u64>,
+    placed_read: BTreeMap<u64, u64>,
+    sync_all: bool,
 }
 
 impl Default for ResearchHistory {
@@ -316,7 +320,11 @@ impl Default for ResearchHistory {
             links: BTreeMap::new(),
             inputs: BTreeMap::new(),
             readable: false,
-            placed: BTreeMap::new(),
+            next_due: None,
+            placed_entries: BTreeSet::new(),
+            placed_covered: BTreeSet::new(),
+            placed_read: BTreeMap::new(),
+            sync_all: true,
         }
     }
 }
@@ -359,7 +367,11 @@ impl ResearchHistory {
         self.links.clear();
         self.inputs.clear();
         self.readable = false;
-        self.placed.clear();
+        self.next_due = None;
+        self.placed_entries.clear();
+        self.placed_covered.clear();
+        self.placed_read.clear();
+        self.sync_all = true;
         self.out.dark(dark);
     }
 
@@ -368,7 +380,8 @@ impl ResearchHistory {
         SlotInput { present: num(0) != 0, progress_raw: num(1), cost_raw: num(2), cost_scale_raw: num(3), cost_debug: u8::try_from(num(4)).unwrap_or(1), banked_days_raw: num(5) }
     }
 
-    fn readings(&self, slices: &In<'_>, hour: i32) -> BTreeMap<u64, u64> {
+    fn readings(&mut self, slices: &In<'_>, hour: i32) -> BTreeMap<u64, u64> {
+        self.next_due = None;
         let mut next: BTreeMap<u64, (u64, i32)> = BTreeMap::new();
         if !self.readable {
             return BTreeMap::new();
@@ -378,7 +391,11 @@ impl ResearchHistory {
             let Some(&holder_slot) = self.links.get(&country) else { continue };
             let Some(key) = read_key(holder_slot, index) else { continue };
             let read = slices.find((u128::from(INPUTS_TABLE) << 32) | u128::from(country)).and_then(|at| slices.number(self.slice_col, at)).and_then(|v| i32::try_from(v).ok());
-            let Some(read) = read.filter(|&read| read <= hour) else { continue };
+            let Some(read) = read else { continue };
+            if read > hour {
+                self.next_due = Some(self.next_due.map_or(read, |prev| prev.min(read)));
+                continue;
+            }
             let lane = input.reading().pack();
             if next.get(&key).is_some_and(|held| held.1 >= read) {
                 continue;
@@ -388,7 +405,7 @@ impl ResearchHistory {
         next.into_iter().map(|(key, (lane, _))| (key, lane)).collect()
     }
 
-    fn place(&mut self, slices: &In<'_>, hour: i32, was_dark: bool) {
+    fn place_entries(&mut self, hour: i32) {
         let mut runs: BTreeMap<u64, ActiveEntry> = BTreeMap::new();
         let mut ended: BTreeMap<u64, (u64, i64)> = BTreeMap::new();
         for entry in self.entries.values() {
@@ -413,6 +430,22 @@ impl ResearchHistory {
                 }
             }
         }
+        let next: BTreeSet<u64> = runs.keys().chain(ended.keys()).copied().collect();
+        for &gone in self.placed_entries.difference(&next) {
+            self.out.absent(gone);
+        }
+        for (&lane, entry) in &runs {
+            let id = pack_run_id(entry.first_observed, entry.tech);
+            let began = entry.started_after.is_some() && entry.first_observed == hour;
+            self.out.present(lane, lane, id, began);
+        }
+        for (&key, &(ending, id)) in &ended {
+            self.out.present(key, ending, id, false);
+        }
+        self.placed_entries = next;
+    }
+
+    fn place_covered(&mut self, hour: i32) {
         let mut covered: BTreeMap<u64, (u64, i32, bool)> = BTreeMap::new();
         for (&row, &since) in &self.coverage {
             let (holder_slot, holder_id, member) = ((row >> 64) as u32, (row >> 32) as u32, row as u32);
@@ -428,27 +461,82 @@ impl ResearchHistory {
                 })
                 .or_insert((research_lane(holder_slot, member), since, began));
         }
-        let read = self.readings(slices, hour);
-        let next: BTreeSet<u64> = runs.keys().chain(ended.keys()).chain(covered.keys()).chain(read.keys()).copied().collect();
-        for &gone in self.placed.keys().filter(|k| !next.contains(k)) {
+        let next: BTreeSet<u64> = covered.keys().copied().collect();
+        for &gone in self.placed_covered.difference(&next) {
             self.out.absent(gone);
-        }
-        for (&lane, entry) in &runs {
-            let id = pack_run_id(entry.first_observed, entry.tech);
-            let began = entry.started_after.is_some() && entry.first_observed == hour;
-            self.out.present(lane, lane, id, began);
-        }
-        for (&key, &(ending, id)) in &ended {
-            self.out.present(key, ending, id, false);
         }
         for (&key, &(lane, since, began)) in &covered {
             self.out.present(key, lane, i64::from(since), began);
         }
+        self.placed_covered = next;
+    }
+
+    fn place_readings(&mut self, slices: &In<'_>, hour: i32, was_dark: bool, dirty_slots: Option<&BTreeSet<u32>>) {
+        if let Some(dirty_slots) = dirty_slots
+            && self.readable
+        {
+            if dirty_slots.is_empty() {
+                return;
+            }
+            let mut next: BTreeMap<u64, (u64, i32)> = BTreeMap::new();
+            for (&country, &holder_slot) in &self.links {
+                if !dirty_slots.contains(&holder_slot) {
+                    continue;
+                }
+                let start = u128::from(country) << 32;
+                let end = u128::from(country + 1) << 32;
+                let mut slice_read: Option<Option<i32>> = None;
+                for (&key, input) in self.inputs.range(start..end) {
+                    let index = key as u32;
+                    let Some(rkey) = read_key(holder_slot, index) else { continue };
+                    let read = *slice_read.get_or_insert_with(|| {
+                        slices
+                            .find((u128::from(INPUTS_TABLE) << 32) | u128::from(country))
+                            .and_then(|at| slices.number(self.slice_col, at))
+                            .and_then(|v| i32::try_from(v).ok())
+                    });
+                    let Some(read) = read else { continue };
+                    if read > hour {
+                        self.next_due = Some(self.next_due.map_or(read, |prev| prev.min(read)));
+                        continue;
+                    }
+                    let lane = input.reading().pack();
+                    if next.get(&rkey).is_some_and(|held| held.1 >= read) {
+                        continue;
+                    }
+                    next.insert(rkey, (lane, read));
+                }
+            }
+            for &holder_slot in dirty_slots {
+                let lo = READ | research_lane(holder_slot, 0);
+                let hi = READ | research_lane(holder_slot, u32::MAX);
+                let gone: Vec<u64> = self
+                    .placed_read
+                    .range(lo..=hi)
+                    .map(|(&k, _)| k)
+                    .filter(|k| !next.contains_key(k))
+                    .collect();
+                for k in gone {
+                    self.placed_read.remove(&k);
+                    self.out.absent(k);
+                }
+            }
+            for (key, (lane, _)) in next {
+                let began = !was_dark && self.placed_read.get(&key) != Some(&lane);
+                self.out.present(key, lane, 0, began);
+                self.placed_read.insert(key, lane);
+            }
+            return;
+        }
+        let read = self.readings(slices, hour);
+        for &gone in self.placed_read.keys().filter(|k| !read.contains_key(k)) {
+            self.out.absent(gone);
+        }
         for (&key, &lane) in &read {
-            let began = !was_dark && self.placed.get(&key) != Some(&lane);
+            let began = !was_dark && self.placed_read.get(&key) != Some(&lane);
             self.out.present(key, lane, 0, began);
         }
-        self.placed = next.into_iter().map(|key| (key, read.get(&key).copied().unwrap_or_default())).collect();
+        self.placed_read = read;
     }
 }
 
@@ -469,41 +557,94 @@ impl Stream for ResearchHistory {
         let slices = at.input(3);
         let inputs = at.input(4);
         let was_dark = self.out.lit();
+        let sync_all = std::mem::take(&mut self.sync_all);
         let listing = was_dark || assignments.whole;
         let covering = was_dark || coverage.whole;
         let readable = links.complete() && slices.complete() && inputs.complete();
         let reading = readable && (was_dark || !self.readable || links.whole || inputs.whole);
-        if !listing && !covering && !reading && readable == self.readable && assignments.quiet() && coverage.quiet() && links.quiet() && slices.quiet() && inputs.quiet() {
+        let due = self.next_due.is_some_and(|h| h <= at.hour);
+        let slices_hit = slices.whole
+            || (!slices.quiet()
+                && slices
+                    .deleted()
+                    .iter()
+                    .copied()
+                    .chain(slices.touched())
+                    .any(|(_, key)| (key >> 32) as u32 == INPUTS_TABLE));
+        if !sync_all && !listing && !covering && !reading && readable == self.readable && !due && assignments.quiet() && coverage.quiet() && links.quiet() && !slices_hit && inputs.quiet() {
             return;
         }
-        let mut changed = readable != self.readable;
+        let mut readings_changed = readable != self.readable || due;
+        let mut readings_full = was_dark || sync_all || readable != self.readable || due || reading || slices.whole;
+        let mut dirty_slots: BTreeSet<u32> = BTreeSet::new();
         if !readable {
             self.links.clear();
             self.inputs.clear();
+            self.next_due = None;
+            readings_full = true;
         } else if reading {
             self.links = links.rows().into_iter().filter_map(|(slot, key)| Some((key as u32, u32::try_from(links.number(self.link_col, slot)?).ok()?))).collect();
             self.inputs = inputs.rows().into_iter().map(|(slot, key)| (key, self.read_input(&inputs, slot))).collect();
-            changed = true;
+            readings_changed = true;
+            readings_full = true;
         } else {
             for &(_, key) in links.deleted() {
-                changed |= self.links.remove(&(key as u32)).is_some();
+                if let Some(old_slot) = self.links.remove(&(key as u32)) {
+                    readings_changed = true;
+                    dirty_slots.insert(old_slot);
+                }
             }
             for (slot, key) in links.touched() {
+                let country = key as u32;
                 match links.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok()) {
-                    Some(canon) => changed |= self.links.insert(key as u32, canon) != Some(canon),
-                    None => changed |= self.links.remove(&(key as u32)).is_some(),
+                    Some(canon) => {
+                        let prev = self.links.insert(country, canon);
+                        if prev != Some(canon) {
+                            readings_changed = true;
+                            dirty_slots.insert(canon);
+                            if let Some(old_slot) = prev {
+                                dirty_slots.insert(old_slot);
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(old_slot) = self.links.remove(&country) {
+                            readings_changed = true;
+                            dirty_slots.insert(old_slot);
+                        }
+                    }
                 }
             }
             for &(_, key) in inputs.deleted() {
-                changed |= self.inputs.remove(&key).is_some();
+                if self.inputs.remove(&key).is_some() {
+                    readings_changed = true;
+                    if let Some(&slot) = self.links.get(&((key >> 32) as u32)) {
+                        dirty_slots.insert(slot);
+                    }
+                }
             }
             for (slot, key) in inputs.touched() {
                 let input = self.read_input(&inputs, slot);
-                changed |= self.inputs.insert(key, input) != Some(input);
+                if self.inputs.insert(key, input) != Some(input) {
+                    readings_changed = true;
+                    if let Some(&holder_slot) = self.links.get(&((key >> 32) as u32)) {
+                        dirty_slots.insert(holder_slot);
+                    }
+                }
             }
-            changed |= !slices.quiet();
+            if slices_hit && !slices.whole {
+                readings_changed = true;
+                for (_, key) in slices.deleted().iter().copied().chain(slices.touched()) {
+                    if (key >> 32) as u32 == INPUTS_TABLE
+                        && let Some(&holder_slot) = self.links.get(&(key as u32))
+                    {
+                        dirty_slots.insert(holder_slot);
+                    }
+                }
+            }
         }
         self.readable = readable;
+        let mut entries_changed = false;
         if listing {
             let mut next = BTreeMap::new();
             for (slot, key) in assignments.rows() {
@@ -513,39 +654,46 @@ impl Stream for ResearchHistory {
             }
             if next != self.entries {
                 self.entries = next;
-                changed = true;
+                entries_changed = true;
             }
         } else {
             for &(_, key) in assignments.deleted() {
-                changed |= self.entries.remove(&key).is_some();
+                entries_changed |= self.entries.remove(&key).is_some();
             }
             for (slot, key) in assignments.touched() {
                 match self.read_row(&assignments, slot, key) {
-                    Some(entry) => changed |= self.entries.insert(key, entry) != Some(entry),
-                    None => changed |= self.entries.remove(&key).is_some(),
+                    Some(entry) => entries_changed |= self.entries.insert(key, entry) != Some(entry),
+                    None => entries_changed |= self.entries.remove(&key).is_some(),
                 }
             }
         }
+        let mut coverage_changed = false;
         let since = |slot: u32| coverage.number(self.since_col, slot).and_then(|v| i32::try_from(v).ok());
         if covering {
             let next: BTreeMap<u128, i32> = coverage.rows().into_iter().filter_map(|(slot, key)| Some((key, since(slot)?))).collect();
             if next != self.coverage {
                 self.coverage = next;
-                changed = true;
+                coverage_changed = true;
             }
         } else {
             for &(_, key) in coverage.deleted() {
-                changed |= self.coverage.remove(&key).is_some();
+                coverage_changed |= self.coverage.remove(&key).is_some();
             }
             for (slot, key) in coverage.touched() {
                 match since(slot) {
-                    Some(at) => changed |= self.coverage.insert(key, at) != Some(at),
-                    None => changed |= self.coverage.remove(&key).is_some(),
+                    Some(at) => coverage_changed |= self.coverage.insert(key, at) != Some(at),
+                    None => coverage_changed |= self.coverage.remove(&key).is_some(),
                 }
             }
         }
-        if was_dark || changed {
-            self.place(&slices, at.hour, was_dark);
+        if was_dark || sync_all || entries_changed {
+            self.place_entries(at.hour);
+        }
+        if was_dark || sync_all || coverage_changed {
+            self.place_covered(at.hour);
+        }
+        if was_dark || sync_all || readings_changed {
+            self.place_readings(&slices, at.hour, was_dark, (!readings_full).then_some(&dirty_slots));
         }
     }
 
@@ -569,7 +717,23 @@ impl Stream for ResearchHistory {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         handover::claimed(records, &[handover::HISTORY])?;
         self.out.import(handover::HISTORY, records)?;
-        self.placed = self.out.open().map(|(key, presence)| (key, presence.lane)).collect();
+        self.placed_entries.clear();
+        self.placed_covered.clear();
+        self.placed_read.clear();
+        for (key, presence) in self.out.open() {
+            match spot(key) {
+                Spot::Run { .. } | Spot::Ended { .. } => {
+                    self.placed_entries.insert(key);
+                }
+                Spot::Covered { .. } => {
+                    self.placed_covered.insert(key);
+                }
+                Spot::Read { .. } => {
+                    self.placed_read.insert(key, presence.lane);
+                }
+            }
+        }
+        self.sync_all = true;
         Ok(())
     }
 

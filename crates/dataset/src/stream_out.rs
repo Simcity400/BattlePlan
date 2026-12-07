@@ -181,6 +181,10 @@ impl SeriesOut {
         self.held.keys().copied()
     }
 
+    pub fn keys_range(&self, range: std::ops::RangeInclusive<u64>) -> impl Iterator<Item = u64> + '_ {
+        self.held.range(range).map(|(&key, _)| key)
+    }
+
     pub fn parts(&mut self, slot: u32, parts: Result<Vec<(&str, Reading)>, Arc<str>>) {
         let base = u64::from(slot) << 32;
         let held: Vec<u64> = self.held.range(base | u64::from(crate::parts::SERIES_FROM)..=base | u64::from(u32::MAX)).map(|(&key, _)| key).collect();

@@ -629,6 +629,7 @@ pub struct WriteStats {
     pub pack_bytes: u64,
     pub cached_chunks: usize,
     pub chunks: usize,
+    pub withheld_layers: usize,
 }
 
 pub struct Source<'a> {
@@ -970,6 +971,7 @@ pub fn write(
         pack_bytes: pack.len() as u64,
         cached_chunks,
         chunks: chunks.len(),
+        withheld_layers: layer_files.iter().filter(|layer| layer.is_err()).count(),
     };
     Ok((pack, stats))
 }

@@ -100,44 +100,8 @@ impl Role {
         true
     }
     pub const fn callback_help(self) -> bool {
-        matches!(
-            self,
-            Role::Characters
-                | Role::CountryLeaderRoles
-                | Role::AdvisorRoles
-                | Role::CharacterTraits
-                | Role::Relations
-                | Role::AirWing
-                | Role::AirStats
-                | Role::AirBases
-                | Role::Capitulation
-                | Role::Players
-                | Role::Projects
-                | Role::Session
-                | Role::Weather
-                | Role::Radar
-                | Role::OrderRoots
-                | Role::DivisionInputs
-                | Role::DivisionInputParts
-                | Role::Divisions
-                | Role::PresentationPreparation
-                | Role::PresentationStatus
-                | Role::World
-                | Role::Economy
-                | Role::CharacterPortraits
-                | Role::ProvinceUnitOrder
-                | Role::AirRelations
-                | Role::AirHistories
-                | Role::ArmyIcons
-                | Role::Orders
-                | Role::OrdersPart
-                | Role::Fronts
-                | Role::ShipModels
-                | Role::Countries
-                | Role::Wars
-                | Role::States
-                | Role::AirSupply
-        )
+        let _ = self;
+        false
     }
 
     pub fn read_anchor(self) -> replay_data::rows::TableId {
@@ -252,19 +216,20 @@ impl Role {
             | Self::AirMissions
             | Self::Characters
             | Self::ShipModels
+            | Self::ShipModelDetails
+            | Self::OrdinaryTaskForces
+            | Self::OrdinaryNavies
+            | Self::GatedProjects
             | Self::Late
             | Self::Variants
             | Self::FinalInputs => 0,
             Self::RaidState
             | Self::RaidStateInputs
             | Self::PresentationSpeedTerms
-            | Self::GatedProjects
             | Self::ProjectsRestPrimary
             | Self::ProjectsRestAux
             | Self::ProjectsRestPaths
             | Self::AirBases
-            | Self::ShipModelDetails
-            | Self::OrdinaryNavies
             | Self::ScoresRails
             | Self::Rails
             | Self::Templates
@@ -272,7 +237,6 @@ impl Role {
             | Self::IntelResidualAux
             | Self::Countries
             | Self::OrdinaryCombat
-            | Self::OrdinaryTaskForces
             | Self::Governance
             | Self::Buildings
             | Self::OrdinaryMap
@@ -418,4 +382,4 @@ pub const ROLES: [Role; ROLE_COUNT] = [
     Role::AirSupply,
     Role::ScriptVariables,
 ];
-pub const MAX_JOBS: usize = 249;
+pub const MAX_JOBS: usize = 253;

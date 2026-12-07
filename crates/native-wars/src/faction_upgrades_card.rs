@@ -1,8 +1,8 @@
 use dataset::rows::reason;
 use dataset::{NAME, State};
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_card::{CardBuilder, CardModel};
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
+use widget_card::{CardBuilder, CardModel, ItemLook};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, RowKey, Valid};
 use widget_core::{Format, TextValue, Value};
@@ -15,6 +15,7 @@ use crate::factions::{FACTION, FACTIONS};
 pub const CHOOSE: &str = "Choose a country to see its faction's rules";
 const NO_NAME: &str = "The recording holds no name for this entry";
 const NO_SINCE: &str = "When this rule or upgrade began was not recorded";
+pub const LEAD: &str = "__faction";
 const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
@@ -32,7 +33,7 @@ fn since_text(cell: &Cell) -> TextValue {
             Value::NotApplicable(why) => TextValue::NotApplicable(why.clone()),
             Value::NotRecorded(why) => TextValue::NotRecorded(why.clone()),
             Value::Known(_) | Value::Zero | Value::Partial { .. } => match value.exact().and_then(|f| i32::try_from(f.trunc()).ok()) {
-                Some(hour) => widget_card::named(&format!("since {}", format_day(hour))),
+                Some(hour) => widget_card::named(&format!("Since {}", format_day(hour))),
                 None => TextValue::NotRecorded(value.reason().cloned().unwrap_or_else(|| reason(NO_SINCE))),
             },
         },
@@ -89,6 +90,26 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
 
     let mut b = CardBuilder::new(hour, "Since", Format::Integer);
     b.strong_titles();
+    let members: Vec<(String, TextValue, Option<widget_core::Art>)> = match beside.of(&FACTIONS) {
+        Some(Side::Read(m)) if m.missing.is_none() => {
+            let t = &m.table;
+            let (fc, nc, ac) = (t.column(FACTION.key), t.column(NAME.key), t.column(dataset::ART.key));
+            (0..t.len())
+                .filter(|&r| fc.and_then(|c| known_str(t.cell(r, c))) == Some(faction.key.as_str()))
+                .map(|r| (t.rows()[r].key.as_str().to_owned(), nc.map_or_else(|| TextValue::NotRecorded(reason(NO_NAME)), |c| text_cell(t.cell(r, c), NO_NAME)), ac.and_then(|c| t.cell(r, c).art().cloned())))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let count = if members.len() == 1 { "1 Member".to_owned() } else { format!("{} Members", members.len()) };
+    let _ = b.item(LEAD, faction.name).look(ItemLook::Lead).sub(widget_card::named(&count));
+    for (tag, name, art) in members {
+        let mut item = b.item(&format!("member:{tag}"), name).look(ItemLook::Mark);
+        if let Some(art) = art {
+            item = item.flag(art);
+        }
+        let _ = item;
+    }
 
     if let Some(why) = rules_unread {
         b.section("__rules", widget_card::named("Rules"));
@@ -360,7 +381,13 @@ mod tests {
             m.rows.cell(row, m.rows.column(col_name).unwrap())
         }
         assert_eq!(at(&m15, &format!("{fk}/rule#0"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Iron Charter"));
-        assert_eq!(at(&m15, &format!("{fk}/rule#1"), col::FIGURE).text().and_then(TextValue::text).map(|t| t.as_str()), Some(format!("since {}", format_day(10)).as_str()));
+        assert_eq!(at(&m15, &format!("{fk}/rule#1"), col::FIGURE).text().and_then(TextValue::text).map(|t| t.as_str()), Some(format!("Since {}", format_day(10)).as_str()));
+        assert_eq!(m15.rows.rows().first().map(|r| r.key.as_str()), Some(LEAD), "the faction leads the card");
+        assert_eq!(at(&m15, LEAD, col::LOOK), &Cell::Int(widget_card::ItemLook::Lead.code()));
+        let members: Vec<&str> = m15.rows.rows().iter().map(|r| r.key.as_str()).filter(|k| k.starts_with("member:")).collect();
+        assert!(!members.is_empty(), "with its member flags");
+        let said = at(&m15, LEAD, col::SUB).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+        assert!(said.as_deref().is_some_and(|s| s == format!("{} Members", members.len()) || (members.len() == 1 && s == "1 Member")), "and how many members it has: {said:?}");
         assert_eq!(at(&m15, &format!("{fk}/doctrine#0"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Wave Doctrine"));
         assert_eq!(at(&m15, &format!("{fk}/doctrine#0"), col::SUB).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Shared doctrine"));
         assert_eq!(at(&m15, &format!("{fk}/programme#0"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Vanguard Anvil Initiative"));

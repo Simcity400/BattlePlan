@@ -797,6 +797,50 @@ fn kept_entries_read_again_whole_after_a_stop_continue_to_the_same_bytes_in_the_
 }
 
 #[test]
+fn equipment_produced_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_4277784108468357414() {
+    let mut hours = recorded_hours(26);
+    hours[12] = HourPlan::gap();
+    hours[15] = HourPlan::gap();
+    let plan = Plan { start: 8, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours }] };
+    stopped_and_loaded(&plan, 4_277_784_108_468_357_414, 21).unwrap_or_else(|why| panic!("{why}"));
+}
+
+fn hours_with_gaps(count: usize, gaps: &[usize]) -> Vec<HourPlan> {
+    let mut hours = recorded_hours(count);
+    for &at in gaps {
+        hours[at] = HourPlan::gap();
+    }
+    hours
+}
+
+#[test]
+fn an_ace_killed_the_hour_after_a_stop_is_dated_as_an_unbroken_run_dates_it_in_the_case_of_coverage_seed_897202032145711772() {
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: hours_with_gaps(9, &[2, 5, 8]) },
+        RunPlan { after: 1, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(4) },
+    ];
+    let plan = Plan { start: 11, begin: Begin::Held, content: None, runs };
+    stopped_and_loaded(&plan, 897_202_032_145_711_772, 9).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn aces_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_946072644669847370() {
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: hours_with_gaps(24, &[7, 12, 18]) },
+        RunPlan { after: 1, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(5) },
+        RunPlan { after: 2, tags: [0, 0, 0], tokens: [0, 0], hours: hours_with_gaps(6, &[0]) },
+    ];
+    let plan = Plan { start: 23, begin: Begin::Held, content: None, runs };
+    stopped_and_loaded(&plan, 946_072_644_669_847_370, 30).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn an_ended_battle_still_listed_after_a_stop_numbers_no_place_again_in_the_case_of_coverage_seed_17142226645597476059() {
+    let plan = Plan { start: 23, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(15) }] };
+    stopped_and_loaded(&plan, 17_142_226_645_597_476_059, 4).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
     let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
     stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));
