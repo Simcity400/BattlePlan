@@ -5,13 +5,12 @@ use dataset::parts::{ART, NAME, VALUE};
 use dataset::rows::reason;
 use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_breakdown::{BreakdownModel, Form, Who};
 use widget_core::model::{Cell, RowKey, Table, Valid};
 use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
-use crate::detail::produced::PRODUCED_MODELS;
-use crate::losses::{LOSSES, SOURCE};
+use crate::losses::{IC, LOSSES, NEVER_BUILT, SOURCE};
 use crate::spending_views::{CATEGORY_NOT_RECORDED, categories_of, category_of};
 
 pub const SCOPE: OptionSpec = OptionSpec {
@@ -26,13 +25,13 @@ pub const LAND_SOURCE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("destruction", "Every Destruction"), ("combat-log", "Game's Combat Log")], default: "destruction" },
 };
 
-const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }, Read { dataset: &PRODUCED_MODELS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
 const TITLE: &str = "Equipment Losses";
 const LOOK: Look = Look::country(TITLE, "Lost", CHOOSE, NONE).unit("IC");
 
-pub const NEVER_BUILT: &str = "No production of this design is recorded, so it has no production cost.";
+pub const FORMED_WITHOUT_IC: &str = "This recording's equipment losses were written without their production cost";
 pub const BRANCH_NOT_RECORDED: &str = "Branch Not Recorded";
 const MILITARY: &str = "Military Factories";
 const DOCKYARDS: &str = "Dockyards";
@@ -51,52 +50,11 @@ pub fn unpriced(units: &str) -> String {
     format!("{units} lost units have no recorded production cost; the total counts only priced units")
 }
 
-#[derive(Clone, Copy, Default)]
-struct Cost {
-    units: i128,
-    spent: i128,
-}
-
-fn costs(beside: &Beside<'_>) -> (HashMap<u64, Cost>, Option<(u64, String)>, Option<String>) {
-    let mut out: HashMap<u64, Cost> = HashMap::new();
-    let mut convoy = None;
-    let state = match beside.of(&PRODUCED_MODELS) {
-        Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return (out, convoy, Some(format!("{UNREAD_COSTS}: {why}"))),
-        None => return (out, convoy, Some(UNREAD_COSTS.to_owned())),
-    };
-    let t = &state.table;
-    let payload = t.column(crate::detail::produced::PAYLOAD.key);
-    let (name, type_name) = (t.column(dataset::NAME.key), t.column(crate::detail::produced::TYPE_NAME.key));
-    for (i, r) in t.rows().iter().enumerate() {
-        let Some(rest) = r.key.as_str().strip_prefix("M/") else { continue };
-        let Some(variant) = rest.rsplit_once("/d:").and_then(|(_, v)| v.parse::<u64>().ok()) else { continue };
-        let design = variant >> 32;
-        if text(t, i, type_name).as_deref() == Some(CONVOY) || text(t, i, name).as_deref() == Some(CONVOY) {
-            convoy.get_or_insert((design, r.key.as_str().to_owned()));
-        }
-        let acc = out.entry(design).or_default();
-        for row in game_model::production_detail::decode_design_rows(&text(t, i, payload).unwrap_or_default()).unwrap_or_default() {
-            if row.purpose != NEW_PURPOSE {
-                continue;
-            }
-            if let Some(spent) = row.spent {
-                acc.units += i128::from(row.units);
-                acc.spent += i128::from(spent);
-            }
-        }
-    }
-    (out, convoy, None)
-}
-
-pub const UNREAD_COSTS: &str = "Production costs were not read beside these losses";
-
 struct Design {
     key: String,
     who: Who,
     units: Fixed,
-    lower: Option<String>,
-    id: Option<u64>,
+    ic: Value,
 }
 
 struct Lost {
@@ -127,17 +85,7 @@ fn factory_of(branch: &str) -> &'static str {
     }
 }
 
-const NEW_PURPOSE: u8 = 1;
-const SPENT_SCALE: u8 = 5;
-
-fn ic_of(units: Fixed, cost: Option<&Cost>) -> Option<Value> {
-    let c = cost.filter(|c| c.units > 0 && c.spent > 0)?;
-    let scaled = units.units().checked_mul(c.spent)? / c.units;
-    let v = Fixed::new(scaled, units.scale().checked_add(SPENT_SCALE)?).ok()?;
-    Some(Value::known(v))
-}
-
-pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -149,17 +97,9 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
         [one] => one.as_str().to_owned(),
         many => return Err(format!("{tag} is held by {} at this hour; choose one of them", many.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(" and "))),
     };
-    let (name_col, value_col, art_col) = (t.column(NAME.key), t.column(VALUE), t.column(ART.key));
+    let (name_col, value_col, art_col, ic_col) = (t.column(NAME.key), t.column(VALUE), t.column(ART.key), t.column(IC.key));
     let names: HashMap<&str, String> = t.rows().iter().enumerate().filter_map(|(i, r)| text(t, i, name_col).map(|n| (r.key.as_str(), n))).collect();
-    let (costs, convoy, unread) = costs(beside);
     let cats = categories_of(state);
-    let convoy_cat = match beside.of(&PRODUCED_MODELS) {
-        Some(Side::Read(models)) => {
-            let lookup = categories_of(models);
-            convoy.as_ref().and_then(|(_, key)| lookup.get(key).cloned())
-        }
-        _ => None,
-    };
     let cat_of = |c: Option<&crate::spending_views::Cat>| c.map_or_else(|| crate::spending_views::Cat::unknown(None).parts(), |c| c.parts());
     let mut lost: Vec<Lost> = Vec::new();
     let prefix = format!("{owner}/");
@@ -167,9 +107,9 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
         let Some(rest) = r.key.as_str().strip_prefix(&prefix) else { continue };
         let parts: Vec<&str> = rest.split('/').collect();
         let value = value_col.and_then(|c| t.cell(i, c).value()).cloned().unwrap_or_else(|| Value::NotRecorded(reason(NONE)));
-        let lower = match &value {
-            Value::Partial { reason, .. } => Some(reason.as_str().to_owned()),
-            _ => None,
+        let ic = match ic_col {
+            Some(c) => t.cell(i, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NONE))),
+            None => Value::NotRecorded(reason(FORMED_WITHOUT_IC)),
         };
         let Some(units) = value.measured() else { continue };
         if units.is_zero() {
@@ -187,12 +127,11 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
                     Some(Cell::Art(a)) => Who::unpainted(named).art(a.clone()),
                     _ => Who::unpainted(named),
                 };
-                let id = design.get(1..).and_then(|d| d.parse::<u64>().ok());
-                lost.push(Lost { cause: (*cause).to_owned(), cause_name: cause_name(cause), ty: (*ty).to_owned(), ty_name, branch, category, design: Design { key: (*design).to_owned(), who, units, lower, id } });
+                lost.push(Lost { cause: (*cause).to_owned(), cause_name: cause_name(cause), ty: (*ty).to_owned(), ty_name, branch, category, design: Design { key: (*design).to_owned(), who, units, ic } });
             }
             ["sunk-convoys"] => {
-                let category = cat_of(convoy_cat.as_ref());
-                lost.push(Lost { cause: "sunk-convoys".to_owned(), cause_name: cause_name("sunk-convoys"), ty: "convoy".to_owned(), ty_name: CONVOY.to_owned(), branch: NAVAL, category, design: Design { key: "convoy".to_owned(), who: Who::plain(CONVOY), units, lower, id: convoy.as_ref().map(|(d, _)| *d) } });
+                let category = cat_of(None);
+                lost.push(Lost { cause: "sunk-convoys".to_owned(), cause_name: cause_name("sunk-convoys"), ty: "convoy".to_owned(), ty_name: CONVOY.to_owned(), branch: NAVAL, category, design: Design { key: "convoy".to_owned(), who: Who::plain(CONVOY), units, ic } });
             }
             _ => {}
         }
@@ -217,15 +156,10 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
     };
     let mut first_seen: HashMap<String, usize> = HashMap::new();
     for l in lost {
-        let ic = ic_of(l.design.units, l.design.id.and_then(|d| costs.get(&d)));
-        let value = match (ic, &l.design.lower) {
-            (Some(Value::Known(v)), Some(why)) => Value::partial(v.get(), reason(why), Bound::Partial),
-            (Some(v), _) => v,
-            (None, _) => {
-                unpriced_units = unpriced_units.checked_add(l.design.units).unwrap_or(unpriced_units);
-                Value::NotRecorded(reason(unread.as_deref().unwrap_or(NEVER_BUILT)))
-            }
-        };
+        let value = l.design.ic.clone();
+        if value.measured().is_none() {
+            unpriced_units = unpriced_units.checked_add(l.design.units).unwrap_or(unpriced_units);
+        }
         let next = first_seen.len();
         let (top_key, top_name, top_order) = if by_cause {
             let order = *first_seen.entry(l.cause.clone()).or_insert(next);
@@ -257,7 +191,7 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
                     .map(|(d, v)| {
                         let mut p = Part::new(d.key.clone(), d.who, v);
                         p.count = Some(Value::known(d.units));
-                        if matches!(p.value, Value::NotRecorded(_)) && unread.is_none() {
+                        if matches!(&p.value, Value::NotRecorded(why) if why.as_str() == NEVER_BUILT) {
                             p.note = Some(NEVER_BUILT.to_owned());
                         }
                         p
@@ -321,16 +255,16 @@ pub fn losses(form: Form, options: &Options, state: &State, beside: &Beside<'_>,
     breakdown::build(&LOOK, &Setup { form, basis: &basis, hierarchy }, options, out, hour)
 }
 
-fn parts_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    losses(Form::Parts, options, state, beside, hour)
+fn parts_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    losses(Form::Parts, options, state, hour)
 }
 
-fn ring_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    losses(Form::Ring, options, state, beside, hour)
+fn ring_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    losses(Form::Ring, options, state, hour)
 }
 
-fn mosaic_form(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    losses(Form::Mosaic, options, state, beside, hour)
+fn mosaic_form(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
+    losses(Form::Mosaic, options, state, hour)
 }
 
 const BASE: View = View {
