@@ -11,7 +11,6 @@ const SUPPLY_TRANSFER: u8 = 1;
 const IMPORT: u8 = 2;
 const LEND_LEASE: u8 = 4;
 const MARKET: u8 = 6;
-const NO_ROUTE: u8 = 0;
 const NAVAL_ROUTE: u8 = 2;
 
 type RouteKey = (u8, u32, u32);
@@ -75,7 +74,6 @@ fn crosses(route: Option<&TradeRouteRow>, key: RouteKey, region: u32) -> Result<
             Err("a naval route without both ports carries convoys, and its sea regions are not recorded".into())
         }
         NAVAL_ROUTE => Ok(route.path.contains(&region)),
-        NO_ROUTE => Err("a route without a kind carries convoys, and the sea regions it kept are not recorded".into()),
         _ => Ok(false),
     }
 }
@@ -177,7 +175,7 @@ mod tests {
         assert_eq!(crosses(Some(&route(NAVAL_ROUTE, 1, 2, Vec::new())), key, 4), Ok(false));
         assert_eq!(crosses(Some(&route(1, 1, 2, vec![4])), key, 4), Ok(false));
         assert!(crosses(Some(&route(NAVAL_ROUTE, 0, 0, Vec::new())), key, 4).is_err());
-        assert!(crosses(Some(&route(NO_ROUTE, 0, 0, Vec::new())), key, 4).is_err());
+        assert_eq!(crosses(Some(&route(0, 0, 0, Vec::new())), key, 4), Ok(false), "a route the game cleared crosses no sea region");
         assert!(crosses(None, key, 4).is_err());
     }
 }
