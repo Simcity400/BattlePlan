@@ -194,7 +194,13 @@ pub fn start_held(
         let countries = ccountry::Reader::new(memory, base, game_state)?;
         let owner = value::<u64>(memory, status, fuel::COUNTRY)? as usize;
         let (country, taken) = match held {
-            Some(held) if held.owner == owner => (held.country, true),
+            Some(held)
+                if held.owner == owner
+                    && countries.verify_canonical_pointer(owner, held.country.id)
+                        == Some(held.country) =>
+            {
+                (held.country, true)
+            }
             _ => (countries.of_pointer(owner)?, false),
         };
         if value::<u64>(memory, owner, ccountry::FUEL_STATUS)? != status as u64 {
@@ -260,7 +266,13 @@ pub fn start_held(
             let vtable_ok = expected_country == Some(u64::from_le_bytes(owner_vtable));
             let id = u32::from_le_bytes(owner_id);
             let (country, taken) = match held {
-                Some(held) if held.owner == owner && (authenticated || vtable_ok) && id == held.country.id => {
+                Some(held)
+                    if held.owner == owner
+                        && (authenticated || vtable_ok)
+                        && id == held.country.id
+                        && countries.verify_canonical_pointer(owner, held.country.id)
+                            == Some(held.country) =>
+                {
                     (held.country, true)
                 }
                 _ => {
@@ -285,7 +297,13 @@ pub fn start_held(
         } else {
             let countries = ccountry::Reader::new(memory, base, game_state)?;
             let (country, taken) = match held {
-                Some(held) if held.owner == owner => (held.country, true),
+                Some(held)
+                    if held.owner == owner
+                        && countries.verify_canonical_pointer(owner, held.country.id)
+                            == Some(held.country) =>
+                {
+                    (held.country, true)
+                }
                 _ => (countries.of_pointer(owner)?, false),
             };
             if value::<u64>(memory, owner, ccountry::FUEL_STATUS)? != status as u64 {
@@ -526,8 +544,19 @@ pub struct Recipient {
     pub owner: u32,
     pub host: u64,
 }
-#[derive(Default)]
-pub struct Registry(creference_registry::HeaderResolver);
+static REGISTRY_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+pub struct Registry(creference_registry::HeaderResolver, u64);
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self(
+            creference_registry::HeaderResolver::default(),
+            REGISTRY_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+}
 
 pub fn unit(
     memory: &impl Memory,
@@ -577,6 +606,7 @@ pub struct UnitHint {
     pub heap_data: usize,
     pub heap_span: usize,
     pub verified_handle: u64,
+    pub verified_generation: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -584,6 +614,7 @@ pub struct AirHint {
     pub cell: usize,
     pub slot_at: usize,
     pub verified_handle: u64,
+    pub verified_generation: u64,
 }
 
 #[inline]
@@ -683,7 +714,9 @@ pub unsafe fn unit_with_name_hinted_live(
     mut hint: Option<&mut UnitHint>,
 ) -> Result<(Recipient, Result<StoredName, &'static str>, bool), &'static str> {
     if let Some(hint) = hint.as_deref_mut()
-        && registry.is_some()
+        && registry
+            .as_deref()
+            .is_some_and(|reg| reg.1 != 0 && hint.verified_generation == reg.1)
         && pointer != 0
         && hint.verified_handle != 0
         && (kind == 0 || kind == 2)
@@ -995,6 +1028,7 @@ fn unit_with_name_capture_hint(
                     "counter unit identity invalid"
                 });
             }
+            let reg_generation = registry.as_deref().map_or(0, |r| r.1);
             let mut captured_cell = 0_usize;
             let (resolved, taken, gathered_name) = match registry {
                 Some(registry) if kind == 0 => {
@@ -1094,6 +1128,7 @@ fn unit_with_name_capture_hint(
                     heap_data,
                     heap_span,
                     verified_handle: handle,
+                    verified_generation: reg_generation,
                 };
             }
             return Ok((
@@ -1155,7 +1190,9 @@ pub unsafe fn air_held_with_hinted_live(
     mut hint: Option<&mut AirHint>,
 ) -> Result<(Recipient, bool), &'static str> {
     if let Some(hint) = hint.as_deref_mut()
-        && registry.is_some()
+        && registry
+            .as_deref()
+            .is_some_and(|reg| reg.1 != 0 && hint.verified_generation == reg.1)
         && held.is_some_and(|country| country.id == consuming)
         && pointer != 0
         && container != 0
@@ -1389,6 +1426,7 @@ fn air_held_with_capture_hint(
         (reference, owner, None, None)
     };
     let mut gathered_backlink: Option<u64> = None;
+    let mut candidate_hint: Option<AirHint> = None;
     let resolved = match (registry, held, containers) {
         (Some(registry), Some(country), Some(containers))
             if owner == consuming && reference >> 32 != 0 =>
@@ -1402,13 +1440,12 @@ fn air_held_with_capture_hint(
                         &mut [&mut bucket, &mut backlink],
                     ) == 2
                     {
-                        if let Some(hint) = out_hint.as_deref_mut() {
-                            *hint = AirHint {
-                                cell,
-                                slot_at,
-                                verified_handle: reference,
-                            };
-                        }
+                        candidate_hint = Some(AirHint {
+                            cell,
+                            slot_at,
+                            verified_handle: reference,
+                            verified_generation: registry.1,
+                        });
                         gathered_backlink = Some(u64::from_le_bytes(backlink));
                         registry.0.resolve_gathered(memory, header, reference, bucket)?
                     } else {
@@ -1449,6 +1486,9 @@ fn air_held_with_capture_hint(
     if let Some(backlink) = gathered_backlink {
         if backlink != container as u64 {
             return Err("fuel air container backlink mismatch");
+        }
+        if let (Some(hint), Some(verified)) = (out_hint.as_deref_mut(), candidate_hint) {
+            *hint = verified;
         }
     } else {
         let containers = match containers {

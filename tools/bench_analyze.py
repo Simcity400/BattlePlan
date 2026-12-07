@@ -92,9 +92,11 @@ def load_run_metrics(run_dir: Path):
     start_path = run_dir / "status_start.json"
     end_path = run_dir / "status_end.json"
     stdout_info = parse_recorder_stdout(run_dir / "recorder_stdout.log")
+    raw_mode = bench.get("mode")
+    mode = raw_mode.strip().lower() if isinstance(raw_mode, str) else None
     metrics = {
         "tag": bench.get("tag", run_dir.name),
-        "mode": bench.get("mode"),
+        "mode": mode,
         "scenario": bench.get("scenario"),
         "save": bench.get("save"),
         "hours_advanced": hours_advanced,

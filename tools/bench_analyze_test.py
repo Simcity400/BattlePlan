@@ -149,6 +149,26 @@ class BenchAnalyzeTest(unittest.TestCase):
                 1,
             )
 
+    def test_record_mode_case_insensitive_requires_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_dir = Path(tmp) / "rec"
+            rec_dir.mkdir()
+            (rec_dir / "bench_result.json").write_text(
+                json.dumps(
+                    {
+                        "tag": "rec_caps",
+                        "mode": "Record",
+                        "hours_advanced": 100,
+                        "wall_sec": 10.0,
+                        "game_cpu_sec": 10.0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(FileNotFoundError):
+                bench_analyze.load_run_metrics(rec_dir)
+            self.assertEqual(bench_analyze.main([str(rec_dir)]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
