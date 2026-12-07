@@ -635,10 +635,6 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn held_options(&self) -> Vec<std::sync::Arc<str>> {
-        self.drillable().map(|d| d.held.clone()).unwrap_or_default()
-    }
-
     pub fn root_title(&self) -> Option<String> {
         self.drilling.root_title(self.drillable())
     }
@@ -661,6 +657,12 @@ impl<F: Family> Panel<F> {
             self.state = state;
             self.dirty = true;
         }
+    }
+
+    pub fn held_options(&self) -> Vec<crate::hold::HeldOption> {
+        let mut held = self.model.as_deref().map(|model| F::held_options(model, &self.state)).unwrap_or_default();
+        held.extend(self.drillable().into_iter().flat_map(|d| d.held.iter().cloned()));
+        held
     }
 
     pub fn drilled_root(&self) -> Option<(Vec<String>, String)> {

@@ -26,6 +26,7 @@ const FIGHTER: u64 = 1002;
 const SKIFF: u64 = 1003;
 const UNDEFINED: u64 = 1004;
 const COMET: u64 = 1005;
+const CONVOY: u64 = 1006;
 const UNRESOLVED_HOUR: i32 = 3;
 const UNKNOWN_HOUR: i32 = 4;
 const REFUSED_HOUR: i32 = 5;
@@ -90,6 +91,14 @@ impl DefinitionSource for BuildingDefs {
         })
     }
 
+    fn equipment_can_refit(&self, token: &str) -> Result<bool, String> {
+        Ok(token == "zq_hull_light")
+    }
+
+    fn equipment_can_convert(&self, token: &str) -> Result<bool, String> {
+        Ok(token == "zq_fighter_frame")
+    }
+
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
         hash.update(b"native-production-test-buildings-v3");
     }
@@ -138,6 +147,10 @@ fn spend(slot: u32, repair: bool, railway: bool, token: u32, total: Option<i64>,
 }
 
 fn campaign() -> Campaign {
+    campaign_with(&[])
+}
+
+fn campaign_with(extra: &[ProductionTotalRow]) -> Campaign {
     let recording = recording(1, |s, ordinal| {
         let h = ordinal as i32;
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
@@ -145,11 +158,17 @@ fn campaign() -> Campaign {
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
         snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
         let literal = |token: u32, text: &str| LexicalTokenRow { token, literal: text.as_bytes().to_vec() };
-        snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_rifle_kit"), literal(8, "zq_fighter_frame"), literal(9, "zq_hull_light"), literal(10, "zq_rocket_frame"), literal(11, "zq_plant_civil")]);
+        snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_rifle_kit"), literal(8, "zq_fighter_frame"), literal(9, "zq_hull_light"), literal(10, "zq_rocket_frame"), literal(11, "zq_plant_civil"), literal(12, "zq_convoy_hull")]);
         snapshot(
             s,
             TableId::VariantDefinitions,
-            &[variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel"), variant(FIGHTER, EquipmentDomain::Air, 8, "Quillet"), variant(SKIFF, EquipmentDomain::Naval, 9, "Brannok"), variant(COMET, EquipmentDomain::Air, 10, "Ostrin")],
+            &[
+                variant(RIFLE, EquipmentDomain::Land, 7, "Zarvel"),
+                variant(FIGHTER, EquipmentDomain::Air, 8, "Quillet"),
+                variant(SKIFF, EquipmentDomain::Naval, 9, "Brannok"),
+                variant(COMET, EquipmentDomain::Air, 10, "Ostrin"),
+                variant(CONVOY, EquipmentDomain::Naval, 12, "Haulet"),
+            ],
         );
         if h != REFUSED_HOUR {
             let mut totals = vec![
@@ -165,6 +184,7 @@ fn campaign() -> Campaign {
             if h == UNRESOLVED_HOUR {
                 totals.push(line(KRR, UNDEFINED, OutputPurpose::New, Recorded::Value(50_000)));
             }
+            totals.extend_from_slice(extra);
             snapshot(s, TableId::ProductionTotals, &totals);
         }
         let country = |country: u32| ProductionCountryTotalRow { country, spent: Recorded::Value(1), spent_without_refits: Recorded::Value(1), ..Default::default() };
@@ -267,6 +287,10 @@ fn military_production_splits_what_military_factories_spent_by_land_and_air_type
         assert!(matches!(cell(h2, key, "category-art"), Cell::Art(_)));
     }
     assert_eq!(text("KRR#0/air/t8/v1002", "category-key").as_deref(), Some("interface_category_air"));
+    for (key, refit, convert) in [("KRR#0/land/t7", "No", "No"), ("KRR#0/air/t8", "No", "Yes")] {
+        assert_eq!((text(key, "can-refit").as_deref(), text(key, "can-convert").as_deref()), (Some(refit), Some(convert)), "{key} says what its recorded definition allows");
+    }
+    assert!(matches!(cell(h2, "KRR#0/land/t7/v1001", "can-refit"), Cell::Empty), "a design leaves it to its equipment type");
     assert!(matches!(cell(h2, "KRR#0/land", "category"), Cell::Empty), "a source part has no category");
     assert!(says(value(h2, "MNN#1/land/t7/v1001"), "Final production output was not recorded"));
     assert!(matches!(value(h2, "MNN#1"), Value::NotRecorded(_)), "a whole of nothing but unrecorded parts is not recorded");
@@ -290,6 +314,7 @@ fn military_production_splits_what_military_factories_spent_by_land_and_air_type
     bare.facts.definitions = Arc::new(Definitions::default());
     let bare_h2 = &scope(&bare, "military")[&2];
     assert!(!keys(bare_h2).iter().any(|k| k.contains("/rocket")), "no rocket part, with or without the recorded definitions");
+    assert!(matches!(cell(bare_h2, "KRR#0/land/t7", "can-refit"), Cell::Text(TextValue::NotRecorded(_))), "without the recorded definitions whether a type refits is not recorded");
 }
 
 #[test]
@@ -328,7 +353,8 @@ fn repairs_sum_each_hours_rate_from_the_branch_start_and_mark_an_unsplit_hour() 
     assert_eq!(value(h2, "KRR#0/~unattributed"), &ic(7_500));
     assert_eq!(value(h2, "KRR#0"), &ic(30_000));
     let mnn = value(h2, "MNN#1/t9/v1003");
-    assert!(matches!(mnn, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::from_i64(41_667, 6).unwrap()), "{mnn:?}");
+    assert_eq!(mnn.measured(), Some(Fixed::from_i64(41_667, 6).unwrap()), "{mnn:?}");
+    assert!(!says(mnn, "decimal"), "a sum of hourly twenty-fourths is carried to a millionth of an IC and is not partial for that: {mnn:?}");
     assert!(says(value(h2, "MNN#1/~unrecorded"), "not recorded"), "an hour without the country's row is not counted");
 
     let h3 = &by_hour[&UNRESOLVED_HOUR];
@@ -503,6 +529,20 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     assert_eq!((decimals.spec.0.format.clone(), decimals.spec.0.whole.clone()), (widget_core::Format::Number(widget_core::NumberFormat::new(3)), all.spec.0.whole.clone()), "decimals change how IC is printed, never the amount");
     let without = project(view, &options(view, &[country("KRR"), ("refits", OptionValue::Toggle(false))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert!(!model_keys(&without).iter().any(|k| k.ends_with("/conversions")), "Count Conversions off leaves conversions out");
+    assert!(held(&without, &[]).is_empty(), "turned off, Count Conversions can still be turned on again");
+
+    let rifles = campaign_with(&[ProductionTotalRow { spent_reason: ProductionTotalRow::LOST_OUTPUT, ..line(KRR, RIFLE, OutputPurpose::Converted, Recorded::NotRecorded) }]);
+    let (land, air) = (scope(&rifles, "land"), scope(&rifles, "air"));
+    let sides = [Side::Read(Arc::new(air[&2].clone()))];
+    let all = project(view, &options(view, &[country("KRR")]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
+    let got = model_keys(&all);
+    assert!(!got.iter().any(|k| k.ends_with("/t7/conversions")), "an equipment type the recorded content cannot convert has no Conversions: {got:?}");
+    assert!(got.iter().any(|k| k.ends_with("/t8/conversions")), "one that can keeps them: {got:?}");
+    assert!(held(&all, &[]).is_empty(), "Count Conversions is open while any type shown can be converted");
+    let rifle = got.iter().find(|k| k.ends_with("/t7")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    assert_eq!(held(&all, &[&rifle]), [("refits".to_owned(), native_production::produced_view::NOTHING_CONVERTS.to_owned())], "drilled into a type that cannot be converted, Count Conversions is held with its reason");
+    let only_land = project(view, &options(view, &[country("KRR"), ("scope", OptionValue::Choice(Arc::from("land")))]), &land[&2], &Beside::NONE, 2).unwrap();
+    assert_eq!(held(&only_land, &[]), [("refits".to_owned(), native_production::produced_view::NOTHING_CONVERTS.to_owned())], "and so is a scope where nothing can be converted");
     for laid in [&FACTORY_RING, &FACTORY_MOSAIC] {
         let other = project(laid, &options(laid, &[country("KRR")]), &land[&2], &Beside::new(laid.beside(), &sides), 2).unwrap();
         assert_eq!(other.spec.0.whole, all.spec.0.whole, "{}: the same reading in another view", laid.id());
@@ -532,6 +572,25 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     assert!(model.rows.rows().iter().all(|r| !["new", "refit", "repair"].contains(&r.key.as_str())), "the purpose is never the first level");
     let without = project(&view, &view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("refits".to_owned(), OptionValue::Toggle(false))]).unwrap(), &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert!(!model_keys(&without).iter().any(|k| k.ends_with("/refits")), "Count Refits off leaves refits out");
+
+    let convoys = campaign_with(&[line(KRR, CONVOY, OutputPurpose::New, Recorded::Value(50_000)), ProductionTotalRow { spent_reason: ProductionTotalRow::LOST_OUTPUT, ..line(KRR, CONVOY, OutputPurpose::Refit, Recorded::NotRecorded) }]);
+    let built = scope(&convoys, "dockyard-purposes");
+    let model = project(&view, &options, &built[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
+    let got = model_keys(&model);
+    assert!(got.iter().any(|k| k.ends_with("/t12/new/v1006")), "{got:?}");
+    assert!(!got.iter().any(|k| k.contains("/t12/refits")), "a type the recorded content cannot refit, such as a convoy, has no Refits: {got:?}");
+    assert!(got.iter().any(|k| k.ends_with("/t9/refits")), "a type that can keeps them: {got:?}");
+    assert!(held(&model, &[]).is_empty());
+    let convoy = got.iter().find(|k| k.ends_with("/t12")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    assert_eq!(held(&model, &[&convoy]), [("refits".to_owned(), native_production::produced_view::NOTHING_REFITS.to_owned())], "drilled into the convoy, Count Refits is held with its reason");
+    let skiff = got.iter().find(|k| k.ends_with("/t9")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
+    assert!(held(&model, &[&skiff]).is_empty(), "drilled into a type that can be refit, it is open");
+}
+
+fn held(model: &BreakdownModel, path: &[&str]) -> Vec<(String, String)> {
+    use widget_core::Family as _;
+    let state = widget_breakdown::BreakdownState { path: path.iter().map(|key| widget_breakdown::Step::Row(RowKey::from(*key))).collect(), ..Default::default() };
+    widget_breakdown::Breakdown::held_options(model, &state).into_iter().map(|held| (held.option.to_string(), held.why.to_string())).collect()
 }
 
 #[test]

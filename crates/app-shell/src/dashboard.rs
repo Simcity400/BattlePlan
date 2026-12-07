@@ -902,7 +902,7 @@ impl Dashboard {
         self.hosted(at)?.drilled()
     }
 
-    pub fn held(&self, at: usize) -> Vec<std::sync::Arc<str>> {
+    pub fn held(&self, at: usize) -> Vec<widget_core::HeldOption> {
         self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
     }
 

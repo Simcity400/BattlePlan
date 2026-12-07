@@ -533,7 +533,7 @@ pub trait Hosted: Send {
 
     fn drilled(&self) -> Option<(Vec<String>, String)>;
 
-    fn held(&self) -> Vec<Arc<str>>;
+    fn held(&self) -> Vec<widget_core::HeldOption>;
 
     fn drilling(&self) -> widget_core::Drilling;
 
@@ -1373,7 +1373,7 @@ where
         self.panel.drilling().clone()
     }
 
-    fn held(&self) -> Vec<Arc<str>> {
+    fn held(&self) -> Vec<widget_core::HeldOption> {
         self.panel.held_options()
     }
 

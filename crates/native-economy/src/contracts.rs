@@ -3,7 +3,7 @@ use dataset::rows::reason;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use replay_data::rows::{SharedMarketPool, TableId};
 use widget_core::Value;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, Column};
 
 use crate::market::{self, BASE, Built, Cx, FIXED5, Market, Rows};
 use crate::requests::{kind_of, seller_of};
@@ -13,7 +13,7 @@ pub static CONTRACTS: Descriptor = Descriptor {
     version: 1,
     title: "Market contracts",
     shape: Shape::Table,
-    key: "The contract's recorded terms key (seller id, handle and kind packed as one number); one row for every contract on the international market at the hour",
+    key: "The contract's recorded terms key (seller id, handle and kind packed as one number); one row for every contract on the international market at the hour, and where its terms list several designs one row for each, keyed <terms key>/<variant>",
     columns: &[
         NAME,
         PAINT,
@@ -21,7 +21,7 @@ pub static CONTRACTS: Descriptor = Descriptor {
         TAG,
         ColumnSpec::new("buyer", CellKind::Text, "The buying country at the hour; its recorded id with the reason when it has no country").label("Buyer"),
         ColumnSpec::new("buyer-art", CellKind::Art, "The buyer's recorded flag chain at the hour").label("Buyer Flag"),
-        ColumnSpec::new("equipment", CellKind::Text, "The design sold, from the recording's own design definitions and localisation; the first design, marked, when the terms list several").label("Equipment"),
+        ColumnSpec::new("equipment", CellKind::Text, "The design sold, from the recording's own design definitions and localisation; one row for each design when the terms list several").label("Equipment"),
         ColumnSpec::new("equipment-art", CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment Icon"),
         ColumnSpec::new("price", CellKind::Value, "The agreed price for the design in civilian industry (recorded in hundred-thousandths); not recorded when the terms hold none for it").label("Price").unit("CIC").decimals(5),
         ColumnSpec::new("convoys", CellKind::Value, "Convoys assigned to the contract's purchase").label("Convoys Used"),
@@ -114,7 +114,7 @@ impl Contracts {
 }
 
 impl Rows for Contracts {
-    type Id = u128;
+    type Id = (u128, u64);
     const TABLE: TableId = TableId::MarketContractTerms;
     const WHAT: &'static str = "Market requests and contracts";
     const EXTRA: Option<TableId> = Some(TableId::PurchaseContracts);
@@ -139,19 +139,20 @@ impl Rows for Contracts {
             None => return Err(format!("the equipment of contract {key} is not recorded")),
         };
         let prices = cx.main.opaque::<SharedMarketPool>(self.prices, slot);
-        let ([name, art], listed) = market::listed(cx, &pool, variants);
-        let price = listed.figure(|variant, _| match &prices {
-            Some(Ok(prices)) => prices.items.iter().find(|item| item.variant == variant).map_or_else(|| Value::NotRecorded(reason(NO_PRICE)), |item| market::fixed(item.amount_raw, FIXED5)),
-            Some(Err(error)) => Value::NotRecorded(reason(&format!("The contract's agreed prices do not decode: {error}"))),
-            None => Value::NotRecorded(reason(PRICES_NOT_RECORDED)),
-        });
         let progress = self.progress(cx, key, seller, buyer);
-        let party = cx.party(buyer);
-        let mut cells = Vec::with_capacity(CONTRACTS.columns.len());
-        cells.extend(cx.party(seller).cells());
-        cells.extend([party.name, party.art, name, art, Cell::Value(price)]);
-        cells.extend(progress.map(Cell::Value));
-        out.push((key, RowKey::new(key.to_string()), cells));
+        let (seller, buyer) = (cx.party(seller), cx.party(buyer));
+        for term in market::terms(cx, key, &pool, variants) {
+            let price = term.figure(|variant, _| match &prices {
+                Some(Ok(prices)) => prices.items.iter().find(|item| item.variant == variant).map_or_else(|| Value::NotRecorded(reason(NO_PRICE)), |item| market::fixed(item.amount_raw, FIXED5)),
+                Some(Err(error)) => Value::NotRecorded(reason(&format!("The contract's agreed prices do not decode: {error}"))),
+                None => Value::NotRecorded(reason(PRICES_NOT_RECORDED)),
+            });
+            let mut cells = Vec::with_capacity(CONTRACTS.columns.len());
+            cells.extend(seller.clone().cells());
+            cells.extend([buyer.name.clone(), buyer.art.clone(), term.name, term.art, Cell::Value(price)]);
+            cells.extend(progress.clone().map(Cell::Value));
+            out.push(((key, term.id), term.key, cells));
+        }
         Ok(())
     }
 }

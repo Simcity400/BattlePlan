@@ -145,7 +145,7 @@ pub struct Technologies {
     stopped: Option<String>,
     unplaced: Option<String>,
     pub folders: Vec<FolderDefinition>,
-    untriggered: Vec<ResearchFolder>,
+    shown: Vec<ResearchFolder>,
 }
 
 impl Technologies {
@@ -176,8 +176,12 @@ impl Technologies {
                 }
             }
         }
-        let untriggered = folders.iter().map(|folder| ResearchFolder { key: folder.key.clone(), available: folder.available.is_none().then_some(true) }).collect();
-        Ok(Self { entries, unread, stopped, unplaced: unplaced.or(unknown_place), folders, untriggered })
+        let dlcs = layers.dlc_names().ok();
+        let shown = folders
+            .iter()
+            .map(|folder| ResearchFolder { key: folder.key.clone(), available: dlcs.as_ref().map_or_else(|| folder.available.is_none().then_some(true), |dlcs| folder.shown(dlcs)) })
+            .collect();
+        Ok(Self { entries, unread, stopped, unplaced: unplaced.or(unknown_place), folders, shown })
     }
 
     fn unread(&self, token: &str) -> Option<&str> {
@@ -227,6 +231,12 @@ pub fn resolve_folder(placed: &[String], folders: &[ResearchFolder], undecided: 
     Ok(None)
 }
 
+#[derive(Clone, Copy)]
+struct Moves {
+    refit: bool,
+    convert: bool,
+}
+
 #[derive(Default)]
 pub struct Decoded {
     technologies: Loaded<Technologies>,
@@ -237,6 +247,7 @@ pub struct Decoded {
     continuous_focuses: Loaded<Focuses>,
     sprites: Loaded<SpriteSet>,
     equipment: Loaded<Arc<Equipment>>,
+    moves: Loaded<Vec<Result<Moves, String>>>,
     sub_units: Loaded<SubUnits>,
     sub_unit_needs: Loaded<SubUnitNeeds>,
     naval_orders: Loaded<BTreeMap<String, u32>>,
@@ -252,6 +263,7 @@ pub struct Decoded {
     states: Loaded<States>,
     buildings: Loaded<Buildings>,
     ideologies: Loaded<Ideologies>,
+    occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
     air_orders: Loaded<BTreeMap<String, u32>>,
     guis: Loaded<Arc<Guis>>,
@@ -285,7 +297,7 @@ impl Decoded {
     }
 
     pub fn research_folders(&self, from: &dyn Holder) -> Result<Vec<ResearchFolder>, String> {
-        Ok(self.technologies(from)?.untriggered.clone())
+        Ok(self.technologies(from)?.shown.clone())
     }
 
     pub fn idea_categories(&self, from: &dyn Holder) -> Result<IdeaCategories, String> {
@@ -359,7 +371,7 @@ impl Decoded {
         let Some(entry) = index.lookup(token, database_index)? else {
             return Ok(None);
         };
-        let folder = resolve_folder(&entry.folders, &index.untriggered, |_| FOLDER_BY_TRIGGER.to_owned());
+        let folder = resolve_folder(&entry.folders, &index.shown, |_| FOLDER_BY_TRIGGER.to_owned());
         let name_key = entry.presentation.as_ref().map_err(Clone::clone).and_then(|presentation| {
             presentation.name(
                 |_| Err(NAME_BY_TRIGGER.to_owned()),
@@ -835,7 +847,7 @@ impl Decoded {
 pub const NO_DEFINITIONS: &str = "This content definition is not yet read from this recording format, so values that need it are not recorded";
 pub const NAME_BY_TRIGGER: &str = "This technology is named after the one equipment it unlocks, which the game's triggers choose, and the recorder does not read triggers, so the name is not recorded";
 pub const NAME_BY_DLC: &str = "This technology is named after an equipment its owner's DLC unlocks, and which DLC features were on is not read from this recording, so the name is not recorded";
-pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder with an availability trigger before any folder without one, and the recorder does not read triggers, so the folder is not recorded";
+pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder whose availability trigger names a condition other than the recorded DLC set, which is not evaluated here, so the folder is not recorded";
 
 pub(crate) struct Recorded {
     content: Arc<crate::content::Content>,
@@ -1062,6 +1074,44 @@ impl Decoded {
         Ok(self.sprites(from)?.find(name)?.map(|sprite| Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
     }
 
+    pub fn occupation_law(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::OccupationLaw>, String> {
+        use content_reader_script::triggers::{decided_by, dlc};
+        use dataset::definitions::Admission;
+        let laws = self.read(from, &self.occupation_laws, "occupation laws", content_reader_politics::occupation_laws::read)?;
+        let Some(law) = laws.definitions.get(token) else { return Ok(None) };
+        if law.visible.is_empty() && law.available.is_empty() {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Always(true) }));
+        }
+        let (Ok(dlcs), Ok(ideologies)) = (from.layers()?.dlc_names(), self.read(from, &self.ideologies, "ideology definitions", |layers| content_reader_key_names::ideologies::read(layers).map(|(ideologies, _)| ideologies))) else {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Undecided }));
+        };
+        let admitted = |government: &str| {
+            let leaf = |item: &content_reader_parser::parser::Item| match dlc(item, &dlcs) {
+                Some(owned) => Some(owned),
+                None if item.keyword_is("has_government") => item.value.c_str().ok().map(|group| group.eq_ignore_ascii_case(government)),
+                None => None,
+            };
+            let decide = |items: &[content_reader_parser::parser::Item]| if items.is_empty() { Some(true) } else { decided_by(items, &leaf) };
+            match (decide(&law.visible), decide(&law.available)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }
+        };
+        let (groups, _) = ideologies.groups();
+        if groups.is_empty() {
+            return Ok(Some(dataset::definitions::OccupationLaw { admission: Admission::Undecided }));
+        }
+        let decided: Option<Vec<(String, bool)>> = groups.iter().map(|group| admitted(&group.token).map(|yes| (group.token.clone(), yes))).collect();
+        let admission = match decided {
+            None => Admission::Undecided,
+            Some(decided) if decided.iter().all(|(_, yes)| *yes) => Admission::Always(true),
+            Some(decided) if decided.iter().all(|(_, yes)| !*yes) => Admission::Always(false),
+            Some(decided) => Admission::Governments(decided.into_iter().filter(|(_, yes)| *yes).map(|(group, _)| group).collect()),
+        };
+        Ok(Some(dataset::definitions::OccupationLaw { admission }))
+    }
+
     pub fn ideology(&self, from: &dyn Holder, token: &str) -> Result<Option<Ideology>, String> {
         let ideologies = self.read(from, &self.ideologies, "ideology definitions", |layers| content_reader_key_names::ideologies::read(layers).map(|(ideologies, _)| ideologies))?;
         let Some(group) = ideologies.get(token).map_err(|gap| format!("Ideology {token}: {gap}"))? else { return Ok(None) };
@@ -1119,12 +1169,11 @@ impl Decoded {
         Err(format!("Equipment type {token}'s archetypes form a loop"))
     }
 
-    fn lineage<'e>(equipment: &'e Equipment, token: &str) -> Result<Vec<usize>, String> {
-        let Some(mut at) = equipment.get(token) else { return Err(format!("Equipment type {token} is not in the recording's equipment definitions")) };
+    fn lineage(equipment: &Equipment, mut at: usize) -> Result<Vec<usize>, String> {
         let mut chain = vec![at];
         while let Some(archetype) = equipment.equipment[at].archetype.filter(|&a| !equipment.equipment[at].is_archetype && a != at) {
             if chain.contains(&archetype) {
-                return Err(format!("Equipment type {token}'s archetypes form a loop"));
+                return Err(format!("Equipment type {}'s archetypes form a loop", String::from_utf8_lossy(&equipment.equipment[chain[0]].name)));
             }
             chain.push(archetype);
             at = archetype;
@@ -1132,23 +1181,34 @@ impl Decoded {
         Ok(chain)
     }
 
-    pub fn equipment_can_refit(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+    fn moves_of(&self, from: &dyn Holder, token: &str) -> Result<Moves, String> {
         let equipment = self.equipment(from)?;
-        Ok(Self::lineage(equipment, token)?.into_iter().any(|at| !equipment.equipment[at].module_slots.is_empty()))
+        let moves = loaded(&self.moves, || {
+            let mut converted = vec![false; equipment.equipment.len()];
+            for at in equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).filter_map(|name| equipment.get(name)) {
+                converted[at] = true;
+            }
+            Ok((0..equipment.equipment.len())
+                .map(|at| {
+                    let chain = Self::lineage(equipment, at)?;
+                    let kinds = || chain.iter().map(|&at| &equipment.equipment[at]);
+                    let refit = kinds().any(|kind| !kind.module_slots.is_empty());
+                    let said = kinds().find_map(|kind| kind.is_convertable) == Some(true);
+                    let convert = said || kinds().any(|kind| !kind.can_convert_from.is_empty()) || chain.iter().any(|&at| converted[at]);
+                    Ok(Moves { refit, convert })
+                })
+                .collect())
+        })?;
+        let at = equipment.get(token).ok_or_else(|| format!("Equipment type {token} is not in the recording's equipment definitions"))?;
+        moves[at].clone()
+    }
+
+    pub fn equipment_can_refit(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        self.moves_of(from, token).map(|moves| moves.refit)
     }
 
     pub fn equipment_can_convert(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
-        let equipment = self.equipment(from)?;
-        let chain = Self::lineage(equipment, token)?;
-        if let Some(said) = chain.iter().find_map(|&at| equipment.equipment[at].is_convertable) {
-            if said {
-                return Ok(true);
-            }
-        }
-        if chain.iter().any(|&at| !equipment.equipment[at].can_convert_from.is_empty()) {
-            return Ok(true);
-        }
-        Ok(equipment.equipment.iter().flat_map(|kind| &kind.can_convert_from).any(|name| equipment.get(name).is_some_and(|at| chain.contains(&at))))
+        self.moves_of(from, token).map(|moves| moves.convert)
     }
 
     pub fn equipment_reworkable(&self, from: &dyn Holder, archetype: &str) -> Result<Option<bool>, String> {
@@ -1588,6 +1648,10 @@ mod source {
 
         fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
             self.decoded.ideology(&*self.content, token)
+        }
+
+        fn occupation_law(&self, token: &str) -> Result<Option<OccupationLaw>, String> {
+            self.decoded.occupation_law(&*self.content, token)
         }
 
         fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
