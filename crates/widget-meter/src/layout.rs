@@ -24,6 +24,34 @@ impl MeterTarget {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeterState {
     pub list: ListState<MeterTarget>,
+    pub folded: Vec<RowKey>,
+}
+
+impl MeterState {
+    pub fn is_folded(&self, key: &RowKey) -> bool {
+        self.folded.contains(key)
+    }
+
+    pub fn toggled(&self, key: &RowKey) -> MeterState {
+        let mut state = self.clone();
+        match state.folded.iter().position(|k| k == key) {
+            Some(at) => {
+                state.folded.remove(at);
+            }
+            None => state.folded.push(key.clone()),
+        }
+        state
+    }
+
+    pub fn saved(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.folded.iter().map(|k| k.as_str().to_owned()).collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    pub fn with_saved(&self, folded: &[String]) -> MeterState {
+        MeterState { folded: folded.iter().map(|k| RowKey::from(k.as_str())).collect(), ..self.clone() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +78,7 @@ pub struct Placed {
     pub heading: bool,
     pub focused: bool,
     pub hovered: bool,
+    pub folded: bool,
     pub row: Row,
     pub chip: Option<ChipSpot>,
     pub ids: Ids,
@@ -115,11 +144,11 @@ impl Rows<MeterTarget> for RowsOf<'_> {
 
     fn position(&self, target: &MeterTarget) -> Option<usize> {
         let i = self.model.rows.position(target.row())?;
-        (!is_heading(&self.model.rows, &self.layout.cols, i)).then_some(i)
+        self.layout.tops.get(i).is_some_and(|(_, h)| *h > 0.0).then_some(i)
     }
 
     fn is_heading(&self, index: usize) -> bool {
-        is_heading(&self.model.rows, &self.layout.cols, index)
+        self.layout.tops.get(index).is_none_or(|(_, h)| *h <= 0.0)
     }
 
     fn span(&self, index: usize) -> (f32, f32) {
@@ -189,7 +218,17 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let mut chips: Vec<Option<ChipSpot>> = if cols.chip.is_some() { vec![None; t.len()] } else { Vec::new() };
     let mut line: Option<(usize, f32, f32)> = None;
     let mut y = 0.0;
+    let mut folded = false;
     for i in 0..t.len() {
+        if is_heading(t, &cols, i) {
+            folded = state.is_folded(&t.rows()[i].key);
+        } else if folded {
+            if let Some((last, ..)) = line.take() {
+                chips[last].as_mut().expect("a placed chip").last = true;
+            }
+            tops.push((y, 0.0));
+            continue;
+        }
         let Some(key) = line_of(t, &cols, i) else {
             if let Some((last, ..)) = line.take() {
                 chips[last].as_mut().expect("a placed chip").last = true;
@@ -244,6 +283,10 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     for (k, i) in (first..last).enumerate() {
         let key = &t.rows()[i].key;
         let (top, height) = tops[i];
+        if height <= 0.0 {
+            continue;
+        }
+        let shut = state.is_folded(key);
         let head = facts[k].is_none();
         let focused = (state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key))
             || state.list.pinned.as_ref().is_some_and(|p| p.row() == key);
@@ -254,7 +297,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
             let p = &kept[j];
             let was = at(&pm.rows, p.index, key)?;
             let next_same = same_next && unchanged(next.and_then(|n| at(&n.rows, i, key)), pn.and_then(|n| at(&n.rows, p.index, key)), None);
-            let context = next_same && p.height == height && p.heading == head && p.focused == focused && p.hovered == hovered && p.chip == chip;
+            let context = next_same && p.height == height && p.heading == head && p.focused == focused && p.hovered == hovered && p.chip == chip && p.folded == shut;
             (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
         });
         if let Some(j) = reused {
@@ -270,9 +313,9 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
                 let n = later(next_rows.as_ref(), i, key);
                 place(f, n.as_ref(), span, &columns, spec, cx)
             }
-            (None, _) => place_heading(&heading(t, &cols, i), span, height, cx),
+            (None, _) => place_heading(&heading(t, &cols, i), span, height, shut, cx),
         };
-        visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, row, chip, ids: Ids::of(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, folded: shut, row, chip, ids: Ids::of(key), stamp: Stamp::fresh() });
     }
     MeterLayout { body, cols, columns, tops, rows_top, viewport, extent, scroll, chips, owner, visible }
 }

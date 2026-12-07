@@ -1038,6 +1038,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "meter.noteInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "meter.sectionInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.captionInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "meter.chevronInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.missingInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "timeline.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeline.subInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -5720,6 +5721,9 @@ pub struct MeterStyle {
     pub chip_names_min_width: f32,
     pub chip_date_min_width: f32,
     pub chip_gap: f32,
+    pub chevron_size: f32,
+    pub fold_gap: f32,
+    pub chevron_ink: ColourRole,
     pub name_font: TypeRole,
     pub sub_font: TypeRole,
     pub figure_font: TypeRole,
@@ -5784,6 +5788,9 @@ impl MeterStyle {
         chip_names_min_width: 1050.0,
         chip_date_min_width: 380.0,
         chip_gap: 14.0,
+        chevron_size: 14.0,
+        fold_gap: 6.0,
+        chevron_ink: ColourRole::TextTertiary,
         name_font: TypeRole::Figure,
         sub_font: TypeRole::Label,
         figure_font: TypeRole::Data,
@@ -5848,6 +5855,9 @@ impl MeterStyle {
             chip_names_min_width: scale.px(d.chip_names_min_width),
             chip_date_min_width: scale.px(d.chip_date_min_width),
             chip_gap: scale.px(d.chip_gap),
+            chevron_size: scale.px(d.chevron_size),
+            fold_gap: scale.px(d.fold_gap),
+            chevron_ink: d.chevron_ink,
             name_font: d.name_font,
             sub_font: d.sub_font,
             figure_font: d.figure_font,
@@ -5872,7 +5882,7 @@ impl MeterStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameWidth", "nameRatio", "nameMax", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "flagRadius", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "trackMin", "trackMax", "trackRatio", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "partialTabGap", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "boundInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
+        let t = r.family("meter", &["padX", "padY", "rowHeight", "subRowHeight", "compactRowHeight", "sectionHeight", "sectionAfter", "sectionGap", "nameWidth", "nameRatio", "nameMax", "nameGap", "nameRise", "subDrop", "flagW", "flagH", "flagRadius", "artSize", "artRadius", "mediaGap", "pairGap", "trackHeight", "trackRadius", "trackMin", "trackMax", "trackRatio", "figureWidth", "figureGap", "noteWidth", "noteGap", "noteMinWidth", "thresholdTickHeight", "thresholdTickWidth", "endOverhang", "partialTabGap", "chipOwnerWidth", "chipOwnerMinWidth", "chipNamesMinWidth", "chipDateMinWidth", "chipGap", "chevronSize", "foldGap", "chevronInk", "nameFont", "subFont", "figureFont", "noteFont", "sectionFont", "captionFont", "hoverBand", "rowDivider", "track", "thresholdTick", "endRule", "fill", "nameInk", "subInk", "figureInk", "boundInk", "noteInk", "sectionInk", "captionInk", "missingInk"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_y: t.real("padY")?,
@@ -5914,6 +5924,9 @@ impl MeterStyle {
             chip_names_min_width: t.real("chipNamesMinWidth")?,
             chip_date_min_width: t.real("chipDateMinWidth")?,
             chip_gap: t.real("chipGap")?,
+            chevron_size: t.real("chevronSize")?,
+            fold_gap: t.real("foldGap")?,
+            chevron_ink: t.colour("chevronInk")?,
             name_font: t.role("nameFont", &TypeRole::ALL, TypeRole::name)?,
             sub_font: t.role("subFont", &TypeRole::ALL, TypeRole::name)?,
             figure_font: t.role("figureFont", &TypeRole::ALL, TypeRole::name)?,

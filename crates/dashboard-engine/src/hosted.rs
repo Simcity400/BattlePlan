@@ -1355,12 +1355,19 @@ where
                 let state = table.state().with_saved(saved);
                 table.set_state(state);
             }
-            if presentation.folded != self.presentation.folded
-                && let Some(card) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_card::Card>>()
-                && card.state().saved() != presentation.folded
-            {
-                let state = card.state().with_saved(&presentation.folded);
-                card.set_state(state);
+            if presentation.folded != self.presentation.folded {
+                if let Some(card) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_card::Card>>()
+                    && card.state().saved() != presentation.folded
+                {
+                    let state = card.state().with_saved(&presentation.folded);
+                    card.set_state(state);
+                }
+                if let Some(meter) = (&mut self.panel as &mut dyn Any).downcast_mut::<Panel<widget_meter::Meters>>()
+                    && meter.state().saved() != presentation.folded
+                {
+                    let state = meter.state().with_saved(&presentation.folded);
+                    meter.set_state(state);
+                }
             }
             self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
             if presentation.root != self.presentation.root {
@@ -1376,7 +1383,8 @@ where
     }
 
     fn folded(&self) -> Option<Vec<String>> {
-        (&self.panel as &dyn Any).downcast_ref::<Panel<widget_card::Card>>().map(|card| card.state().saved())
+        let any = &self.panel as &dyn Any;
+        any.downcast_ref::<Panel<widget_card::Card>>().map(|card| card.state().saved()).or_else(|| any.downcast_ref::<Panel<widget_meter::Meters>>().map(|meter| meter.state().saved()))
     }
 
     fn drilled(&self) -> Option<(Vec<String>, String)> {

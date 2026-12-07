@@ -8,6 +8,9 @@ use crate::layout::{MeterLayout, MeterState, MeterTarget};
 use crate::model::{Height, MeterModel};
 use crate::row::draw;
 
+pub const OPEN: &str = "Open";
+pub const FOLDED: &str = "Folded";
+
 pub fn list_key() -> Key {
     Key::of(("meter", "list"))
 }
@@ -45,10 +48,10 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
                 let y = p.height - f32::midpoint(inset, 0.0);
                 out.b.line(p.ids.marks.child("divider"), (Point::new(x0, y), Point::new(x1, y)), inset, cx.ink(st.row_divider));
             }
+            out.area(MeterTarget::Row(p.key.clone()), row);
             let node = if p.heading {
-                Node::new(p.ids.node, Role::Label, row).name(p.row.spoken.spoken.clone())
+                Node::new(p.ids.node, Role::Button, row).name(p.row.spoken.spoken.clone()).value(String::new(), if p.folded { FOLDED } else { OPEN })
             } else {
-                out.area(MeterTarget::Row(p.key.clone()), row);
                 Node::new(p.ids.node, Role::ListItem, row).name(p.row.spoken.name.clone()).value(p.row.spoken.printed.clone(), p.row.spoken.spoken.clone())
             };
             out.b.node_in(node, list_key());
