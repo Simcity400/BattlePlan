@@ -369,15 +369,17 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         });
         (group, camera, overlays)
     });
-    for (_, ctl, skin, rect, clip) in laid.controls() {
+    let over = laid.floating().then(|| ui.new_child(egui::UiBuilder::new().layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("frame sidebar over"))).max_rect(ui.max_rect())));
+    for (at, ctl, skin, rect, clip) in laid.controls() {
         let shown_rect = clip.map_or(rect, |clip| super::layout::intersect(rect, clip));
         if shown_rect.width() < 1.0 || shown_rect.height() < 1.0 {
             continue;
         }
-        let owner = match (ctl, &tools) {
-            (Ctl::Tool(Tool::Camera(_)), Some((_, camera, _))) => camera,
-            (Ctl::Tool(Tool::Overlays), Some((.., overlays))) => overlays,
-            (Ctl::Tool(_) | Ctl::More, Some((group, ..))) => group,
+        let owner = match (ctl, &tools, &over) {
+            (_, _, Some(over)) if laid.items[at].zone == super::layout::Zone::Side => over,
+            (Ctl::Tool(Tool::Camera(_)), Some((_, camera, _)), _) => camera,
+            (Ctl::Tool(Tool::Overlays), Some((.., overlays)), _) => overlays,
+            (Ctl::Tool(_) | Ctl::More, Some((group, ..)), _) => group,
             _ => &*ui,
         };
         let response = owner.interact(egui_rect(shown_rect), id_of(ctl), sense(ctl));
@@ -390,7 +392,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if let Kind::Hidden(ctl) = placed.kind {
             let rect = placed.clip.map_or(placed.rect, |clip| super::layout::intersect(placed.rect, clip));
             if rect.width() >= 1.0 && rect.height() >= 1.0 {
-                responses.push((ctl, ui.interact(egui_rect(rect), id_of(ctl), egui::Sense::click())));
+                let owner = over.as_ref().filter(|_| placed.zone == super::layout::Zone::Side).unwrap_or(&*ui);
+                responses.push((ctl, owner.interact(egui_rect(rect), id_of(ctl), egui::Sense::click())));
             }
         }
     }
@@ -480,7 +483,10 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         look.focused = Some(Ctl::Page(at));
     }
     sidebar_over_keys(ui, model, &laid);
-    slots(ui, &laid, model, shown, kit, search, acts, &mut look);
+    match over {
+        Some(mut over) => slots(&mut over, &laid, model, shown, kit, search, acts, &mut look),
+        None => slots(ui, &laid, model, shown, kit, search, acts, &mut look),
+    }
     map_settings(&ctx, kit, shown, acts);
     scroll(ui, frame, &laid);
     let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
