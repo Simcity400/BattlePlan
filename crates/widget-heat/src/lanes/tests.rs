@@ -1029,3 +1029,117 @@ fn empty_lanes_draws_sentence_instead_of_blank_canvas() {
     assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No air regions active yet at this date."), "empty lanes states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::List), "empty lanes omits empty list: {nodes:?}");
 }
+
+fn three_regions() -> Valid<LanesModel> {
+    let s = jan_1936();
+    let spring = first_hour_of_month(1937, 5).unwrap();
+    let mut b = LanesBuilder::new(s + 24 * 700, (s, s + 24 * 700), Scale::diverging(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).around(Fixed::integer(50)));
+    b.ends("Enemy", "Friendly");
+    for (k, n) in [("1", "Bay of Biscay"), ("2", "English Channel"), ("3", "North Sea")] {
+        b.lane(k, LaneHead::named(n));
+    }
+    b.run("2", spring, None, level(known(70))).run("1", spring + 24, None, level(known(20)));
+    b.build().unwrap()
+}
+
+#[test]
+fn a_lane_dragged_down_saves_the_order_its_cross_removes_it_and_add_region_opens_the_picker() {
+    use widget_core::{Button, Hit, Input, Intent};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = three_regions();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
+    let l = &d.layout;
+    let rect = l.lane_rect(&m, &RowKey::from("1")).unwrap();
+    let grab = Point::new(rect.x0 + 4.0, rect.centre().y);
+    let hit = |t: LaneTarget, r: Rect| Some(Hit { target: t, rect: r, local: Point::new(0.0, 0.0) });
+    let press = Input::Press { at: grab, over: hit(LaneTarget::Lane(RowKey::from("1")), rect), button: Button::Primary };
+    let (s, _) = HeatLanes::reduce(&m, l, &LanesState::default(), &press, &cx);
+    let pitch = l.geo.row_h + kit.styles.heat_lanes.row_gap;
+    let to = Point::new(grab.x, grab.y + pitch * 2.0);
+    let (s, _) = HeatLanes::reduce(&m, l, &s, &Input::Move { at: to, over: None }, &cx);
+    let lifted = draw::<HeatLanes>(&kit, &m, None, &s, body(640.0, 260.0));
+    assert!(lifted.layout.placed(&RowKey::from("1")).is_some_and(|p| p.lifted), "the dragged lane rides the lifted plate");
+    assert_eq!(lifted.layout.order, [1, 2, 0], "the others make room");
+    let (s, intents) = HeatLanes::reduce(&m, &lifted.layout, &s, &Input::Release { at: to, over: None, button: Button::Primary }, &cx);
+    let keys = |k: &[&str]| k.iter().map(|k| Arc::from(*k)).collect::<Vec<Arc<str>>>();
+    assert_eq!(intents, [Intent::Rows { option: crate::ORDER, keys: keys(&["2", "3", "1"]) }], "the drop saves the order by region id");
+    assert_eq!(draw::<HeatLanes>(&kit, &m, None, &s, body(640.0, 260.0)).layout.order, [1, 2, 0], "and the lanes stay where they were dropped until the saved order comes back");
+
+    let p = l.placed(&RowKey::from("2")).unwrap();
+    let cross = Rect::new(p.remove.x0, rect.y0 + pitch + p.remove.y0, p.remove.x1, rect.y0 + pitch + p.remove.y1);
+    let mut state = LanesState::default();
+    for input in [Input::Press { at: cross.centre(), over: hit(LaneTarget::Remove(RowKey::from("2")), cross), button: Button::Primary }, Input::Release { at: cross.centre(), over: hit(LaneTarget::Remove(RowKey::from("2")), cross), button: Button::Primary }] {
+        let (next, intents) = HeatLanes::reduce(&m, l, &state, &input, &cx);
+        state = next;
+        if matches!(input, Input::Release { .. }) {
+            assert_eq!(intents, [Intent::Rows { option: crate::PICKS, keys: keys(&["1", "3"]) }], "removing a lane picks the remaining regions, in their order");
+        }
+    }
+    let (top, text) = l.add.as_ref().expect("+ Add Region ends the lanes");
+    let add = Rect::new(l.geo.body.x0, l.geo.rows_top + top, l.geo.body.x0 + text.width, l.geo.rows_top + top + kit.styles.heat_lanes.add_height);
+    let mut state = LanesState::default();
+    for input in [Input::Press { at: add.centre(), over: hit(LaneTarget::Add, add), button: Button::Primary }, Input::Release { at: add.centre(), over: hit(LaneTarget::Add, add), button: Button::Primary }] {
+        let (next, intents) = HeatLanes::reduce(&m, l, &state, &input, &cx);
+        state = next;
+        if matches!(input, Input::Release { .. }) {
+            assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Measure)], "+ Add Region opens the Regions picker");
+        }
+    }
+}
+
+#[test]
+fn the_axis_starts_at_the_quarter_of_the_first_activity_and_the_legend_moves_aside_only_when_wide() {
+    let kit = Kit::new();
+    let m = three_regions();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));
+    assert_eq!(d.layout.geo.start, first_hour_of_month(1937, 4).unwrap(), "never an empty 1936: the axis starts on the quarter of the first reading with activity");
+    assert!(d.layout.ticks.iter().all(|t| t.x >= d.layout.geo.plot.x0), "{:?}", d.layout.ticks);
+    let low_high: Vec<String> = d.layout.legend.ramp.iter().flat_map(|r| [r.low.0.clone(), r.high.0.clone()]).collect();
+    assert_eq!(low_high, ["Enemy", "Friendly"], "the ramp names its ends");
+    let mut side = m.clone().into_model();
+    side.spec.0.legend = widget_core::legend_at::LegendAt::Side;
+    let wide = draw::<HeatLanes>(&kit, &side, None, &LanesState::default(), body(640.0, 260.0));
+    let (r, at) = wide.layout.geo.legend.unwrap();
+    assert_eq!(at, widget_core::legend_at::LegendAt::Side);
+    assert!(r.x0 > wide.layout.geo.plot.x1, "Side puts the keys right of the plot");
+    let medium = draw::<HeatLanes>(&kit, &side, None, &LanesState::default(), body(380.0, 260.0));
+    assert_eq!(medium.layout.geo.legend.map(|(_, at)| at), Some(widget_core::legend_at::LegendAt::Top), "and falls back to Top below wide");
+    let compressed = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(260.0, 260.0));
+    let lane = compressed.layout.placed(&RowKey::from("2")).unwrap();
+    assert!(lane.track.y0 >= kit.styles.heat_lanes.label_height && compressed.layout.geo.plot.x0 == compressed.layout.geo.body.x0, "compressed: the name and value move above the lane and the track takes the full width");
+    let tiny = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(180.0, 260.0));
+    assert!(tiny.layout.placed(&RowKey::from("2")).unwrap().readout.is_none(), "tiny: the value moves to the hover card");
+}
+
+#[test]
+fn a_legend_entry_hides_its_category_and_the_last_one_shown_cannot_be_hidden() {
+    use widget_core::{Button, Hit, Input, Intent};
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let s = jan_1936();
+    let model = |hidden: &[&str]| {
+        let mut b = LanesBuilder::new(s + 9, (s, s + 9), Scale::sequential(Format::Integer));
+        b.category(Category::new("snow", "Snow", Some(Paint::Series(0)))).category(Category::new("rain", "Rain", Some(Paint::Series(1))));
+        b.hidden(&hidden.iter().map(|h| Arc::from(*h)).collect::<Vec<Arc<str>>>());
+        b.lane("a", LaneHead::named("A")).run("a", s, None, Tile::Category("snow".into()));
+        b.build().unwrap()
+    };
+    let click = |m: &LanesModel, id: &str| {
+        let d = draw::<HeatLanes>(&kit, m, None, &LanesState::default(), body(640.0, 200.0));
+        let (rect, ..) = d.layout.legend_marks.hits.iter().find(|(_, h, _)| &**h == id).cloned().expect("a legend entry is a target");
+        assert!(d.scene.semantics().iter().any(|n| n.role == Role::Button && n.pressed.is_some() && n.bounds == rect), "and a toggle button");
+        let hit = Some(Hit { target: LaneTarget::Legend(Arc::from(id)), rect, local: Point::new(0.0, 0.0) });
+        let (st, _) = HeatLanes::reduce(m, &d.layout, &LanesState::default(), &Input::Press { at: rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
+        HeatLanes::reduce(m, &d.layout, &st, &Input::Release { at: rect.centre(), over: hit, button: Button::Primary }, &cx).1
+    };
+    assert_eq!(click(&model(&[]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: vec![Arc::from("snow")] }], "hiding saves the entry's id");
+    let hidden = model(&["snow"]);
+    let d = draw::<HeatLanes>(&kit, &hidden, None, &LanesState::default(), body(640.0, 200.0));
+    let lane = d.layout.placed(&RowKey::from("a")).unwrap();
+    assert!(lane.live.iter().all(|t| t.look == TileLook::Track), "its data leaves the chart");
+    assert_eq!(lane.spoken.1, crate::lanes::facts::IDLE_MARK);
+    assert!(d.layout.legend.entries.iter().any(|e| e.label == "Snow" && e.hidden), "and the entry stays in the legend, dimmed");
+    assert_eq!(click(&model(&["snow"]), "rain"), Vec::<Intent>::new(), "the last entry shown cannot be hidden");
+    assert_eq!(click(&model(&["snow"]), "snow"), [Intent::Rows { option: widget_core::legend_toggle::OPTION, keys: Vec::new() }], "clicking it again shows it");
+}

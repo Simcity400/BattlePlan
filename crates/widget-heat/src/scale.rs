@@ -13,8 +13,6 @@ pub enum Ramp {
 
 const RAMPS: &[Ramp] = &[Ramp::Sequential, Ramp::Diverging, Ramp::Status];
 
-pub const STATUS_MIDDLE: f32 = 0.6;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Range {
     Data,
@@ -94,11 +92,9 @@ pub struct Category {
     pub key: Arc<str>,
     pub label: Arc<str>,
     pub paint: Option<Paint>,
-    pub ramp: Option<(Ramp, u16)>,
+    pub ramp: Option<(Ramp, Fixed)>,
     pub short: Option<Arc<str>>,
 }
-
-pub const PER_MILLE: u16 = 1000;
 
 impl Category {
     pub fn new(key: &str, label: &str, paint: Option<Paint>) -> Self {
@@ -113,12 +109,12 @@ impl Category {
         self.short.as_deref().unwrap_or(&self.label)
     }
 
-    pub fn on_ramp(key: &str, label: &str, ramp: Ramp, per_mille: u16) -> Self {
-        Self { key: key.into(), label: label.into(), paint: None, ramp: Some((ramp, per_mille.min(PER_MILLE))), short: None }
+    pub fn on_ramp(key: &str, label: &str, ramp: Ramp, at: Fixed) -> Self {
+        Self { key: key.into(), label: label.into(), paint: None, ramp: Some((ramp, at.max(Fixed::ZERO).min(Fixed::integer(1)))), short: None }
     }
 
     pub fn ramp_at(&self) -> Option<(Ramp, f32)> {
-        self.ramp.map(|(r, at)| (r, f32::from(at.min(PER_MILLE)) / f32::from(PER_MILLE)))
+        self.ramp.map(|(r, at)| (r, at.approx_f64().clamp(0.0, 1.0) as f32))
     }
 }
 
@@ -188,14 +184,14 @@ impl Codec for Category {
         w.opt(&self.paint, |w, p| p.encode(w));
         w.opt(&self.ramp, |w, (r, at)| {
             w.u8(tag(RAMPS, r));
-            w.i64(i64::from(*at));
+            at.encode(w);
         });
         w.opt(&self.short, |w, t| w.str(t));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         let (key, label, paint) = (r.str()?, r.str()?, r.opt(Paint::decode)?);
-        let ramp = r.opt(|r| Ok((pick(RAMPS, r.u8()?)?, u16::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?)))?;
+        let ramp = r.opt(|r| Ok((pick(RAMPS, r.u8()?)?, Fixed::decode(r)?)))?;
         let short = r.opt(Reader::str)?;
         Ok(Category { key, label, paint, ramp, short })
     }

@@ -160,6 +160,7 @@ struct Inputs {
     groups: BTreeMap<Role, crate::groups::Held>,
     group_hours: Vec<Option<i32>>,
     compared: Vec<Track>,
+    lanes: Vec<Option<usize>>,
 }
 
 pub struct Shown<'a> {
@@ -535,6 +536,11 @@ impl Dashboard {
             && inputs.compared == shown.compared
             && inputs.follows.len() == shown.placements.len()
             && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
+            && inputs.lanes == self.lane_counts(shown.placements)
+    }
+
+    fn lane_counts(&self, placements: &[Placement]) -> Vec<Option<usize>> {
+        placements.iter().map(|placement| self.lanes_shown(placement.id)).collect()
     }
 
     pub fn remember<'a>(&mut self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) {
@@ -546,6 +552,7 @@ impl Dashboard {
             groups: shown.groups.clone(),
             group_hours: shown.group_hours.clone(),
             compared: shown.compared.clone(),
+            lanes: self.lane_counts(shown.placements),
         });
     }
 

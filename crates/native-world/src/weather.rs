@@ -276,7 +276,7 @@ impl Fold for RegionalWeather {
     }
 }
 
-const NEUTRAL: u16 = widget_heat::PER_MILLE / 2;
+const NEUTRAL: u16 = 500;
 const PALE_BLUE: u16 = 350;
 
 pub const CODES: &[Code] = &[
@@ -296,7 +296,7 @@ const READS: &[Read] = &[Read { dataset: &WEATHER, params: &[] }, Read { dataset
 pub static REGION_CHOICES: Choices = Choices { dataset: &WEATHER, key: "", label: dataset::NAME.key, art: None, group: None, choose: "Choose Regions", find: "Find A Region", every: None, unset: Unset::Every };
 pub const REGIONS: OptionSpec = OptionSpec { name: "regions", label: "Regions", kind: OptionKind::Rows(&REGION_CHOICES) };
 pub const LAST_MONTH: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: views::chart::WINDOWS, default: views::chart::MONTH }, ..views::chart::WINDOW };
-const OPTIONS: &[OptionSpec] = &[COUNTRY, REGIONS, lanes::order(&REGION_CHOICES), LAST_MONTH, views::chart::LEGEND];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, REGIONS, lanes::order(&REGION_CHOICES), lanes::hidden(&REGION_CHOICES), LAST_MONTH, views::chart::LEGEND];
 pub const CHOOSE_PROMPT: &str = "Choose A Country";
 const NO_TERRITORY: &str = "This view reads no territory by strategic region (world.territory-regions), so it cannot find a country's home regions.";
 const UNKNOWN_REGION: u64 = 0;
@@ -341,7 +341,7 @@ fn shown(options: &Options, beside: &Beside<'_>) -> Result<Vec<u64>, String> {
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
     let only = shown(options, beside)?;
-    lanes::lanes(&LOOK, beside, slice, hour, Some(&only), views::chart::legend_at(options))
+    lanes::lanes(&LOOK, beside, slice, hour, Some(&only), views::chart::legend_at(options), &lanes::hidden_ids(options))
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {

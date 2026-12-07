@@ -9,7 +9,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_heat::{Category, MatrixModel, PER_MILLE, Ramp, Scale};
+use widget_heat::{Category, MatrixModel, Ramp, Scale};
 use widget_meter::{MeterBuilder, MeterModel, Who};
 
 use crate::decryption::{
@@ -31,7 +31,7 @@ pub const ROLE: OptionSpec = OptionSpec {
 };
 const CIPHER_OPTIONS: &[OptionSpec] = &[COUNTRIES, ROLE];
 const TOP: OptionSpec = OptionSpec { kind: OptionKind::Count { min: 1, max: 1_500, default: None }, ..views::common::TOP };
-const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND];
+const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::matrix::HIDDEN];
 
 fn progress_scale() -> Scale {
     Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))
@@ -41,7 +41,7 @@ const BROKEN_KEY: &str = "broken";
 const PAUSED_KEY: &str = "paused";
 
 fn categories() -> Vec<Category> {
-    vec![Category::on_ramp(BROKEN_KEY, STATUS_BROKEN, Ramp::Sequential, PER_MILLE), Category::new(PAUSED_KEY, STATUS_PAUSED, None)]
+    vec![Category::on_ramp(BROKEN_KEY, STATUS_BROKEN, Ramp::Sequential, Fixed::integer(1)), Category::new(PAUSED_KEY, STATUS_PAUSED, None)]
 }
 
 fn status_of(state: &State, row: usize) -> Option<&'static str> {

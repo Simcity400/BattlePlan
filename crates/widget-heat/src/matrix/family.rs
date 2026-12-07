@@ -174,7 +174,7 @@ impl Family for HeatMatrix {
         }
         let (list, events) = s.list.reduce(input, &layout.rows(model), &rules);
         s.list = list;
-        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::Add)) {
+        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Legend(_))) {
             s.list.focus = None;
         }
         for e in events {
@@ -184,7 +184,7 @@ impl Family for HeatMatrix {
                     subject: target.and_then(|t| match t {
                         MatrixTarget::Column(c) => Some(c),
                         MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) | MatrixTarget::Remove(k) => Some(k.0),
-                        MatrixTarget::Add | MatrixTarget::Part(_) => None,
+                        MatrixTarget::Add | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => None,
                     }),
                     hour: None,
                 }),
@@ -203,6 +203,10 @@ impl Family for HeatMatrix {
                     intents.push(Intent::Rows { option: SHOWN, keys: tags });
                 }
                 ListEvent::Activate(MatrixTarget::Add) => intents.push(Intent::Control(FrameControl::Country)),
+                ListEvent::Activate(MatrixTarget::Legend(id)) => {
+                    let ids: Vec<Arc<str>> = shown.spec.0.categories.iter().map(|c| c.key.clone()).collect();
+                    intents.extend(widget_core::legend_toggle::intent(&shown.spec.0.hidden, &ids, &id));
+                }
                 ListEvent::Activate(_) => {}
             }
         }
@@ -237,7 +241,7 @@ impl Family for HeatMatrix {
         if state.dragging() {
             return None;
         }
-        state.list.pointed(&layout.rows(model)).filter(|t| !matches!(t, MatrixTarget::Remove(_) | MatrixTarget::Add))
+        state.list.pointed(&layout.rows(model)).filter(|t| !matches!(t, MatrixTarget::Remove(_) | MatrixTarget::Add | MatrixTarget::Legend(_)))
     }
 
     fn settle(model: &MatrixModel, layout: &MatrixLayout, state: &MatrixState) -> MatrixState {
@@ -373,7 +377,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         }
         MatrixTarget::Row(_) | MatrixTarget::Remove(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, row)?),
         MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, row)?),
-        MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Part(_) => return None,
+        MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => return None,
     };
     pending_name(model, i, &mut rows);
     Some(Tooltip::new(title, Some(model.hour), rows, anchor).art(rf.head.art.cloned()))
