@@ -1877,7 +1877,7 @@ pub(crate) mod tests {
         let held = |kind: &str| {
             let view = ViewRef { kind: kind.into(), view: "race".into() };
             let entry = built.view(&view).unwrap_or_else(|| panic!("{kind} race is catalogued"));
-            entry.options.iter().filter(|option| in_settings(&view, option)).map(|option| option.name.as_str()).collect::<Vec<_>>()
+            entry.options.iter().filter(|option| in_settings(&view, option) && !in_chart(&view, option)).map(|option| option.name.as_str()).collect::<Vec<_>>()
         };
         assert_eq!(held("army-size"), ["countFor", "byType"], "the measure sits by the title; countries, Top and Always Show sit in the countries chip");
         assert_eq!(held("factories"), ["types", "split"]);
