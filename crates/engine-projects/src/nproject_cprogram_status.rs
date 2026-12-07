@@ -146,10 +146,12 @@ pub fn read_batch(
                 return (i, Some("project status vtable mismatch"));
             }
             let owner = u32::from_le_bytes(slice[16..20].try_into().unwrap());
-            match countries.resolve(owner) {
-                Ok(resolved) if resolved.pointer == country.pointer => {}
-                Ok(_) => return (i, Some("project status owner mismatch")),
-                Err(err) => return (i, Some(err)),
+            if owner != country.id {
+                match countries.resolve(owner) {
+                    Ok(resolved) if resolved.pointer == country.pointer => {}
+                    Ok(_) => return (i, Some("project status owner mismatch")),
+                    Err(err) => return (i, Some(err)),
+                }
             }
             let mut block = [0_u8; BLOCK_LEN];
             block.copy_from_slice(slice);
@@ -216,7 +218,7 @@ fn verify_status(
         return Err("project status vtable mismatch");
     }
     let owner = u32::from_le_bytes(header[16..20].try_into().unwrap());
-    if countries.resolve(owner)?.pointer != country.pointer {
+    if owner != country.id && countries.resolve(owner)?.pointer != country.pointer {
         return Err("project status owner mismatch");
     }
     Ok(pointer)

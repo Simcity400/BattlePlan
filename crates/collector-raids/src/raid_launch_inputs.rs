@@ -239,10 +239,8 @@ impl Captured {
         }
         let keys = native::Keys::FIXED;
         let selection = &self.selection;
-        use collector_model_inputs::local_subunit_changes::{Changes as _, Observer};
         let certificate = collector_lifetime::world_lifetime::token().and_then(|world| {
-            Observer
-                .quiet()
+            collector_model_inputs::local_subunit_changes::equipment_content_quiet()
                 .map(|(epoch, revision)| (world, epoch, revision))
         });
         self.volunteer_air.prepare(certificate);
@@ -265,8 +263,7 @@ impl Captured {
             Some(&mut self.volunteer_air),
         );
         let after = collector_lifetime::world_lifetime::token().and_then(|world| {
-            Observer
-                .quiet()
+            collector_model_inputs::local_subunit_changes::equipment_content_quiet()
                 .map(|(epoch, revision)| (world, epoch, revision))
         });
         if certificate.is_none() || certificate != after {

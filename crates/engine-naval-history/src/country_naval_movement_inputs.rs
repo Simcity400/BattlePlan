@@ -6,7 +6,7 @@ use engine_native_memory::{
     read,
 };
 use engine_native::{ccountry, cgame_state};
-use engine_native_naval::{cstrategic_navy, cstrategic_navy_manager};
+use engine_native_naval::{cstrategic_navy, cstrategic_navy_manager, naval_mission_inputs};
 
 pub const MANAGER: usize = 0x60;
 
@@ -18,7 +18,7 @@ const PTR_FIELDS: [RecordField; 1] = [RecordField {
 }];
 const PTR_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&PTR_FIELDS, 8).expect("valid navy pointer layout");
-const NAVY_FIELDS: [RecordField; 4] = [
+const NAVY_FIELDS: [RecordField; 7] = [
     RecordField {
         source_offset: 0,
         destination_offset: 0,
@@ -39,8 +39,23 @@ const NAVY_FIELDS: [RecordField; 4] = [
         destination_offset: 24,
         len: 16,
     },
+    RecordField {
+        source_offset: cstrategic_navy::REGISTERED_MISSIONS,
+        destination_offset: 40,
+        len: 16,
+    },
+    RecordField {
+        source_offset: naval_mission_inputs::PRESENCE_ENTRIES,
+        destination_offset: 56,
+        len: 17,
+    },
+    RecordField {
+        source_offset: naval_mission_inputs::HUBS,
+        destination_offset: 73,
+        len: 16,
+    },
 ];
-const NAVY_BYTES: usize = 40;
+const NAVY_BYTES: usize = 89;
 const NAVY_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&NAVY_FIELDS, NAVY_BYTES).expect("valid navy layout");
 
@@ -174,6 +189,9 @@ impl<'a, M: Memory> Reader<'a, M> {
                 cstrategic_navy::REGION_MISSIONS,
                 cstrategic_navy::REGION_MISSIONS_STRIDE,
             )),
+            registered_missions: None,
+            presence: None,
+            hubs: None,
         })
     }
 
@@ -320,6 +338,11 @@ impl<'a, M: Memory> Reader<'a, M> {
                             cstrategic_navy::REGION_MISSIONS_STRIDE,
                         )
                         .ok_or("naval movement array unreadable or invalid");
+                        let registered_missions =
+                            Array::from_header(rec[40..56].try_into().unwrap(), 8)
+                                .map(|missions| missions.count);
+                        let presence: [u8; 17] = rec[56..73].try_into().unwrap();
+                        let hubs = Array::from_header(rec[73..89].try_into().unwrap(), 4);
                         each(
                             slot,
                             Ok(NavyInputs {
@@ -328,6 +351,9 @@ impl<'a, M: Memory> Reader<'a, M> {
                                 launch_navy: Some(navy),
                                 ledger_navy: Some(navy),
                                 ledgers: Some(ledgers),
+                                registered_missions,
+                                presence: Some(presence),
+                                hubs,
                             }),
                         );
                     }
@@ -351,6 +377,33 @@ impl<'a, M: Memory> Reader<'a, M> {
                             || backlink != manager.pointer as u64
                         {
                             each(slot, Err("naval movement navy identity or manager mismatch"));
+                        } else if partial >= 4 {
+                            let ledgers = Array::from_header(
+                                rec[24..40].try_into().unwrap(),
+                                cstrategic_navy::REGION_MISSIONS_STRIDE,
+                            )
+                            .ok_or("naval movement array unreadable or invalid");
+                            let registered_missions = (partial >= 5)
+                                .then(|| {
+                                    Array::from_header(rec[40..56].try_into().unwrap(), 8)
+                                        .map(|missions| missions.count)
+                                })
+                                .flatten();
+                            let presence = (partial >= 6)
+                                .then(|| rec[56..73].try_into().unwrap());
+                            each(
+                                slot,
+                                Ok(NavyInputs {
+                                    slot,
+                                    present: true,
+                                    launch_navy: Some(navy),
+                                    ledger_navy: Some(navy),
+                                    ledgers: Some(ledgers),
+                                    registered_missions,
+                                    presence,
+                                    hubs: None,
+                                }),
+                            );
                         } else {
                             let ledgers = match at(navy, cstrategic_navy::REGION_MISSIONS) {
                                 Ok(_) => Err("naval movement array unreadable or invalid"),
@@ -364,6 +417,9 @@ impl<'a, M: Memory> Reader<'a, M> {
                                     launch_navy: Some(navy),
                                     ledger_navy: Some(navy),
                                     ledgers: Some(ledgers),
+                                    registered_missions: None,
+                                    presence: None,
+                                    hubs: None,
                                 }),
                             );
                         }
@@ -397,6 +453,9 @@ pub struct NavyInputs {
     launch_navy: Option<usize>,
     ledger_navy: Option<usize>,
     ledgers: Option<Result<Array, &'static str>>,
+    registered_missions: Option<u32>,
+    presence: Option<[u8; 17]>,
+    hubs: Option<Array>,
 }
 
 impl NavyInputs {
@@ -407,6 +466,9 @@ impl NavyInputs {
             launch_navy: Some(0),
             ledger_navy: Some(0),
             ledgers: Some(Ok(Array::default())),
+            registered_missions: None,
+            presence: None,
+            hubs: None,
         }
     }
 
@@ -414,10 +476,25 @@ impl NavyInputs {
         self.launch_navy = None;
         self.ledger_navy = None;
         self.ledgers = None;
+        self.registered_missions = None;
+        self.presence = None;
+        self.hubs = None;
     }
 
     pub fn ledger_navy(&self) -> Result<usize, &'static str> {
         self.ledger_navy.ok_or(CONSUMED)
+    }
+
+    pub fn registered_missions(&self) -> Option<u32> {
+        self.registered_missions
+    }
+
+    pub fn presence_bytes(&self) -> Option<[u8; 17]> {
+        self.presence
+    }
+
+    pub fn hubs_array(&self) -> Option<Array> {
+        self.hubs
     }
 
     pub fn take_ledger_regions(&mut self) -> Result<Array, &'static str> {

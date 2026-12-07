@@ -1198,6 +1198,7 @@ fn pending_batch_rehash_recovers_after_advisory_denial_and_checks_decoded_identi
                 5,
                 None,
                 None,
+                false,
                 &memory,
             ));
         }
@@ -1214,6 +1215,7 @@ fn pending_batch_rehash_recovers_after_advisory_denial_and_checks_decoded_identi
         7,
         None,
         None,
+        false,
         &memory,
     ));
     assert!(batch.table.len() >= 256);
@@ -1230,6 +1232,7 @@ fn pending_batch_rehash_recovers_after_advisory_denial_and_checks_decoded_identi
         10,
         None,
         Some("fuel award name unreadable"),
+        false,
         &memory,
     ));
     assert!(batch.push(
@@ -1240,6 +1243,7 @@ fn pending_batch_rehash_recovers_after_advisory_denial_and_checks_decoded_identi
         20,
         Some(&first_name),
         None,
+        false,
         &memory,
     ));
     assert!(batch.push(
@@ -1250,6 +1254,7 @@ fn pending_batch_rehash_recovers_after_advisory_denial_and_checks_decoded_identi
         30,
         Some(&first_name),
         None,
+        false,
         &memory,
     ));
     let second_name = name(&mut memory, b"beta");
@@ -1261,6 +1266,7 @@ fn pending_batch_rehash_recovers_after_advisory_denial_and_checks_decoded_identi
         40,
         Some(&second_name),
         None,
+        false,
         &memory,
     ));
     assert!(batch.push(
@@ -1274,6 +1280,7 @@ fn pending_batch_rehash_recovers_after_advisory_denial_and_checks_decoded_identi
         50,
         Some(&second_name),
         None,
+        false,
         &memory,
     ));
     assert_eq!(batch.items.len(), 4);

@@ -104,6 +104,8 @@ pub struct Transposer {
     strings_next: u32,
     apart: Vec<(usize, Hour)>,
     texts: Texts,
+    scratch: Vec<[u8; 8]>,
+    text_changes: Vec<(Key, Option<u32>)>,
 }
 
 #[derive(Debug)]
@@ -155,7 +157,7 @@ impl Transposer {
             .collect();
         let strings = run.declare(strings);
         let texts = Texts::declared(run.declare(texts));
-        Ok(Transposer { places, strings, strings_next: 0, apart: Vec::new(), texts })
+        Ok(Transposer { places, strings, strings_next: 0, apart: Vec::new(), texts, scratch: Vec::new(), text_changes: Vec::new() })
     }
 
     pub fn resumed(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded], store: &Store, apart: Vec<(usize, Hour)>) -> io::Result<Transposer> {
@@ -163,6 +165,7 @@ impl Transposer {
         transposer.strings_next = store.strings().next();
         transposer.apart = apart;
         transposer.texts.learn(store)?;
+        transposer.texts.seed_known(run)?;
         let held = run.log(transposer.strings).ok_or_else(|| invalid("the recorder's strings are held as state"))?.rows();
         if held != u64::from(transposer.strings_next) {
             return Err(invalid(format!("the recorder holds {} strings and the recording {held}", transposer.strings_next)));
@@ -260,7 +263,7 @@ impl Transposer {
         let whole = store.first_of_run();
         let log = store.log();
         let strings = store.strings();
-        let mut texts: Vec<(Key, Option<u32>)> = Vec::new();
+        self.text_changes.clear();
         self.texts.learn(store)?;
         for place in &mut self.places {
             let held = log.tables.get(place.store).ok_or_else(|| invalid(format!("the recorder holds no table {}", place.store)))?;
@@ -275,10 +278,13 @@ impl Transposer {
                     Status::Unavailable { reason } => StoreValue::Text(reason),
                     _ => StoreValue::Unrecorded,
                 };
-                texts.push(self.texts.cell(store, text_key(place.store, REASON, 0), reason));
+                self.texts.record_cell(store, text_key(place.store, REASON, 0), reason, &mut self.text_changes);
             }
-            let mut scratch = vec![[0u8; 8]; kinds.len()];
             if place.shape == Shape::Log {
+                if self.scratch.len() < kinds.len() {
+                    self.scratch.resize(kinds.len(), [0u8; 8]);
+                }
+                let scratch = &mut self.scratch[..kinds.len()];
                 let table = run.log(place.index).ok_or_else(|| invalid("a log table is held as state"))?;
                 if let Some(standing) = standing {
                     table.standing(standing);
@@ -286,7 +292,7 @@ impl Transposer {
                 let first = view.appended_from().unwrap_or(table.rows());
                 for slot in 0..held.appended {
                     let key = view.key(slot).ok_or_else(|| invalid(format!("log table {} appended a row with no key", place.store)))?;
-                    let cells = row(&view, kinds, strings, slot, &mut scratch)?;
+                    let cells = row(&view, kinds, strings, slot, scratch)?;
                     let at = table.born(key, &cells);
                     if at != first + u64::from(slot) {
                         return Err(invalid(format!("log table {} appended row {} where the recording holds row {at}", place.store, first + u64::from(slot))));
@@ -299,16 +305,23 @@ impl Transposer {
                 table.standing(standing);
             }
             if whole {
+                let mut wide_scratch = [0u8; 8];
+                let mut born_rows: Vec<(u32, Ordinal)> = Vec::new();
                 for slot in view.rows() {
                     let key = view.key(slot).ok_or_else(|| invalid(format!("table {} has a live slot {slot} with no key", place.store)))?;
-                    let ordinal = table.born(key);
+                    let ordinal = table.born_for_fill(key);
                     table.slot(ordinal, slot);
                     place.put(slot, ordinal);
-                    for (field, cell) in row(&view, kinds, strings, slot, &mut scratch)?.into_iter().enumerate() {
-                        table.set(ordinal, field as u16, cell);
-                    }
-                    for (field, _) in kinds.iter().enumerate().filter(|(_, kind)| **kind == Held::Bytes) {
-                        texts.push(self.texts.cell(store, text_key(place.store, field as u16, ordinal), view.value(field, slot)));
+                    born_rows.push((slot, ordinal));
+                }
+                for (field, &kind) in kinds.iter().enumerate() {
+                    let field_u16 = field as u16;
+                    for &(slot, ordinal) in &born_rows {
+                        let val = view.value(field, slot);
+                        table.set(ordinal, field_u16, wide(kind, val, strings, &mut wide_scratch)?);
+                        if kind == Held::Bytes {
+                            self.texts.record_cell(store, text_key(place.store, field_u16, ordinal), val, &mut self.text_changes);
+                        }
                     }
                 }
             } else {
@@ -317,36 +330,48 @@ impl Transposer {
                     if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                         table.died(ordinal);
                         for (field, _) in kinds.iter().enumerate().filter(|(_, kind)| **kind == Held::Bytes) {
-                            texts.push((text_key(place.store, field as u16, ordinal), None));
+                            self.texts.record_dead(text_key(place.store, field as u16, ordinal), &mut self.text_changes);
                         }
                     }
                 }
-                for &slot in &held.inserted {
-                    if !view.live().get(slot) {
-                        continue;
-                    }
-                    let key = view.key(slot).ok_or_else(|| invalid(format!("table {} has a live slot {slot} with no key", place.store)))?;
-                    let ordinal = table.born(key);
-                    table.slot(ordinal, slot);
-                    place.put(slot, ordinal);
-                    for (field, cell) in row(&view, kinds, strings, slot, &mut scratch)?.into_iter().enumerate() {
-                        table.set(ordinal, field as u16, cell);
-                    }
-                    for (field, _) in kinds.iter().enumerate().filter(|(_, kind)| **kind == Held::Bytes) {
-                        texts.push(self.texts.cell(store, text_key(place.store, field as u16, ordinal), view.value(field, slot)));
-                    }
-                }
-                for &(slot, column) in &held.written {
-                    if held.inserted.binary_search(&slot).is_ok() || !view.live().get(slot) {
-                        continue;
-                    }
-                    let ordinal = place.get(slot).ok_or_else(|| invalid(format!("table {} wrote slot {slot}, which the recording never saw born", place.store)))?;
+                let mut wide_scratch = [0u8; 8];
+                let has_inserted = !held.inserted.is_empty();
+                for (column, slots) in held.written_columns() {
                     let at = usize::from(column);
                     let kind = *kinds.get(at).ok_or_else(|| invalid(format!("table {} wrote column {column}, which it does not have", place.store)))?;
-                    let mut wide_scratch = [0u8; 8];
-                    table.set(ordinal, column, wide(kind, view.value(at, slot), strings, &mut wide_scratch)?);
-                    if kind == Held::Bytes {
-                        texts.push(self.texts.cell(store, text_key(place.store, column, ordinal), view.value(at, slot)));
+                    for &slot in slots {
+                        if (has_inserted && held.inserted.binary_search(&slot).is_ok()) || !view.live().get(slot) {
+                            continue;
+                        }
+                        let ordinal = place.get(slot).ok_or_else(|| invalid(format!("table {} wrote slot {slot}, which the recording never saw born", place.store)))?;
+                        let val = view.value(at, slot);
+                        table.set(ordinal, column, wide(kind, val, strings, &mut wide_scratch)?);
+                        if kind == Held::Bytes {
+                            self.texts.record_cell(store, text_key(place.store, column, ordinal), val, &mut self.text_changes);
+                        }
+                    }
+                }
+                if has_inserted {
+                    let mut born_rows: Vec<(u32, Ordinal)> = Vec::with_capacity(held.inserted.len());
+                    for &slot in &held.inserted {
+                        if !view.live().get(slot) {
+                            continue;
+                        }
+                        let key = view.key(slot).ok_or_else(|| invalid(format!("table {} has a live slot {slot} with no key", place.store)))?;
+                        let ordinal = table.born_for_fill(key);
+                        table.slot(ordinal, slot);
+                        place.put(slot, ordinal);
+                        born_rows.push((slot, ordinal));
+                    }
+                    for (field, &kind) in kinds.iter().enumerate() {
+                        let field_u16 = field as u16;
+                        for &(slot, ordinal) in &born_rows {
+                            let val = view.value(field, slot);
+                            table.set(ordinal, field_u16, wide(kind, val, strings, &mut wide_scratch)?);
+                            if kind == Held::Bytes {
+                                self.texts.record_cell(store, text_key(place.store, field_u16, ordinal), val, &mut self.text_changes);
+                            }
+                        }
                     }
                 }
             }
@@ -379,7 +404,7 @@ impl Transposer {
                 _ => {}
             }
         }
-        self.texts.apply(run, texts)?;
+        self.texts.apply(run, &self.text_changes)?;
         let next = strings.next();
         let held = run.log(self.strings).ok_or_else(|| invalid("the recorder's strings are held as state"))?;
         for id in self.strings_next..next {

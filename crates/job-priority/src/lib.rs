@@ -466,15 +466,15 @@ pub fn worker(background: bool) -> std::io::Result<()> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-            THREAD_MODE_BACKGROUND_END,
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+            THREAD_PRIORITY_NORMAL,
         };
-        let mode = if background {
-            THREAD_MODE_BACKGROUND_BEGIN
+        let priority = if background {
+            THREAD_PRIORITY_BELOW_NORMAL
         } else {
-            THREAD_MODE_BACKGROUND_END
+            THREAD_PRIORITY_NORMAL
         };
-        if SetThreadPriority(GetCurrentThread(), mode) == 0 {
+        if SetThreadPriority(GetCurrentThread(), priority) == 0 {
             return Err(std::io::Error::last_os_error());
         }
     }
@@ -486,9 +486,9 @@ fn enter_background_mode() {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
         };
-        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
 

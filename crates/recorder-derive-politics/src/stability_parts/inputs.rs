@@ -123,7 +123,9 @@ impl Lines {
             }
             out.push(line_country(key));
         }
-        out.extend(changes.written.iter().filter_map(|&(slot, _)| held.key(slot)).map(line_country));
+        for (_, slots) in changes.written_columns() {
+            out.extend(slots.iter().filter_map(|&slot| held.key(slot)).map(line_country));
+        }
     }
 
     pub(super) fn of(&self, hour: &Hour<'_>, id: u32) -> io::Result<Vec<CountryStabilityLineRow>> {

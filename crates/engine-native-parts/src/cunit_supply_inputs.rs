@@ -295,6 +295,7 @@ pub fn capture_selected_units(
     let mut pointers = [0usize; BATCH];
     let mut indices = [0usize; BATCH];
     let mut records = [0u8; BATCH * UNIT_BYTES];
+    let mut any_selected = false;
     for (chunk_index, chunk) in units.chunks_mut(BATCH).enumerate() {
         let first = chunk_index * BATCH;
         let mut count = 0;
@@ -309,6 +310,7 @@ pub fn capture_selected_units(
         if count == 0 {
             continue;
         }
+        any_selected = true;
         let bytes = &mut records[..count * UNIT_BYTES];
         let copied = memory.copy_records(
             RecordSources::Pointers(&pointers[..count]),
@@ -354,6 +356,10 @@ pub fn capture_selected_units(
                 unit.inputs = Ok(inputs);
             }
         }
+    }
+
+    if !any_selected {
+        return OriginsUse::default();
     }
 
     let mut used = OriginsUse::default();

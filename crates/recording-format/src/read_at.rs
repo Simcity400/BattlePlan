@@ -115,19 +115,45 @@ impl Sink for Vec<u8> {
     }
 }
 
+const SINK_BUF_CAP: usize = 256 << 10;
+
 pub struct FileSink {
-    file: std::fs::File,
+    file: Option<std::fs::File>,
     length: u64,
+    disk_length: u64,
+    buf: Vec<u8>,
 }
 
 impl FileSink {
     pub fn new(file: std::fs::File) -> io::Result<FileSink> {
         let length = file.metadata()?.len();
-        Ok(FileSink { file, length })
+        Ok(FileSink { file: Some(file), length, disk_length: length, buf: Vec::new() })
     }
 
-    pub fn into_inner(self) -> std::fs::File {
-        self.file
+    fn flush_buf(&mut self) -> io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        use std::io::{Seek, SeekFrom, Write};
+        let Some(file) = self.file.as_mut() else {
+            return Ok(());
+        };
+        file.seek(SeekFrom::Start(self.disk_length))?;
+        file.write_all(&self.buf)?;
+        self.disk_length += self.buf.len() as u64;
+        self.buf.clear();
+        Ok(())
+    }
+
+    pub fn into_inner(mut self) -> io::Result<std::fs::File> {
+        self.flush_buf()?;
+        Ok(self.file.take().expect("FileSink holds its file"))
+    }
+}
+
+impl Drop for FileSink {
+    fn drop(&mut self) {
+        let _ = self.flush_buf();
     }
 }
 
@@ -137,32 +163,93 @@ impl Sink for FileSink {
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        use std::io::{Seek, SeekFrom, Write};
-        self.file.seek(SeekFrom::Start(self.length))?;
-        self.file.write_all(bytes)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if bytes.len() >= SINK_BUF_CAP {
+            self.flush_buf()?;
+            use std::io::{Seek, SeekFrom, Write};
+            let file = self.file.as_mut().expect("FileSink holds its file");
+            file.seek(SeekFrom::Start(self.disk_length))?;
+            file.write_all(bytes)?;
+            self.disk_length += bytes.len() as u64;
+            self.length = self.disk_length;
+            return Ok(());
+        }
+        if self.buf.len() + bytes.len() > SINK_BUF_CAP {
+            self.flush_buf()?;
+        }
+        self.buf.extend_from_slice(bytes);
         self.length += bytes.len() as u64;
         Ok(())
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        self.file.sync_data()
+        self.flush_buf()?;
+        self.file.as_ref().expect("FileSink holds its file").sync_data()
     }
 
     fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
         within(at, out.len(), self.length)?;
-        ReadAt::read_at(&self.file, at, out)
+        if out.is_empty() {
+            return Ok(());
+        }
+        let file = self.file.as_ref().expect("FileSink holds its file");
+        let end = at + out.len() as u64;
+        if end <= self.disk_length {
+            return ReadAt::read_at(file, at, out);
+        }
+        let from_disk = self.disk_length.saturating_sub(at) as usize;
+        if from_disk > 0 {
+            ReadAt::read_at(file, at, &mut out[..from_disk])?;
+        }
+        let buf_start = at.saturating_sub(self.disk_length) as usize;
+        let buf_len = out.len() - from_disk;
+        out[from_disk..].copy_from_slice(&self.buf[buf_start..buf_start + buf_len]);
+        Ok(())
     }
 
     fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
         use std::io::{Seek, SeekFrom, Write};
         within(at, bytes.len(), self.length)?;
-        self.file.seek(SeekFrom::Start(at))?;
-        self.file.write_all(bytes)
+        self.flush_buf()?;
+        let file = self.file.as_mut().expect("FileSink holds its file");
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(bytes)?;
+        Ok(())
     }
 
     fn set_len(&mut self, length: u64) -> io::Result<()> {
-        self.file.set_len(length)?;
+        self.flush_buf()?;
+        self.file.as_ref().expect("FileSink holds its file").set_len(length)?;
         self.length = length;
+        self.disk_length = length;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_sink_append_after_read_at_preserves_prefix() {
+        let dir = std::env::temp_dir().join(format!("bp-filesink-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("sink.bin");
+        let file = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path).unwrap();
+        let mut sink = FileSink::new(file).unwrap();
+        sink.append(b"0123456789abcdef").unwrap();
+        sink.sync().unwrap();
+        let mut head = [0u8; 4];
+        sink.read_at(0, &mut head).unwrap();
+        assert_eq!(&head, b"0123");
+        sink.append(b"GHIJ").unwrap();
+        sink.sync().unwrap();
+        let mut all = [0u8; 20];
+        sink.read_at(0, &mut all).unwrap();
+        assert_eq!(&all, b"0123456789abcdefGHIJ");
+        drop(sink);
+        let _ = std::fs::remove_file(&path);
     }
 }

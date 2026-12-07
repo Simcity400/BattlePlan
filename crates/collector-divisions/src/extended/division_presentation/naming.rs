@@ -175,8 +175,12 @@ impl NamingPart {
             }
         };
         let target_groups = [group_target(carry.groups[0]), group_target(carry.groups[1])];
-        if self.groups.capacities() != target_groups
-            && let Ok(groups) = GroupKeys::try_with_capacity(target_groups[0], target_groups[1])
+        let current_groups = self.groups.capacities();
+        if (current_groups[0] < target_groups[0] || current_groups[1] < target_groups[1])
+            && let Ok(groups) = GroupKeys::try_with_capacity(
+                current_groups[0].max(target_groups[0]),
+                current_groups[1].max(target_groups[1]),
+            )
                 .map_err(collector_memory::terminal::io)
         {
             self.groups = groups;
@@ -195,6 +199,7 @@ impl NamingPart {
         let mut shift = 0_isize;
         let mut batch = cname_group_member::MemberBatch::default();
         let mut held_indices = [None; 64];
+        let mut template_cache: [(u64, Option<Span>); 512] = [(0, None); 512];
         for (local, (seed, row)) in seeds.iter().zip(&mut self.rows).enumerate() {
             let index = first + local;
             if local.is_multiple_of(64) {
@@ -284,49 +289,62 @@ impl NamingPart {
                         group_unchanged = true;
                         fast_hit = true;
                     }
-                } else if let Ok(Some(resolved)) = cname_group_member::template_group_growing(
-                    memory,
-                    base,
-                    cached_inputs.template,
-                    &mut self.groups,
-                    &mut self.names.first,
-                    &mut self.names.len,
-                    &mut self.names.required,
-                ) {
-                    match resolved {
-                        Some(span)
-                            if !held.group_null
+                } else {
+                    let tpl = cached_inputs.template;
+                    let cache_slot = (((tpl >> 4) ^ (tpl >> 13)) as usize) & 511;
+                    let resolved = if tpl != 0 && template_cache[cache_slot].0 == tpl {
+                        Ok(Some(template_cache[cache_slot].1))
+                    } else {
+                        let res = cname_group_member::template_group_growing(
+                            memory,
+                            base,
+                            tpl,
+                            &mut self.groups,
+                            &mut self.names.first,
+                            &mut self.names.len,
+                            &mut self.names.required,
+                        );
+                        if let Ok(Some(span)) = res && tpl != 0 {
+                            template_cache[cache_slot] = (tpl, span);
+                        }
+                        res
+                    };
+                    if let Ok(Some(resolved)) = resolved {
+                        match resolved {
+                            Some(span)
+                                if !held.group_null
+                                    && cached_inputs.custom.1 == 0
+                                    && &self.names.first[span.0..span.0 + span.1]
+                                        == store.held_name_group(held) =>
+                            {
+                                row.inputs = Some(cname_group_member::Inputs {
+                                    custom: (0, 0),
+                                    group: span,
+                                    ..cached_inputs
+                                });
+                                group_unchanged = true;
+                                fast_hit = true;
+                            }
+                            None if held.group_null
                                 && cached_inputs.custom.1 == 0
-                                && &self.names.first[span.0..span.0 + span.1]
-                                    == store.held_name_group(held) =>
-                        {
-                            row.inputs = Some(cname_group_member::Inputs {
-                                custom: (0, 0),
-                                group: span,
-                                ..cached_inputs
-                            });
-                            group_unchanged = true;
-                            fast_hit = true;
+                                && u64::from_le_bytes(
+                                    held.span[cname_group_member::OVERRIDE_NAME_LENGTH
+                                        ..cname_group_member::OVERRIDE_NAME_LENGTH + 8]
+                                        .try_into()
+                                        .unwrap(),
+                                ) == 0 =>
+                            {
+                                row.inputs = Some(cname_group_member::Inputs {
+                                    custom: (0, 0),
+                                    group: (0, 0),
+                                    ..cached_inputs
+                                });
+                                group_unchanged = true;
+                                group_null = true;
+                                fast_hit = true;
+                            }
+                            _ => {}
                         }
-                        None if held.group_null
-                            && cached_inputs.custom.1 == 0
-                            && u64::from_le_bytes(
-                                held.span[cname_group_member::OVERRIDE_NAME_LENGTH
-                                    ..cname_group_member::OVERRIDE_NAME_LENGTH + 8]
-                                    .try_into()
-                                    .unwrap(),
-                            ) == 0 =>
-                        {
-                            row.inputs = Some(cname_group_member::Inputs {
-                                custom: (0, 0),
-                                group: (0, 0),
-                                ..cached_inputs
-                            });
-                            group_unchanged = true;
-                            group_null = true;
-                            fast_hit = true;
-                        }
-                        _ => {}
                     }
                 }
             }

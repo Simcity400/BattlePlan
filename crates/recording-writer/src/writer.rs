@@ -273,6 +273,18 @@ impl<S: Sink> HourWriter<S> {
         }
     }
 
+    pub fn set_cadence(&mut self, cadence: Cadence) {
+        self.settings.cadence = cadence;
+    }
+
+    pub fn set_parallel_compression(&mut self, parallel: bool) {
+        self.file.set_parallel_compression(parallel);
+    }
+
+    pub fn facts_floor(&self) -> u64 {
+        self.file.facts_floor()
+    }
+
     pub fn due(&self) -> bool {
         let Some(open) = &self.open else { return false };
         let ended = open.at.next - 1;

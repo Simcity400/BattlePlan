@@ -171,7 +171,6 @@ pub(super) fn release_projects_job(mut job: ProjectsJob) {
         return;
     }
     job.log.trim_if_quiet();
-    job.log.drop_index();
     job.clear();
     if let Ok(mut pool) = PROJECTS_JOB_POOL.lock() {
         retain_at(&mut pool, job, 1);
@@ -348,7 +347,6 @@ pub(super) fn release_naval_job(mut job: NavalJob) {
         return;
     }
     job.log.trim_if_quiet();
-    job.log.drop_index();
     job.clear();
     if let Ok(mut pool) = NAVAL_JOB_POOL.lock() {
         retain_at(&mut pool, job, 1);
@@ -385,7 +383,6 @@ pub(super) fn release_players_job(mut job: PlayersJob) {
     if collector_memory::terminal::failed() {
         return;
     }
-    job.log.drop_index();
     job.clear();
     if let Ok(mut pool) = PLAYERS_JOB_POOL.lock() {
         retain(&mut pool, job);
@@ -422,7 +419,6 @@ pub(super) fn release_session_job(mut job: SessionJob) {
     if collector_memory::terminal::failed() {
         return;
     }
-    job.log.drop_index();
     job.clear();
     if let Ok(mut pool) = SESSION_JOB_POOL.lock() {
         retain(&mut pool, job);
@@ -498,7 +494,11 @@ pub(super) fn release_economy_rest_job(mut job: EconomyRestJob) {
         return;
     }
     collector_raw::raw::note_growth("EconomyRest", &job.log);
+    job.log.trim_if_quiet();
     job.clear();
+    if let Ok(mut pool) = ECONOMY_REST_JOB_POOL.lock() {
+        retain_at(&mut pool, job, 1);
+    }
 }
 
 pub(crate) fn acquire_air_bases_job() -> AirBasesJob {
@@ -533,7 +533,6 @@ pub(super) fn release_air_bases_job(mut job: AirBasesJob) {
         return;
     }
     job.log.trim_if_quiet();
-    job.log.drop_index();
     job.clear();
     if let Ok(mut pool) = AIR_BASES_JOB_POOL.lock() {
         retain_at(&mut pool, job, keep().max(2));
@@ -610,6 +609,9 @@ pub(super) fn release_radar_job(mut job: RadarJob) {
     }
     job.note_growth();
     job.clear();
+    if let Ok(mut pool) = RADAR_JOB_POOL.lock() {
+        retain_at(&mut pool, job, 1);
+    }
 }
 
 pub(crate) fn acquire_intel_job() -> IntelJob {
@@ -634,6 +636,9 @@ pub(super) fn release_intel_job(mut job: IntelJob) {
     }
     job.note_growth();
     job.clear();
+    if let Ok(mut pool) = INTEL_JOB_POOL.lock() {
+        retain_at(&mut pool, job, 1);
+    }
 }
 
 pub(crate) fn acquire_weather_job() -> WeatherJob {
@@ -677,7 +682,6 @@ pub(super) fn release_weather_job(mut job: WeatherJob) {
     if collector_memory::terminal::failed() {
         return;
     }
-    job.log.drop_index();
     job.clear();
     if let Ok(mut pool) = WEATHER_JOB_POOL.lock() {
         retain(&mut pool, job);
@@ -714,7 +718,6 @@ pub(super) fn release_capitulation_job(mut job: CapitulationJob) {
     if collector_memory::terminal::failed() {
         return;
     }
-    job.log.drop_index();
     job.clear();
     if let Ok(mut pool) = CAPITULATION_JOB_POOL.lock() {
         retain(&mut pool, job);

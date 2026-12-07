@@ -820,8 +820,32 @@ fn walk_head_buffer(
             .and_then(|span| storage.checked_add(span))
             .and_then(|p| p.checked_add(variable_hash_node::DISTANCE))
             .ok_or("variables storage address overflow")?;
-        if read::<u8>(memory, sentinel) != Some(u8::MAX) {
-            return Err("variables end sentinel invalid or unreadable");
+        const BLOCK_NODES: usize = 256;
+        let mut block = [0_u8; BLOCK_NODES * variable_hash_node::STRIDE + variable_hash_node::DISTANCE + 1];
+        let mut first_block_loaded = false;
+        if slots <= BLOCK_NODES {
+            let total_bytes = slots * variable_hash_node::STRIDE + variable_hash_node::DISTANCE + 1;
+            if read_slice(memory, storage, &mut block[..total_bytes]) {
+                if block[total_bytes - 1] != u8::MAX {
+                    return Err("variables end sentinel invalid or unreadable");
+                }
+                first_block_loaded = true;
+            } else if read::<u8>(memory, sentinel) != Some(u8::MAX) {
+                return Err("variables end sentinel invalid or unreadable");
+            }
+        } else {
+            let first_len = BLOCK_NODES * variable_hash_node::STRIDE;
+            let mut end_byte = [0_u8; 1];
+            let copied = memory.copy_scattered(
+                [sentinel, storage],
+                &mut [&mut end_byte[..], &mut block[..first_len]],
+            );
+            if copied == 0 || end_byte[0] != u8::MAX {
+                return Err("variables end sentinel invalid or unreadable");
+            }
+            if copied == 2 {
+                first_block_loaded = true;
+            }
         }
         output.ensure(count as usize)?;
         let mut len = 0_usize;
@@ -829,7 +853,6 @@ fn walk_head_buffer(
         let mut bytes_len = 0_usize;
         let mut required_bytes = 0_usize;
         let mut unread_rows = 0_u32;
-        const BLOCK_NODES: usize = 256;
         const HEAP_BATCH: usize = 32;
         #[derive(Clone, Copy, Default)]
         struct PendingHeap {
@@ -910,7 +933,6 @@ fn walk_head_buffer(
             }
             Ok(())
         }
-        let mut block = [0_u8; BLOCK_NODES * variable_hash_node::STRIDE];
         let mut pending = [PendingHeap::default(); HEAP_BATCH];
         let mut pending_len = 0_usize;
         for index in 0..slots {
@@ -920,7 +942,7 @@ fn walk_head_buffer(
                     .and_then(|offset| storage.checked_add(offset))
                     .ok_or("variables node address overflow")?;
                 let block_index = index % BLOCK_NODES;
-                if block_index == 0 {
+                if block_index == 0 && !(index == 0 && first_block_loaded) {
                     let block_len = (slots - index).min(BLOCK_NODES) * variable_hash_node::STRIDE;
                     if !read_slice(memory, pointer, &mut block[..block_len]) {
                         return Err("variables node block unreadable");

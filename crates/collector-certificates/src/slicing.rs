@@ -370,6 +370,24 @@ impl SliceSelection {
         }
     }
 
+    pub fn scan_lazily_settled(
+        &mut self,
+        fingerprints: &mut SliceFingerprints,
+        owner: u32,
+        fingerprint: impl FnOnce() -> u64,
+    ) {
+        if self.force_full || self.in_slice(owner, false) || !fingerprints.holds(owner) {
+            let value = fingerprint();
+            self.scan_drifting(fingerprints, owner, Some(value), false);
+            return;
+        }
+        self.scanned += 1;
+        if !self.seen.insert(owner) {
+            self.out_of_range += 1;
+            self.force_full = true;
+        }
+    }
+
     pub fn scan_drifting(
         &mut self,
         fingerprints: &mut SliceFingerprints,

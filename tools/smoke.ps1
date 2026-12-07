@@ -933,8 +933,31 @@ function Invoke-FullSmoke {
     $uiProbes = Resolve-SmokeUiProbes -Ui $ui -MenuPatch $MenuPatch -MenuPatchOrigin $MenuPatchOrigin
     $lock = [IO.Path]::GetFullPath($GameLock)
     $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lock)
-    if (Test-Path -LiteralPath $lock) { throw "Shared game lock is held: $lock" }
-    $null = New-Item -ItemType Directory -Path $lock -ErrorAction Stop
+    if (-not ('SmokeAtomicLock' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class SmokeAtomicLock {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateDirectoryW(string lpPathName, IntPtr lpSecurityAttributes);
+
+    public static bool TryAcquire(string path, out int lastError) {
+        if (CreateDirectoryW(path, IntPtr.Zero)) {
+            lastError = 0;
+            return true;
+        }
+        lastError = Marshal.GetLastWin32Error();
+        return false;
+    }
+}
+'@
+    }
+    $lockErr = 0
+    if (-not [SmokeAtomicLock]::TryAcquire($lock, [ref]$lockErr)) {
+        if ($lockErr -eq 183) { throw "Shared game lock is held: $lock" }
+        throw "Failed to acquire shared game lock '$lock' (Win32 error $lockErr)."
+    }
     $ownerToken = 'full-smoke-' + [Guid]::NewGuid().ToString()
     try {
         [IO.File]::WriteAllText((Join-Path $lock 'owner'), $ownerToken)

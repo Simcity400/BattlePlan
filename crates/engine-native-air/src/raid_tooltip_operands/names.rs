@@ -70,6 +70,14 @@ impl StoredString {
         })
     }
 
+    pub(crate) fn source(&self) -> usize {
+        self.source
+    }
+
+    pub(crate) fn inline_bytes(&self) -> Option<&[u8; 16]> {
+        self.inline.as_ref()
+    }
+
     pub fn copy(&self, memory: &impl Memory, output: &mut [u8]) -> Result<(), NameReadError> {
         use NameReadError::{Overflow, Terminator, Unreadable};
         let output = output.get_mut(..self.len).ok_or(Overflow)?;

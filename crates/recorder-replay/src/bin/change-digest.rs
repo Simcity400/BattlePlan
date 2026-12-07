@@ -424,7 +424,11 @@ fn journal_mode(args: &[String]) -> io::Result<()> {
                         changes.read = held.view().map(<[u32]>::to_vec);
                         changes.deleted_keys = log.deleted.iter().map(|&(_, key)| key).collect();
                         changes.inserted = log.inserted.clone();
-                        changes.written = log.written.iter().map(|&(slot, column)| (slot, usize::from(column))).collect();
+                        changes.written = log
+                            .written_columns()
+                            .flat_map(|(column, slots)| slots.iter().map(move |&slot| (slot, usize::from(column))))
+                            .collect();
+                        changes.written.sort_unstable();
                         changes.touched = log.touched.clone();
                     }
                     let rows = Stored { table: held, kinds: store.kinds(table), store: &store };
