@@ -1138,6 +1138,42 @@ impl Fold for LeaderCareerFold {
         keyed && bank
     }
 
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(HEADER, &self.header());
+        let handles: BTreeSet<u64> = self.service_starts.keys().copied().chain(self.trait_dates.keys().map(|&(handle, _)| handle)).collect();
+        for handle in handles {
+            if let Some(bytes) = self.leader_bytes(handle) {
+                out(LEADER_RECORD | u128::from(handle), &bytes);
+            }
+        }
+        self.bank.export_kept(BANK, out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::OWN, handover::OWN + 1, BANK, BANK + 1, BANK + 2])?;
+        for (key, bytes) in records.iter().filter(|(key, _)| [handover::OWN, handover::OWN + 1].contains(&handover::part(*key))) {
+            self.load(*key, bytes).map_err(unreadable)?;
+        }
+        self.bank.import_kept(BANK, records)?;
+        self.whole = true;
+        self.records.clear();
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let records = std::mem::take(&mut self.records);
+        let bank = self.bank.changed_kept(BANK, out);
+        for key in records {
+            let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
+            out(key, bytes.as_deref());
+        }
+        bank
+    }
+
     fn keys(&self) -> Option<&Keyed> {
         Some(&self.keyed)
     }

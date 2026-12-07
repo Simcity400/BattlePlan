@@ -190,6 +190,10 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         self.map.keys()
     }
 
+    pub fn range<R: std::ops::RangeBounds<K>>(&self, range: R) -> impl Iterator<Item = (&K, &V)> + '_ {
+        self.map.range(range).map(|(key, (_, value))| (key, value))
+    }
+
     fn born(&mut self, key: K) -> u64 {
         match self.gone.remove(&key) {
             Some(handle) => handle,
@@ -284,6 +288,10 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
             out(self::key(part, u128::from(*handle)), Self::record(key, value, &put).as_slice());
         }
         true
+    }
+
+    pub fn stable_key(key: &K) -> u128 {
+        Self::stable(key)
     }
 
     fn stable(key: &K) -> u128 {

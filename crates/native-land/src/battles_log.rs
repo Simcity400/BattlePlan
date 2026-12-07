@@ -556,22 +556,42 @@ impl Stream for BattlesLog {
         }
 
         let mut new_ends: BTreeMap<(u64, bool, i32), u32> = BTreeMap::new();
-        let mut current_result_only: HashSet<(u64, i32)> = HashSet::new();
-        for (row, key) in ends.rows() {
-            let (combat, result_only, start) = decode_end_key(key);
-            if result_only {
-                current_result_only.insert((combat, start));
-                if !self.active_result_only.contains_key(&(combat, start)) {
-                    new_ends.insert((combat, true, start), row);
+        if ends.whole || ends.moved {
+            let mut current_result_only: HashSet<(u64, i32)> = HashSet::new();
+            for (row, key) in ends.rows() {
+                let (combat, result_only, start) = decode_end_key(key);
+                if result_only {
+                    current_result_only.insert((combat, start));
+                    if !self.active_result_only.contains_key(&(combat, start)) {
+                        new_ends.insert((combat, true, start), row);
+                    }
+                } else if !self.seen_ends.contains_key(&(combat, start)) {
+                    new_ends.insert((combat, false, start), row);
                 }
-            } else if !self.seen_ends.contains_key(&(combat, start)) {
-                new_ends.insert((combat, false, start), row);
             }
-        }
-        self.active_result_only.retain(|key, _| current_result_only.contains(key));
-        for key in current_result_only {
-            if !self.active_result_only.contains_key(&key) {
-                self.active_result_only.insert(key, ());
+            self.active_result_only.retain(|key, _| current_result_only.contains(key));
+            for key in current_result_only {
+                if !self.active_result_only.contains_key(&key) {
+                    self.active_result_only.insert(key, ());
+                }
+            }
+        } else if !ends.quiet() {
+            for &(_, key) in ends.deleted() {
+                let (combat, result_only, start) = decode_end_key(key);
+                if result_only {
+                    self.active_result_only.remove(&(combat, start));
+                }
+            }
+            for (row, key) in ends.touched() {
+                let (combat, result_only, start) = decode_end_key(key);
+                if result_only {
+                    if !self.active_result_only.contains_key(&(combat, start)) {
+                        self.active_result_only.insert((combat, start), ());
+                        new_ends.insert((combat, true, start), row);
+                    }
+                } else if !self.seen_ends.contains_key(&(combat, start)) {
+                    new_ends.insert((combat, false, start), row);
+                }
             }
         }
 
@@ -581,7 +601,7 @@ impl Stream for BattlesLog {
             .map(|&(combat, _, start)| (combat, start))
             .collect();
         for (&(combat, start), &row) in &current_live {
-            if ended_this_hour.contains(&(combat, start)) {
+            if ended_this_hour.contains(&(combat, start)) || self.seen_ends.contains_key(&(combat, start)) {
                 continue;
             }
             let combat_row = combats.complete().then(|| combats.find(u128::from(combat))).flatten();
@@ -772,21 +792,12 @@ impl Stream for BattlesLog {
                 naming.number,
                 naming.province,
             ];
-            let (named, fixed) = (naming.key, naming.fixed);
+            let (named, _fixed) = (naming.key, naming.fixed);
 
-            match self.tracked.get(&tracked) {
+            match self.tracked.remove(&tracked) {
                 Some(held) => {
                     let (born, id, was_ended) = (held.born, held.id, held.ended);
                     let differs = held.cells != cells || held.named.as_ref() != Some(&named);
-                    if (!was_ended || differs)
-                        && let Some(held) = self.tracked.get_mut(&tracked)
-                    {
-                        held.ended = true;
-                        if differs {
-                            held.cells = cells.clone();
-                            held.named = fixed.then(|| named.clone());
-                        }
-                    }
                     if differs {
                         self.keyed.set(&RowKey::new(id.to_string()), named);
                         self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
@@ -799,9 +810,8 @@ impl Stream for BattlesLog {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
-                    self.keyed.set(&RowKey::new(id.to_string()), named.clone());
-                    self.out.born_closed(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: true, named: fixed.then_some(named) });
+                    self.keyed.set(&RowKey::new(id.to_string()), named);
+                    self.out.born_closed(Birth { id, index, cells, children: Vec::new() });
                 }
             }
         }

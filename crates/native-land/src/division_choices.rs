@@ -195,6 +195,8 @@ const AWARDS_PART: u8 = handover::OWN + 3;
 const REMOVALS: u8 = handover::OWN + 4;
 const REMEMBERED: u8 = handover::OWN + 5;
 const BANK: u8 = handover::OWN + 6;
+const DEAD_KEYED: u8 = handover::OWN + 9;
+const REFUSED_ALIVE: u8 = handover::OWN + 10;
 
 fn put_active(div: &ActiveDivision, w: &mut Writer) {
     w.u64(u64::from(div.owner));
@@ -256,6 +258,14 @@ fn awards_of(r: &mut Reader<'_>) -> Result<BTreeMap<u32, AwardEntry>, CodecError
 
 fn put_removal(removal: &TextValue, w: &mut Writer) {
     removal.encode(w);
+}
+
+fn put_name_key(key: &NameKey, w: &mut Writer) {
+    key.put(w);
+}
+
+fn name_key_of(r: &mut Reader<'_>) -> Result<NameKey, CodecError> {
+    NameKey::take(r)
 }
 
 fn removal_of(r: &mut Reader<'_>) -> Result<TextValue, CodecError> {
@@ -326,6 +336,8 @@ pub struct DivisionChoices {
     last_lit_hour: Option<i32>,
     told: handover::Scalars,
     keyed: Keyed,
+    dead_keyed: Kept<u64, NameKey>,
+    kept_refused: bool,
 }
 
 const TEMPLATE_NAMED: u8 = 0;
@@ -485,6 +497,8 @@ impl DivisionChoices {
             last_lit_hour: None,
             told: handover::Scalars::default(),
             keyed: Keyed::default(),
+            dead_keyed: Kept::new(),
+            kept_refused: false,
         }
     }
 
@@ -492,6 +506,24 @@ impl DivisionChoices {
         handover::bytes(|w| {
             w.bool(self.refused);
             w.opt(&self.last_lit_hour, put_i32);
+        })
+    }
+
+    fn refused_alive_blob(&self) -> Vec<u8> {
+        let alive: Vec<(u64, &Remembered, Option<&NameKey>)> = self
+            .remembered
+            .iter()
+            .filter(|(_, r)| r.serving != 0)
+            .map(|(&id, r)| (id, r, self.keyed.get(&RowKey::new(id.to_string()))))
+            .collect();
+        handover::bytes(|w| {
+            w.opt(&self.last_lit_hour, put_i32);
+            w.usize(alive.len());
+            for (id, r, key) in alive {
+                w.u64(id);
+                put_remembered(r, w);
+                w.opt(&key, |w, k| k.put(w));
+            }
         })
     }
 
@@ -503,6 +535,7 @@ impl DivisionChoices {
         self.remembered.settle();
         self.bank.settle();
         self.keyed.settle();
+        self.dead_keyed.settle();
     }
 
     fn read_division(&self, table: &In<'_>, slot: u32) -> Option<ActiveDivision> {
@@ -667,10 +700,16 @@ impl DivisionChoices {
                 prev.last_seen = last_seen;
                 prev.killed = killed;
             }
+            let row = RowKey::new(id.to_string());
+            if let Some(key) = self.keyed.get(&row).cloned()
+                && self.dead_keyed.get(&id) != Some(&key)
+            {
+                self.dead_keyed.insert(id, key);
+            }
             if (changed || force_write)
                 && let Some(prev) = self.remembered.get(&id)
             {
-                self.shown.set(id, RowKey::new(id.to_string()), prev.cells());
+                self.shown.set(id, row, prev.cells());
             }
             return;
         };
@@ -766,6 +805,7 @@ impl DivisionChoices {
         let awards = awards_text(&self.names, &awards_key).unwrap_or_else(|| TextValue::NotRecorded(reason(HISTORY_UNREAD)));
         let row = RowKey::new(id.to_string());
         self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, experience_key, manpower_key, awards_key]));
+        self.dead_keyed.remove(&id);
 
         let killed = killed(&self.bank, &kills, self.kills, id);
 
@@ -1033,6 +1073,15 @@ impl Fold for DivisionChoices {
         for (&id, div) in self.active.iter() {
             self.by_template.entry(div.template).or_default().insert(id);
         }
+        self.dead_keyed.clear();
+        for (&id, r) in self.remembered.iter() {
+            if r.serving == 0
+                && let Some(key) = self.keyed.get(&RowKey::new(id.to_string())).cloned()
+            {
+                self.dead_keyed.insert(id, key);
+            }
+        }
+        self.dead_keyed.settle();
         Ok(())
     }
 
@@ -1047,6 +1096,77 @@ impl Fold for DivisionChoices {
         let bank = self.bank.changed(BANK, out);
         let keyed = self.keyed.changed(out);
         scalars && shown && active && medals && awards && removals && remembered && bank && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if self.refused {
+            out(handover::key(REFUSED_ALIVE, 0), self.refused_alive_blob().as_slice());
+        }
+        self.removals.export_by_key(REMOVALS, out, put_removal)
+            && self.remembered.export_by_key_where(REMEMBERED, out, put_remembered, |_, r| r.serving == 0)
+            && self.dead_keyed.export_by_key(DEAD_KEYED, out, put_name_key)
+            && self.bank.export_kept(BANK, out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[REMOVALS, REMEMBERED, DEAD_KEYED, REFUSED_ALIVE, BANK, BANK + 1, BANK + 2])?;
+        self.removals.import_by_key(REMOVALS, records, removal_of)?;
+        self.remembered.import_by_key(REMEMBERED, records, remembered_of)?;
+        self.dead_keyed.import_by_key(DEAD_KEYED, records, name_key_of)?;
+        self.bank.import_kept(BANK, records)?;
+        for (&id, key) in self.dead_keyed.iter() {
+            self.keyed.set(&RowKey::new(id.to_string()), key.clone());
+        }
+        let mut had_refused = false;
+        for (_, bytes) in handover::of(records, REFUSED_ALIVE) {
+            had_refused = true;
+            let (last_lit, alive) = handover::read("division choices' refused state", bytes, |r| {
+                let last_lit = r.opt(i32_of)?;
+                let count = r.usize()?;
+                let mut alive = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    let id = r.u64()?;
+                    let row = remembered_of(r)?;
+                    let key = r.opt(name_key_of)?;
+                    alive.push((id, row, key));
+                }
+                Ok((last_lit, alive))
+            })?;
+            self.last_lit_hour = last_lit;
+            for (id, row, key) in alive {
+                self.remembered.insert(id, row);
+                if let Some(key) = key {
+                    self.keyed.set(&RowKey::new(id.to_string()), key);
+                }
+            }
+        }
+        self.remembered.settle();
+        self.keyed.settle();
+        self.refused = true;
+        self.kept_refused = had_refused;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let removals = self.removals.changed_by_key(REMOVALS, out, put_removal);
+        let remembered = self.remembered.changed_by_key_where(REMEMBERED, out, put_remembered, |_, r| r.serving == 0);
+        let dead_keyed = self.dead_keyed.changed_by_key(DEAD_KEYED, out, put_name_key);
+        let bank = self.bank.changed_kept(BANK, out);
+        let refused = self.refused;
+        let was = std::mem::replace(&mut self.kept_refused, refused);
+        if !(removals && remembered && dead_keyed && bank) {
+            return false;
+        }
+        if refused {
+            out(handover::key(REFUSED_ALIVE, 0), Some(self.refused_alive_blob().as_slice()));
+        } else if was {
+            out(handover::key(REFUSED_ALIVE, 0), None);
+        }
+        true
     }
 
     fn keys(&self) -> Option<&Keyed> {

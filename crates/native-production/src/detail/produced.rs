@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::banked::Banked;
@@ -272,12 +272,6 @@ fn look_of(r: &mut Reader<'_>) -> Result<NameKey, CodecError> {
     NameKey::take(r)
 }
 
-#[derive(Default)]
-struct SlotBucket {
-    recorded: bool,
-    rocket_own: Option<ProductionCoverage>,
-}
-
 pub struct ProducedModels {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -292,6 +286,15 @@ pub struct ProducedModels {
     looks: Kept<LookKey, NameKey>,
     told: handover::Scalars,
     refused: bool,
+    kept_held_reasons: bool,
+    recorded_countries: HashSet<u32>,
+    now_designs: BTreeMap<DesignKey, (DesignRow, u32)>,
+    now_rockets: BTreeMap<RocketKey, RocketRow>,
+    emitted: HashMap<u32, Vec<((u8, u32, u8, u64), RowKey)>>,
+    unplaced: BTreeSet<u32>,
+    last_lines_unknown: (bool, bool, u8),
+    last_rocket_unknown: (bool, bool),
+    last_world_rockets: bool,
 }
 
 fn merged(banked: Option<&[i64; 4]>, reason: u8, now: Option<DesignRow>, purpose: u8) -> DesignRow {
@@ -325,6 +328,15 @@ impl ProducedModels {
             looks: Kept::new(),
             told: handover::Scalars::default(),
             refused: true,
+            kept_held_reasons: false,
+            recorded_countries: HashSet::new(),
+            now_designs: BTreeMap::new(),
+            now_rockets: BTreeMap::new(),
+            emitted: HashMap::new(),
+            unplaced: BTreeSet::new(),
+            last_lines_unknown: (false, false, 0),
+            last_rocket_unknown: (false, false),
+            last_world_rockets: false,
         }
     }
 
@@ -333,6 +345,11 @@ impl ProducedModels {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.keyed.clear();
+        self.emitted.clear();
+        self.unplaced.clear();
+        self.recorded_countries.clear();
+        self.now_designs.clear();
+        self.now_rockets.clear();
         self.designs.forget();
         self.refused = true;
     }
@@ -385,45 +402,148 @@ impl ProducedModels {
         (key, cells, recorded)
     }
 
+    fn id_active(&self, id: u32) -> bool {
+        self.recorded_countries.contains(&id)
+            || self.now_designs.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
+            || self.designs_bank.banked_range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
+            || self.now_rockets.range((id, 0)..=(id, u64::MAX)).next().is_some()
+            || self.rockets_bank.banked_range((id, 0)..=(id, u64::MAX)).next().is_some()
+    }
+
+    fn emit_slot(&mut self, at: &Hour<'_>, slot: u32, lines_cov: Option<ProductionCoverage>, rocket_run_cov: Option<ProductionCoverage>, world_rockets: bool) {
+        let holders = at.holders();
+        let (coverage, definitions) = (at.input(COVERAGE), at.input(DEFINITIONS));
+        let old = self.emitted.remove(&slot);
+        let Some(country) = holders.country(slot) else {
+            if let Some(old) = old {
+                for (id, key) in old {
+                    self.shown.remove(id);
+                    self.keyed.forget(&key);
+                }
+            }
+            return;
+        };
+        let ids: Vec<u32> = holders.holding().ids_of_slot(slot).filter(|&id| self.id_active(id)).collect();
+        if ids.is_empty() {
+            if let Some(old) = old {
+                for (id, key) in old {
+                    self.shown.remove(id);
+                    self.keyed.forget(&key);
+                }
+            }
+            return;
+        }
+        let recorded = ids.iter().any(|id| self.recorded_countries.contains(id));
+        let rocket_own = ids.iter().find_map(|&id| self.read_cov(&coverage, u128::from(id) << 8 | u128::from(ProductionCoverageRow::ROCKET)));
+        let missed = self.designs_bank.missed() || self.rockets_bank.missed();
+        let c_flags = i64::from(recorded) | (i64::from(world_rockets) << 1) | if missed { MISSED_AT_LOAD } else { 0 };
+        let cov_payload = encode_coverages(lines_cov, rocket_own, rocket_run_cov);
+        let cov_cell = Text::new(cov_payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        let c_key = RowKey::new(format!("C/{}", country.key.as_str()));
+        let mut c_cells = vec![country.cells[0].clone()];
+        c_cells.extend(UNNAMED.into_iter().skip(1));
+        c_cells.extend([Cell::Value(Value::known(Fixed::from(c_flags))), cov_cell]);
+
+        let mut new_emitted: Vec<((u8, u32, u8, u64), RowKey)> = Vec::new();
+        let c_id = (0, slot, 0, 0);
+        self.keyed.set(&c_key, NameKey::Code(COUNTRY_ROW));
+        self.shown.set(c_id, c_key.clone(), c_cells);
+        new_emitted.push((c_id, c_key));
+
+        let mut models: Vec<(u8, u64, u32, String, i64, Option<u32>)> = Vec::new();
+        for &id in &ids {
+            let mut dkeys: BTreeSet<DesignKey> = self.now_designs.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).map(|(&k, _)| k).collect();
+            dkeys.extend(self.designs_bank.banked_range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).map(|(&k, _)| k));
+            let mut by_variant: BTreeMap<u64, (Vec<DesignRow>, Option<u32>)> = BTreeMap::new();
+            for key in dkeys {
+                let reason = self.reasons.get(&key).copied().unwrap_or(0);
+                let now = self.now_designs.get(&key).copied();
+                let row = merged(self.designs_bank.banked(&key), reason, now.map(|(r, _)| r), key.2);
+                let entry = by_variant.entry(key.1).or_insert_with(|| (Vec::new(), None));
+                entry.0.push(row);
+                if let Some((_, arch)) = now {
+                    entry.1 = Some(entry.1.unwrap_or(0).max(arch));
+                }
+            }
+            for (variant, (rows, arch)) in by_variant {
+                let fresh = arch.map(|a| self.archetype_of(&definitions, a, variant));
+                models.push((DESIGN, variant, id, encode_design_rows(&rows), 0, fresh));
+            }
+
+            let mut rkeys: BTreeSet<RocketKey> = self.now_rockets.range((id, 0)..=(id, u64::MAX)).map(|(&k, _)| k).collect();
+            rkeys.extend(self.rockets_bank.banked_range((id, 0)..=(id, u64::MAX)).map(|(&k, _)| k));
+            for key in rkeys {
+                let now = self.now_rockets.get(&key).copied();
+                let row = match (self.rockets_bank.banked(&key), now) {
+                    (None, Some(now)) => now,
+                    (Some(&[units, inexact, spent]), now) => {
+                        let now = now.unwrap_or(RocketRow { units: 0, units_exact: true, spent: 0 });
+                        RocketRow { units: units.saturating_add(now.units), units_exact: inexact == 0 && now.units_exact, spent: spent.saturating_add(now.spent) }
+                    }
+                    (None, None) => continue,
+                };
+                let fresh = now.map(|_| self.archetype_of(&definitions, 0, key.1));
+                models.push((ROCKET, key.1, id, encode_rocket_row(row), 2, fresh));
+            }
+        }
+
+        let country_key = country.key.as_str().to_owned();
+        for (kind, variant, id, payload, flag, fresh) in models {
+            let (name_key, named, recorded) = self.look(at, (id, kind, variant), fresh);
+            let payload = Text::new(payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+            let letter = if kind == DESIGN { 'd' } else { 'r' };
+            let m_key = RowKey::new(format!("M/{country_key}/{letter}:{variant}"));
+            let mut cells = named.to_vec();
+            cells.extend([Cell::Value(Value::known(Fixed::from(i64::from(recorded) | flag))), payload]);
+            let m_id = (1, slot, kind, variant);
+            self.keyed.set(&m_key, name_key);
+            self.shown.set(m_id, m_key.clone(), cells);
+            new_emitted.push((m_id, m_key));
+        }
+
+        if let Some(old) = old {
+            let keep_ids: HashSet<(u8, u32, u8, u64)> = new_emitted.iter().map(|(id, _)| *id).collect();
+            let keep_keys: HashSet<RowKey> = new_emitted.iter().map(|(_, k)| k.clone()).collect();
+            for (id, key) in old {
+                if !keep_ids.contains(&id) {
+                    self.shown.remove(id);
+                }
+                if !keep_keys.contains(&key) {
+                    self.keyed.forget(&key);
+                }
+            }
+        }
+        self.emitted.insert(slot, new_emitted);
+    }
+
+    fn populate_unplaced(&mut self, at: &Hour<'_>) {
+        let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
+        let refused = (unplaced > 0).then(|| reason(&at.holders().holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
+        self.shown.populate(Population { unplaced, refused, ..Population::default() });
+    }
+
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
-        let (totals, countries, coverage, rockets, definitions) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE), at.input(ROCKETS), at.input(DEFINITIONS));
+        let (totals, countries, coverage, rockets) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE), at.input(ROCKETS));
         let run = u128::from(ProductionCoverageRow::RUN);
         let lines_cov = self.read_cov(&coverage, run << 8 | u128::from(ProductionCoverageRow::LINES));
         let rocket_run_cov = self.read_cov(&coverage, run << 8 | u128::from(ProductionCoverageRow::ROCKET));
         let world_rockets = rockets.complete() && rockets.find(0).is_some();
         let unknown = |cov: Option<ProductionCoverage>| cov.map_or((false, false, 0), |cov| (cov.units_unknown_from.is_some_and(|from| from <= at.hour), cov.spending_unknown_from.is_some_and(|from| from <= at.hour), cov.reason));
         let (lines_units, lines_spending, lines_reason) = unknown(lines_cov);
+        let (run_units, run_spending, _) = unknown(rocket_run_cov);
+        self.last_lines_unknown = (lines_units, lines_spending, lines_reason);
+        self.last_rocket_unknown = (run_units, run_spending);
+        self.last_world_rockets = world_rockets;
 
-        let mut by_slot: BTreeMap<u32, SlotBucket> = BTreeMap::new();
-        let mut unplaced: BTreeSet<u32> = BTreeSet::new();
-        let placed = |id: u32, by_slot: &mut BTreeMap<u32, SlotBucket>, unplaced: &mut BTreeSet<u32>| -> Vec<u32> {
-            let slots: Vec<u32> = holders.holding().slots_of_id(id).filter(|&slot| holders.country(slot).is_some()).collect();
-            if slots.is_empty() {
-                unplaced.insert(id);
-            }
-            for &slot in &slots {
-                by_slot.entry(slot).or_default();
-            }
-            slots
-        };
-        let own_rocket = |this: &Self, id: u32| this.read_cov(&coverage, u128::from(id) << 8 | u128::from(ProductionCoverageRow::ROCKET));
-
+        self.recorded_countries.clear();
         if countries.complete() {
             for (_, key) in countries.rows() {
-                let id = key as u32;
-                for slot in placed(id, &mut by_slot, &mut unplaced) {
-                    let bucket = by_slot.entry(slot).or_default();
-                    bucket.recorded = true;
-                    if bucket.rocket_own.is_none() {
-                        bucket.rocket_own = own_rocket(self, id);
-                    }
-                }
+                self.recorded_countries.insert(key as u32);
             }
         }
 
-        let mut archetypes: BTreeMap<(u32, u64), u32> = BTreeMap::new();
-        let mut now_designs: BTreeMap<DesignKey, DesignRow> = BTreeMap::new();
+        self.now_designs.clear();
         let mut held_designs: Vec<(DesignKey, [i64; 4])> = Vec::new();
         let mut held_reasons: BTreeMap<DesignKey, u8> = BTreeMap::new();
         if totals.complete() {
@@ -438,15 +558,12 @@ impl ProducedModels {
                 let spent_reason = totals.number(self.fields.spent_reason, row_slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0);
                 let row = DesignRow { purpose, units: units_opt.unwrap_or(0), inexact_rows: inexact, spent, spent_reason };
                 let arch = totals.number(self.fields.archetype, row_slot).filter(|&t| t > 0).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
-                let entry = archetypes.entry((id, variant)).or_default();
-                *entry = (*entry).max(arch);
                 let spent_unknown = spent.is_none() || lines_spending;
                 held_designs.push(((id, variant, purpose), [row.units, inexact + i64::from(lines_units), spent.unwrap_or(0), i64::from(spent_unknown)]));
                 if spent_unknown {
                     held_reasons.insert((id, variant, purpose), if spent.is_none() { spent_reason } else { lines_reason });
                 }
-                now_designs.insert((id, variant, purpose), row);
-                placed(id, &mut by_slot, &mut unplaced);
+                self.now_designs.insert((id, variant, purpose), (row, arch));
             }
             self.designs_bank.hold_all(held_designs);
             self.held_reasons.retain(|key, _| held_reasons.contains_key(key));
@@ -459,10 +576,9 @@ impl ProducedModels {
             self.designs_bank.stale();
         }
 
-        let mut now_rockets: BTreeMap<RocketKey, RocketRow> = BTreeMap::new();
+        self.now_rockets.clear();
         if world_rockets {
             self.rockets_bank.fresh();
-            let (run_units, run_spending, _) = unknown(rocket_run_cov);
             let mut held_rockets: Vec<(RocketKey, [i64; 3])> = Vec::new();
             for (row_slot, key) in rockets.rows() {
                 if key == 0 {
@@ -476,105 +592,52 @@ impl ProducedModels {
                     units_exact: units_opt.is_some() && rockets.number(self.fields.rocket_exact, row_slot) == Some(1),
                     spent: rockets.number(self.fields.rocket_spent, row_slot).unwrap_or(0),
                 };
-                let (own_units, own_spending, _) = unknown(own_rocket(self, id));
+                let own_cov = self.read_cov(&coverage, u128::from(id) << 8 | u128::from(ProductionCoverageRow::ROCKET));
+                let (own_units, own_spending, _) = unknown(own_cov);
                 let inexact = !rocket.units_exact || run_units || own_units || run_spending || own_spending;
                 held_rockets.push(((id, variant), [rocket.units, i64::from(inexact), rocket.spent]));
-                let entry = now_rockets.entry((id, variant)).or_insert(RocketRow { units: 0, units_exact: true, spent: 0 });
+                let entry = self.now_rockets.entry((id, variant)).or_insert(RocketRow { units: 0, units_exact: true, spent: 0 });
                 entry.units = entry.units.saturating_add(rocket.units);
                 entry.units_exact &= rocket.units_exact;
                 entry.spent = entry.spent.saturating_add(rocket.spent);
-                placed(id, &mut by_slot, &mut unplaced);
             }
             self.rockets_bank.hold_all(held_rockets);
         } else {
             self.rockets_bank.stale();
         }
 
-        let banked_designs: Vec<(DesignKey, [i64; 4])> = self.designs_bank.banked_keys().filter_map(|key| self.designs_bank.banked(key).map(|counts| (*key, *counts))).collect();
-        let mut keys: BTreeSet<DesignKey> = now_designs.keys().copied().collect();
-        keys.extend(banked_designs.iter().map(|(key, _)| *key));
-        let banked_designs: BTreeMap<DesignKey, [i64; 4]> = banked_designs.into_iter().collect();
-        let mut design_rows: BTreeMap<(u32, u64), Vec<DesignRow>> = BTreeMap::new();
-        for key in keys {
-            let reason = self.reasons.get(&key).copied().unwrap_or(0);
-            let row = merged(banked_designs.get(&key), reason, now_designs.get(&key).copied(), key.2);
-            design_rows.entry((key.0, key.1)).or_default().push(row);
-        }
-        let mut rocket_keys: BTreeSet<RocketKey> = now_rockets.keys().copied().collect();
-        rocket_keys.extend(self.rockets_bank.banked_keys().copied());
-        let mut rocket_rows: BTreeMap<RocketKey, RocketRow> = BTreeMap::new();
-        for key in rocket_keys {
-            let now = now_rockets.get(&key).copied();
-            let row = match (self.rockets_bank.banked(&key), now) {
-                (None, Some(now)) => now,
-                (Some(&[units, inexact, spent]), now) => {
-                    let now = now.unwrap_or(RocketRow { units: 0, units_exact: true, spent: 0 });
-                    RocketRow { units: units.saturating_add(now.units), units_exact: inexact == 0 && now.units_exact, spent: spent.saturating_add(now.spent) }
+        let mut all_ids: BTreeSet<u32> = self.recorded_countries.iter().copied().collect();
+        all_ids.extend(self.now_designs.keys().map(|&(id, ..)| id));
+        all_ids.extend(self.designs_bank.banked_keys().map(|&(id, ..)| id));
+        all_ids.extend(self.now_rockets.keys().map(|&(id, _)| id));
+        all_ids.extend(self.rockets_bank.banked_keys().map(|&(id, _)| id));
+
+        self.emitted.clear();
+        self.unplaced.clear();
+        let before: Vec<(u8, u32, u8, u64)> = self.shown.ids().collect();
+        let mut slots: BTreeSet<u32> = BTreeSet::new();
+        for id in all_ids {
+            let mut placed = false;
+            for slot in holders.holding().slots_of_id(id) {
+                if holders.country(slot).is_some() {
+                    slots.insert(slot);
+                    placed = true;
                 }
-                (None, None) => continue,
-            };
-            rocket_rows.insert(key, row);
-        }
-        for &(id, _) in design_rows.keys().chain(rocket_rows.keys()) {
-            placed(id, &mut by_slot, &mut unplaced);
-        }
-        for (&slot, bucket) in &mut by_slot {
-            if bucket.rocket_own.is_none() {
-                bucket.rocket_own = holders.holding().ids_of_slot(slot).find_map(|id| own_rocket(self, id));
+            }
+            if !placed {
+                self.unplaced.insert(id);
             }
         }
-
-        let missed = self.designs_bank.missed() || self.rockets_bank.missed();
-        self.shown.clear();
-        let mut rows = BTreeSet::new();
-        let mut emitted: Vec<((u8, u32, u8, u64), RowKey, NameKey, Vec<Cell>)> = Vec::new();
-        for (slot, bucket) in &by_slot {
-            let Some(country) = holders.country(*slot) else { continue };
-            let c_flags = i64::from(bucket.recorded) | (i64::from(world_rockets) << 1) | if missed { MISSED_AT_LOAD } else { 0 };
-            let cov_payload = encode_coverages(lines_cov, bucket.rocket_own, rocket_run_cov);
-            let cov_cell = Text::new(cov_payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-            let c_key = RowKey::new(format!("C/{}", country.key.as_str()));
-            let mut cells = vec![country.cells[0].clone()];
-            cells.extend(UNNAMED.into_iter().skip(1));
-            cells.extend([Cell::Value(Value::known(Fixed::from(c_flags))), cov_cell]);
-            emitted.push(((0, *slot, 0, 0), c_key, NameKey::Code(COUNTRY_ROW), cells));
+        for slot in slots {
+            self.emit_slot(at, slot, lines_cov, rocket_run_cov, world_rockets);
         }
-        let held_slots = |id: u32| -> Vec<u32> { holders.holding().slots_of_id(id).filter(|slot| by_slot.contains_key(slot)).collect() };
-        let mut models: Vec<(u32, u8, u64, u32, String, i64)> = Vec::new();
-        for ((id, variant), rows) in &design_rows {
-            for slot in held_slots(*id) {
-                models.push((slot, DESIGN, *variant, *id, encode_design_rows(rows), 0));
-            }
+        let shown_ids: HashSet<(u8, u32, u8, u64)> = self.emitted.values().flatten().map(|(id, _)| *id).collect();
+        for id in before.into_iter().filter(|id| !shown_ids.contains(id)) {
+            self.shown.remove(id);
         }
-        for ((id, variant), rocket) in &rocket_rows {
-            for slot in held_slots(*id) {
-                models.push((slot, ROCKET, *variant, *id, encode_rocket_row(*rocket), 2));
-            }
-        }
-        for (slot, kind, variant, id, payload, flag) in models {
-            let Some(country) = holders.country(slot) else { continue };
-            let fresh = match kind {
-                DESIGN => archetypes.get(&(id, variant)).map(|&arch| self.archetype_of(&definitions, arch, variant)),
-                _ => now_rockets.contains_key(&(id, variant)).then(|| self.archetype_of(&definitions, 0, variant)),
-            };
-            let (name_key, named, recorded) = self.look(at, (id, kind, variant), fresh);
-            let payload = Text::new(payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-            let letter = if kind == DESIGN { 'd' } else { 'r' };
-            let m_key = RowKey::new(format!("M/{}/{letter}:{variant}", country.key.as_str()));
-            let mut cells = named.to_vec();
-            cells.extend([Cell::Value(Value::known(Fixed::from(i64::from(recorded) | flag))), payload]);
-            emitted.push(((1, slot, kind, variant), m_key, name_key, cells));
-        }
-        for (id, key, name_key, cells) in emitted {
-            rows.insert(key.as_str().to_owned());
-            self.keyed.set(&key, name_key);
-            self.shown.set(id, key, cells);
-        }
-        self.keyed.retain(|row| rows.contains(row));
-
-        let unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
-        let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
-        self.shown.populate(Population { unplaced, refused, ..Population::default() });
+        let shown_keys: HashSet<String> = self.emitted.values().flatten().map(|(_, k)| k.as_str().to_owned()).collect();
+        self.keyed.retain(|row| shown_keys.contains(row));
+        self.populate_unplaced(at);
     }
 
     fn scalars(&self) -> Vec<u8> {
@@ -607,21 +670,160 @@ impl Fold for ProducedModels {
             self.unread();
             return self.refuse(&why);
         }
-        let (totals, countries) = (at.input(TOTALS), at.input(COUNTRIES));
+        let (totals, countries, coverage, rockets) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE), at.input(ROCKETS));
         if !totals.complete() && !countries.complete() {
             self.designs_bank.stale();
             let why = totals.refusal(TableId::ProductionTotals);
             return self.refuse(&why);
         }
-        let moved = [DEFINITIONS, TOTALS, COUNTRIES, COVERAGE, ROCKETS, LEXICAL].iter().any(|&i| stirred(&at.input(i)));
-        if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
-            return;
-        }
+        let run = u128::from(ProductionCoverageRow::RUN);
+        let lines_cov = self.read_cov(&coverage, run << 8 | u128::from(ProductionCoverageRow::LINES));
+        let rocket_run_cov = self.read_cov(&coverage, run << 8 | u128::from(ProductionCoverageRow::ROCKET));
+        let world_rockets = rockets.complete() && rockets.find(0).is_some();
+        let unknown = |cov: Option<ProductionCoverage>| cov.map_or((false, false, 0), |cov| (cov.units_unknown_from.is_some_and(|from| from <= at.hour), cov.spending_unknown_from.is_some_and(|from| from <= at.hour), cov.reason));
+        let lines_unknown = unknown(lines_cov);
+        let (run_units, run_spending, _) = unknown(rocket_run_cov);
+        let rocket_unknown = (run_units, run_spending);
+
+        let rebuild_all = self.refused
+            || at.fresh
+            || holders.whole()
+            || holders.renamed()
+            || changed.all
+            || !totals.complete()
+            || !countries.complete()
+            || totals.whole
+            || totals.moved
+            || rockets.whole
+            || rockets.moved
+            || world_rockets != self.last_world_rockets
+            || lines_unknown != self.last_lines_unknown
+            || rocket_unknown != self.last_rocket_unknown
+            || [DEFINITIONS, COUNTRIES, COVERAGE, LEXICAL].iter().any(|&i| stirred(&at.input(i)));
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
-        self.rebuild(at);
+        if rebuild_all {
+            self.rebuild(at);
+            return;
+        }
+        let (lines_units, lines_spending, lines_reason) = lines_unknown;
+        let mut dirty_ids: BTreeSet<u32> = BTreeSet::new();
+        let mut dirty_slots: BTreeSet<u32> = BTreeSet::new();
+        if !totals.quiet() {
+            for &(_, key) in totals.deleted() {
+                let dkey = ((key >> 72) as u32, (key >> 8) as u64, key as u8);
+                if self.now_designs.remove(&dkey).is_some() {
+                    self.designs_bank.release(&dkey);
+                    self.held_reasons.remove(&dkey);
+                    dirty_ids.insert(dkey.0);
+                }
+            }
+            for (row_slot, key) in totals.touched() {
+                let id = (key >> 72) as u32;
+                let variant = (key >> 8) as u64;
+                let purpose = key as u8;
+                let units_opt = totals.number(self.fields.units, row_slot);
+                let inexact = totals.number(self.fields.inexact_rows, row_slot).unwrap_or(1) + i64::from(units_opt.is_none());
+                let spent = totals.number(self.fields.spent, row_slot);
+                let spent_reason = totals.number(self.fields.spent_reason, row_slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0);
+                let row = DesignRow { purpose, units: units_opt.unwrap_or(0), inexact_rows: inexact, spent, spent_reason };
+                let arch = totals.number(self.fields.archetype, row_slot).filter(|&t| t > 0).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
+                let dkey = (id, variant, purpose);
+                let spent_unknown = spent.is_none() || lines_spending;
+                self.designs_bank.hold(dkey, [row.units, inexact + i64::from(lines_units), spent.unwrap_or(0), i64::from(spent_unknown)]);
+                if spent_unknown {
+                    let r = if spent.is_none() { spent_reason } else { lines_reason };
+                    if self.held_reasons.get(&dkey) != Some(&r) {
+                        self.held_reasons.insert(dkey, r);
+                    }
+                } else {
+                    self.held_reasons.remove(&dkey);
+                }
+                if self.now_designs.insert(dkey, (row, arch)) != Some((row, arch)) {
+                    dirty_ids.insert(id);
+                }
+            }
+        }
+        if world_rockets && !rockets.quiet() {
+            for &(_, key) in rockets.deleted() {
+                if key == 0 {
+                    continue;
+                }
+                let rkey = ((key >> 64) as u32, key as u64);
+                if self.now_rockets.remove(&rkey).is_some() {
+                    self.rockets_bank.release(&rkey);
+                    dirty_ids.insert(rkey.0);
+                }
+            }
+            for (row_slot, key) in rockets.touched() {
+                if key == 0 {
+                    continue;
+                }
+                let id = (key >> 64) as u32;
+                let variant = key as u64;
+                let units_opt = rockets.number(self.fields.rocket_units, row_slot);
+                let rocket = RocketRow {
+                    units: units_opt.unwrap_or(0),
+                    units_exact: units_opt.is_some() && rockets.number(self.fields.rocket_exact, row_slot) == Some(1),
+                    spent: rockets.number(self.fields.rocket_spent, row_slot).unwrap_or(0),
+                };
+                let own_cov = self.read_cov(&coverage, u128::from(id) << 8 | u128::from(ProductionCoverageRow::ROCKET));
+                let (own_units, own_spending, _) = unknown(own_cov);
+                let inexact = !rocket.units_exact || run_units || own_units || run_spending || own_spending;
+                self.rockets_bank.hold((id, variant), [rocket.units, i64::from(inexact), rocket.spent]);
+                if self.now_rockets.insert((id, variant), rocket) != Some(rocket) {
+                    dirty_ids.insert(id);
+                }
+            }
+        }
+        if !changed.variants.is_empty() {
+            let vset: HashSet<u64> = changed.variants.iter().copied().collect();
+            for &(id, variant, _) in self.now_designs.keys().chain(self.designs_bank.banked_keys()) {
+                if vset.contains(&variant) {
+                    dirty_ids.insert(id);
+                }
+            }
+            for &(id, variant) in self.now_rockets.keys().chain(self.rockets_bank.banked_keys()) {
+                if vset.contains(&variant) {
+                    dirty_ids.insert(id);
+                }
+            }
+        }
+        for &slot in holders.changed() {
+            dirty_slots.insert(slot);
+            for id in holders.holding().ids_of_slot(slot) {
+                dirty_ids.insert(id);
+            }
+        }
+        if !holders.changed().is_empty() {
+            for id in self.unplaced.iter().copied().collect::<Vec<_>>() {
+                dirty_ids.insert(id);
+            }
+        }
+        if dirty_ids.is_empty() && dirty_slots.is_empty() {
+            return;
+        }
+        for id in dirty_ids {
+            let active = self.id_active(id);
+            let mut placed = false;
+            for slot in holders.holding().slots_of_id(id) {
+                if holders.country(slot).is_some() {
+                    dirty_slots.insert(slot);
+                    placed = true;
+                }
+            }
+            if active && !placed {
+                self.unplaced.insert(id);
+            } else {
+                self.unplaced.remove(&id);
+            }
+        }
+        for slot in dirty_slots {
+            self.emit_slot(at, slot, lines_cov, rocket_run_cov, world_rockets);
+        }
+        self.populate_unplaced(at);
     }
 
     fn gap(&mut self, why: &str) {
@@ -713,33 +915,45 @@ impl Fold for ProducedModels {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.keyed.export_by_key(out)
-            && self.reasons.export_by_key(REASONS, out, put_reason)
-            && (!self.designs_bank.holds_unread() || self.held_reasons.export_by_key(HELD_REASONS, out, put_reason))
+        self.reasons.export_packed(REASONS, out, put_reason)
+            && (!self.designs_bank.holds_unread() || self.held_reasons.export_packed(HELD_REASONS, out, put_reason))
             && self.looks.export_by_key(LOOKS, out, put_look)
             && self.designs_bank.export_kept(DESIGNS_BANK, out)
             && self.rockets_bank.export_kept(ROCKETS_BANK, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let parts: Vec<u8> = [handover::KEYS, REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS).collect();
+        let parts: Vec<u8> = [REASONS, HELD_REASONS, LOOKS].into_iter().chain(DESIGNS_BANK..ROCKETS_BANK + Banked::<RocketKey, 3>::PARTS).collect();
         handover::claimed(records, &parts)?;
-        self.keyed.import_by_key(records)?;
-        self.reasons.import_by_key(REASONS, records, reason_of)?;
-        self.held_reasons.import_by_key(HELD_REASONS, records, reason_of)?;
+        self.reasons.import_packed(REASONS, records, reason_of)?;
+        self.held_reasons.import_packed(HELD_REASONS, records, reason_of)?;
         self.looks.import_by_key(LOOKS, records, look_of)?;
         self.designs_bank.import_kept(DESIGNS_BANK, records)?;
-        self.rockets_bank.import_kept(ROCKETS_BANK, records)
+        self.rockets_bank.import_kept(ROCKETS_BANK, records)?;
+        self.kept_held_reasons = self.designs_bank.holds_unread();
+        Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let keyed = self.keyed.changed_by_key(out);
-        let reasons = self.reasons.changed_by_key(REASONS, out, put_reason);
-        let held_reasons = self.held_reasons.changed_by_key(HELD_REASONS, &mut |_, _| {}, put_reason);
+        let reasons = self.reasons.changed_packed(REASONS, out, put_reason);
         let looks = self.looks.changed_by_key(LOOKS, out, put_look);
         let designs = self.designs_bank.changed_kept(DESIGNS_BANK, out);
         let rockets = self.rockets_bank.changed_kept(ROCKETS_BANK, out);
-        keyed && reasons && held_reasons && looks && designs && rockets
+        let unread = self.designs_bank.holds_unread();
+        let was = std::mem::replace(&mut self.kept_held_reasons, unread);
+        if !(reasons && looks && designs && rockets) {
+            return false;
+        }
+        if unread {
+            let mut blob = None;
+            if !self.held_reasons.export_packed(HELD_REASONS, &mut |_, b| blob = Some(b.to_vec()), put_reason) {
+                return false;
+            }
+            out(handover::key(HELD_REASONS, 0), blob.as_deref());
+        } else if was {
+            out(handover::key(HELD_REASONS, 0), None);
+        }
+        true
     }
 
     fn keys(&self) -> Option<&Keyed> {

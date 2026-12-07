@@ -263,6 +263,9 @@ pub struct Produced {
     run_first: Option<i32>,
     last: Option<i32>,
     told_first: handover::Scalars,
+    kept_cutoff: Option<i32>,
+    point_last: BTreeSet<(i32, u64)>,
+    holder_from: BTreeSet<(i32, u32)>,
 }
 
 impl Produced {
@@ -292,6 +295,9 @@ impl Produced {
             run_first: None,
             last: None,
             told_first: handover::Scalars::default(),
+            kept_cutoff: None,
+            point_last: BTreeSet::new(),
+            holder_from: BTreeSet::new(),
         }
     }
 
@@ -307,9 +313,27 @@ impl Produced {
         Ok(())
     }
 
-    fn inherited(&self, from: i32) -> bool {
+    fn cutoff(&self) -> Option<i32> {
         let replayed = self.last.map(|last| last.saturating_sub(i32::try_from(self.measure.reach()).unwrap_or(i32::MAX) - 1));
-        self.run_first.into_iter().chain(replayed).max().is_some_and(|first| from < first)
+        self.run_first.into_iter().chain(replayed).max()
+    }
+
+    fn inherited(&self, from: i32) -> bool {
+        self.cutoff().is_some_and(|first| from < first)
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.point_last.clear();
+        for (&key, points) in self.points.iter() {
+            if let Some(&(hour, _)) = points.last() {
+                self.point_last.insert((hour, key));
+            }
+        }
+        self.holder_from.clear();
+        for (&slot, &(from, _)) in self.holders.iter() {
+            self.holder_from.insert((from, slot));
+        }
+        self.kept_cutoff = None;
     }
 
     fn read_row(&self, rows: &In<'_>, slot: u32) -> Reading {
@@ -338,7 +362,7 @@ impl Produced {
     fn tokens_of(&self, slot: u32) -> BTreeSet<u32> {
         self.holding
             .ids_of_slot(slot)
-            .flat_map(|id| self.readings.range((id, 0)..=(id, u32::MAX)).map(|(&(_, token), _)| token).chain(self.bank.banked_keys().filter(move |&&(held, _)| held == id).map(|&(_, token)| token)))
+            .flat_map(|id| self.readings.range((id, 0)..=(id, u32::MAX)).map(|(&(_, token), _)| token).chain(self.bank.banked_range((id, 0)..=(id, u32::MAX)).map(|(&(_, token), _)| token)))
             .collect()
     }
 
@@ -368,25 +392,34 @@ impl Produced {
             let mut ids: Vec<u32> = self.holding.ids_of_slot(slot).collect();
             ids.sort_unstable();
             if !self.holding.held(slot) {
-                self.holders.remove(&slot);
+                if let Some((was_from, _)) = self.holders.remove(&slot) {
+                    self.holder_from.remove(&(was_from, slot));
+                }
                 continue;
             }
             if self.holders.get(&slot).is_none_or(|(_, was)| *was != ids) {
-                self.holders.insert(slot, (hour, ids));
+                if let Some((was_from, _)) = self.holders.insert(slot, (hour, ids)) {
+                    self.holder_from.remove(&(was_from, slot));
+                }
+                self.holder_from.insert((hour, slot));
             }
         }
     }
 
     fn note(&mut self, key: u64, point: Point, hour: i32) {
-        let last = self.points.get(&key).and_then(|points| points.last()).map(|(_, point)| point.clone());
-        if last.as_ref() == Some(&point) || last.is_none() && point == Point::Absent {
+        let prev_last = self.points.get(&key).and_then(|points| points.last()).cloned();
+        if prev_last.as_ref().map(|(_, p)| p) == Some(&point) || prev_last.is_none() && point == Point::Absent {
             return;
+        }
+        if let Some((was_hour, _)) = prev_last {
+            self.point_last.remove(&(was_hour, key));
         }
         let points = self.points.get_or_insert_with(key, Vec::new);
         if points.last().is_some_and(|(at, _)| *at == hour) {
             points.pop();
         }
         points.push((hour, point));
+        self.point_last.insert((hour, key));
     }
 
     fn prune(&mut self, keep_from: i32) {
@@ -400,7 +433,11 @@ impl Produced {
             let cut = points.partition_point(|(at, _)| *at <= keep_from).saturating_sub(1);
             points.drain(..cut);
             if matches!(points.as_slice(), [(_, Point::Absent)]) {
-                self.points.remove(&key);
+                if let Some(removed) = self.points.remove(&key)
+                    && let Some(&(was_hour, _)) = removed.last()
+                {
+                    self.point_last.remove(&(was_hour, key));
+                }
             }
         }
     }
@@ -560,6 +597,8 @@ impl Stream for Produced {
         self.reads.clear();
         self.points.clear();
         self.holders.clear();
+        self.point_last.clear();
+        self.holder_from.clear();
         self.out.begin(hour);
         self.out.dark(Dark::Gap(Arc::from(reason)));
         self.settle();
@@ -592,7 +631,9 @@ impl Stream for Produced {
         self.points.import(POINTS, records, points_of)?;
         self.holders.import(HOLDERS, records, holder_of)?;
         self.import_first(records)?;
-        self.bank.import(BANK, records)
+        self.bank.import(BANK, records)?;
+        self.rebuild_indexes();
+        Ok(())
     }
 
     fn joined(&mut self, missed: bool) {
@@ -627,13 +668,50 @@ impl Stream for Produced {
         self.import_first(records)?;
         self.points.import_by_key(POINTS, records, points_of)?;
         self.holders.import_by_key(HOLDERS, records, holder_of)?;
-        self.bank.import_kept(BANK, records)
+        self.bank.import_kept(BANK, records)?;
+        self.rebuild_indexes();
+        Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let first = self.told_first.changed(handover::key(RUN_FIRST, 0), self.first_bytes(), out);
         let bank = self.bank.changed_kept(BANK, out);
-        first && bank && self.measure == Measure::Total
+        let next = self.cutoff();
+        let prev = std::mem::replace(&mut self.kept_cutoff, next);
+        let points = self.points.changed_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|&(hour, _)| next.is_some_and(|c| hour < c)));
+        let holders = self.holders.changed_by_key_where(HOLDERS, out, put_holder, |_, &(from, _)| next.is_some_and(|c| from < c));
+        if !(first && bank && points && holders) {
+            return false;
+        }
+        if self.measure == Measure::Total {
+            return true;
+        }
+        match (prev, next) {
+            (Some(p), Some(n)) if n == p => true,
+            (Some(p), Some(n)) if n > p => {
+                for &(_, key) in self.point_last.range((p, 0)..(n, 0)) {
+                    if let Some(pts) = self.points.get(&key) {
+                        let rec = handover::bytes(|w| {
+                            handover::StateKey::put(key, w);
+                            put_points(pts, w);
+                        });
+                        out(handover::key(POINTS, Kept::<u64, Points>::stable_key(&key)), Some(rec.as_slice()));
+                    }
+                }
+                for &(_, slot) in self.holder_from.range((p, 0)..(n, 0)) {
+                    if let Some(holder) = self.holders.get(&slot) {
+                        let rec = handover::bytes(|w| {
+                            handover::StateKey::put(slot, w);
+                            put_holder(holder, w);
+                        });
+                        out(handover::key(HOLDERS, Kept::<u32, (i32, Vec<u32>)>::stable_key(&slot)), Some(rec.as_slice()));
+                    }
+                }
+                true
+            }
+            (None, None) => true,
+            _ => false,
+        }
     }
 }
 
