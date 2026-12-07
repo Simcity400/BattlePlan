@@ -111,12 +111,12 @@ pub static NAMES_DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(IdeaTable::new(Mode::Names, facts), facts, NAMES_DATASET.inputs),
 };
 
-pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour the country was first seen holding the idea, unbroken by a session gap").label("Since");
+pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour the country was first seen holding the idea, unbroken by a session gap; a load whose join the recording carried without missing hours keeps it").label("Since");
 pub const HELD_BEFORE: ColumnSpec = ColumnSpec::new("held-before", CellKind::Value, "1 where the holding's start was not seen, because the country already held the idea at the stretch's first hour or when its ideas were first read after hours they were not, so it was held before its since hour; else 0").label("Held Before");
 
 pub static ACTIVE: Descriptor = Descriptor {
     name: "politics.active-ideas",
-    version: 4,
+    version: 5,
     title: "Ideas held",
     shape: Shape::Table,
     key: "The holder's TAG#slot, then /<idea>, the deterministic hash of the idea's token that keys politics.idea-names: one row for every idea the country holds at the hour",
@@ -124,14 +124,14 @@ pub static ACTIVE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag, ActiveIdeas or HiredAdvisors is not complete; an idea held across such hours keeps its since hour, as the game does not end it unseen; a session gap begins every holding again as held before",
+    missing: "The hour is refused, naming why, while who holds each tag, ActiveIdeas or HiredAdvisors is not complete; an idea held across such hours keeps its since hour, as the game does not end it unseen, and so does one held across a load the recording carried without missing hours; a session gap, or a load that missed hours or was not carried, begins every holding again as held before",
 };
 
 pub static ACTIVE_DATASET: Dataset = Dataset {
     descriptor: &ACTIVE,
     inputs: &TABLE_INPUTS,
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(IdeaTable::new(Mode::Held, facts), facts, ACTIVE_DATASET.inputs),
 };
@@ -950,6 +950,7 @@ pub struct IdeaTable {
     by_tag: HashMap<String, BTreeSet<u32>>,
     since: BTreeMap<u32, BTreeMap<String, Holdings>>,
     opening: bool,
+    carried: bool,
     refused: Option<String>,
     seen: u64,
     rows: BTreeMap<u32, BTreeSet<u32>>,
@@ -1135,6 +1136,7 @@ impl IdeaTable {
             by_tag: HashMap::new(),
             since: BTreeMap::new(),
             opening: true,
+            carried: false,
             refused: None,
             seen: u64::MAX,
             rows: BTreeMap::new(),
@@ -1559,7 +1561,7 @@ impl IdeaTable {
 
 impl Fold for IdeaTable {
     fn hour(&mut self, at: &Hour<'_>) {
-        if at.fresh {
+        if at.fresh && !std::mem::take(&mut self.carried) {
             self.reset();
         }
         let holders = at.holders();
@@ -1709,6 +1711,10 @@ impl Fold for IdeaTable {
         self.keyed.import(records)?;
         self.records = Records::default();
         Ok(())
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.carried = !missed && self.mode == Mode::Held;
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
