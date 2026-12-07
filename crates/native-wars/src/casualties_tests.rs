@@ -484,12 +484,6 @@ fn margin_value(model: &widget_heat::MatrixModel, row: &str) -> Option<Value> {
     model.rows.get(at, col)?.base().value().cloned()
 }
 
-fn head_group(model: &widget_heat::MatrixModel, row: &str) -> Option<String> {
-    let at = model.rows.position(&RowKey::from(row))?;
-    let col = model.rows.column("group.label")?;
-    model.rows.get(at, col)?.base().text().and_then(|t| t.text()).map(|s| s.as_str().to_owned())
-}
-
 fn head_name(model: &widget_heat::MatrixModel, row: &str) -> String {
     let at = model.rows.position(&RowKey::from(row)).unwrap_or_else(|| panic!("no matrix row {row}"));
     let col = model.rows.column("name").unwrap();
@@ -497,36 +491,37 @@ fn head_name(model: &widget_heat::MatrixModel, row: &str) -> String {
 }
 
 #[test]
-fn the_matrix_shows_departed_identities_between_touching_margin_bars_and_faction_axes() {
+fn the_matrix_shows_departed_identities_a_total_and_one_order_on_both_axes() {
     let view = &crate::casualties_between::MATRIX;
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("casualties-between", "matrix", "Casualties Between Countries", "Matrix", "Army"));
     assert_eq!(view.hosted(), Ok(()));
     let Program::HeatMatrix(project) = view.program else { panic!("the matrix is a heat matrix") };
     let pairs = states(&casualty_pairs::DATASET);
-    let factions = states(&crate::factions::DATASET);
-    let beside_at = |h: i32| [Side::Read(Arc::new(factions[&h].clone()))];
+    let beside_at = |_: i32| [];
 
     let sides_10 = beside_at(10);
     let beside_10 = views::Beside::new(view.beside(), &sides_10);
     let options = view.options([("top".to_owned(), OptionValue::Count(Some(4)))]).unwrap();
     let model = project(&options, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside_10, 10).unwrap();
-    assert!(model.spec.0.wide, "wide matrix layout");
-    assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Dealt in total"));
+    assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Total"));
     assert_eq!(entry(&model, &key(0), &key(1)), &Entry::Value(Value::known(Fixed::from(200))), "row dealt to column");
     assert_eq!(entry(&model, &key(1), &key(0)), &Entry::Value(Value::known(Fixed::from(100))));
-    assert_eq!(margin_value(&model, &key(0)), Some(Value::known(Fixed::from(240))), "margin bar shows total dealt across all opponents");
-    assert_eq!(head_group(&model, &key(0)).as_deref(), Some("Amber League"), "live faction member carries its faction axis group");
-    assert_eq!(head_group(&model, &key(1)).as_deref(), Some("Cobalt Pact"));
-    assert_eq!(head_group(&model, &key(4)), None, "factionless country has no faction group");
+    assert_eq!(margin_value(&model, &key(0)), Some(Value::known(Fixed::from(240))), "the Total is dealt across all opponents");
     let order = keys(&model.rows);
-    let pos = |k: &str| order.iter().position(|x| *x == k).unwrap();
-    assert!(pos(&key(0)) < pos(&key(1)) && pos(&key(1)) < pos(&key(4)), "axes group by faction name, factionless last: {order:?}");
+    assert_eq!(order, keys(&model.columns), "rows and columns share one order, so Self sits on the diagonal");
+    let dealt: Vec<i128> = order.iter().map(|k| margin_value(&model, k).and_then(|v| v.measured()).map_or(0, |v| v.trunc())).collect();
+    assert!(dealt.windows(2).all(|w| w[0] >= w[1]), "most casualties dealt first: {order:?} {dealt:?}");
+    let tips = widget_heat::cell_tips(&model, model.rows.position(&RowKey::from(key(0).as_str())).unwrap(), &key(1));
+    assert!(tips.iter().any(|t| t.label.ends_with(&format!("\u{2192} {}", head_name(&model, &key(0)))) && t.value == widget_core::tooltip::TipValue::Figure("100".into())), "the hover gives the other direction too: {tips:?}");
+    let manual = view.options([("top".to_owned(), OptionValue::Count(Some(4))), ("countryOrder".to_owned(), OptionValue::Rows(vec![Arc::from(order[2]), Arc::from(order[0])]))]).unwrap();
+    let reordered = project(&manual, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside_10, 10).unwrap();
+    assert_eq!(keys(&reordered.rows)[..2], [order[2], order[0]], "a saved manual order leads; the rest follow in rank");
+    assert_eq!(keys(&reordered.rows), keys(&reordered.columns));
 
     let touching = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag(1).as_str())]))]).unwrap();
     let m_touch = project(&touching, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside_10, 10).unwrap();
-    let mut touch_keys = keys(&m_touch.rows);
-    touch_keys.sort_unstable();
-    assert_eq!(touch_keys, [key(0), key(1)], "default touching mode includes opponents touching chosen countries");
+    assert_eq!(keys(&m_touch.rows), [key(1)], "chosen countries are exactly the countries shown, so a removed one stays removed");
+    assert_eq!(margin_value(&m_touch, &key(1)), margin_value(&model, &key(1)), "with anyone, the Total counts every opponent");
 
     let between = view
         .options([
@@ -539,6 +534,7 @@ fn the_matrix_shows_departed_identities_between_touching_margin_bars_and_faction
     bet_keys.sort_unstable();
     assert_eq!(bet_keys, [key(0), key(1)], "between mode restricts axes to chosen countries");
     assert_eq!(entry(&m_between, &key(0), &key(1)), &Entry::Value(Value::known(Fixed::from(200))));
+    assert_eq!(margin_value(&m_between, &key(0)), Some(Value::known(Fixed::from(200))), "only between them, the Total counts the shown countries alone");
 
     let sides_75 = beside_at(75);
     let beside_75 = views::Beside::new(view.beside(), &sides_75);
@@ -587,4 +583,66 @@ fn by_opponent_shows_live_and_departed_opponents() {
 
     let refused = &pairs[&101];
     assert!(project(&chosen(0), refused, &dataset::rows::population(refused), &empty_beside, 101).unwrap_err().starts_with("Casualties between countries are not known"));
+}
+
+fn text_cell(s: &str) -> Cell {
+    Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(s).unwrap()))
+}
+
+fn table_of(columns: &[dataset::ColumnSpec], rows: Vec<(String, Vec<Cell>)>) -> State {
+    let mut t = widget_core::model::Table::new(columns.iter().map(|c| widget_core::model::Column::new(c.key, c.label)).collect());
+    for (k, cells) in rows {
+        t.push(RowKey::new(k), cells).unwrap();
+    }
+    State::new(t)
+}
+
+#[test]
+fn a_pair_fought_in_two_wars_drills_by_war_and_one_war_is_named_in_its_hover() {
+    let view = &crate::casualties_between::MATRIX;
+    let Program::HeatMatrix(project) = view.program else { panic!("the matrix is a heat matrix") };
+    let pairs = states(&casualty_pairs::DATASET);
+    let (a, b) = (key(0), key(1));
+    let named = "60765687.0";
+    let own = "own:60771605.0";
+    let row = |owner: &str, part: Option<&str>, parent: Option<&str>, name: &str, v: i64| {
+        let cells = vec![
+            text_cell(owner),
+            part.map_or(Cell::Empty, text_cell),
+            parent.map_or(Cell::Empty, text_cell),
+            if name.is_empty() { Cell::Empty } else { text_cell(name) },
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Value(Value::known(Fixed::from(v))),
+            Cell::Empty,
+            Cell::Empty,
+        ];
+        (format!("{owner}/{}/{}", parent.unwrap_or(""), part.unwrap_or("")), cells)
+    };
+    let breakdown = table_of(&crate::casualty_breakdown::COLUMNS, vec![
+        row(&b, None, None, "B", 200),
+        row(&b, Some(named), None, "", 120),
+        row(&b, Some(&a), Some(named), "Alpha", 120),
+        row(&b, Some(own), None, "", 80),
+        row(&b, Some(&a), Some(own), "Alpha", 80),
+        row(&a, None, None, "A", 100),
+        row(&a, Some(named), None, "", 100),
+        row(&a, Some(&b), Some(named), "Beta", 100),
+    ]);
+    let mut label_cells = vec![Cell::Empty; crate::war_history::WAR_LABELS.columns.len()];
+    label_cells[0] = text_cell(crate::war_history::WAR_ROW);
+    label_cells[1] = text_cell(named);
+    label_cells[2] = text_cell("Spanish Civil War");
+    let labels = table_of(crate::war_history::WAR_LABELS.columns, vec![(format!("w:{named}"), label_cells)]);
+    let sides = [Side::Without(Arc::from("no names")), Side::Read(Arc::new(breakdown)), Side::Read(Arc::new(labels))];
+    let beside = views::Beside::new(view.beside(), &sides);
+    let options = view.options([("top".to_owned(), OptionValue::Count(Some(4)))]).unwrap();
+    let model = project(&options, &pairs[&10], &dataset::rows::population(&pairs[&10]), &beside, 10).unwrap();
+    let at = |r: &str| model.rows.position(&RowKey::from(r)).unwrap();
+    let parts = model.rows.get(at(&a), model.rows.column("parts").unwrap()).unwrap().parts();
+    let wars = parts.iter().find(|(c, _)| **c == *b).map(|(_, p)| p.iter().map(|p| (p.name.text().unwrap().as_str().to_owned(), p.value.clone())).collect::<Vec<_>>());
+    assert_eq!(wars, Some(vec![("Spanish Civil War".to_owned(), Value::known(Fixed::from(120))), ("War With Alpha".to_owned(), Value::known(Fixed::from(80)))]), "two wars drill, largest first; a war the game does not name takes its enemies' name");
+    let tips = widget_heat::cell_tips(&model, at(&b), &a);
+    assert!(tips.iter().any(|t| t.label == "War" && t.value == widget_core::tooltip::TipValue::Text("Spanish Civil War".into())), "one war names itself in the hover and does not drill: {tips:?}");
+    assert!(model.rows.get(at(&b), model.rows.column("parts").unwrap()).unwrap().parts().is_empty());
 }

@@ -151,9 +151,39 @@ mod tests {
 
         let model = project(&options, &state, &Population::default(), &beside, 100).unwrap();
         let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(keys, ["KQB#1", "KQA#0"], "top 2 by factories, ordered by display name");
+        assert_eq!(keys, ["KQA#0", "KQB#1"], "top 2 by factories, most first");
+        let columns: Vec<&str> = model.columns.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(columns, keys, "the same countries in the same order on both axes");
         assert_eq!(entry_at(&model, "KQA#0", "KQB#1"), &Entry::Value(Value::known(Fixed::integer(65))));
         assert!(matches!(entry_at(&model, "KQB#1", "KQA#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str() == NOT_READ));
+    }
+
+    #[test]
+    fn a_saved_order_holds_on_both_axes_and_a_removed_country_leaves_both() {
+        let countries = countries_state(&[
+            (0, "KQA", "Zedland", Paint::Series(0)),
+            (1, "KQB", "Bexmark", Paint::Series(1)),
+            (2, "KQC", "Qorval", Paint::Series(2)),
+        ]);
+        let factories = factories_state(&[(0, "KQA", 50), (1, "KQB", 30), (2, "KQC", 10)]);
+        let state = relations_state(&[(0, Value::Zero), (1, Value::Zero), (2, Value::Zero)], &[(0, 1, Value::known(Fixed::integer(65))), (1, 0, Value::known(Fixed::integer(-12)))]);
+        let sides = [Side::Read(countries), Side::Read(factories)];
+        let beside = Beside::new(DEFAULT.beside(), &sides);
+        let axes = |given: Vec<(String, OptionValue)>| {
+            let model = project(&DEFAULT.options(given).unwrap(), &state, &Population::default(), &beside, 100).unwrap();
+            let rows: Vec<String> = model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
+            let columns: Vec<String> = model.columns.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
+            assert_eq!(rows, columns, "Self stays on the diagonal");
+            rows
+        };
+        let saved = OptionValue::Rows(vec![Arc::from("KQC#2"), Arc::from("KQA#0")]);
+        assert_eq!(axes(vec![("countryOrder".to_owned(), saved.clone())]), ["KQC#2", "KQA#0", "KQB#1"], "the saved order leads and a country not in it follows");
+        let removed = OptionValue::Countries(vec![Arc::from("KQA"), Arc::from("KQC")]);
+        assert_eq!(axes(vec![("countries".to_owned(), removed), ("countryOrder".to_owned(), saved)]), ["KQC#2", "KQA#0"], "a removed country leaves both axes");
+        let model = project(&DEFAULT.options([]).unwrap(), &state, &Population::default(), &beside, 100).unwrap();
+        let i = model.rows.position(&RowKey::from("KQA#0")).unwrap();
+        let tips = widget_heat::cell_tips(&model, i, "KQB#1");
+        assert!(tips.iter().any(|t| t.label == "Bexmark's Opinion Of Zedland" && t.value == widget_core::tooltip::TipValue::Figure("\u{2212}12".into())), "the hover gives the other side's opinion: {tips:?}");
     }
 
     #[test]
