@@ -10,7 +10,7 @@ use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NAME, 
 use native_production::{losses, losses_view, produced, produced_types, produced_view, stockpile, stockpile_view};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, LexicalTokenRow, LogisticsEquipmentRow, ProducedValueRow,
-    ProductionCoverageRow, ProductionLineRow, ProductionTotalRow, Recorded, ShipLossRow, StockByVariantRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
+    ProductionCoverageRow, ProductionLineRow, ProductionTotalRow, Recorded, ShipLossRow, StockByVariantRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow, VariantStatsRow,
 };
 use game_model::production_detail::{PURPOSE_NEW, PURPOSE_REFIT};
 use timeline::Span;
@@ -161,6 +161,14 @@ fn output_campaign() -> Campaign {
         snapshot(synthetic, TableId::VariantDefinitions, &variants);
         snapshot(synthetic, TableId::ProductionTotals, &production);
         snapshot(synthetic, TableId::ProductionCoverage, &production_coverage);
+        if h >= 1 {
+            let cost = |variant: u64, ic: i64| {
+                let mut row = VariantStatsRow { variant, ..VariantStatsRow::default() };
+                row.values[VariantStatsRow::BUILD_COST_IC] = Some(ic);
+                row
+            };
+            snapshot(synthetic, TableId::VariantStats, &[cost(cannon_v, if h >= 3 { 400_000 } else { 250_000 }), cost(ship_v, 9_900_000)]);
+        }
 
         if h != 5 {
             let produced_rows = [
@@ -246,6 +254,15 @@ fn output_campaign() -> Campaign {
                     source: EquipmentLossTotalRow::LEND_LEASE + 1,
                     variant: Some(13),
                     total: Recorded::Value(200_000),
+                    incomplete_from: None,
+                    freed: Recorded::Value(0),
+                },
+                EquipmentLossTotalRow {
+                    slot: slot_a,
+                    country: KQA,
+                    source: EquipmentLossTotalRow::DESTRUCTION + EquipmentDestructionCause::LandCombat as u8,
+                    variant: Some(16),
+                    total: Recorded::Value(100_000),
                     incomplete_from: None,
                     freed: Recorded::Value(0),
                 },
@@ -715,7 +732,7 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
 }
 
 #[test]
-fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_cost_and_leave_unbuilt_designs_unpriced() {
+fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_cost_or_else_its_recorded_build_cost() {
     let campaign = output_campaign();
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
     let states = dataset_fixtures::states(&campaign, Registration::Chain(&losses::DATASET), &inst);
@@ -733,7 +750,11 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
         matches!(ic(h2, "KQA#0/destruction-air_mission_aa/t44/v15"), Value::Partial { value, bound: Bound::Partial, .. } if value == Fixed::new(15_000_000, 5).unwrap()),
         "a design some of whose production has no recorded IC is priced at what was recorded, and says so"
     );
-    assert_eq!(ic(h2, "KQA#0/lend-lease-sunk/t42/v13"), Value::NotRecorded(Reason::new(losses::NEVER_BUILT).unwrap()), "a design never produced is not recorded, never guessed");
+    assert_eq!(ic(h2, "KQA#0/sunk-ships/t43/v14"), ic_of(600_000), "a design built in the recording keeps its average production cost, not its recorded build cost");
+    assert_eq!(ic(h2, "KQA#0/lend-lease-sunk/t42/v13"), ic_of(500_000), "2 of a design never produced in the recording are priced at its recorded build cost of 2.5 IC");
+    assert_eq!(ic(&states[&(BASE_HOUR + 4)], "KQA#0/lend-lease-sunk/t42/v13"), ic_of(500_000), "at the cost first recorded, though the design's build cost changed since");
+    assert_eq!(ic(&states[&BASE_HOUR], "KQA#0/lend-lease-sunk/t42/v13"), Value::NotRecorded(Reason::new(losses::NO_COST).unwrap()), "before the recording holds any cost of the design, it is not recorded");
+    assert_eq!(ic(h2, "KQA#0/destruction-land_combat/~type/v16"), Value::NotRecorded(Reason::new(losses::NO_COST).unwrap()), "a design with neither production nor a build cost recorded is not recorded, never guessed");
     assert!(matches!(ic(h2, "KQA#0"), Value::Partial { bound: Bound::AtLeast, .. }), "losses with no production cost leave the whole at least its priced IC");
     assert!(matches!(ic(&states[&(BASE_HOUR + 13)], "KQA#1/destruction-land_combat/t41/v11"), Value::Partial { bound: Bound::Partial, .. }), "from the hour production spending went unread, the average is marked partial");
 
@@ -758,9 +779,9 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     let cell = |col: &str| m.rows.cell(at, m.rows.column(col).unwrap()).value().unwrap().clone();
     assert_eq!(cell("value"), ic_of(600_000), "the widget shows the IC production.losses priced");
     assert_eq!(cell("count").measured().map(|f| f.approx_f64()), Some(2.0), "the units stay beside the IC");
-    assert!(matches!(&m.spec.0.whole, Value::Partial { bound: Bound::AtLeast, reason, .. } if reason.as_str().ends_with(losses_view::unpriced("x").trim_start_matches('x'))), "designs never built leave the whole a lower bound: {:?}", m.spec.0.whole);
-    let unbuilt = m.rows.rows().iter().position(|r| r.key.as_str().ends_with("v13")).map(|i| m.rows.cell(i, m.rows.column("value").unwrap()).value().unwrap().clone());
-    assert_eq!(unbuilt, Some(Value::NotRecorded(Reason::new(losses::NEVER_BUILT).unwrap())), "a design never produced is not recorded, never guessed");
+    assert!(matches!(&m.spec.0.whole, Value::Partial { bound: Bound::AtLeast, reason, .. } if reason.as_str().ends_with(losses_view::unpriced("x").trim_start_matches('x'))), "designs with no recorded cost leave the whole a lower bound: {:?}", m.spec.0.whole);
+    let unpriced = m.rows.rows().iter().position(|r| r.key.as_str().ends_with("v16")).map(|i| m.rows.cell(i, m.rows.column("value").unwrap()).value().unwrap().clone());
+    assert_eq!(unpriced, Some(Value::NotRecorded(Reason::new(losses::NO_COST).unwrap())), "a design with no recorded cost is not recorded, never guessed");
     let by_cause = project(vec![kqa(), ("splitBy".to_owned(), OptionValue::Choice(Arc::from("cause")))], h2).unwrap();
     assert!(by_cause.rows.position(&RowKey::new(child_key(&child_key("sunk-ships", "t43"), "v14").as_str())).is_some(), "Split By Cause regroups the same IC by cause");
     assert_eq!(by_cause.spec.0.whole, m.spec.0.whole, "one whole either way");
@@ -998,6 +1019,9 @@ fn loaded_losses(missed: bool) -> Campaign {
             ..Default::default()
         };
         snapshot(synthetic, TableId::EquipmentLossCoverage, &[counting]);
+        let mut stats = VariantStatsRow { variant: ship, ..VariantStatsRow::default() };
+        stats.values[VariantStatsRow::BUILD_COST_IC] = Some(if run == 0 { 3_000_000 } else { 5_000_000 });
+        snapshot(synthetic, TableId::VariantStats, &[stats]);
         let sunk = if ordinal == 1 { vec![ShipLossRow { slot: 0, country: KQA, hour, signature: 70 + u64::from(run), sink_hour: hour, variant: ship, count: 1, check: 50 + u64::from(run) }] } else { Vec::new() };
         snapshot(synthetic, TableId::ShipLosses, &sunk);
     });
@@ -1018,6 +1042,8 @@ fn equipment_losses_carry_across_a_load() {
 
     let rifles = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/destruction-land_combat/t41/v11")).expect("the rifle row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
     assert_eq!(rifles(&carried[&9]), Value::known(Fixed::new(30_000_000, 5).unwrap()), "the recorder counts production again from zero after a load; 100 rifles lost are priced at the 300 IC the branch spent on 100, not at this run's 4 IC each");
+    let ships = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0/sunk-ships/t43/v14")).expect("the ship row"), state.table.column(losses::IC.key).unwrap()).value().cloned().unwrap();
+    assert_eq!(ships(&carried[&9]), Value::known(Fixed::new(6_000_000, 5).unwrap()), "2 ships never produced are priced at the 30 IC build cost the branch first recorded, before the load, not the 50 IC this run reads");
     let partly = rifles(&missed[&9]);
     assert!(matches!(&partly, Value::Partial { value, bound: Bound::Partial, .. } if *value == Fixed::new(28_000_000, 5).unwrap()), "production in hours missed at the load leaves the average partial: {partly:?}");
 }
