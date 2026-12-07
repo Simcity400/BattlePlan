@@ -173,6 +173,8 @@ pub struct MatrixLayout {
     pub order: Vec<RowKey>,
     pub entered_rows: std::collections::HashSet<RowKey>,
     pub entered_columns: std::collections::HashSet<Arc<str>>,
+    pub grow: Option<Rect>,
+    pub shrink: Option<(RowKey, Arc<str>, Rect)>,
     pub drilled: Option<Box<Drilled>>,
 }
 
@@ -770,6 +772,12 @@ fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, p
 fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
     let st = &cx.styles.heat_matrix;
     let mut previous = previous;
+    let was_drilled = previous.as_ref().and_then(|p| p.layout.drilled.as_ref().and_then(|d| widget_breakdown::bar_rect(&d.layout)).zip(p.state.drill.clone()));
+    let was_cell = previous.as_ref().and_then(|p| match &p.layout.drilled {
+        None => state.drill.as_ref().and_then(|(r, c)| p.layout.cell_rect(p.model, r, c)),
+        Some(_) => p.layout.grow,
+    });
+    let was_drilled = was_drilled.or_else(|| previous.as_ref().filter(|p| p.layout.drilled.is_none()).and_then(|p| p.layout.shrink.clone()).map(|(r, c, bar)| (bar, (r, c))));
     let drill = drilled(model, state, body, cx, previous.as_mut());
     let seen_rows: Option<std::collections::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.order.iter().cloned().collect());
     let seen_columns: Option<std::collections::HashSet<Arc<str>>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.model(p.model).columns.rows().iter().map(|r| r.key.0.clone()).collect());
@@ -885,6 +893,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         order,
         entered_rows,
         entered_columns,
+        grow: drill.as_ref().and(was_cell),
+        shrink: if drill.is_none() { was_drilled.map(|(bar, (r, c))| (r, c, bar)) } else { None },
         drilled: drill,
     }
 }

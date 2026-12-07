@@ -68,7 +68,7 @@ impl Ease {
 #[derive(Clone, Debug, Default)]
 pub struct Pose {
     glides: HashMap<Key, Follower>,
-    slides: HashMap<Key, (Follower, Follower)>,
+    slides: HashMap<Key, [Follower; 4]>,
     lengths: HashMap<Key, Follower>,
     eases: HashMap<Key, Ease>,
     labels: HashMap<Key, Follower>,
@@ -350,15 +350,16 @@ impl Pose {
         let mut moved = false;
         let mut kept: HashSet<Key> = HashSet::with_capacity(picture.slides.len());
         for s in &picture.slides {
-            let rest = (Follower { position: s.at.x, velocity: 0.0 }, Follower { position: s.at.y, velocity: 0.0 });
-            let fresh = s.enter.map_or(rest, |e| (Follower { position: e.x, velocity: 0.0 }, Follower { position: e.y, velocity: 0.0 }));
+            let target = [s.at.x, s.at.y, 1.0, 1.0];
+            let still = |v: [f32; 4]| v.map(|position| Follower { position, velocity: 0.0 });
+            let fresh = s.enter.map_or(still(target), |(at, scale)| still([at.x, at.y, scale.x, scale.y]));
             let before = self.slides.get(&s.key).copied().unwrap_or(fresh);
-            let now = if snap { rest } else { (spring.step(before.0, s.at.x, dt), spring.step(before.1, s.at.y, dt)) };
+            let now = if snap { still(target) } else { std::array::from_fn(|i| spring.step(before[i], target[i], dt)) };
             moved |= before != now;
             self.slides.insert(s.key, now);
             kept.insert(s.key);
-            let at = Point::new((s.offset.x + now.0.position).round(), (s.offset.y + now.1.position).round());
-            scene.set_transform(s.key, Transform { translate: at, scale: Point::new(1.0, 1.0), opacity: s.opacity });
+            let at = Point::new((s.offset.x + now[0].position).round(), (s.offset.y + now[1].position).round());
+            scene.set_transform(s.key, Transform { translate: at, scale: Point::new(now[2].position, now[3].position), opacity: s.opacity });
         }
         self.slides.retain(|k, _| kept.contains(k));
         moved

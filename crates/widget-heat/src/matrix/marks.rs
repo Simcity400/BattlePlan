@@ -75,18 +75,22 @@ fn slides(l: &MatrixLayout, out: &mut Out<MatrixTarget>) {
     let beyond_rows = g.rows_extent;
     let beyond_cols = g.extent_x;
     for p in &l.columns {
-        let enter = l.entered_columns.contains(&p.key).then(|| Point::new(beyond_cols, 0.0));
+        let enter = l.entered_columns.contains(&p.key).then(|| (Point::new(beyond_cols, 0.0), widget_core::out::UNSCALED));
         out.slide(Slide { key: column_slot(&p.key), at: Point::new(p.x, 0.0), offset: Point::new(left - p.x, 0.0), enter, opacity: 1.0 });
     }
     for p in &l.visible {
         let new_row = l.entered_rows.contains(&p.key);
-        let enter = new_row.then(|| Point::new(0.0, beyond_rows));
+        let enter = new_row.then(|| (Point::new(0.0, beyond_rows), widget_core::out::UNSCALED));
         out.slide(Slide { key: row_slot(p.key.as_str()), at: Point::new(0.0, p.y), offset: Point::new(0.0, top - p.y), enter, opacity: 1.0 });
         for (c, cell) in l.columns.iter().zip(&p.cells) {
-            let enter = if new_row {
-                Some(Point::new(c.x, beyond_rows))
-            } else {
-                l.entered_columns.contains(&cell.column).then(|| Point::new(beyond_cols, p.y))
+            let shrink = l.shrink.as_ref().filter(|(r, col, _)| *r == p.key && *col == cell.column).map(|(.., bar)| {
+                let grown = Slide::growing(cell_slot(p.key.as_str(), &cell.column), *bar, cell.rect);
+                grown.enter.map(|(t, s)| (Point::new(t.x - left + c.x, t.y - top + p.y), s))
+            });
+            let enter = match shrink.flatten() {
+                Some(e) => Some(e),
+                None if new_row => Some((Point::new(c.x, beyond_rows), widget_core::out::UNSCALED)),
+                None => l.entered_columns.contains(&cell.column).then(|| (Point::new(beyond_cols, p.y), widget_core::out::UNSCALED)),
             };
             out.slide(Slide { key: cell_slot(p.key.as_str(), &cell.column), at: Point::new(c.x, p.y), offset: Point::new(left - c.x, top - p.y), enter, opacity: 1.0 });
         }
@@ -106,7 +110,7 @@ fn cell_radius(cx: &Ctx<'_>) -> f32 {
 
 pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     if let Some(d) = &l.drilled {
-        widget_breakdown::marks_into(&d.model, &d.layout, &parts_state(state), cx, out, &MatrixTarget::Part);
+        widget_breakdown::marks_into(&d.model, &d.layout, &parts_state(state), cx, out, &MatrixTarget::Part, Some(l.grow.unwrap_or_else(|| widget_breakdown::bar_rect(&d.layout).unwrap_or(d.layout.body))));
         return;
     }
     let m = l.model(model);
