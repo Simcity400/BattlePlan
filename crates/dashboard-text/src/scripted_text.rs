@@ -1550,12 +1550,16 @@ impl<'a> ScriptedText<'a> {
                 return Err(refusal);
             }
             if let Some(variable) = inner.strip_prefix('?') {
-                let value = self.numeric_value(variable, scopes, start);
+                let value = self.numeric(variable, scopes, start);
                 scopes.note(inner, || match &value {
-                    Ok(value) => operands::Value::Number(*value),
+                    Ok(numeric::Numeric::Number(value)) => operands::Value::Number(*value),
+                    Ok(numeric::Numeric::Text(text)) => operands::Value::Text(text.clone()),
                     Err(reason) => operands::Value::Refused(reason.clone()),
                 });
-                out.push_str(&numeric::format_variable(variable, value?));
+                match value? {
+                    numeric::Numeric::Number(value) => out.push_str(&numeric::format_variable(variable, value)),
+                    numeric::Numeric::Text(text) => out.push_str(&text),
+                }
                 rest = &rest[open + 1 + length + 1..];
                 continue;
             }

@@ -50,6 +50,11 @@ fn property_handler(property: &NumericProperty) -> Result<PropertyHandler, Strin
     })
 }
 
+pub(super) fn property(name: &str) -> Result<bool, String> {
+    let numeric = engine_executable::executable_tables::numeric().map_err(|error| error.to_string())?;
+    Ok(numeric.exact(name).map(property_handler).transpose()?.is_some_and(|handler| handler != PropertyHandler::Callback))
+}
+
 fn registered_property(tables: &NumericTables, name: &str) -> Result<bool, String> {
     tables
         .exact(name)
