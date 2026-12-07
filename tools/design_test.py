@@ -73,8 +73,11 @@ class Design(unittest.TestCase):
             self.assertEqual(run(root, "generate")[0], 0)
             after = (root / design.OUTPUT).read_text(encoding="utf-8").splitlines()
             changed = [l for l in difflib.unified_diff(before, after, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+            copy = [l for l in changed if l[1:].startswith("pub(crate) const COMPILED_TOKENS: ")]
+            self.assertEqual(len(copy), 2, "the compiled copy of tokens.json follows the edit")
+            self.assertEqual(json.loads(copy[1].split('r##"', 1)[1].rsplit('"##', 1)[0]), json.loads((root / "design" / "tokens.json").read_text(encoding="utf-8")))
             line = next(l for l in before if l.startswith("pub(crate) const SPACE: Space = "))
-            self.assertEqual(changed, [f"-{line}", "+" + line.replace(f"md: {float(old)!r},", f"md: {float(new)!r},")])
+            self.assertEqual([l for l in changed if l not in copy], [f"-{line}", "+" + line.replace(f"md: {float(old)!r},", f"md: {float(new)!r},")])
             self.assertEqual(run(root, "check")[0], 0)
 
     def test_a_reference_to_a_missing_role_is_refused_by_name(self):
@@ -454,14 +457,15 @@ def real(value):
 
 def resolved(text):
     field = re.compile(r"^\s+([a-z0-9_]+): (.*),$", re.M)
-    tables = {ty: dict(re.findall(r"([a-z0-9_]+): ([^,]+)", body)) for ty, body in re.findall(r"^pub\(crate\) const [A-Z_]+: (\w+) = \1 \{ (.*) \};$", text, re.M)}
+    tables = {name: dict(re.findall(r"([a-z0-9_]+): ([^,]+)", body)) for name, body in re.findall(r"^pub\(crate\) const ([A-Z_]+): (?:\w+) = \w+ \{ (.*) \};$", text, re.M)}
     rows = lambda name: [l.strip().rstrip(",") for l in text.split(f"pub(crate) const {name}:", 1)[1].split(chr(10) + "];", 1)[0].splitlines()[1:] if l.strip() not in ("[", "],")]
     types, shadows = rows("TYPE_SPECS"), rows("ELEVATIONS")
     element = {"TypeScale": lambda i: types[i], "Elevations": lambda i: f"{shadows[i]} | {shadows[len(shadows) // 2 + i]}"}
     blocks = {}
     for head in [h for h in re.findall(r"^impl (\w+) \{$", text, re.M) if h != "ColourRoles"]:
         body = text.split(f"impl {head} {{", 1)[1].split(chr(10) + "}" + chr(10), 1)[0].split("fn read(", 1)[0]
-        design_values = tables.get(head, {})
+        read = re.search(r"map_or\(&([A-Z_]+),", body)
+        design_values = tables.get(read[1], {}) if read else {}
         if "const DESIGN: Self = Self {" in body:
             design_values = dict(field.findall(body.split("const DESIGN: Self = Self {", 1)[1].split("};", 1)[0]))
             body = body.split("fn at(", 1)[1]
@@ -525,7 +529,7 @@ class Property(unittest.TestCase):
             fields = self.drawn_opacities() if kind == "opacity" else self.scalar_keys(kind)
             (family, key), value = self.fresh(fields, lambda f: self.styles[f[0]][f[1]], draw)
             written = str(value) if kind in ("ms", "count") else real(value)
-            expect = f"scale.px({written} * CONTROL_DENSITY_SCALE)" if kind == "size:control" else f"scale.px({written})" if kind in ("size", "size0") else written
+            expect = f"scale.px({written} * control_density())" if kind == "size:control" else f"scale.px({written})" if kind in ("size", "size0") else written
             yield f"range-{kind.replace(':', '-')}-{family}.{key}", (f"{design.pascal(family)}Style", expect), lambda t, s, family=family, key=key, value=value: s[family].update({key: value})
         space, value = self.fresh(list(range(len(self.tokens["space"]))), lambda i: self.tokens["space"][i]["value"], lambda: round(self.rng.uniform(0.5, 48), 2))
         yield f"size-{self.tokens['space'][space]['role']}", ("Space", f"scale.px({real(value)})"), lambda t, s: t["space"][space].update(value=value)
