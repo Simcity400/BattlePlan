@@ -25,6 +25,7 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     assert_eq!(text(cell(at(10), &held(1), "name")), None, "a goal the recorded content does not define is not recorded, never shown by its token");
     assert!(why(cell(at(10), &held(1), "name")).is_some_and(|why| why.contains("not in the recording's content")), "and says why");
     assert!(why(cell(at(10), &held(2), "name")).is_some_and(|why| why.contains("scripted expression")), "a name its definition cannot give says why");
+    assert_eq!(text(cell(at(10), &held(2), "description")), Some(("Ember Pact rises".to_owned(), true)), "a scripted description is evaluated for the goal's faction");
     assert!(why(cell(at(10), &pool_row(EMBER, "completed#0"), "name")).is_some_and(|why| why.contains("gives it no name")), "a definition with an empty name is never shown as a name");
     assert_eq!(figure(cell(at(10), &held(0), "progress")), Some(Fixed::new(i128::from(goal_progress(10)), 3).unwrap()), "progress in percent from thousandths of a percent");
     assert_eq!(figure(cell(at(30), &held(0), "progress")), Some(Fixed::new(i128::from(goal_progress(30)), 3).unwrap()), "progress that moves is followed");

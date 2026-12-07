@@ -388,6 +388,8 @@ pub struct Settings {
     pub export_backend: ExportBackend,
     #[serde(default)]
     pub catalogue: CatalogueView,
+    #[serde(default)]
+    pub show_hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +430,7 @@ impl Default for Settings {
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,
             catalogue: CatalogueView::default(),
+            show_hidden: false,
         }
     }
 }

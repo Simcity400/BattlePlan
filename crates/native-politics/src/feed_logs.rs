@@ -516,6 +516,17 @@ pub(crate) fn option_cell(definitions: &Definitions, names: &Names, key: &NameKe
     })
 }
 
+pub(crate) fn event_hidden(definitions: &Definitions, token: &str) -> bool {
+    matches!(definitions.event(token), Ok(Some(event)) if event.hidden)
+}
+
+pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
+    match key.list() {
+        [NameKey::Code(KEY_CHOICE), event, ..] => text_of_key(event).flatten().is_some_and(|token| event_hidden(&facts.definitions, token)),
+        _ => false,
+    }
+}
+
 pub fn choices_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] = key?.list() else { return None };
     let (title, description, art) = event_cells(&facts.definitions, &facts.names, text_of_key(event)?);

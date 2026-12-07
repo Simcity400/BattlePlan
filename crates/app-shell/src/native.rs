@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use app_state::session::{Branch, Evidence, Join, JoinChoice, Joins, Notice, Recording, RecordingId};
@@ -40,6 +41,7 @@ pub struct Native {
     withheld: Option<String>,
     tables: recording_facts::Scope,
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
+    show_hidden: bool,
     memberships: Mutex<HashMap<u64, crate::groups::Held>>,
     map: OnceLock<Result<Arc<viewer::embed::on_reader::OnReader>, String>>,
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
@@ -163,7 +165,17 @@ fn notices(recorded: &Recorded) -> Vec<Notice> {
     notices
 }
 
+static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+pub fn show_hidden(shown: bool) {
+    SHOW_HIDDEN.store(shown, Ordering::Relaxed);
+}
+
 impl Native {
+    pub fn shows_other_hidden_content(&self) -> bool {
+        self.show_hidden != SHOW_HIDDEN.load(Ordering::Relaxed)
+    }
+
     pub fn open(path: &Path, campaign: RecordingId, joins: &Joins) -> Result<Opened, String> {
         let recorded = dashboard_base::stamps::span("open: recording index", || Recorded::open_path(path)).map_err(|error| error.to_string())?;
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
@@ -177,7 +189,7 @@ impl Native {
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), memberships: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: OnceLock::new(), commands: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -262,7 +274,8 @@ impl Native {
     fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
-        let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands())));
+        let mut facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands())));
+        facts.show_hidden = self.show_hidden;
         let on = Arc::new(OnReader::new(reader, line, facts.clone()));
         Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts))
     }

@@ -9,16 +9,18 @@ use super::{EventObject, EventScope, EventScopes, Link, ScriptedContent, Scripte
 const UNRECORDED_RANDOM_SEED: &str = "random seed is not recorded for this text";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
+pub enum Scope<'a> {
     Empty,
     Country(u32),
+    Tag(&'a str),
     State(u32),
+    Faction(u64),
 }
 
-impl Scope {
+impl Scope<'_> {
     pub fn root_and_scopes(self) -> (u32, EventScopes) {
         let (root_id, object) = match self {
-            Self::Empty => return (0, EventScopes::new(Vec::new())),
+            Self::Empty | Self::Tag(_) | Self::Faction(_) => return (0, EventScopes::new(Vec::new())),
             Self::Country(slot) => (slot, EventObject::Country(slot)),
             Self::State(state) => (0, EventObject::State(state)),
         };
@@ -68,7 +70,7 @@ pub fn not_evaluated(key: &str, why: &str) -> String {
 pub struct Evaluation<'a> {
     pub localisation: &'a Localisation,
     pub content: &'a ScriptedContent,
-    pub scope: Scope,
+    pub scope: Scope<'a>,
     pub key: &'a str,
     pub text: &'a str,
 }
@@ -78,12 +80,22 @@ pub fn expand(frame: &mut DecodedFrame, evaluation: Evaluation<'_>, probe: &mut 
     if let Some(plain) = unscripted(key, text) {
         return Ok(plain);
     }
-    let (root, scopes) = scope.root_and_scopes();
     let mut last: Result<String, String> = Err("scripted localisation did not resolve".to_owned());
     for _ in 0..=TABLES.len() {
         let needed = {
-            let scripted = crate::triggers::inputs::unrecorded(|| ScriptedText::new(&*frame, localisation, content, root));
-            let (needed, result) = probe(frame, &mut || scripted.expand_in(text, &scopes));
+            let held = |root: u32| crate::triggers::inputs::unrecorded(|| ScriptedText::new(&*frame, localisation, content, root));
+            let (needed, result) = probe(frame, &mut || {
+                let scope = match scope {
+                    Scope::Faction(faction) => return held(0).expand_faction(text, faction),
+                    Scope::Tag(tag) => match held(0).recorded().country(tag) {
+                        Some(slot) => Scope::Country(slot),
+                        None => return Err(format!("no country holds the tag {tag} at this hour")),
+                    },
+                    scope => scope,
+                };
+                let (root, scopes) = scope.root_and_scopes();
+                held(root).expand_in(text, &scopes)
+            });
             last = result;
             needed
         };

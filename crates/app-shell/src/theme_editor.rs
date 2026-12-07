@@ -418,8 +418,8 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, place: &mut Place, field: &Fi
 }
 
 fn hairline(m: &mut Menu<'_>) {
-    let c = m.kit.c;
-    m.add(Style { size: taffy::Size { width: auto(), height: length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, Mark::Fill { role: c.divider_line, radius: 0.0, opacity: 1.0 });
+    let hairline = m.kit.hairline();
+    m.add(Style { size: taffy::Size { width: auto(), height: length(hairline) }, flex_shrink: 0.0, ..Default::default() }, Mark::Rule);
 }
 
 fn heading(m: &mut Menu<'_>, title: &str, detail: Option<&str>, trailing: impl FnOnce(&mut Menu<'_>)) {

@@ -44,17 +44,20 @@ fn assemble(content: &Result<Arc<Content>, Arc<str>>, identities: Identities) ->
         identities: Arc::new(identities),
         groups: Arc::new(groups),
         names: Arc::new(names),
+        scripted: Arc::default(),
         definitions: Arc::new(definitions),
         commands: Arc::new(Commands::unavailable(NO_COMMANDS)),
         tenures: Arc::new(Tenures::unavailable(NO_TENURES)),
         resolved: Arc::default(),
+        show_hidden: false,
     }
 }
 
 pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
-    assemble(&content(pack, identity, withheld).map(Arc::new), Identities::unavailable(NO_IDENTITIES))
+    Facts { show_hidden: true, ..assemble(&content(pack, identity, withheld).map(Arc::new), Identities::unavailable(NO_IDENTITIES)) }
 }
 
+#[derive(Clone)]
 pub struct Localised(Result<Arc<Content>, Arc<str>>);
 
 impl Localised {
