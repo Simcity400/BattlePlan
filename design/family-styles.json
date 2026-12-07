@@ -956,6 +956,7 @@
    "flagGap": 6,
    "flagRadius": 2,
    "marginGap": 12,
+   "marginMaxWidth": 48,
    "figureDigits": 3,
    "ownDot": 4,
    "removeSize": 16,

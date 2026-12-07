@@ -817,7 +817,7 @@ fn cell_figures_read_on_their_fill_and_self_is_a_dot_on_the_diagonal() {
             }
         }
         let total = glyphs(&row_a.margin.as_ref().and_then(|m| m.text.as_ref()).expect("the total").1);
-        assert_eq!(total, "82.4K", "the Total column prints compact figures");
+        assert_eq!(total, "82,400", "the Total column prints whole figures in full while they fit");
     }
 }
 
@@ -1234,4 +1234,34 @@ fn a_drilled_cell_grows_into_the_parts_bar_and_shrinks_back_into_its_cell() {
     assert!(p.scene().transform(slot).unwrap().scale.x > 1.5, "going back, the cell starts as wide as the bar and shrinks into place");
     p.pose(&cx, &widget_core::Clock { reduced: true, ..step });
     assert_eq!(p.scene().transform(slot).unwrap().scale.x, 1.0, "reduced motion snaps");
+}
+
+#[test]
+fn whole_figures_print_with_separators_and_a_column_turns_compact_only_together() {
+    let kit = Kit::new();
+    let build = |totals: [i64; 3], deep: [i64; 3]| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+        b.margin("Total", Format::Integer);
+        for k in ["A", "B", "C"] {
+            b.column(k, Head::named(k));
+        }
+        for (i, k) in ["A", "B", "C"].iter().enumerate() {
+            let small = if i == 0 { 1_072 } else { 8 };
+            let others: Vec<&str> = ["A", "B", "C"].into_iter().filter(|o| o != k).collect();
+            let _ = b.row(k, Head::named(k)).cell(others[0], Entry::value(known(small))).cell(others[1], Entry::value(known(deep[i]))).margin(known(totals[i]));
+        }
+        b.build().unwrap()
+    };
+    let printed = |m: &MatrixModel| {
+        let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(700.0, 300.0));
+        let total = |r: &str| d.layout.placed(&RowKey::from(r)).and_then(|p| p.margin.as_ref()).and_then(|m| m.text.as_ref()).map(|t| glyphs(&t.1)).unwrap_or_default();
+        let cell = |r: &str, c: &str| d.layout.placed(&RowKey::from(r)).and_then(|p| p.cells.iter().find(|x| &*x.column == c)).and_then(|x| x.label.as_ref()).map(|l| glyphs(&l.1)).unwrap_or_default();
+        (["A", "B", "C"].map(total), cell("A", "B"), cell("B", "A"), cell("A", "C"), cell("B", "C"))
+    };
+    let (totals, a_b, b_a, ..) = printed(&build([1_072, 768, 572], [4, 3, 2]));
+    assert_eq!(totals, ["1,072", "768", "572"], "whole figures read in full with a thousands separator");
+    assert_eq!((a_b.as_str(), b_a.as_str()), ("1,072", "8"), "and so do cells that fit");
+    let (totals, .., a_c, b_c) = printed(&build([6_570_000, 768, 572], [5_233_838, 239_000, 2]));
+    assert_eq!(totals, ["6.57M", "768", "572"], "a Total too wide for its column turns the whole column compact");
+    assert_eq!((a_c.as_str(), b_c.as_str()), ("5.23M", "239K"), "a cell column too narrow for one figure is compact throughout");
 }
