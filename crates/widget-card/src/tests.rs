@@ -1631,3 +1631,49 @@ fn a_card_with_nothing_to_show_says_why_through_the_shared_rule() {
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "Ruritania is in no faction at this hour."), "{nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "an empty card draws no empty list: {nodes:?}");
 }
+
+fn folding_card() -> CardModel {
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.section("done", text("Completed")).tally(text("2"));
+    b.item("a", text("Alpha")).date(HOUR).tip_row(text("Attack"), text("+25%"), widget_core::Tone::Positive);
+    b.item("b", text("Beta")).date(HOUR);
+    b.section("more", text("Other")).tally(text("1"));
+    b.item("c", text("Gamma")).date(HOUR);
+    b.build().unwrap().into_model()
+}
+
+#[test]
+fn a_section_folds_its_rows_from_a_click_or_a_key_and_the_fold_is_saved_and_restored() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = folding_card();
+    let body = Rect::new(0.0, 0.0, 480.0, 400.0);
+    let open = draw_with(&kit, &cx, &m, None, &CardState::default(), body);
+    assert!(open.layout.placed(&RowKey::from("a")).is_some());
+    let mut focused = CardState::default();
+    focused.list.focus = Some(CardTarget::Row(RowKey::from("done")));
+    focused.list.keyboard = true;
+    let (state, _) = Card::reduce(&m, &open.layout, &focused, &widget_core::Input::Key { nav: Nav::Activate, mods: Mods::default(), time_ms: 0 }, &cx);
+    assert_eq!(state.folded, [RowKey::from("done")], "activating a section head folds it");
+    let folded = draw_with(&kit, &cx, &m, None, &state, body);
+    assert!(folded.layout.placed(&RowKey::from("a")).is_none() && folded.layout.placed(&RowKey::from("b")).is_none(), "its rows are not drawn");
+    assert!(folded.layout.placed(&RowKey::from("c")).is_some(), "the next section's rows still are");
+    assert!(folded.layout.extent < open.layout.extent, "and the card closes up");
+    assert_eq!(state.saved(), ["done".to_owned()]);
+    assert_eq!(CardState::default().with_saved(&state.saved()).folded, state.folded, "the saved fold restores the same sections");
+    assert!(state.toggled(&RowKey::from("done")).folded.is_empty(), "activating it again unfolds it");
+}
+
+#[test]
+fn a_rows_hover_card_carries_its_own_rows_in_the_games_colours() {
+    let kit = Kit::new();
+    let m = folding_card();
+    let d = draw(&kit, &m, 480.0, 400.0);
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("a"))).unwrap();
+    assert_eq!(tip.hour, None, "a card's hover card adds no hour; the card is one reading");
+    let attack = tip.rows.iter().find(|r| r.label == "Attack").expect("the row's own value");
+    assert_eq!((&attack.value, attack.tone), (&TipValue::Text("+25%".into()), widget_core::Tone::Positive));
+    let other = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("b"))).unwrap();
+    assert!(other.rows.iter().all(|r| r.label != "Attack"), "and no other row's");
+    assert_eq!(Valid::<CardModel>::read(&m.to_bytes()).unwrap().into_model(), m, "the hover rows survive the codec");
+}

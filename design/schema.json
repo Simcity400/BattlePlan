@@ -76,6 +76,8 @@
   "timeChart.thresholdStroke": "stroke",
   "meter.thresholdTick": "colour:mark",
   "breakdown.fillInkDark": "colour",
+  "card.badgeEdgeInk": "colour",
+  "card.badgeFaceInk": "colour",
   "breakdown.fillInkLight": "colour",
   "heatMatrix.fillInkDark": "colour",
   "heatMatrix.fillInkLight": "colour",

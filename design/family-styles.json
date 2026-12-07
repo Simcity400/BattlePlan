@@ -1563,20 +1563,8 @@
     "hoverBand"
    ]
   },
-  "badgeEdgeInk": {
-   "role": "fill-ink-dark",
-   "on": [
-    "panel",
-    "hoverBand"
-   ]
-  },
-  "badgeFaceInk": {
-   "role": "fill-ink-light",
-   "on": [
-    "panel",
-    "hoverBand"
-   ]
-  },
+  "badgeEdgeInk": "fill-ink-dark",
+  "badgeFaceInk": "fill-ink-light",
   "subTertiaryInk": {
    "role": "text-tertiary",
    "on": [
