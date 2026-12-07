@@ -15,12 +15,12 @@ class BenchAnalyzeTest(unittest.TestCase):
             root = Path(tmp)
             text_save = root / "modded.hoi4"
             text_save.write_text(
-                'HOI4txt\nplayer="GER"\nmods={\n\t"Millennium Dawn: A Modern Day Mod"\n\t"Toolpack"\n}\n',
+                'HOI4txt\nplayer="AAA"\nmods={\n\t"Synthetic Mod Alpha"\n\t"Synthetic Mod Beta"\n}\n',
                 encoding="utf-8",
             )
             self.assertEqual(
                 bench_analyze.read_save_mods(text_save),
-                {"format": "text", "mods": ["Millennium Dawn: A Modern Day Mod", "Toolpack"]},
+                {"format": "text", "mods": ["Synthetic Mod Alpha", "Synthetic Mod Beta"]},
             )
 
             vanilla_save = root / "vanilla.hoi4"
@@ -136,7 +136,6 @@ class BenchAnalyzeTest(unittest.TestCase):
             self.assertAlmostEqual(report["finalize_internal_s"], 1.234, places=3)
             self.assertTrue(report["host_load_skew_warning"])
 
-            # Missing status_start.json must fail instead of falling back to cumulative totals.
             (rec_dir / "status_start.json").unlink()
             with self.assertRaises(FileNotFoundError):
                 bench_analyze.compare_runs(base_dir, rec_dir)
@@ -169,7 +168,6 @@ class BenchAnalyzeTest(unittest.TestCase):
                 bench_analyze.load_run_metrics(rec_dir)
             self.assertEqual(bench_analyze.main([str(rec_dir)]), 1)
 
-            # Missing hours field in status_start.json must fail instead of defaulting to 0.
             (rec_dir / "status_start.json").write_text(json.dumps({}), encoding="utf-8")
             (rec_dir / "status_end.json").write_text(json.dumps({"hours": 100}), encoding="utf-8")
             with self.assertRaises(ValueError):
