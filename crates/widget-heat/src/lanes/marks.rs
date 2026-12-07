@@ -2,7 +2,7 @@ use scene_marks::{ClipId, Color, Corners, Key, Node, Paint, Point, Reach, Rect, 
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::icons::{self, Icon};
-use widget_core::out::{Eased, Moving, Out, Slide, UNSCALED};
+use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide, UNSCALED};
 use widget_core::paint::{focus_ring, hatch, lift_plate, ramp_id};
 use widget_core::project::{Projection, Window};
 use widget_core::states::{Nothing, nothing};
@@ -21,6 +21,10 @@ pub fn lane_slot(rk: &str) -> Key {
 
 fn add_slot() -> Key {
     Key::of(("heat-lanes", "slot", "add"))
+}
+
+fn level_member(drilled: bool) -> Key {
+    Key::of(("heat-lanes", "level", drilled))
 }
 
 fn detail_slot() -> Key {
@@ -94,6 +98,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     out.project(Projection { key: playhead_slot(), x: Some(window), y: None, point: Some(Tween::new(Point::new(at(l.playhead.from), 0.0), Point::new(at(l.playhead.to), 0.0))), fade: None, opacity: 1.0 });
     out.still();
     out.node(Node::new(list_key(), Role::List, rows_clip(l)).hour(model.hour));
+    out.members([level_member(model.spec.0.drilled())]);
     out.group(Key::of(("heat-lanes", "chrome")), l.chrome, |out| chrome(l, cx, out));
     out.group(Key::of(("heat-lanes", "under")), l.overlay, |out| under(model, l, state, cx, out));
     for p in &l.visible {
@@ -105,8 +110,10 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
                 out.moving(Moving { key: slot, x: 0.0, y, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
             }
             None => {
-                let enter = l.drill.entering.contains(&p.key).then(|| (Point::new(0.0, g.rows_top + p.top + l.drill.shift), UNSCALED));
-                out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave: None, opacity: 1.0 });
+                let below = g.rows_top + p.top + l.drill.shift;
+                let enter = l.drill.entering.contains(&p.key).then(|| (Point::new(0.0, below), UNSCALED));
+                let leave = Some(Leave { x: None, y: Some(Exit { member: level_member(false), to: below, along: None }), fit: None });
+                out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave, opacity: 1.0 });
             }
         }
         if p.lifted {
@@ -137,25 +144,12 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
         });
     }
     out.still();
-    for (i, (p, from)) in l.drill.leaving.iter().enumerate() {
-        let slot = lane_slot(p.key.as_str());
-        out.slide(Slide { key: slot, at: Point::new(0.0, from + l.drill.shift), offset: Point::new(0.0, 0.0), enter: Some((Point::new(0.0, *from), UNSCALED)), leave: None, opacity: 1.0 });
-        out.group(Key::of(("heat-lanes", "leaving", i)), p.done_stamp, |out| ghost(l, p, cx, out));
-    }
     if let Some(d) = &l.detail {
-        let to = d.area;
-        out.slide(Slide::growing(detail_slot(), l.drill.grow.unwrap_or(to), to));
+        let (to, lane) = (d.area, l.drill.grow.unwrap_or(d.area));
+        out.slide(Slide { leave: Some(Leave::into_rect(level_member(true), lane, to)), ..Slide::growing(detail_slot(), lane, to) });
         out.group(Key::of(("heat-lanes", "scores")), l.drill.detail_stamp, |out| {
             select(out, detail_slot(), None);
             crate::lanes::scores::marks(d, cx, out);
-        });
-    }
-    if let Some((d, stamp)) = &l.drill.leaving_detail {
-        let slot = Key::of(("heat-lanes", "slot", "leaving-detail"));
-        out.slide(Slide { key: slot, at: Point::new(0.0, l.drill.shift), offset: Point::new(0.0, 0.0), enter: Some((Point::new(0.0, 0.0), UNSCALED)), leave: None, opacity: 1.0 });
-        out.group(Key::of(("heat-lanes", "leaving-detail")), *stamp, |out| {
-            select(out, slot, Some(l.drill.clip));
-            crate::lanes::scores::drawing(d, cx, out);
         });
     }
     out.group(Key::of(("heat-lanes", "playhead-rule")), l.chrome, |out| playhead(l, cx, out));
@@ -208,28 +202,6 @@ fn tile_rounding(rect: Rect, track: Rect, cx: &Ctx<'_>) -> (f32, Corners) {
         (false, true) => (r, Corners::ROUND_RIGHT),
         (false, false) => (0.0, Corners::SQUARE),
     }
-}
-
-fn ghost(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
-    let st = &cx.styles.heat_lanes;
-    let rk = p.key.as_str();
-    let slot = lane_slot(rk);
-    let k = |part: &'static str| Key::of(("heat-lanes", "leaving", rk, part));
-    select(out, slot, Some(l.drill.clip));
-    if let Some((r, a)) = &p.art {
-        art(out, k("art"), *r, a, st.flag_radius, cx);
-    }
-    if let Some((x, band, t, ink)) = &p.name {
-        out.b.text(k("name"), Point::new(x.round(), baseline(0.0, *band, t)), t, *ink);
-    }
-    out.b.rect(k("track"), p.track, &RectStyle::fill(Color::TRANSPARENT).radius(st.tile_radius).stroke(cx.hairline(), cx.ink(st.track_ground)));
-    for (i, t) in p.done.iter().chain(&p.live).enumerate() {
-        draw_tile(out, Key::of(("heat-lanes", "leaving", rk, "tile", i)), t, p.track, l, cx);
-    }
-    if let Some((x, t, ink)) = p.readout.as_ref().and_then(|ro| ro.text.as_ref().map(|text| (ro.rect, text))).map(|(r, (x, t, ink))| ((Point::new(x.round(), baseline(r.y0, r.height(), t))), t, *ink)) {
-        out.b.text(k("readout"), x, t, ink);
-    }
-    select(out, body_slot(), None);
 }
 
 fn draw_tile(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, l: &LanesLayout, cx: &Ctx<'_>) {

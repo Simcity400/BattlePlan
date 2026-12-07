@@ -61,6 +61,33 @@ pub struct Slide {
 pub struct Leave {
     pub x: Option<Exit>,
     pub y: Option<Exit>,
+    pub fit: Option<Fit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub scale: Point,
+    pub content: Rect,
+}
+
+impl Fit {
+    pub fn rests(&self, sx: f32, sy: f32) -> bool {
+        let c = self.content;
+        (sx - self.scale.x).abs() * c.x0.abs().max(c.x1.abs()) < 1.0 && (sy - self.scale.y).abs() * c.y0.abs().max(c.y1.abs()) < 1.0
+    }
+}
+
+impl Leave {
+    pub fn into_rect(member: Key, rect: Rect, content: Rect) -> Self {
+        let (at, scale) = fitted(rect, content);
+        let exit = |to| Some(Exit { member, to, along: None });
+        Self { x: exit(at.x), y: exit(at.y), fit: Some(Fit { scale, content }) }
+    }
+}
+
+fn fitted(rect: Rect, content: Rect) -> (Point, Point) {
+    let scale = Point::new(if content.width() > 0.0 { rect.width() / content.width() } else { 1.0 }, if content.height() > 0.0 { rect.height() / content.height() } else { 1.0 });
+    (Point::new(rect.x0 - content.x0 * scale.x, rect.y0 - content.y0 * scale.y), scale)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,9 +101,7 @@ pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
 
 impl Slide {
     pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
-        let scale = Point::new(if to.width() > 0.0 { from.width() / to.width() } else { 1.0 }, if to.height() > 0.0 { from.height() / to.height() } else { 1.0 });
-        let at = Point::new(from.x0 - to.x0 * scale.x, from.y0 - to.y0 * scale.y);
-        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some((at, scale)), leave: None, opacity: 1.0 }
+        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some(fitted(from, to)), leave: None, opacity: 1.0 }
     }
 }
 
