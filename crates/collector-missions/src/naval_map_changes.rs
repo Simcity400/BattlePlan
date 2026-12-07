@@ -38,6 +38,10 @@ static PREPARATION: Mutex<Preparation> = Mutex::new(Preparation {
     accident_offer: 0,
     ledger_offer: 0,
 });
+static LAST_PREP_LIFETIME: AtomicU64 = AtomicU64::new(u64::MAX);
+static LAST_PREP_MINE_OFFER: AtomicUsize = AtomicUsize::new(0);
+static LAST_PREP_ACCIDENT_OFFER: AtomicUsize = AtomicUsize::new(0);
+static LAST_PREP_LEDGER_OFFER: AtomicUsize = AtomicUsize::new(0);
 
 fn life_key(navy: usize) -> usize {
     (navy.rotate_left(17) & !1).max(2)
@@ -58,31 +62,40 @@ pub fn prepare(demand: usize) {
         return;
     }
     let lifetime = collector_lifetime::world_lifetime::token();
-    if lifetime.is_none() {
+    let Some(lifetime_id) = lifetime else {
+        return;
+    };
+    let mine_needed = demand.saturating_mul(mines::DECAY_SLICES + 1);
+    if LAST_PREP_LIFETIME.load(Ordering::Acquire) == lifetime_id
+        && mine_needed <= LAST_PREP_MINE_OFFER.load(Ordering::Relaxed)
+        && demand <= LAST_PREP_ACCIDENT_OFFER.load(Ordering::Relaxed)
+        && demand <= LAST_PREP_LEDGER_OFFER.load(Ordering::Relaxed)
+        && MINES.registered() <= LAST_PREP_MINE_OFFER.load(Ordering::Relaxed)
+        && ACCIDENTS.registered() <= LAST_PREP_ACCIDENT_OFFER.load(Ordering::Relaxed)
+        && LEDGERS.registered() <= LAST_PREP_LEDGER_OFFER.load(Ordering::Relaxed)
+    {
         return;
     }
     let mut prepared = PREPARATION.lock().unwrap_or_else(|p| p.into_inner());
     let reset = prepared.lifetime != Some(lifetime);
     prepared.lifetime = Some(lifetime);
-    let mine_demand = demand
-        .saturating_mul(mines::DECAY_SLICES + 1)
-        .max(if reset { 0 } else { MINES.registered() });
+    let mine_demand = mine_needed.max(if reset { 0 } else { MINES.registered() });
     let accident_demand = demand.max(if reset { 0 } else { ACCIDENTS.registered() });
     let ledger_demand = demand.max(if reset { 0 } else { LEDGERS.registered() });
-    let mine_growth = mine_demand > prepared.mine_offer;
-    let accident_growth = accident_demand > prepared.accident_offer;
-    let ledger_growth = ledger_demand > prepared.ledger_offer;
-    if mine_growth {
+    let mine_growth = mine_demand > prepared.mine_offer || MINES.has_pending_offer();
+    let accident_growth = accident_demand > prepared.accident_offer || ACCIDENTS.has_pending_offer();
+    let ledger_growth = ledger_demand > prepared.ledger_offer || LEDGERS.has_pending_offer();
+    if mine_demand > prepared.mine_offer {
         prepared.mine_offer = mine_demand
             .checked_next_power_of_two()
             .unwrap_or(usize::MAX);
     }
-    if accident_growth {
+    if accident_demand > prepared.accident_offer {
         prepared.accident_offer = accident_demand
             .checked_next_power_of_two()
             .unwrap_or(usize::MAX);
     }
-    if ledger_growth {
+    if ledger_demand > prepared.ledger_offer {
         prepared.ledger_offer = ledger_demand
             .checked_next_power_of_two()
             .unwrap_or(usize::MAX);
@@ -90,9 +103,33 @@ pub fn prepare(demand: usize) {
     MINES.offer(prepared.mine_offer);
     ACCIDENTS.offer(prepared.accident_offer);
     LEDGERS.offer(prepared.ledger_offer);
-    MINES.boundary(reset || mine_growth);
-    ACCIDENTS.boundary(reset || accident_growth);
-    LEDGERS.boundary(reset || ledger_growth);
+    let mines_b = MINES.boundary(reset || mine_growth);
+    let accidents_b = ACCIDENTS.boundary(reset || accident_growth);
+    let ledgers_b = LEDGERS.boundary(reset || ledger_growth);
+    let deferred = matches!(
+        mines_b,
+        collector_certificates::watch_registry::Boundary::Deferred
+    ) || matches!(
+        accidents_b,
+        collector_certificates::watch_registry::Boundary::Deferred
+    ) || matches!(
+        ledgers_b,
+        collector_certificates::watch_registry::Boundary::Deferred
+    );
+    let pending_offer = MINES.has_pending_offer()
+        || ACCIDENTS.has_pending_offer()
+        || LEDGERS.has_pending_offer();
+    LAST_PREP_MINE_OFFER.store(prepared.mine_offer, Ordering::Relaxed);
+    LAST_PREP_ACCIDENT_OFFER.store(prepared.accident_offer, Ordering::Relaxed);
+    LAST_PREP_LEDGER_OFFER.store(prepared.ledger_offer, Ordering::Relaxed);
+    if deferred {
+        prepared.lifetime = None;
+        LAST_PREP_LIFETIME.store(0, Ordering::Release);
+    } else if pending_offer {
+        LAST_PREP_LIFETIME.store(0, Ordering::Release);
+    } else {
+        LAST_PREP_LIFETIME.store(lifetime_id, Ordering::Release);
+    }
 }
 pub fn mine_quiet() -> Option<(u64, u64)> {
     (!METADATA_FAILED.load(Ordering::Acquire))
@@ -103,17 +140,32 @@ pub fn mine_lifetime(navy: usize) -> Option<(u64, u64)> {
     mine_quiet()?;
     MINES.sequence(life_key(navy))
 }
+pub fn mine_lifetime_at(navy: usize, slot: usize) -> Option<((u64, u64), usize)> {
+    if METADATA_FAILED.load(Ordering::Acquire) {
+        return None;
+    }
+    MINES.sequence_at(life_key(navy), slot)
+}
 pub fn mine_slice(navy: usize, part: usize) -> Option<(u64, u64)> {
     mine_quiet()?;
     (part < mines::DECAY_SLICES)
         .then(|| MINES.sequence(slice_key(navy, part)))
         .flatten()
 }
+pub fn mine_slice_at(navy: usize, part: usize, slot: usize) -> Option<((u64, u64), usize)> {
+    if METADATA_FAILED.load(Ordering::Acquire) || part >= mines::DECAY_SLICES {
+        return None;
+    }
+    MINES.sequence_at(slice_key(navy, part), slot)
+}
 pub fn accident_quiet() -> Option<(u64, u64)> {
     ACCIDENTS.quiet()
 }
 pub fn accident_token(navy: usize) -> Option<(u64, u64)> {
     ACCIDENTS.sequence(navy)
+}
+pub fn ledger_quiet() -> Option<(u64, u64)> {
+    LEDGERS.quiet()
 }
 #[cfg(not(test))]
 pub fn ledger_token(navy: usize) -> Option<(u64, u64)> {

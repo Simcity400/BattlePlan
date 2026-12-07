@@ -67,6 +67,12 @@ pub struct CloseRules {
 impl CloseRules {
     pub const START: CloseRules = CloseRules { hourly: CloseRule::START, daily: CloseRule::START, rare: CloseRule::START };
 
+    pub const LIVE: CloseRules = CloseRules {
+        hourly: CloseRule { r: 16, floor: 336, ceiling: HOURS_A_YEAR },
+        daily: CloseRule { r: 16, floor: 336, ceiling: HOURS_A_YEAR },
+        rare: CloseRule { r: 16, floor: 336, ceiling: HOURS_A_YEAR },
+    };
+
     pub fn of(&self, class: Class) -> CloseRule {
         match class {
             Class::Hourly => self.hourly,

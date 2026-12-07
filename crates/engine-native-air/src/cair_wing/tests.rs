@@ -863,6 +863,8 @@ fn shared_walk_three_capacities_match_independent_walks_with_one_read_sequence()
                             cumulative: None,
                             group_handle: None,
                             replacement_setting: Some(0),
+                            pool_definition: Some(0),
+                            raid_reference_raw: Some(0),
                         }
                     );
                     assert_eq!(source.row, full[index]);
@@ -1078,6 +1080,8 @@ fn shared_walk_leaf_faults_preserve_each_independently_capped_consumer() {
                                 cumulative: None,
                                 group_handle: None,
                                 replacement_setting: Some(0),
+                                pool_definition: Some(0),
+                                raid_reference_raw: Some(0),
                             }
                         );
                     }
@@ -1119,6 +1123,8 @@ fn shared_walk_counting_lanes_do_not_hide_map_source_or_naval_admissions() {
                     cumulative: None,
                     group_handle: None,
                     replacement_setting: Some(0),
+                    pool_definition: Some(0),
+                    raid_reference_raw: Some(0),
                 }
             )
         );

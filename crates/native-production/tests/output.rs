@@ -462,6 +462,30 @@ fn refused(held: &Held, why: &str) -> bool {
 }
 
 #[test]
+fn a_country_held_from_the_run_s_start_whose_output_is_first_read_later_has_its_day() {
+    let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }];
+    let recording = recording(1, |synthetic, h| {
+        let hour = i32::try_from(h).unwrap();
+        snapshot(synthetic, TableId::TagNames, &tags);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KQA", 0, 0, KQA)]);
+        let read = hour - hour % 6;
+        let clock = ProducedValueRow { country: ProducedValueRow::CLOCK, archetype: 0, since: Some(0), as_of: Some(read), ..Default::default() };
+        let ic = Recorded::Value(1_000 * i64::from(read));
+        let whole = ProducedValueRow { country: KQA, archetype: ProducedValueRow::WHOLE, units: Recorded::Value(0), units_without_refits: Recorded::Value(0), ic, ic_without_refits: ic, ..Default::default() };
+        let rows: &[ProducedValueRow] = if read >= 12 { &[clock, whole] } else { std::slice::from_ref(&clock) };
+        snapshot(synthetic, TableId::ProducedValues, rows);
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
+    let campaign = Campaign { recording, stretches: vec![(0, 0, 40)], span: Span::new(0, 40).unwrap(), facts, witnessed: BTreeMap::new() };
+    let day = dataset_fixtures::series(&campaign, Registration::Stream(&produced::DATASET), &produced_instance("ic", "without", "day"));
+    assert_eq!(
+        day.at(36, produced::key_of(0, produced::WHOLE)),
+        Held::Value(24_000),
+        "a slot held since the run began keeps its holders from then, though its output was first read later"
+    );
+}
+
+#[test]
 fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_holders() {
     let campaign = output_campaign();
     let reg = Registration::Stream(&produced::DATASET);

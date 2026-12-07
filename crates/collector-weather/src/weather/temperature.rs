@@ -25,9 +25,18 @@ struct Read {
 pub type Anchored<'a> = (SharedBox<Vec<State>>, &'a TemperaturePass);
 
 #[derive(Debug, Default)]
+pub(crate) struct ProvinceDecodeCache {
+    pub(crate) vtable: usize,
+    pub(crate) count: usize,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) rows: Vec<engine_native::cweather_manager::province_weather::Row>,
+}
+
+#[derive(Debug, Default)]
 pub struct Tracker {
     previous: Option<Read>,
     anchored: Option<(SharedBox<Vec<State>>, TemperaturePass)>,
+    pub(crate) province_decode: ProvinceDecodeCache,
 }
 
 impl Tracker {
@@ -79,6 +88,7 @@ impl Tracker {
     fn forget(&mut self) {
         self.previous = None;
         self.anchored = None;
+        self.province_decode.count = 0;
     }
 }
 
@@ -90,19 +100,31 @@ fn classify(previous: &Read, hour: i32, words: Words, states: &[State]) -> Optio
     {
         return None;
     }
-    let changed = |slot: usize| previous.states[slot] != states[slot];
     match words.gates? {
         [0, 0] => {
             let count = i32::try_from(states.len()).ok()?;
             let (span, next) = window_span(before.cursor, words.window, count).ok()?;
-            let visited = |slot: usize| (slot as i32 - before.cursor).rem_euclid(count) < span;
-            (next == words.cursor && (0..states.len()).all(|slot| visited(slot) || !changed(slot)))
-                .then_some(Some(words.seed))
+            if next != words.cursor {
+                return None;
+            }
+            let first = before.cursor.rem_euclid(count) as usize;
+            let span_u = span.max(0) as usize;
+            let len = states.len();
+            let untouched_equal = if span_u >= len {
+                true
+            } else if first + span_u <= len {
+                previous.states[..first] == states[..first]
+                    && previous.states[first + span_u..] == states[first + span_u..]
+            } else {
+                let wrap_end = first + span_u - len;
+                previous.states[wrap_end..first] == states[wrap_end..first]
+            };
+            untouched_equal.then_some(Some(words.seed))
         }
         _ => (words.cursor == before.cursor
             && words.seed == before.seed
-            && !(0..states.len()).any(changed))
-        .then_some(None),
+            && previous.states.as_slice() == states)
+            .then_some(None),
     }
 }
 

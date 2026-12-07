@@ -15,7 +15,7 @@ use replay_frame::frame::{
 };
 use replay_recording::schema::LAST_COMPLETE;
 use replay_columnar::{
-    manifest::{self, Manifest, Section, Status},
+    manifest::{self, Manifest, ManifestHeader, SectionRef, Status},
     state::Cell,
     writer::{Dictionary, Prepared, Sample, Strings, Sweep, TableWriter},
 };
@@ -80,6 +80,8 @@ pub struct FrameWriter {
     #[cfg(test)]
     since_restart_from: u32,
     pending: bool,
+    timing_sampled: bool,
+    hours_seen: u64,
     table_ns: Vec<u64>,
     shared: Vec<Option<Arc<TableRows>>>,
     prepared: Vec<Option<io::Result<TableHour>>>,
@@ -89,6 +91,7 @@ pub struct FrameWriter {
     retried: Vec<u64>,
     owners: Vec<Option<Owners>>,
     slice_same: Vec<SliceCheck>,
+    quiet_streak: Vec<u16>,
     last: Option<(BranchId, i32)>,
     dense: Vec<AtomicI32>,
     intern_until: Vec<i32>,
@@ -108,13 +111,17 @@ impl Owners {
     fn from_keys(id: TableId, count: usize, keys: impl Iterator<Item = u128>) -> io::Result<Self> {
         if id.key_bits() <= 64 {
             let mut narrow = engine_allocation::vec(count)?;
-            let mut wide = None;
+            let mut wide: Option<Vec<u128>> = None;
             for key in keys {
                 if let Some(wide) = wide.as_mut() {
-                    engine_allocation::reserve(wide, 1)?;
+                    if wide.len() == wide.capacity() {
+                        engine_allocation::reserve(wide, 1)?;
+                    }
                     wide.push(key);
                 } else if let Ok(small) = u64::try_from(key) {
-                    engine_allocation::reserve(&mut narrow, 1)?;
+                    if narrow.len() == narrow.capacity() {
+                        engine_allocation::reserve(&mut narrow, 1)?;
+                    }
                     narrow.push(small);
                 } else {
                     let mut promoted = engine_allocation::vec(count.max(narrow.len() + 1))?;
@@ -132,7 +139,9 @@ impl Owners {
         } else {
             let mut wide = engine_allocation::vec(count)?;
             for key in keys {
-                engine_allocation::reserve(&mut wide, 1)?;
+                if wide.len() == wide.capacity() {
+                    engine_allocation::reserve(&mut wide, 1)?;
+                }
                 wide.push(key);
             }
             Ok(Self::U128(wide))
@@ -146,8 +155,7 @@ impl Owners {
     fn from_owner_rows(id: TableId, rows: &TableRows, slice_owners: &[u32]) -> io::Result<Self> {
         rows.capture(|rows| {
             let owned = |key: &u128| slice_owners.binary_search(&owner_of(id, *key)).is_ok();
-            let keys = || (0..rows.len()).map(|at| rows.key(at));
-            Owners::from_keys(id, keys().filter(owned).count(), keys().filter(owned))
+            Owners::from_keys(id, 0, (0..rows.len()).map(|at| rows.key(at)).filter(owned))
         })
     }
 
@@ -159,11 +167,12 @@ impl Owners {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct SliceCheck {
     same: bool,
     keys_unchanged: bool,
     keys_valid: bool,
+    keyed_delta: Option<(Owners, Owners)>,
 }
 
 enum Slice {
@@ -286,6 +295,8 @@ impl FrameWriter {
             #[cfg(test)]
             since_restart_from: 0,
             pending: false,
+            timing_sampled: true,
+            hours_seen: 0,
             table_ns: engine_allocation::filled(TABLE_COUNT, 0)?,
             shared: engine_allocation::default_vec(TABLE_COUNT)?,
             prepared: engine_allocation::default_vec(TABLE_COUNT)?,
@@ -294,7 +305,8 @@ impl FrameWriter {
             order: engine_allocation::collect_vec(0..TABLE_COUNT)?,
             retried: engine_allocation::filled(TABLE_COUNT, 0)?,
             owners: engine_allocation::default_vec(TABLE_COUNT)?,
-            slice_same: engine_allocation::filled(TABLE_COUNT, SliceCheck::default())?,
+            slice_same: engine_allocation::default_vec(TABLE_COUNT)?,
+            quiet_streak: engine_allocation::filled(TABLE_COUNT, 0)?,
             last: None,
             dense: engine_allocation::collect_vec(
                 (0..TABLE_COUNT).map(|_| AtomicI32::new(i32::MIN)),
@@ -348,7 +360,8 @@ impl FrameWriter {
             engine_allocation::reserve(&mut previous, TABLE_COUNT)?;
             previous.extend(TableId::ALL.iter().map(|&id| encoder.committed_rows(id)));
         }
-        let mut read = Vec::new();
+        let mut read = std::mem::take(&mut self.recycle_read);
+        read.clear();
         engine_allocation::resize_default(&mut read, TABLE_COUNT.div_ceil(64))?;
         for (index, id) in TableId::ALL.into_iter().enumerate() {
             let stored = self.absent[index].is_none() && scope::records(mode, id);
@@ -356,8 +369,21 @@ impl FrameWriter {
                 read[index / 64] |= 1 << (index % 64);
             }
         }
+        let sample_timing = self.starting || self.hours_seen.is_multiple_of(11);
+        self.timing_sampled = sample_timing;
+        self.hours_seen = self.hours_seen.wrapping_add(1);
         if lanes.count() > 1 {
-            self.side_by_side(input, recorded, &previous, changed, keyframe, &read, mode, lanes)?;
+            self.side_by_side(
+                input,
+                recorded,
+                &previous,
+                changed,
+                keyframe,
+                &read,
+                mode,
+                lanes,
+                sample_timing,
+            )?;
         }
         let mut tables = std::mem::take(&mut self.recycle_tables);
         tables.clear();
@@ -368,14 +394,10 @@ impl FrameWriter {
         let mut slices = std::mem::take(&mut self.recycle_slices);
         slices.clear();
         engine_allocation::reserve(&mut slices, TABLE_COUNT)?;
-        let mut held_statuses = std::mem::take(&mut self.recycle_statuses);
-        held_statuses.clear();
-        let mut held_read = std::mem::take(&mut self.recycle_read);
-        held_read.clear();
-        let mut statuses = Vec::new();
+        let mut statuses = std::mem::take(&mut self.recycle_statuses);
+        statuses.clear();
         engine_allocation::reserve(&mut statuses, TABLE_COUNT)?;
         let mut samples = Vec::new();
-        let mut sections = Vec::new();
         let Self {
             tables: writers,
             dictionary,
@@ -408,10 +430,15 @@ impl FrameWriter {
             starting: *starting,
             keyframe,
         };
+        let timing_weight = if *starting { 1u64 } else { 11u64 };
         for (index, table) in input.tables.iter().enumerate() {
-            let started = Instant::now();
+            let started = sample_timing.then(Instant::now);
             let on_lane = on_lanes[index].take();
-            let lane_wall = if on_lane.is_some() { walls[index] } else { 0 };
+            let lane_wall = if sample_timing && on_lane.is_some() {
+                walls[index]
+            } else {
+                0
+            };
             if matches!(on_lane, Some(Err(_))) {
                 retried[index] += 1;
                 intern_until[index] = input.hour.saturating_add(INTERN_COOLDOWN_HOURS);
@@ -452,17 +479,6 @@ impl FrameWriter {
                 sample.map_or(Sample::Reset, Sample::Carried)
             };
             statuses.push(prepared.evidence.status);
-            if let Some(section) = prepared.prepared.as_ref()
-                && let Some(bytes) = &section.section
-            {
-                engine_allocation::reserve(&mut sections, 1)?;
-                sections.push(Section {
-                    table: index,
-                    bytes: bytes.len() as u64,
-                    columns: engine_allocation::copy_vec(&section.columns)?,
-                    ops: section.ops,
-                });
-            }
             let complete_status = prepared.evidence.status == Status::Complete;
             tables.push(prepared);
             shared.push(match table {
@@ -477,7 +493,7 @@ impl FrameWriter {
                         || !update.kept_masks.is_empty())
                         && complete_status =>
                 {
-                    let check = slice_same[index];
+                    let check = std::mem::take(&mut slice_same[index]);
                     let id = TableId::ALL[index];
                     if !update.ranges.is_empty() {
                         if !update.owners.is_empty() || !update.keys.is_empty() {
@@ -502,7 +518,10 @@ impl FrameWriter {
                         } else if check.same {
                             Some(Slice::Same)
                         } else if check.keys_valid {
-                            let (added, removed) = keyed_delta(id, writer, update)?;
+                            let (added, removed) = match check.keyed_delta {
+                                Some(delta) => delta,
+                                None => keyed_delta(id, writer, update)?,
+                            };
                             Some(Slice::Keyed { added, removed })
                         } else {
                             Some(Slice::Rebuild)
@@ -520,7 +539,10 @@ impl FrameWriter {
                             keys: Owners::from_owner_rows(id, update.rows(), update.owners())?,
                         })
                     } else if check.keys_valid && owners[index].is_some() {
-                        let (added, removed) = keyed_delta(id, writer, update)?;
+                        let (added, removed) = match check.keyed_delta {
+                            Some(delta) => delta,
+                            None => keyed_delta(id, writer, update)?,
+                        };
                         Some(Slice::Mixed {
                             owners: engine_allocation::copy_vec(update.owners())?,
                             keys: Owners::from_owner_rows(id, update.rows(), update.owners())?,
@@ -533,53 +555,71 @@ impl FrameWriter {
                 }
                 _ => None,
             });
-            let wall = lane_wall + started.elapsed().as_nanos() as u64;
-            costs[index] = wall;
-            table_ns[index] += wall;
+            if let Some(started) = started {
+                let wall = lane_wall + started.elapsed().as_nanos() as u64;
+                costs[index] = wall;
+                table_ns[index] = table_ns[index].saturating_add(wall.saturating_mul(timing_weight));
+            }
         }
         let appended = dictionary.take_appended_range();
-        engine_allocation::reserve(&mut held_statuses, statuses.len())?;
-        held_statuses.extend_from_slice(&statuses);
-        engine_allocation::reserve(&mut held_read, read.len())?;
-        held_read.extend_from_slice(&read);
+        let mut sections = Vec::new();
+        for (index, table) in tables.iter().enumerate() {
+            if let Some(section) = table.prepared.as_ref()
+                && let Some(bytes) = &section.section
+            {
+                if sections.len() == sections.capacity() {
+                    engine_allocation::reserve(&mut sections, 1)?;
+                }
+                sections.push(SectionRef {
+                    table: index,
+                    bytes: bytes.len() as u64,
+                    columns: &section.columns,
+                    ops: section.ops,
+                });
+            }
+        }
         let Metrics {
             total_ns,
             pool_bytes,
             dropped_frames,
             ..
         } = input.metrics;
-        let manifest = Manifest {
-            branch: input.branch,
-            hour: input.hour,
-            flags: if samples.is_empty() {
-                0
-            } else {
-                manifest::SAMPLES
+        let manifest = Manifest::write_parts(
+            ManifestHeader {
+                branch: input.branch,
+                hour: input.hour,
+                flags: if samples.is_empty() {
+                    0
+                } else {
+                    manifest::SAMPLES
+                },
+                total_ns,
+                pool_bytes,
+                dropped_frames,
             },
-            total_ns,
-            pool_bytes,
-            dropped_frames,
-            appends: engine_allocation::collect_vec(
-                appended.filter_map(|id| dictionary.get(id)),
-            )?,
-            statuses,
-            read,
-            samples,
-            sections,
-        }
-        .write(&self.columns)?;
+            appended.map(|id| dictionary.get(id).unwrap_or(&[])),
+            &statuses,
+            &read,
+            &samples,
+            &sections,
+            &self.columns,
+        )?;
         Ok(FrameHour {
             branch: input.branch,
             hour: input.hour,
             tables,
             shared,
             slices,
-            statuses: held_statuses,
-            read: held_read,
+            statuses,
+            read,
             manifest,
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal parallel hour-encoding helper sharing borrowed inputs across lanes"
+    )]
     fn side_by_side(
         &mut self,
         input: &FrameInput,
@@ -590,6 +630,7 @@ impl FrameWriter {
         read: &[u64],
         mode: CaptureMode,
         lanes: &dyn Lanes,
+        sample_timing: bool,
     ) -> io::Result<()> {
         while self.lanes.len() < lanes.count() {
             engine_allocation::reserve(&mut self.lanes, 1)?;
@@ -601,7 +642,9 @@ impl FrameWriter {
                 pairs: Vec::new(),
             });
         }
-        self.costliest_first();
+        if sample_timing {
+            self.costliest_first();
+        }
         let Self {
             tables: writers,
             dictionary,
@@ -665,7 +708,7 @@ impl FrameWriter {
                 if dictionary.is_empty() && writer.has_texts() {
                     continue;
                 }
-                let started = Instant::now();
+                let started = sample_timing.then(Instant::now);
                 *hour = Some(part.table(
                     index,
                     writer,
@@ -673,7 +716,9 @@ impl FrameWriter {
                     buffers,
                     same,
                 ));
-                *wall = started.elapsed().as_nanos() as u64;
+                if let Some(started) = started {
+                    *wall = started.elapsed().as_nanos() as u64;
+                }
             }
         };
         lanes.run(&job);
@@ -751,17 +796,23 @@ impl FrameWriter {
             tables: writers,
             shared: held,
             owners,
+            quiet_streak,
             walls,
             order,
             costs,
             table_ns,
+            starting,
+            timing_sampled,
             ..
         } = self;
+        let sample_timing = *timing_sampled;
+        let timing_weight = if *starting { 1u64 } else { 11u64 };
         let failed = Mutex::new(None);
         {
             let writers = Disjoint::new(writers);
             let held = Disjoint::new(held);
             let owners = Disjoint::new(owners);
+            let quiet_streak = Disjoint::new(quiet_streak);
             let wall_slots = Disjoint::new(walls);
             let hours = Disjoint::new(hours);
             let shared = Disjoint::new(shared);
@@ -770,11 +821,12 @@ impl FrameWriter {
             let order = &**order;
             let commit = |index: usize| {
                 // SAFETY: `order` is a permutation of `0..TABLE_COUNT`, so each `index` is claimed once.
-                let (writer, held, owners, wall, hour, shared, slice) = unsafe {
+                let (writer, held, owners, streak, wall, hour, shared, slice) = unsafe {
                     (
                         writers.get_mut(index),
                         held.get_mut(index),
                         owners.get_mut(index),
+                        quiet_streak.get_mut(index),
                         wall_slots.get_mut(index),
                         hours.get_mut(index),
                         shared.get_mut(index),
@@ -787,7 +839,7 @@ impl FrameWriter {
                 let sectioned = prepared
                     .as_ref()
                     .is_some_and(|prepared| prepared.section.is_some());
-                let started = timed.then(Instant::now);
+                let started = (sample_timing && timed).then(Instant::now);
                 let kept = !timed && evidence.status == Status::Complete;
                 let committed = writer.commit(prepared, evidence, at).and_then(|()| {
                     *held = shared.take();
@@ -830,15 +882,24 @@ impl FrameWriter {
                         }
                         (None, known) => known.filter(|_| kept),
                     };
-                    if !sectioned {
-                        writer.drop_scratch();
+                    if !sectioned && !timed {
+                        *streak = streak.saturating_add(1);
+                        if *streak == 64 {
+                            writer.drop_scratch();
+                        }
+                    } else {
+                        *streak = 0;
                     }
                     Ok(())
                 });
                 if let Err(error) = committed {
                     lock(&failed).get_or_insert(error);
                 }
-                *wall = started.map_or(0, |started| started.elapsed().as_nanos() as u64);
+                if let Some(started) = started {
+                    *wall = started.elapsed().as_nanos() as u64;
+                } else if sample_timing {
+                    *wall = 0;
+                }
             };
             if lanes.count() > 1 {
                 lanes.run(&|| {
@@ -857,9 +918,13 @@ impl FrameWriter {
         if let Some(error) = failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
             return Err(error);
         }
-        for ((cost, total), wall) in costs.iter_mut().zip(table_ns.iter_mut()).zip(walls.iter()) {
-            *cost += wall;
-            *total += wall;
+        if sample_timing {
+            for ((cost, total), &wall) in
+                costs.iter_mut().zip(table_ns.iter_mut()).zip(walls.iter())
+            {
+                *cost += wall;
+                *total = total.saturating_add(wall.saturating_mul(timing_weight));
+            }
         }
         Ok(())
     }
@@ -1003,6 +1068,10 @@ impl Part<'_> {
         | TableInput::UniformOptionalI32 { update, .. } = input
             && written.is_none()
             && (previous.is_none() || !update.kept_masks.is_empty())
+            && !(update.rows.is_empty()
+                && update.keys.is_empty()
+                && update.owners.is_empty()
+                && update.ranges.is_empty())
         {
             let check = removed(
                 id,
@@ -1090,7 +1159,13 @@ impl Part<'_> {
                 _ => held.table(rows, Form::Changes(&[])),
             },
             TableInput::SliceUpdate { update, .. } => {
-                if !update.kept_masks.is_empty() {
+                if update.rows.is_empty()
+                    && update.keys.is_empty()
+                    && update.owners.is_empty()
+                    && update.ranges.is_empty()
+                {
+                    held.same()
+                } else if !update.kept_masks.is_empty() {
                     held.table(
                         &update.rows,
                         Form::ChangesMasked(&lane.removed, &update.kept_masks),
@@ -1801,6 +1876,7 @@ fn removed(
             same: empty,
             keys_unchanged: empty,
             keys_valid: empty,
+            keyed_delta: None,
         });
     }
     if !update.keys.is_empty() && update.owners.is_empty() && update.ranges.is_empty() {
@@ -1812,6 +1888,7 @@ fn removed(
                 let mut keys_same = true;
                 let mut matched_present = 0_usize;
                 let mut ri = 0_usize;
+                let mut added_keys = Vec::new();
                 for &key in &update.keys {
                     while ri < rows.len() && rows[ri] < key {
                         ri += 1;
@@ -1824,16 +1901,27 @@ fn removed(
                     if !present && existed {
                         engine_allocation::reserve(out, 1)?;
                         out.push(key);
+                    } else if present && !existed {
+                        engine_allocation::reserve(&mut added_keys, 1)?;
+                        added_keys.push(key);
                     }
                     matched_present += usize::from(present);
                     keys_same &= present == existed;
                 }
                 let valid = matched_present == update.rows.len();
                 let unchanged = valid && keys_same;
+                let keyed_delta = if valid && !unchanged {
+                    let added = Owners::from_keys(id, added_keys.len(), added_keys.into_iter())?;
+                    let removed = Owners::from_keys(id, out.len(), out.iter().copied())?;
+                    Some((added, removed))
+                } else {
+                    None
+                };
                 return Ok(SliceCheck {
                     same: unchanged,
                     keys_unchanged: unchanged,
                     keys_valid: valid,
+                    keyed_delta,
                 });
             }
         }
@@ -1856,6 +1944,7 @@ fn removed(
             same: unchanged,
             keys_unchanged: unchanged,
             keys_valid: valid,
+            keyed_delta: None,
         });
     }
     if !update.owners.is_empty() && !update.keys.is_empty() && update.ranges.is_empty() {
@@ -1871,28 +1960,58 @@ fn removed(
                 .all(|&key| slice_owners.binary_search(&owner_of(id, key)).is_err())
         {
             let table = writer.table();
+            let rows = row_keys(&update.rows, keys)?;
+            let rows_asc = rows.windows(2).all(|pair| pair[0] < pair[1]);
             let mut keys_same = true;
             let mut keyed_present = 0_usize;
+            let mut added_keys = Vec::new();
+            let mut ri = 0_usize;
             for &key in &update.keys {
-                let present = update.rows.contains_key(key);
+                let present = if rows_asc {
+                    while ri < rows.len() && rows[ri] < key {
+                        ri += 1;
+                    }
+                    let hit = rows.get(ri).is_some_and(|&row| row == key);
+                    if hit {
+                        ri += 1;
+                    }
+                    hit
+                } else {
+                    update.rows.contains_key(key)
+                };
                 let existed = table.slot(key).is_some();
                 if !present && existed {
                     engine_allocation::reserve(out, 1)?;
                     out.push(key);
+                } else if present && !existed {
+                    engine_allocation::reserve(&mut added_keys, 1)?;
+                    added_keys.push(key);
                 }
                 keyed_present += usize::from(present);
                 keys_same &= present == existed;
             }
+            let keyed_removed_count = out.len();
             if let Some(expected_owner_rows) = update.rows.len().checked_sub(keyed_present)
                 && let Some((owners_same, all_matched)) = owner_removed(
                     id,
                     owners,
                     slice_owners,
-                    row_keys(&update.rows, keys)?,
+                    rows,
                     expected_owner_rows,
                     out,
                 )?
             {
+                let keyed_delta = if all_matched && !keys_same {
+                    let added = Owners::from_keys(id, added_keys.len(), added_keys.into_iter())?;
+                    let removed = Owners::from_keys(
+                        id,
+                        keyed_removed_count,
+                        out[..keyed_removed_count].iter().copied(),
+                    )?;
+                    Some((added, removed))
+                } else {
+                    None
+                };
                 if out.len() > 1 {
                     out.sort_unstable();
                 }
@@ -1900,6 +2019,7 @@ fn removed(
                     same: owners_same && keys_same,
                     keys_unchanged: keys_same && all_matched,
                     keys_valid: all_matched,
+                    keyed_delta,
                 });
             }
             out.clear();
@@ -1914,6 +2034,7 @@ fn removed(
                     same,
                     keys_unchanged: true,
                     keys_valid: true,
+                    keyed_delta: None,
                 });
             }
             out.clear();
@@ -1953,6 +2074,7 @@ fn removed(
             same: false,
             keys_unchanged: true,
             keys_valid: true,
+            keyed_delta: None,
         });
     }
     if let Some(owners) = owners
@@ -1975,6 +2097,7 @@ fn removed(
                 same,
                 keys_unchanged: true,
                 keys_valid: true,
+                keyed_delta: None,
             });
         }
         out.clear();

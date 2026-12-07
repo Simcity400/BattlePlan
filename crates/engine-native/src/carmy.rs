@@ -2619,13 +2619,18 @@ impl StatusPacket {
                         .pointer
                         .checked_add(cunit::SCHEDULED_MEMBER)
                         .ok_or("division membership address overflow")?;
-                    if status_parts::census_authenticated(seed) {
-                        let _ = self.membership.admit_group(group);
+                    if defer_membership {
+                        self.units[unit].membership = usize::MAX;
+                    } else {
+                        if status_parts::census_authenticated(seed) {
+                            let _ = self.membership.admit_group(group);
+                        }
+                        self.units[unit].membership =
+                            self.membership.push_query(MembershipQuery {
+                                member,
+                                own_group: group,
+                            })?;
                     }
-                    self.units[unit].membership = self.membership.push_query(MembershipQuery {
-                        member,
-                        own_group: group,
-                    })?;
                     Ok(())
                 })();
                 if let Err(reason) = result {

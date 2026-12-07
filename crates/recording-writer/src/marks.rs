@@ -84,7 +84,7 @@ impl Slices {
                     *self.owners.entry(sliced_table(key)).or_default() += 1;
                 }
             }
-            slots.extend(held.written.iter().filter(|&&(_, written)| usize::from(written) == column).map(|&(slot, _)| slot));
+            slots.extend_from_slice(held.written_col(column));
             slots.sort_unstable();
             slots.dedup();
             for slot in slots {
