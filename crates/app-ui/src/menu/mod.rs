@@ -38,6 +38,7 @@ pub enum Look {
     Card { selected: bool },
     Tile { selected: bool, filled: bool },
     Search { holding: bool },
+    Nav { current: bool },
     Bare,
 }
 

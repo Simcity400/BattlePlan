@@ -414,9 +414,8 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
     let label = field.pick.label();
     let mut select = false;
     let mut toggle_picker = false;
-    let (row, ()) = m.hit(key, Look::Bare, Sense::click(), Style { size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, padding: build::pad(m.kit.space(SpaceRole::Xs), 0.0), ..build::row(gap) }, |m, _| {
-        let at = m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, kind);
-        m.inside(at, |_| {});
+    let holder = m.add(build::column(0.0), kind);
+    let (row, ()) = m.inside(holder, |m| m.hit(key, Look::Bare, Sense::click(), Style { size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, padding: build::pad(m.kit.space(SpaceRole::Xs), 0.0), ..build::row(gap) }, |m, _| {
         let (name, ()) = m.hit(key.with("name"), Look::Bare, Sense::click(), build::grow(build::row(0.0)), |m, _| {
             m.label(&label, TypeRole::Body, if selected { c.overlay_ink } else { c.quiet_ink }, false);
         });
@@ -447,7 +446,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
         if m.ctx().memory(|memory| memory.focused().is_some_and(|focused| focused == hex_id.with("hex") || focused == hex_id.with("opacity"))) && !selected {
             state.selected = Some(field.pick);
         }
-    });
+    }));
     select |= row.clicked();
     if toggle_picker {
         state.selected = Some(field.pick);
@@ -844,7 +843,7 @@ fn tabs(m: &mut Menu<'_>, state: &mut State) {
             let t = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.settle, switched) } else { 1.0 };
             let (x, w) = (x0 + (x1 - x0) * t, w0 + (w1 - w0) * t);
             let stroke = c.builder_tab_stroke;
-            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(x), right: auto(), top: auto(), bottom: length(0.0) }, size: taffy::Size { width: length(w), height: length(stroke) }, ..Default::default() }, Mark::Fill { role: c.overlay_ink, radius: 0.0, opacity: 1.0 });
+            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(x), right: auto(), top: length(c.builder_tab_height - stroke), bottom: auto() }, size: taffy::Size { width: length(w), height: length(stroke) }, ..Default::default() }, Mark::Fill { role: c.overlay_ink, radius: 0.0, opacity: 1.0 });
         }
     });
     hairline(m);
@@ -853,18 +852,7 @@ fn tabs(m: &mut Menu<'_>, state: &mut State) {
 fn header_button(m: &mut Menu<'_>, id: egui::Id, icon: Icon, label: &str, pressed: bool) -> egui::Response {
     let c = m.kit.c;
     let size = c.popover_action_size;
-    let (response, ()) = m.hit(id, Look::Bare, Sense::click(), build::centred(build::fixed(size, size)), |m, response| {
-        let ground = if pressed {
-            Some(c.shell_press_ground)
-        } else if response.hovered() || response.has_focus() {
-            Some(c.row_hover_band)
-        } else {
-            None
-        };
-        if let Some(role) = ground {
-            let radius = m.kit.tokens.radius.get(c.chip_radius);
-            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Mark::Fill { role, radius, opacity: 1.0 });
-        }
+    let (response, ()) = m.hit(id, Look::Nav { current: pressed }, Sense::click(), build::centred(build::fixed(size, size)), |m, response| {
         m.icon(icon, c.popover_small_icon_size, if pressed || response.hovered() { c.overlay_ink } else { c.overlay_quiet_ink }, false);
     });
     response.widget_info(|| {
@@ -921,6 +909,9 @@ fn inspect(ctx: &egui::Context, kit: &Kit, state: &mut State, seen: &Seen<'_>, s
 pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &mut Vec<Act>) {
     let pass = ctx.cumulative_pass_nr();
     let ThemeEditor::Editing { base, draft, half } = app.theme() else {
+        if ctx.data(|data| data.get_temp::<State>(state_id())).is_some() {
+            crate::menu::host::ghost(ctx, kit, id());
+        }
         ctx.data_mut(|data| {
             data.remove::<State>(state_id());
             data.insert_temp(asks_id(), (pass, Asks::default()));

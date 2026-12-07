@@ -212,6 +212,21 @@ impl Sheeted<'_> {
                     self.ring(b, key, rect, radius, true);
                 }
             }
+            Look::Nav { current } => {
+                let fill = if current {
+                    Some(c.shell_press_ground)
+                } else if active || live.pressed {
+                    Some(c.shell_hover_ground)
+                } else {
+                    None
+                };
+                if let Some(role) = fill {
+                    b.rect(key, rect, &RectStyle::fill(self.ink(role)).radius(chip));
+                }
+                if live.focused {
+                    self.ring(b, key, rect, chip, true);
+                }
+            }
             Look::Bare => {}
         }
     }

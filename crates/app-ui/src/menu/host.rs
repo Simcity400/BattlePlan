@@ -42,7 +42,49 @@ fn reserve(ctx: &egui::Context) -> usize {
     })
 }
 
+fn last_sheet_id(id: Id) -> Id {
+    id.with("menu last sheet")
+}
+
+fn ghosts_id() -> Id {
+    Id::new("menu ghosts")
+}
+
+#[derive(Clone, Debug)]
+struct Ghost {
+    sheet: Sheet,
+    since: f64,
+    motion: scene_style::Motion,
+}
+
+pub fn ghost(ctx: &egui::Context, kit: &Kit, id: Id) {
+    let motion = kit.tokens.motion.overlay_out;
+    if kit.reduced || motion.seconds() <= 0.0 {
+        return;
+    }
+    let Some(sheet) = ctx.data(|data| data.get_temp::<Sheet>(last_sheet_id(id))) else { return };
+    let since = ctx.input(|input| input.time);
+    let ghost = Ghost { sheet: Sheet { scrim: sheet.scrim, ..sheet }, since, motion };
+    ctx.data_mut(|data| data.get_temp_mut_or_default::<Vec<Ghost>>(ghosts_id()).push(ghost));
+    ctx.request_repaint();
+}
+
+fn ghosts(ctx: &egui::Context) -> Vec<Sheet> {
+    let now = ctx.input(|input| input.time);
+    let mut held = ctx.data(|data| data.get_temp::<Vec<Ghost>>(ghosts_id())).unwrap_or_default();
+    held.retain(|ghost| now - ghost.since < f64::from(ghost.motion.seconds()));
+    if held.is_empty() {
+        ctx.data_mut(|data| data.remove::<Vec<Ghost>>(ghosts_id()));
+        return Vec::new();
+    }
+    ctx.request_repaint();
+    let shown = held.iter().map(|ghost| Sheet { opacity: ghost.sheet.opacity * (1.0 - ghost.motion.progress((now - ghost.since) as f32)), ..ghost.sheet.clone() }).collect();
+    ctx.data_mut(|data| data.insert_temp(ghosts_id(), held));
+    shown
+}
+
 fn fill(ctx: &egui::Context, at: usize, sheet: Sheet) {
+    ctx.data_mut(|data| data.insert_temp(last_sheet_id(sheet.id), sheet.clone()));
     ctx.data_mut(|data| {
         let shown = data.get_temp_mut_or_default::<Shown>(shown_id());
         if let Some(slot) = shown.sheets.get_mut(at) {
@@ -53,7 +95,11 @@ fn fill(ctx: &egui::Context, at: usize, sheet: Sheet) {
 
 pub fn sheets(ctx: &egui::Context) -> Vec<Sheet> {
     let pass = ctx.cumulative_pass_nr();
-    ctx.data(|data| data.get_temp::<Shown>(shown_id())).filter(|shown| shown.pass.saturating_add(1) >= pass).map(|shown| shown.sheets.into_iter().flatten().collect()).unwrap_or_default()
+    let live: Vec<Sheet> = ctx.data(|data| data.get_temp::<Shown>(shown_id())).filter(|shown| shown.pass.saturating_add(1) >= pass).map(|shown| shown.sheets.into_iter().flatten().collect()).unwrap_or_default();
+    let mut out = ghosts(ctx);
+    out.retain(|ghost| !live.iter().any(|sheet| sheet.id == ghost.id));
+    out.extend(live);
+    out
 }
 
 pub(super) fn uncovered(clip: egui::Rect, bounds: egui::Rect, cover: egui::Rect) -> egui::Rect {

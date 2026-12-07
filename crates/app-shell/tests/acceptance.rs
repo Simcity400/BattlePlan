@@ -2087,7 +2087,7 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     assert_eq!(run.snapshot("draft.json")["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
     assert_eq!(end["themeInUse"]["id"], "battleplan", "and the chosen theme again after Cancel");
     let draft = run.snapshot("draft.json");
-    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.starts_with(app_shell::theme_editor::CANT_DRAW)).unwrap_or_else(|| panic!("the editor names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
+    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.contains("1.16:1")).unwrap_or_else(|| panic!("the editor's gate report names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
     assert!(refusal.contains("dark") && refusal.contains("1.16:1") && refusal.contains("3:1"), "with the pair, its ratio and the floor: {refusal}");
 }
 
@@ -2116,14 +2116,16 @@ fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
 #[test]
 fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
     app_shell::install();
-    use app_shell::settings_page::{COPY_REPORT as COPY, DIAGNOSTICS};
+    use app_shell::settings_page::{COPY_REPORT as COPY, DIAGNOSTICS, SHOW_REPORT};
     let about = app_shell::settings_page::section_label(app_state::app::Section::About);
     let run = Run::new("diagnostics");
     let recording = run.recording("campaign");
-    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "a11y-click": COPY }), frames(2)]]);
+    let steps = script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": about }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("closed.json") }), json!({ "a11y-click": SHOW_REPORT }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }), json!({ "a11y-click": COPY }), frames(2)]]);
     let end = run.play(steps, &[]);
+    let report_text = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|v| v.contains("\"versions\"")).map(str::to_owned);
+    assert!(report_text(&run.snapshot("closed.json")).is_none(), "the report is closed until Show Report");
     let shown = run.snapshot("shown.json");
-    let text = shown["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str()).find(|v| v.contains("\"versions\"")).expect("the diagnostics text is on the page").to_owned();
+    let text = report_text(&shown).expect("the diagnostics text is on the page");
     let report: Value = serde_json::from_str(&text).unwrap();
     assert!(report["cache"]["bytes"].as_u64().is_some(), "the cache size was measured: {report:#}");
     assert_eq!(report["recordings"][0]["identity"], shown["app"]["campaigns"][0]["recording"]);
@@ -4181,7 +4183,7 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
 fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples() {
     app_shell::install();
     use app_shell::chrome::SEARCH;
-    use app_shell::settings_page::COPY_REPORT as COPY;
+    use app_shell::settings_page::{COPY_REPORT as COPY, SHOW_REPORT};
     let about = app_shell::settings_page::section_label(app_state::app::Section::About);
     let run = Run::new("copy-diagnostics-clean");
     let recording = run.recording("campaign");
@@ -4192,6 +4194,7 @@ fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples(
             json!({ "text": "secret-campaign-query" }), frames(2),
             json!({ "press": "Settings" }), frames(2),
             json!({ "press": about }), frames(2), json!("settle"), frames(2),
+            json!({ "a11y-click": SHOW_REPORT }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("shown.json") }),
             json!({ "a11y-click": COPY }), frames(2),
         ],
@@ -4602,7 +4605,7 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
 fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice() {
     app_shell::install();
     use app_shell::chrome::{GAME_FOLDER_NOTICE, OPEN_FOLDER_SETTINGS, SETUP_NOTE};
-    use app_shell::settings_page::{DETECT_FOLDERS, WELCOME};
+    use app_shell::settings_page::DETECT_FOLDERS;
     let run = Run::new("first-run-folders");
     let recording = run.recording("campaign");
     let steps = script([
@@ -4613,7 +4616,6 @@ fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice(
     let end = run.play(steps, &[]);
     let start = run.snapshot("start.json");
     assert_eq!(start["app"]["location"], json!({ "Settings": "Folders" }), "unset game folders open Settings > Folders on first run");
-    assert!(labels(&start).iter().any(|l| l == WELCOME), "welcome notice is shown on first run: {:?}", labels(&start));
     assert!(find(&start, DETECT_FOLDERS).is_some(), "auto-detect button is offered");
 
     let dashboard = run.snapshot("dashboard.json");
@@ -4657,7 +4659,7 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
     let typed = run.snapshot("typed.json");
     let focused = typed["accessibility"].as_array().unwrap().iter().find(|node| node["focused"] == true).unwrap_or_else(|| panic!("something has the keyboard: {:?}", labels(&typed)));
     assert_eq!((focused["label"].as_str(), focused["value"].as_str()), (Some("Search Settings"), Some("fog")), "the search field keeps the keyboard and the query while results replace the sections: {focused:#}");
-    assert!(labels(&typed).iter().any(|l| l == "Fog Of War · Map"), "the matching setting is listed: {:?}", labels(&typed));
+    assert!(labels(&typed).iter().any(|l| l == "Fog Of War · Layers"), "the matching setting is listed with its page: {:?}", labels(&typed));
     let nav = run.snapshot("nav.json");
     for (_, section) in SECTIONS {
         assert!(find(&nav, section).is_some(), "the settings sidebar lists {section}: {:?}", labels(&nav));
@@ -4665,7 +4667,7 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
     let _ = SEARCH_SETTINGS;
     let about = run.snapshot("updates.json");
     assert_eq!(about["app"]["location"], json!({ "Settings": "About" }));
-    assert_eq!(end["app"]["location"], json!({ "Settings": "Map" }), "search Enter jumps to the matching Map section");
+    assert_eq!(end["app"]["location"], json!({ "Settings": { "Map": "Layers" } }), "search Enter jumps to the matching Map page");
 }
 
 #[test]

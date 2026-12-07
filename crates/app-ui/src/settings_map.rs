@@ -210,9 +210,9 @@ fn frame_limit_row(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings
         let mut draft = if focused { ctx.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| saved.clone()) } else { saved.clone() };
         let response = m.boxed(Style { size: taffy::Size { width: length(c.settings_frame_limit_width), height: auto() }, ..build::row(0.0) }, |m| {
             let response = m.field(id, &mut draft, FRAME_LIMIT, NO_LIMIT, None);
-            m.overlay(|m| {
-                m.boxed(Style { justify_content: JustifyContent::FLEX_END, align_items: AlignItems::CENTER, padding: build::pad(c.field_pad_x, 0.0), size: taffy::Size { width: percent(1.0), height: percent(1.0) }, ..build::row(0.0) }, |m| m.text(FPS, TypeRole::Label, c.quiet_ink));
-            });
+            let unit = m.width(FPS, TypeRole::Label);
+            let left = c.settings_frame_limit_width - c.field_pad_x - unit;
+            m.boxed(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: auto() }, size: taffy::Size { width: length(unit), height: length(c.field_height) }, ..build::row(0.0) }, |m| m.text(FPS, TypeRole::Label, c.quiet_ink));
             response
         });
         if focused {
