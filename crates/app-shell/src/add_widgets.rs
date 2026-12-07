@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use app_state::app::{App, AppEvent};
-use app_state::layout::{Catalogue, OptionKind, Placement, PlacementId, PresetEntry, PresetId, TimeKind, ViewEntry, ViewRef};
+use app_state::layout::{Catalogue, Placement, PlacementId, PresetEntry, PresetId, ViewEntry, ViewRef};
 use app_state::pages::PagesEvent;
 use app_state::settings::{CatalogueLook, GalleryColumns};
 use egui::{Id, Sense, Vec2, WidgetInfo, WidgetType};
@@ -21,13 +21,12 @@ pub const SEARCH: &str = "Search";
 pub const ALL_WIDGETS: &str = "All Widgets";
 pub const ON_THIS_PAGE: &str = "On This Page";
 pub const NOT_IN_RECORDING: &str = "Not In This Recording";
-pub const ADD_TO_PAGE: &str = "Add To Page";
+pub const ADDED: &str = "Added";
+pub const BACK: &str = "Back";
 pub const VIEW: &str = "View";
 pub const READY_MADE: &str = "Ready-Made";
-pub const SEVERAL_COUNTRIES: &str = "Several Countries";
-pub const ONE_COUNTRY: &str = "One Country";
-pub const FOLLOWS_PLAYBACK: &str = "Follows Playback";
-pub const DATE_RANGES: &str = "Shows Date Ranges";
+pub const MEASURE_LINE: &str = "Measure:";
+pub const FIGURE_LINE: &str = "Figure:";
 pub const NOTHING_FOUND: &str = "No Widgets Match";
 pub const NOTHING_ON_PAGE: &str = "No Widgets On This Page Yet";
 pub const ADD: &str = "Add";
@@ -98,8 +97,26 @@ impl<'a> Card<'a> {
         crate::catalogue::find(&self.views[0].view).map_or_else(|| crate::catalogue::kind_icon(self.kind), crate::catalogue::view_icon)
     }
 
-    pub fn found(&self, query: &str) -> bool {
-        query.trim().is_empty() || !marks(self.title, query).is_empty() || self.views.iter().any(|entry| !marks(view_label(entry), query).is_empty())
+    pub fn found(&self, query: &str) -> Option<Found> {
+        if query.trim().is_empty() || !marks(self.title, query).is_empty() || self.views.iter().any(|entry| !marks(view_label(entry), query).is_empty()) {
+            return Some(Found::Named);
+        }
+        let names = crate::catalogue::names(self.kind)?;
+        let hits = |list: &[&'static str]| list.iter().copied().filter(|name| !marks(name, query).is_empty()).collect::<Vec<_>>();
+        let measures = hits(&names.measures);
+        if !measures.is_empty() {
+            return Some(Found::Measure(measures));
+        }
+        let figures = hits(&names.figures);
+        (!figures.is_empty()).then_some(Found::Figure(figures))
+    }
+
+    pub fn line(&self, found: Option<&Found>) -> (String, usize) {
+        match found {
+            Some(Found::Measure(names)) => matched_line(MEASURE_LINE, names),
+            Some(Found::Figure(names)) => matched_line(FIGURE_LINE, names),
+            Some(Found::Named) | None => (self.views_line(), 0),
+        }
     }
 
     pub fn views_line(&self) -> String {
@@ -110,6 +127,17 @@ impl<'a> Card<'a> {
         }
         line
     }
+}
+
+fn matched_line(head: &str, names: &[&str]) -> (String, usize) {
+    (format!("{head} {}", names.join(", ")), head.len() + 1)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    Named,
+    Measure(Vec<&'static str>),
+    Figure(Vec<&'static str>),
 }
 
 pub fn marks(text: &str, query: &str) -> Vec<Range<usize>> {
@@ -144,7 +172,7 @@ pub type Group<'c, 'a> = (&'a str, Vec<&'c Card<'a>>);
 
 pub fn listing<'c, 'a>(cards: &'c [Card<'a>], query: &str, filter: &Filter, placements: &[Placement]) -> Vec<Group<'c, 'a>> {
     let mut groups: Vec<Group<'c, 'a>> = Vec::new();
-    for card in cards.iter().filter(|card| card.found(query)) {
+    for card in cards.iter().filter(|card| card.found(query).is_some()) {
         let kept = match filter {
             Filter::All => true,
             Filter::OnPage => card.placed(placements) > 0,
@@ -176,22 +204,6 @@ pub fn crumb(query: &str, filter: &Filter) -> String {
 
 pub fn ready_made<'a>(catalogue: &'a Catalogue, kind: &str) -> Vec<&'a PresetEntry> {
     catalogue.presets.iter().filter(|preset| preset.view.kind == kind && !preset.options.is_empty()).collect()
-}
-
-pub fn tags(entry: &ViewEntry) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if entry.options.iter().any(|option| option.kind == OptionKind::Countries) {
-        out.push(SEVERAL_COUNTRIES);
-    } else if entry.options.iter().any(|option| option.kind == OptionKind::Country) {
-        out.push(ONE_COUNTRY);
-    }
-    if entry.times.contains(&TimeKind::Follow) {
-        out.push(FOLLOWS_PLAYBACK);
-    }
-    if entry.times.contains(&TimeKind::Range) {
-        out.push(DATE_RANGES);
-    }
-    out
 }
 
 pub fn addable(entry: &ViewEntry, unavailable: &BTreeMap<ViewRef, String>) -> bool {
@@ -230,6 +242,44 @@ struct Session {
     opened: BTreeSet<PlacementId>,
     added: Option<(String, f64)>,
     readied: Option<(PresetId, f64)>,
+    pane: Pane,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pane {
+    #[default]
+    List,
+    Details,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Escape {
+    Back,
+    Clear,
+    Close,
+}
+
+pub fn escape(pane: Pane, searching: bool) -> Escape {
+    match (pane, searching) {
+        (Pane::Details, _) => Escape::Back,
+        (Pane::List, true) => Escape::Clear,
+        (Pane::List, false) => Escape::Close,
+    }
+}
+
+pub fn clicked(pane: Pane, compact: bool) -> Pane {
+    if compact { Pane::Details } else { pane }
+}
+
+pub fn stepped(kinds: &[&str], selected: Option<&str>, down: bool) -> Option<usize> {
+    let last = kinds.len().checked_sub(1)?;
+    let at = selected.and_then(|kind| kinds.iter().position(|held| *held == kind));
+    let next = match (at, down) {
+        (None, _) => 0,
+        (Some(at), true) => (at + 1).min(last),
+        (Some(at), false) => at.saturating_sub(1),
+    };
+    (Some(next) != at).then_some(next)
 }
 
 fn pages(event: PagesEvent) -> Act {
@@ -352,12 +402,17 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     }
     let mut filter = session.filter.clone().unwrap_or(Filter::All);
     let searching = !query.trim().is_empty();
+    let matched: std::collections::HashMap<&str, Found> = all.iter().filter_map(|card| card.found(query).map(|found| (card.kind, found))).collect();
     let groups = listing(&all, query, &filter, placed);
     let shown: Vec<&Card<'_>> = groups.iter().flat_map(|(_, list)| list.iter().copied()).collect();
     let selected = chosen.and_then(|chosen| shown.iter().copied().find(|card| card.kind == chosen.kind)).or_else(|| shown.first().copied());
     let selected_view = selected.map(|card| card.view(chosen, unavailable));
-    let total = all.iter().filter(|card| card.found(query)).count();
-    let on_page = all.iter().filter(|card| card.found(query) && card.placed(placed) > 0).count();
+    let total = matched.len();
+    let on_page = all.iter().filter(|card| matched.contains_key(card.kind) && card.placed(placed) > 0).count();
+    let compact = !shape.details && !gallery;
+    if !compact || selected.is_none() {
+        session.pane = Pane::List;
+    }
     let added_kind = session.added.as_ref().filter(|(_, at)| flashing(Some(*at), now, kit.c.catalogue_added_ms)).map(|(kind, _)| kind.clone());
     let readied = session.readied.as_ref().filter(|(_, at)| flashing(Some(*at), now, kit.c.catalogue_added_ms)).map(|(preset, _)| preset.clone());
     if added_kind.is_some() || readied.is_some() {
@@ -371,9 +426,39 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     let mut flash: Option<String> = None;
     let mut ready_flash: Option<PresetId> = None;
     let mut chosen_look = look;
-    if searching && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        events.push(PagesEvent::Query(String::new()));
+    let card_key = |kind: &str| id.with(("card", kind));
+    match escape(session.pane, searching) {
+        Escape::Back if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) => session.pane = Pane::List,
+        Escape::Clear if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) => events.push(PagesEvent::Query(String::new())),
+        _ => {}
     }
+    if !gallery {
+        let kinds: Vec<&str> = shown.iter().map(|card| card.kind).collect();
+        if let Some(focused) = ctx.memory(egui::Memory::focused).filter(|focused| kinds.iter().any(|kind| card_key(kind) == *focused)) {
+            ctx.memory_mut(|memory| memory.set_focus_lock_filter(focused, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+        }
+        let down = ctx.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                Some(true)
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                Some(false)
+            } else {
+                None
+            }
+        });
+        if let Some(next) = down.and_then(|down| stepped(&kinds, selected.map(|card| card.kind), down)) {
+            let card = shown[next];
+            events.push(PagesEvent::Pick(card.first(unavailable).view.clone()));
+            if session.pane == Pane::List {
+                ctx.memory_mut(|memory| {
+                    memory.request_focus(card_key(card.kind));
+                    memory.move_focus(egui::FocusDirection::None);
+                });
+            }
+        }
+    }
+    let pane = session.pane;
+    let mut next_pane = pane;
 
     let config = crate::menu::Modal { id, label: TITLE, width: shape.size.x, height: Some(shape.size.y), radius: Some(kit.c.catalogue_radius) };
     let whole = Style { align_items: AlignItems::STRETCH, ..grow(row(0.0)) };
@@ -409,7 +494,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                         }
                     }
                     for category in categories {
-                        let count = all.iter().filter(|card| card.category == category && card.found(query)).count();
+                        let count = all.iter().filter(|card| card.category == category && matched.contains_key(card.kind)).count();
                         let active = matches!(&filter, Filter::Category(held) if held == category);
                         if rail_row(m, id.with(("rail", category)), crate::catalogue::category_icon(category), category, count, active, searching && count == 0).clicked() {
                             filter = Filter::Category(category.to_owned());
@@ -476,7 +561,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                                     m.boxed(Style { align_items: AlignItems::FLEX_START, ..row(c.catalogue_gallery_gap_x) }, |m| {
                                         for card in line {
                                             let ticked = added_kind.as_deref() == Some(card.kind);
-                                            if tile(m, id.with(("tile add", card.kind)), tile_key(card.kind), card, query, card.placed(placed), Vec2::new(width, preview), ticked, offer) {
+                                            if tile(m, id.with(("tile add", card.kind)), tile_key(card.kind), card, query, matched.get(card.kind), card.placed(placed), Vec2::new(width, preview), ticked, offer) {
                                                 events.push(PagesEvent::Add(card.first(unavailable).view.clone()));
                                                 flash = Some(card.kind.to_owned());
                                             }
@@ -490,44 +575,56 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                 return;
             }
             m.boxed(Style { size: Size { width: auto(), height: length(height) }, align_items: AlignItems::STRETCH, ..row(0.0) }, |m| {
-                let list = Style { size: Size { width: if shape.details { length(shape.list) } else { auto() }, height: auto() }, flex_grow: if shape.details { 0.0 } else { 1.0 }, flex_shrink: 0.0, ..column(0.0) };
-                m.boxed(list, |m| {
-                    m.scroll(id.with("cards"), height, |m| {
-                        let inner = Style { padding: taffy::Rect { left: length(c.catalogue_list_pad_left), right: length(c.catalogue_list_pad_right), top: length(c.catalogue_list_pad_y), bottom: length(c.catalogue_list_pad_y) }, ..column(c.catalogue_card_gap) };
-                        m.boxed(inner, |m| {
-                            empty(m);
-                            for (category, list) in &groups {
-                                if titled {
-                                    heading(m, category);
-                                }
-                                for card in list {
-                                    let is_selected = selected.is_some_and(|held| held.kind == card.kind);
-                                    let view = if is_selected { selected_view.unwrap_or_else(|| card.first(unavailable)) } else { card.first(unavailable) };
-                                    let ticked = added_kind.as_deref() == Some(card.kind);
-                                    let did = card_row(m, id.with(("card", card.kind)), card, query, is_selected, ticked, card.placed(placed), unavailable);
-                                    if did.picked && !is_selected {
-                                        events.push(PagesEvent::Pick(card.first(unavailable).view.clone()));
+                let in_place = compact && pane == Pane::Details;
+                if !in_place {
+                    let list = Style { size: Size { width: if shape.details { length(shape.list) } else { auto() }, height: auto() }, flex_grow: if shape.details { 0.0 } else { 1.0 }, flex_shrink: 0.0, ..column(0.0) };
+                    m.boxed(list, |m| {
+                        m.scroll(id.with("cards"), height, |m| {
+                            let inner = Style { padding: taffy::Rect { left: length(c.catalogue_list_pad_left), right: length(c.catalogue_list_pad_right), top: length(c.catalogue_list_pad_y), bottom: length(c.catalogue_list_pad_y) }, ..column(c.catalogue_card_gap) };
+                            m.boxed(inner, |m| {
+                                empty(m);
+                                for (category, list) in &groups {
+                                    if titled {
+                                        heading(m, category);
                                     }
-                                    if did.added && addable(view, unavailable) {
-                                        events.push(PagesEvent::Add(view.view.clone()));
-                                        flash = Some(card.kind.to_owned());
+                                    for card in list {
+                                        let is_selected = selected.is_some_and(|held| held.kind == card.kind);
+                                        let view = if is_selected { selected_view.unwrap_or_else(|| card.first(unavailable)) } else { card.first(unavailable) };
+                                        let ticked = added_kind.as_deref() == Some(card.kind);
+                                        let did = card_row(m, card_key(card.kind), card, query, matched.get(card.kind), is_selected, ticked, card.placed(placed), unavailable);
+                                        if did.picked && !is_selected {
+                                            events.push(PagesEvent::Pick(card.first(unavailable).view.clone()));
+                                        }
+                                        if did.picked {
+                                            next_pane = clicked(pane, compact);
+                                        }
+                                        if did.added && addable(view, unavailable) {
+                                            events.push(PagesEvent::Add(view.view.clone()));
+                                            flash = Some(card.kind.to_owned());
+                                        }
                                     }
                                 }
-                            }
+                            });
                         });
                     });
-                });
-                if shape.details {
+                }
+                if shape.details || in_place {
                     let details = Style { padding: pad(c.catalogue_details_pad, c.catalogue_details_pad), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), min_size: Size { width: length(0.0), height: auto() }, ..column(c.catalogue_details_gap) };
                     m.boxed(details, |m| {
-                        m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: auto(), top: length(0.0), bottom: length(0.0) }, size: Size { width: length(c.control_stroke), height: auto() }, ..Default::default() }, Kind::Rule);
-                        let width = shape.main - shape.list - c.catalogue_details_pad - c.catalogue_details_pad;
+                        if shape.details {
+                            m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: auto(), top: length(0.0), bottom: length(0.0) }, size: Size { width: length(c.control_stroke), height: auto() }, ..Default::default() }, Kind::Rule);
+                        }
+                        let width = if shape.details { shape.main - shape.list } else { shape.main } - c.catalogue_details_pad - c.catalogue_details_pad;
                         let tall = (width * c.catalogue_preview_ratio).min((height - c.catalogue_details_pad - c.catalogue_details_pad) * c.catalogue_preview_max_ratio).floor();
                         if let (Some(card), Some(view)) = (selected, selected_view) {
-                            let did = details_pane(m, id, preview_key, card, view, catalogue, offer, card.placed(placed), readied.as_ref(), Vec2::new(width, tall));
+                            let held = Held { placed: card.placed(placed), readied: readied.as_ref(), added: added_kind.as_deref() == Some(card.kind), back: in_place };
+                            let did = details_pane(m, id, preview_key, card, view, catalogue, offer, &held, Vec2::new(width, tall));
                             events.extend(did.events);
                             if did.added {
                                 flash = Some(card.kind.to_owned());
+                            }
+                            if did.back {
+                                next_pane = Pane::List;
                             }
                             ready_flash = did.readied;
                         }
@@ -547,7 +644,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                 }
             }
         }
-    } else if let (Some(view), Some(rect)) = (selected_view.filter(|view| shape.details && addable(view, unavailable) && !view.map), out.rect_of(preview_key)) {
+    } else if let (Some(view), Some(rect)) = (selected_view.filter(|view| (shape.details || pane == Pane::Details) && addable(view, unavailable) && !view.map), out.rect_of(preview_key)) {
         live.push(Preview { placement: crate::dashboard::preview(0), view: view.view.clone(), rect });
     }
     let pass = ctx.cumulative_pass_nr();
@@ -567,7 +664,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                     }
                 }
             }
-        } else if let (Some(_), Some(rect)) = (selected_view.filter(|view| shape.details && addable(view, unavailable) && view.map), out.rect_of(preview_key)) {
+        } else if let (Some(_), Some(rect)) = (selected_view.filter(|view| (shape.details || pane == Pane::Details) && addable(view, unavailable) && view.map), out.rect_of(preview_key)) {
             paint(rect, rect);
         }
     }
@@ -588,6 +685,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
         session.readied = Some((preset, now));
     }
     session.filter = Some(filter);
+    session.pane = next_pane;
     acts.extend(events.into_iter().map(pages));
     if close {
         if let Some(placement) = newest(&session.opened, placed) {
@@ -643,8 +741,8 @@ fn switch(m: &mut Menu<'_>, id: Id, faces: &[Face<'_>], selected: usize) -> Opti
     chosen
 }
 
-#[expect(clippy::too_many_arguments, reason = "a gallery tile draws its kind, the query marks, its page count and its preview slot")]
-fn tile(m: &mut Menu<'_>, id: Id, key: Id, card: &Card<'_>, query: &str, placed: usize, size: Vec2, ticked: bool, offer: &Offer<'_>) -> bool {
+#[expect(clippy::too_many_arguments, reason = "a gallery tile draws its kind, the query and what it matched, its page count and its preview slot")]
+fn tile(m: &mut Menu<'_>, id: Id, key: Id, card: &Card<'_>, query: &str, found: Option<&Found>, placed: usize, size: Vec2, ticked: bool, offer: &Offer<'_>) -> bool {
     let c = m.kit.c;
     let available = card.available(offer.unavailable);
     let still = offer.map.filter(|_| card.views[0].map);
@@ -663,9 +761,9 @@ fn tile(m: &mut Menu<'_>, id: Id, key: Id, card: &Card<'_>, query: &str, placed:
         }
         m.boxed(Style { padding: pad(c.catalogue_heading_pad_x, 0.0), ..row(c.catalogue_card_inner_gap) }, |m| {
             m.boxed(grow(column(c.catalogue_card_text_gap)), |m| {
-                marked(m, card.title, query, TypeRole::BodyStrong, c.overlay_ink, !available);
+                marked(m, card.title, query, 0, TypeRole::BodyStrong, c.overlay_ink, !available);
                 m.row(c.catalogue_card_sub_gap, |m| {
-                    m.label(&card.views_line(), TypeRole::Label, c.overlay_quiet_ink, false);
+                    sub_line(m, card, query, found);
                     if placed > 0 {
                         let note = if placed > 1 { format!("{ON_THIS_PAGE_SHORT} ×{placed}") } else { ON_THIS_PAGE_SHORT.to_owned() };
                         m.text(&note, TypeRole::LabelStrong, c.catalogue_mark_ink);
@@ -718,10 +816,10 @@ struct CardDid {
     added: bool,
 }
 
-fn marked(m: &mut Menu<'_>, text: &str, query: &str, role: TypeRole, ink: ColourRole, dim: bool) {
+fn marked(m: &mut Menu<'_>, text: &str, query: &str, from: usize, role: TypeRole, ink: ColourRole, dim: bool) {
     let c = m.kit.c;
     let space = (m.width("a a", role) - m.width("aa", role)).max(1.0);
-    let found = marks(text, query);
+    let found: Vec<Range<usize>> = marks(&text[from..], query).into_iter().map(|hit| hit.start + from..hit.end + from).collect();
     let mark_radius = m.kit.tokens.radius.get(c.catalogue_mark_radius);
     let wrap = Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(space), height: length(0.0) }, align_self: Some(AlignSelf::STRETCH), ..row(0.0) };
     m.boxed(wrap, |m| {
@@ -757,8 +855,8 @@ fn marked(m: &mut Menu<'_>, text: &str, query: &str, role: TypeRole, ink: Colour
     });
 }
 
-#[expect(clippy::too_many_arguments, reason = "one card draws its kind, the query marks, its page count and its live states")]
-fn card_row(m: &mut Menu<'_>, id: Id, card: &Card<'_>, query: &str, selected: bool, ticked: bool, placed: usize, unavailable: &BTreeMap<ViewRef, String>) -> CardDid {
+#[expect(clippy::too_many_arguments, reason = "one card draws its kind, the query and what it matched, its page count and its live states")]
+fn card_row(m: &mut Menu<'_>, id: Id, card: &Card<'_>, query: &str, found: Option<&Found>, selected: bool, ticked: bool, placed: usize, unavailable: &BTreeMap<ViewRef, String>) -> CardDid {
     let c = m.kit.c;
     let available = card.available(unavailable);
     let style = Style {
@@ -773,10 +871,10 @@ fn card_row(m: &mut Menu<'_>, id: Id, card: &Card<'_>, query: &str, selected: bo
         let tile = m.add(Style { size: sq(c.catalogue_glyph_tile_size, c.catalogue_glyph_tile_size), ..centred(row(0.0)) }, Kind::Shape { fill: Some(tile_band), line: None, radius: chip, corners: Corners::ROUND });
         m.inside(tile, |m| m.icon(card.glyph(), c.catalogue_glyph_size, if selected { c.primary_ink } else { c.overlay_quiet_ink }, !available));
         m.boxed(grow(column(c.catalogue_card_text_gap)), |m| {
-            marked(m, card.title, query, TypeRole::BodyStrong, c.overlay_ink, !available);
+            marked(m, card.title, query, 0, TypeRole::BodyStrong, c.overlay_ink, !available);
             m.row(c.catalogue_card_sub_gap, |m| {
                 if available {
-                    m.label(&card.views_line(), TypeRole::Label, c.overlay_quiet_ink, false);
+                    sub_line(m, card, query, found);
                     if placed > 0 {
                         let note = if placed > 1 { format!("{ON_THIS_PAGE_SHORT} ×{placed}") } else { ON_THIS_PAGE_SHORT.to_owned() };
                         m.text(&note, TypeRole::LabelStrong, c.catalogue_mark_ink);
@@ -807,34 +905,55 @@ fn card_row(m: &mut Menu<'_>, id: Id, card: &Card<'_>, query: &str, selected: bo
 
 pub const ON_THIS_PAGE_SHORT: &str = "On Page";
 
+fn sub_line(m: &mut Menu<'_>, card: &Card<'_>, query: &str, found: Option<&Found>) {
+    let c = m.kit.c;
+    let (line, from) = card.line(found);
+    if query.trim().is_empty() {
+        m.label(&line, TypeRole::Label, c.overlay_quiet_ink, false);
+    } else {
+        m.boxed(grow(column(0.0)), |m| marked(m, &line, query, from, TypeRole::Label, c.overlay_quiet_ink, false));
+    }
+}
+
 struct DetailsDid {
     events: Vec<PagesEvent>,
     added: bool,
     readied: Option<PresetId>,
+    back: bool,
+}
+
+struct Held<'a> {
+    placed: usize,
+    readied: Option<&'a PresetId>,
+    added: bool,
+    back: bool,
 }
 
 #[expect(clippy::too_many_arguments, reason = "the details pane shows one card's chosen view, its ready-mades and the preview slot the dashboard fills")]
-fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view: &ViewEntry, catalogue: &Catalogue, offer: &Offer<'_>, placed: usize, readied: Option<&PresetId>, preview: Vec2) -> DetailsDid {
+fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view: &ViewEntry, catalogue: &Catalogue, offer: &Offer<'_>, held: &Held<'_>, preview: Vec2) -> DetailsDid {
     let c = m.kit.c;
     let unavailable = offer.unavailable;
-    let mut did = DetailsDid { events: Vec::new(), added: false, readied: None };
+    let mut did = DetailsDid { events: Vec::new(), added: false, readied: None, back: false };
     let why = unavailable.get(&view.view);
     let still = offer.map.filter(|_| view.map && why.is_none());
     let control = m.kit.tokens.radius.get(c.control_radius);
     let slot = Style { size: sq(preview.x, preview.y), flex_shrink: 0.0, ..centred(column(c.catalogue_section_gap)) };
-    let at = m.keyed(preview_key, slot, Kind::Shape { fill: Some(c.row_hover_band), line: Some(c.control_line), radius: control, corners: Corners::ROUND });
-    m.inside(at, |m| {
+    if why.is_some() {
+        let at = m.keyed(preview_key, slot, Kind::Hatch { radius: control });
+        m.inside(at, |m| m.text(NOT_IN_RECORDING, TypeRole::LabelStrong, c.warning_ink));
+    } else {
+        let at = m.keyed(preview_key, slot, Kind::Shape { fill: Some(c.row_hover_band), line: Some(c.control_line), radius: control, corners: Corners::ROUND });
         if !matches!(still, Some(MapStill::Shown { .. })) {
-            m.icon(card.glyph(), c.catalogue_preview_glyph_size, c.overlay_quiet_ink, false);
+            m.inside(at, |m| m.icon(card.glyph(), c.catalogue_preview_glyph_size, c.overlay_quiet_ink, false));
         }
-        if why.is_some() {
-            m.text(NOT_IN_RECORDING, TypeRole::Label, c.warning_ink);
-        }
-    });
+    }
     if let Some(still) = still {
         m.note(&still.caption());
     }
     m.row(c.catalogue_title_gap, |m| {
+        if held.back && m.ghost(id.with("back"), Icon::ChevronLeft, BACK, false, c.button_small_height, c.popover_small_icon_size).clicked() {
+            did.back = true;
+        }
         m.text(card.title, c.heading_font, c.overlay_ink);
         m.text(card.category, TypeRole::Body, c.overlay_quiet_ink);
     });
@@ -858,7 +977,7 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
                 let usable = !unavailable.contains_key(&preset.view);
                 let style = Style { size: Size { width: auto(), height: length(c.catalogue_ready_height) }, padding: pad(c.catalogue_ready_pad_x, 0.0), ..row(c.menu_row_gap) };
                 let sense = if usable { Sense::click() } else { Sense::hover() };
-                let ticked = readied == Some(&preset.id);
+                let ticked = held.readied == Some(&preset.id);
                 let (response, ()) = m.hit(id.with(("ready", preset.id.0.as_str())), Look::Row { checked: false, danger: false }, sense, style, |m, _| {
                     m.label(&preset.title, TypeRole::Body, c.overlay_ink, !usable);
                     m.icon(if ticked { Icon::Check } else { Icon::Plus }, c.catalogue_ready_glyph_size, c.overlay_quiet_ink, !usable);
@@ -872,29 +991,20 @@ fn details_pane(m: &mut Menu<'_>, id: Id, preview_key: Id, card: &Card<'_>, view
             }
         });
     }
-    let shown_tags = tags(view);
-    if !shown_tags.is_empty() {
-        m.boxed(Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(c.catalogue_tag_gap), height: length(c.catalogue_tag_gap) }, ..row(0.0) }, |m| {
-            let round = f32::midpoint(c.catalogue_tag_height, 0.0);
-            for tag in shown_tags {
-                let at = m.add(Style { size: Size { width: auto(), height: length(c.catalogue_tag_height) }, padding: pad(c.catalogue_tag_pad_x, 0.0), ..centred(row(0.0)) }, Kind::Shape { fill: Some(c.row_selected_band), line: None, radius: round, corners: Corners::ROUND });
-                m.inside(at, |m| m.text(tag, TypeRole::Label, c.overlay_quiet_ink));
-            }
-        });
-    }
-    if let Some(why) = why {
-        m.note(why);
-    }
     m.filler();
     m.row(c.menu_row_gap, |m| {
-        let note = match placed {
-            0 => String::new(),
-            1 => ON_THIS_PAGE.to_owned(),
-            n => format!("{ON_THIS_PAGE} ×{n}"),
-        };
-        m.label(&note, TypeRole::Label, c.overlay_quiet_ink, false);
+        match (why, held.placed) {
+            (Some(why), _) => m.label(why, TypeRole::Label, c.warning_ink, false),
+            (None, 0) => m.label("", TypeRole::Label, c.overlay_quiet_ink, false),
+            (None, 1) => m.label(ON_THIS_PAGE, TypeRole::Label, c.overlay_quiet_ink, false),
+            (None, n) => m.label(&format!("{ON_THIS_PAGE} ×{n}"), TypeRole::Label, c.overlay_quiet_ink, false),
+        }
         let can = why.is_none();
-        let add = m.button_as(id.with("add"), ButtonKind::Primary, ButtonSize::Regular, Some(Icon::Plus), ADD_TO_PAGE, can);
+        let add = if held.added {
+            m.button_as(id.with("add"), ButtonKind::Secondary, ButtonSize::Regular, Some(Icon::Check), ADDED, can)
+        } else {
+            m.button_as(id.with("add"), ButtonKind::Primary, ButtonSize::Regular, Some(Icon::Plus), crate::arrange::ADD_WIDGET, can)
+        };
         if can && add.clicked() {
             did.events.push(PagesEvent::Add(view.view.clone()));
             did.added = true;
@@ -909,7 +1019,7 @@ mod tests {
 
     use app_state::layout::{PlacementId, ViewRef};
 
-    use super::{Filter, cards, crumb, headings, listing, marks, newest, ready_made, view_label};
+    use super::{Escape, Filter, Found, Pane, cards, clicked, crumb, escape, headings, listing, marks, newest, ready_made, stepped, view_label};
 
     #[test]
     fn the_catalogue_offers_one_card_per_widget_kind_with_its_views_in_order() {
@@ -942,7 +1052,8 @@ mod tests {
         let categories: Vec<&str> = found.iter().map(|(category, _)| *category).collect();
         let unique: BTreeSet<&str> = categories.iter().copied().collect();
         assert_eq!(categories.len(), unique.len(), "a category heads one group");
-        assert!(found.iter().flat_map(|(_, list)| list).all(|card| !marks(card.title, "casualt").is_empty() || card.views.iter().any(|entry| !marks(view_label(entry), "casualt").is_empty())));
+        assert!(found.iter().flat_map(|(_, list)| list).all(|card| card.found("casualt").is_some()));
+        assert!(found.iter().flat_map(|(_, list)| list).any(|card| card.found("casualt") == Some(Found::Named)), "a title or view label match is a plain match");
 
         let by_label = all.iter().find(|card| card.views.iter().any(|entry| view_label(entry) == "Butterfly") && marks(card.title, "butterfly").is_empty()).expect("a widget with a Butterfly view whose title doesn't say so");
         let hits = listing(&all, "BUTTER", &Filter::All, &[]);
@@ -953,10 +1064,54 @@ mod tests {
         assert_eq!(marks("Army Size", "a").len(), 1, "a match is counted once");
         assert!(marks("Army Size", "").is_empty());
         assert!(listing(&all, "zzzz", &Filter::All, &[]).is_empty());
+
+        let army = all.iter().find(|card| card.kind == "army-size").expect("army size is a widget");
+        assert!(marks(army.title, "manpower").is_empty() && army.views.iter().all(|entry| marks(view_label(entry), "manpower").is_empty()), "army size names no manpower in its title or views");
+        let measure = army.found("manpower");
+        assert_eq!(measure, Some(Found::Measure(vec!["Fielded Manpower"])), "a measure name finds its widget");
+        assert!(listing(&all, "manpower", &Filter::Category("Army".into()), &[]).iter().flat_map(|(_, list)| list).any(|card| card.kind == "army-size"));
+        let (line, from) = army.line(measure.as_ref());
+        assert_eq!((line.as_str(), &line[from..]), ("Measure: Fielded Manpower", "Fielded Manpower"), "the match takes the views line's place");
+        assert_eq!(marks(&line[from..], "manpower").first(), Some(&(8..16)));
+
+        let exiles = all.iter().find(|card| card.kind == "governments-in-exile").expect("governments in exile is a widget");
+        let figure = exiles.found("manpower cap");
+        assert_eq!(figure, Some(Found::Figure(vec!["Manpower Cap"])), "a figure name from the datasets it reads finds its widget");
+        assert_eq!(exiles.line(figure.as_ref()).0, "Figure: Manpower Cap");
+        assert_eq!(exiles.line(Some(&Found::Named)).0, exiles.views_line(), "a name or view match keeps the views line");
+        let names = crate::catalogue::names("governments-in-exile").expect("every kind is indexed");
+        assert!(names.figures.iter().all(|name| !name.contains('-') && name.chars().next().is_some_and(char::is_uppercase)), "figures are labels, never column keys: {:?}", names.figures);
         assert_eq!(crumb("casualt", &Filter::Category("Army".into())), "Results For “casualt”");
         assert_eq!(crumb("", &Filter::Category("Army".into())), "Army");
         assert!(!headings("", &Filter::Category("Army".into())), "browsing one category needs no heading");
         assert!(headings("casualt", &Filter::Category("Army".into())) && headings("", &Filter::All));
+    }
+
+    #[test]
+    fn up_and_down_move_the_selection_through_the_visible_list_across_category_headings() {
+        let catalogue = crate::catalogue::build();
+        let all = cards(&catalogue);
+        let groups = listing(&all, "", &Filter::All, &[]);
+        assert!(groups.len() > 1);
+        let kinds: Vec<&str> = groups.iter().flat_map(|(_, list)| list.iter().map(|card| card.kind)).collect();
+        let last_of_first = groups[0].1.last().unwrap().kind;
+        let at = kinds.iter().position(|kind| *kind == last_of_first).unwrap();
+        assert_eq!(stepped(&kinds, Some(last_of_first), true), Some(at + 1), "down crosses the heading into the next category");
+        assert_eq!(groups[1].1[0].kind, kinds[at + 1]);
+        assert_eq!(stepped(&kinds, Some(kinds[at + 1]), false), Some(at), "and up comes back");
+        assert_eq!(stepped(&kinds, Some(kinds[0]), false), None, "up wraps at neither end");
+        assert_eq!(stepped(&kinds, Some(kinds[kinds.len() - 1]), true), None, "nor does down");
+        assert_eq!(stepped(&kinds, None, true), Some(0));
+        assert_eq!(stepped(&[], None, true), None);
+    }
+
+    #[test]
+    fn in_a_compact_window_a_click_opens_the_details_in_place_and_back_or_esc_returns_to_the_list() {
+        assert_eq!(clicked(Pane::List, true), Pane::Details, "below the details width a click opens the details in place of the list");
+        assert_eq!(clicked(Pane::List, false), Pane::List, "a wide window keeps the list beside the details");
+        assert_eq!(escape(Pane::Details, true), Escape::Back, "Esc goes back to the list first, even while searching");
+        assert_eq!(escape(Pane::List, true), Escape::Clear);
+        assert_eq!(escape(Pane::List, false), Escape::Close);
     }
 
     #[test]

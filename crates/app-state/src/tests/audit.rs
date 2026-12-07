@@ -374,7 +374,7 @@ impl Oracle {
                         self.ledger.insert(shown, current);
                     }
                 }
-                AppEvent::Frames(_) | AppEvent::Pages(PagesEvent::AddBelow { .. }) if before.kind == "viewing" => {
+                AppEvent::Frames(_) | AppEvent::Pages(PagesEvent::Add(_) | PagesEvent::AddRooted { .. }) if before.kind == "viewing" => {
                     self.ledger.insert(shown, current);
                 }
                 AppEvent::Pages(PagesEvent::ResetPages) => self.ledger = ledger(app.pages().document()),

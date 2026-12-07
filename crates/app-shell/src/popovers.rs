@@ -8,9 +8,9 @@ use egui::{Id, Vec2, WidgetInfo, WidgetType};
 use scene_style::TypeRole;
 
 use crate::arrange::{
-    ADD_AS_WIDGET, ADD_BELOW, CANCEL, CHOICES, CLEAR_COUNTRIES, CLEAR_COUNTRY, CLOSE, CONFIRM_DELETE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
+    ADD_AS_WIDGET, CANCEL, CHOICES, CLEAR_COUNTRIES, CLEAR_COUNTRY, CLOSE, CONFIRM_DELETE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
     DELETE_PAGE, FOLLOW_HEADER, NAME, NOT_READ_YET, NOTHING_TO_CHOOSE, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, Spot,
-    TITLE, UNDO, ZOOM, editing, own_views, view_name,
+    TITLE, UNDO, ZOOM, editing, own_views,
 };
 use crate::components::{
     self as kit_ui, AnchorRect, ConfirmChoice, Confirmation, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, PopoverHeadingActions, Size,
@@ -820,13 +820,16 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     if let Some(zoom) = zoom_row(m, placement) {
         acts.push(set(Change::Zoom(zoom)));
     }
+    let export = editing(app).is_none();
+    if !export && drilled.is_none() {
+        return;
+    }
     m.separator();
     let buttons = Id::new(("widget buttons", id.0));
-    let (export, add_below_btn, rooted) = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.popover_gap) }, |m| {
-        let export = editing(app).is_none().then(|| m.button_as(buttons.with("export"), Kind::Secondary, Size::Small, Some(Icon::Upload), crate::export::dialog::EXPORT_WIDGET, true));
-        let below = m.button_as(buttons.with("below"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_BELOW, true);
+    let (export, rooted) = m.boxed(taffy::Style { padding: build::pad(c.menu_row_pad_x, c.menu_row_pad_y), ..build::row(c.popover_gap) }, |m| {
+        let export = export.then(|| m.button_as(buttons.with("export"), Kind::Secondary, Size::Small, Some(Icon::Upload), crate::export::dialog::EXPORT_WIDGET, true));
         let rooted = drilled.map(|_| m.button_as(buttons.with("rooted"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_AS_WIDGET, true));
-        (export, below, rooted)
+        (export, rooted)
     });
     if let (Some(button), Some((root, title))) = (rooted, drilled)
         && button.clicked()
@@ -841,23 +844,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             acts.push(Act::app(AppEvent::Export(app_state::export::ExportEvent::Drilled(Some(drill)))));
         }
         m.scope.close();
-    }
-    let add_below_id = Id::new(("add below menu", id.0));
-    if add_below_btn.clicked() {
-        kit_ui::popover_toggle(&ctx, add_below_id, Some(add_below_btn.id));
-    }
-    if kit_ui::popover_is_open(&ctx, add_below_id) {
-        let sub_config = PopoverConfig::new(add_below_id, AnchorRect::of(add_below_btn.rect), ADD_BELOW).align(PopoverAlign::Start).min_width(c.widget_menu_min_width).max_height(c.sub_popover_max_height).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(add_below_btn.id));
-        sub_popover(m, sub_config, |s| {
-            s.scroll(add_below_id.with("scroll"), c.sub_popover_scroll_height, |s| {
-                for other in &app.pages().catalogue().views {
-                    if s.item(&MenuItem::new(&view_name(other)).icon(crate::catalogue::icon(&other.view))).clicked() {
-                        acts.push(pages(PagesEvent::AddBelow { source: id, view: other.view.clone() }));
-                        s.scope.close();
-                    }
-                }
-            });
-        });
     }
 }
 

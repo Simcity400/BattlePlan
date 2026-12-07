@@ -265,9 +265,13 @@ fn pin_as_widget_succeeds_with_valid_history_for_following_and_pinned_states() {
     assert_eq!(follow_plan.time, TimeMode::Follow);
 
     let next_id = fresh_placement(pages.placements());
-    let effects = pages.step(PagesEvent::AddBelow { source: follow_plan.source, view: follow_plan.view.clone() }).effects();
+    let before = pages.placements().to_vec();
+    let effects = pages.step(PagesEvent::Add(follow_plan.view.clone())).effects();
     assert!(matches!(effects[..], [PagesEffect::Save(_)]));
-    let added = pages.placement(next_id).expect("new placement added below generals").clone();
+    let added = pages.placement(next_id).expect("the career widget is added").clone();
+    let size = pages.catalogue().default_cell(&follow_plan.view).unwrap();
+    assert_eq!(added.cell, app_state::layout::first_free(&before, size.w, size.h), "a pinned commander takes the first free slot, as every add");
+    assert_eq!(&pages.placements()[..before.len()], &before[..], "nothing else moves");
     let configured = configure_pinned(&added, &follow_plan);
     let changed = pages.step(PagesEvent::Change(next_id, Change::Settings(Box::new(configured)))).effects();
     assert!(matches!(changed[..], [PagesEffect::Save(_)]));
@@ -278,7 +282,7 @@ fn pin_as_widget_succeeds_with_valid_history_for_following_and_pinned_states() {
     let pinned_plan = plan_pin("202", false, 60, from, Some(&bound), Some((&rec, branch)), &pages).expect("valid pinned hour pins full history up to hour");
     assert_eq!(pinned_plan.time, TimeMode::Range { from: 0, to: 60 });
     let pinned_id = fresh_placement(pages.placements());
-    pages.step(PagesEvent::AddBelow { source: pinned_plan.source, view: pinned_plan.view.clone() });
+    pages.step(PagesEvent::Add(pinned_plan.view.clone()));
     let added_pinned = pages.placement(pinned_id).unwrap().clone();
     let configured_pinned = configure_pinned(&added_pinned, &pinned_plan);
     assert!(pages.step(PagesEvent::Change(pinned_id, Change::Settings(Box::new(configured_pinned)))).applied());
