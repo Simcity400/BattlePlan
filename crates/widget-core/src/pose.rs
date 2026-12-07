@@ -417,11 +417,13 @@ impl Pose {
             if !scene.hold_exit(g.slide.key) {
                 return false;
             }
-            let now = g.slid.step(&Slid::at(to, crate::out::UNSCALED), spring, dt);
+            let scale = leave.fit.map_or(crate::out::UNSCALED, |f| f.scale);
+            let now = g.slid.step(&Slid::at(to, scale), spring, dt);
             moved |= now != g.slid;
             g.slid = now;
             slid_to(scene, &g.slide, &now);
-            let arrived = (now.x.position - to.x).abs() < 1.0 && (now.y.position - to.y).abs() < 1.0;
+            let fitted = leave.fit.is_none_or(|f| f.rests(now.sx.position, now.sy.position));
+            let arrived = (now.x.position - to.x).abs() < 1.0 && (now.y.position - to.y).abs() < 1.0 && fitted;
             if arrived {
                 ended.push(g.slide.key);
             }
