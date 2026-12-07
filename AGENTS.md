@@ -49,8 +49,8 @@ The most common defect here is a change that works on the tested path and is mis
 
 ## Building and verifying
 
-- Build release only to run. Ship via Actions (ADR 0001). Before review run `cargo clippy -p <crate> --all-targets --no-deps`.
-- Use [Boat](docs/adr/0007-boat-build-image.md) only when the user asks.
+- Build release only to run. Ship via Actions (ADR 0001). Before review run `python tools/cargo.py clippy -p <crate> --all-targets --no-deps`.
+- Use Boat only on request or with overflow enabled.
 - CI runs suites. Merge on green `check` only. Just before pushing run `python tools/ci.py check` once. Checks go in `tools/ci.toml`.
 - Test behaviour that can break: format readers and writers, recovery, parsing of game and mod files, and the logic a bug fix changed. Leave out what the types already guarantee and tests that mirror the implementation.
 - Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.

@@ -1,21 +1,27 @@
 use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_bars::BarsModel;
 use widget_core::model::Valid;
 use widget_core::{Format, NumberFormat};
 
-use crate::bombing_totals::{ABSENT, BOMBING_TOTALS, DEALT_COL, TAKEN_COL, TOTAL_COL};
+use crate::bombing_totals::{ABSENT, BOMBING_TOTALS, DEALT_COL, TAKEN_COL};
 use crate::paired_bars::{self, PairedSpec};
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
+pub const RANK_BY: OptionSpec = OptionSpec {
+    name: "measure",
+    label: "Rank By",
+    kind: OptionKind::Choice { choices: &[("dealt", "Damage Inflicted"), ("taken", "Damage Suffered")], default: "dealt" },
+};
+
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, RANK_BY];
 const READS: &[Read] = &[Read { dataset: &BOMBING_TOTALS, params: &[] }];
 
 fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     let spec = PairedSpec {
         left_col: TAKEN_COL.key,
         right_col: DEALT_COL.key,
-        rank_col: TOTAL_COL.key,
+        rank_col: if options.choice(RANK_BY.name) == "taken" { TAKEN_COL.key } else { DEALT_COL.key },
         left_label: TAKEN_COL.label,
         right_label: DEALT_COL.label,
         unit: "Building Levels",
