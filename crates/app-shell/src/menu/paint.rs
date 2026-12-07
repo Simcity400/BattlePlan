@@ -388,7 +388,7 @@ impl Painter<'_> {
                     let hatch = scene_marks::Hatch { pitch: c.picker_hatch_pitch * self.s, width: c.picker_hatch_stroke * self.s, radius: radius * self.s, line: at.ink(ColourRole::MissingHatch), ground: at.ink(ColourRole::MissingFill) };
                     out.b.hatch(key, rect, &hatch);
                 }
-                Kind::Rule => out.b.rect(key, rect, &RectStyle::fill(at.ink(c.divider_line))),
+                Kind::Rule => out.b.rect(key, crate::style::divider(rect, self.cx.hairline()), &RectStyle::fill(at.ink(c.divider_line))),
                 Kind::Switch { on, live } => at.switch(&mut out.b, key, rect, *on, *live),
                 Kind::Field { placeholder, empty } => {
                     if *empty && !placeholder.is_empty() {
