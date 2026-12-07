@@ -398,7 +398,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), spot.drilled.as_ref(), &folded(spot, placement), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), &folded(spot, placement), acts, &set),
             Popover::View => view_menu(m, placement, acts, &set),
             Popover::Countries => countries(m, placement, entry, chooser, acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -720,7 +720,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, folded: &[Popover], acts
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, drilled: Option<&(Vec<String>, String)>, folded: &[Popover], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[std::sync::Arc<str>]), folded: &[Popover], acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -737,7 +737,8 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     m.separator();
     folded_rows(m, placement, folded, acts);
-    let chosen = with_path(&placement.options, drilled, &placement.root);
+    let mut chosen = with_path(&placement.options, drilled, &placement.root);
+    chosen.extend(held.iter().map(|option| (option.to_string(), OptionValue::Choice(String::new()))));
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
     let (show, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::SHOW.contains(&option.name.as_str()));
     if !show.is_empty() {
@@ -1979,6 +1980,7 @@ pub(crate) mod tests {
             title: "Factories".to_owned(),
             rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), Vec2::new(400.0, 300.0)),
             drilled: None,
+            held: Vec::new(),
             controls: SpotControls {
                 grip: None,
                 menu: Some(menu),

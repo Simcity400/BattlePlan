@@ -635,6 +635,10 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn held_options(&self) -> Vec<std::sync::Arc<str>> {
+        self.drillable().map(|d| d.held.clone()).unwrap_or_default()
+    }
+
     pub fn root_title(&self) -> Option<String> {
         self.drilling.root_title(self.drillable())
     }

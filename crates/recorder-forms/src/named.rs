@@ -282,7 +282,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(
         naming("production.produced-models", country(country_or_model, PRODUCED_MODEL, Part::Last, When::Asked, true), PRODUCED_MODEL),
         Some(dataset::NAME.key),
-        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key", "type-key"],
+        &[dataset::NAME.key, "type-name", "factory", "category", "category-art", "category-key", "type-key", "reworks"],
         native_production::detail::produced::named,
     ),
 ];

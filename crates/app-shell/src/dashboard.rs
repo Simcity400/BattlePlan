@@ -895,6 +895,10 @@ impl Dashboard {
         self.hosted(at)?.drilled()
     }
 
+    pub fn held(&self, at: usize) -> Vec<std::sync::Arc<str>> {
+        self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
+    }
+
     pub fn table_menu(&self, at: usize) -> Option<widget_table::Menu> {
         let panel = self.table_panel(at)?;
         Some(widget_table::Menu::of(panel.model()?, panel.state()))
