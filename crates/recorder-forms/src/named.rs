@@ -197,14 +197,14 @@ pub const NAMINGS: &[Naming] = &[
         native_land::division_choices::named,
     ),
     resolved(naming("land.leader-command-names", None, COMMAND), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_commands::named),
-    resolved(naming("politics.focus", None, FOCUS), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_politics::focus::named),
+    varying(naming("politics.focus", None, FOCUS), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_politics::focus::named),
     resolved(
         naming("politics.idea-names", None, IDEA),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
         native_politics::ideas::named,
     ),
-    resolved(
+    varying(
         naming("politics.active-ideas", None, IDEA),
         Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
