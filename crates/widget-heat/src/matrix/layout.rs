@@ -386,7 +386,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
     let width = fits(body.width());
-    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::lines(legend, width, 2, st.legend_step_width, cx) as f32 };
+    let legend_h = if legend.is_empty() { 0.0 } else { st.legend_height * legend::lines(legend, width, 1 + 1, st.legend_step_width, cx) as f32 };
     let top = (body.y0 + legend_h).min(body.y1);
     let band_h = if sums.group_cols { st.group_band_height } else { 0.0 };
     let flags = sums.flags();
@@ -737,7 +737,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         let t = cx.fit_whole(&mg.header, st.head_font, fits(r.width() - st.pad));
         (r.x1 - t.width, t)
     });
-    let legend_marks = geo.legend.map(|r| legend::place(&legend, r, 2, st.legend_step_width, st.legend_ramp_radius, cx)).unwrap_or_default();
+    let legend_marks = geo.legend.map(|r| legend::place(&legend, r, 1 + 1, st.legend_step_width, st.legend_ramp_radius, cx)).unwrap_or_default();
     let ctx = Context { geo, cols };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());
