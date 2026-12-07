@@ -492,7 +492,7 @@ if (Test-Path -LiteralPath $runDir) {
             throw "Refusing -Force deletion through junction or symbolic link: $($entry.FullName)"
         }
     }
-    $nestedReparse = Get-ChildItem -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue |
+    $nestedReparse = Get-ChildItem -LiteralPath $runDir -Recurse -Force -ErrorAction Stop |
         Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
         Select-Object -First 1
     if ($nestedReparse) {
