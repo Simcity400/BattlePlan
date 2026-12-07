@@ -48,6 +48,11 @@ impl Family for Bars {
                 ListEvent::Activate(BarTarget::Head(head)) => {
                     sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort }, head);
                 }
+                ListEvent::Activate(BarTarget::Part(_, part)) if drill_of(model, &part).is_some() => {
+                    if let Some(into) = drill_of(model, &part) {
+                        intents.push(Intent::Drill(into.clone()));
+                    }
+                }
                 ListEvent::Activate(target) => {
                     let Some(row) = target.row() else { continue };
                     let Some(i) = model.rows.position(row) else { continue };
@@ -67,6 +72,14 @@ impl Family for Bars {
             }
         }
         (BarsState { list, sort }, intents)
+    }
+
+    fn total(model: &BarsModel) -> Option<&widget_core::frame::Total> {
+        model.spec.0.total.as_ref()
+    }
+
+    fn drillable(model: &BarsModel) -> Option<&widget_core::Drillable> {
+        model.spec.0.drill.as_ref()
     }
 
     fn hover(state: &BarsState) -> Option<BarTarget> {
@@ -118,6 +131,11 @@ impl Family for Bars {
             .chain(info)
             .collect()
     }
+}
+
+fn drill_of<'m>(model: &'m BarsModel, part: &str) -> Option<&'m widget_core::drill::Into> {
+    let drill = model.spec.0.drill.as_ref()?;
+    drill.part(part).or_else(|| part.strip_prefix(crate::model::col::PART).and_then(|key| drill.part(key)))
 }
 
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {

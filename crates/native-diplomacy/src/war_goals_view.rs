@@ -18,6 +18,8 @@ pub const PAUSED_NO_DATE: &str = "A paused justification has no completion date"
 pub const COST_NOT_RECORDED: &str = "The justification cost was not recorded";
 pub const PROGRESS_UNREAD: &str = "Justification progress was not recorded";
 pub const PAUSE_UNREAD: &str = "Whether the justification is paused was not recorded";
+pub const NEVER_EXPIRES: &str = "Never expires";
+pub const NO_COMPLETION_DATE: &str = "No completion date";
 
 pub const NAMES: OptionSpec = OptionSpec { name: "targetNames", label: "Show Names", kind: OptionKind::Toggle { default: false } };
 
@@ -133,9 +135,11 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         }
         let justified = justified(&value(&row[c.progress]), &value(&row[c.cost]));
         let paused = whole(&value(&row[c.paused]));
-        let completion = whole(&value(&row[c.completion])).ok().and_then(|hour| i32::try_from(hour).ok());
+        let completes = value(&row[c.completion]);
+        let completion = whole(&completes).ok().and_then(|hour| i32::try_from(hour).ok());
         let figure = match (&paused, completion) {
             (Ok(0), Some(completion)) => known(&days(days_left(completion, hour))),
+            (Ok(0), None) if matches!(completes, Value::NotApplicable(_)) => known(NO_COMPLETION_DATE),
             (Ok(0), None) => missing(COST_NOT_RECORDED),
             (Ok(_), _) => missing(PAUSED_NO_DATE),
             (Err(why), _) => missing(why.as_deref().unwrap_or(PAUSE_UNREAD)),
@@ -155,6 +159,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             GoalState::Unknown => item.figure("State", missing(why.as_deref().unwrap_or(WAR_UNREAD))),
             GoalState::Ready => match whole(&expires).ok().and_then(|hour| i32::try_from(hour).ok()) {
                 Some(at) => item.figure("Expiry", known(&format!("Expires {}", format_day(at)))),
+                None if matches!(expires, Value::NotApplicable(_)) => item.figure("Expiry", known(NEVER_EXPIRES)),
                 None => item.figure("Expiry", missing(expires.reason().map_or(crate::war_goals::NO_EXPIRY, |why| why.as_str()))),
             },
             GoalState::Expired => match whole(&expires).ok().and_then(|hour| i32::try_from(hour).ok()) {

@@ -21,12 +21,12 @@ pub fn height(c: &Cx<'_, '_>, d: &Detail, _width: f32, room: f32, alone: bool) -
     let st = &c.cx.styles.breakdown;
     let want = match d {
         Detail::Table(t) => {
-            let note = if t.note.is_some() { st.detail_row_height * 0.8 } else { 0.0 };
+            let note = if t.note.is_some() { st.detail_row_height * st.detail_note_ratio } else { 0.0 };
             st.detail_gap + st.detail_head_height + st.detail_row_height * t.rows.len().max(1) as f32 + note
         }
         Detail::Pair(_) => st.detail_gap + st.detail_head_height + st.pair_height,
     };
-    if alone { room } else { want.min(room * 0.5) }
+    if alone { room } else { want.min(room * st.detail_room_ratio) }
 }
 
 fn cell_text(c: &Cx<'_, '_>, cell: &DetailCell) -> (String, bool) {
@@ -47,7 +47,7 @@ fn cell_text(c: &Cx<'_, '_>, cell: &DetailCell) -> (String, bool) {
             (format!("{x} / {y}"), mx && my)
         }
         DetailCell::Efficiency(v) => match v.measured() {
-            Some(f) => (format!("{:.0}%", (f.approx_f64() * 100.0).clamp(0.0, 999.0)), false),
+            Some(f) => (widget_core::format::format_whole_percent(f.approx_f64()), false),
             None => (facts::NOT_RECORDED.to_owned(), true),
         },
     }
@@ -59,7 +59,7 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
     let ink = Ink::of(cx);
     let k = |s: &'static str| Key::of(("breakdown", "detail", s));
     let top = rect.y0 + st.detail_gap;
-    marks.push(Mark::Line { key: k("rule"), from: scene_marks::Point::new(rect.x0, top - st.detail_gap * 0.5), to: scene_marks::Point::new(rect.x1, top - st.detail_gap * 0.5), width: cx.hairline(), colour: cx.ink(st.rule) });
+    marks.push(Mark::Line { key: k("rule"), from: scene_marks::Point::new(rect.x0, top - f32::midpoint(st.detail_gap, 0.0)), to: scene_marks::Point::new(rect.x1, top - f32::midpoint(st.detail_gap, 0.0)), width: cx.hairline(), colour: cx.ink(st.rule) });
     let ncols = t.columns.len();
     if ncols == 0 {
         return;
@@ -71,7 +71,7 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
     }
     for (row, cells) in texts.iter().zip(&t.rows) {
         for (i, ((text, _), cell)) in row.iter().zip(cells).enumerate().take(ncols) {
-            let extra = if matches!(cell, DetailCell::Efficiency(_)) { st.efficiency_width + 4.0 } else { 0.0 };
+            let extra = if matches!(cell, DetailCell::Efficiency(_)) { st.efficiency_width + st.efficiency_gap } else { 0.0 };
             let unit = t.columns[i].unit.as_deref().map_or(0.0, |u| cx.text.width(&format!(" {u}"), &cx.ty(st.detail_figure_font)));
             widths[i] = widths[i].max(cx.text.width(text, &cx.ty(st.detail_figure_font)) + extra + unit);
         }
@@ -83,7 +83,7 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
         let w = widths[i];
         xs[i] = (right - w, right);
         right -= w + gap;
-        if right < rect.x0 + st.name_min * 2.0 {
+        if right < rect.x0 + st.detail_name_min {
             break;
         }
     }
@@ -103,7 +103,7 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
     let mut y = top + head_h;
     let row_h = st.detail_row_height;
     for (r, (row, cells)) in texts.iter().zip(&t.rows).enumerate() {
-        if y + row_h > rect.y1 + 0.5 {
+        if y + row_h > rect.y1 + st.fit_slack {
             break;
         }
         for (i, ((text, missing), cell)) in row.iter().zip(cells).enumerate().take(ncols) {
@@ -122,7 +122,7 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
             {
                 let bw = st.efficiency_width;
                 let bh = st.efficiency_height;
-                let bx = tx - bw - 4.0;
+                let bx = tx - bw - st.efficiency_gap;
                 let by = (y + f32::midpoint(row_h, 0.0) - f32::midpoint(bh, 0.0)).round();
                 let frac = (f.approx_f64() as f32).clamp(0.0, 1.0);
                 marks.push(Mark::Fill { key: k("eff track").child(r), rect: Rect::from_size(bx, by, bw, bh), colour: cx.ink(st.track_ground), radius: bh, corners: Corners::ROUND });
@@ -133,10 +133,10 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
         y += row_h;
     }
     if let Some(note) = &t.note
-        && y + row_h * 0.8 <= rect.y1 + 0.5
+        && y + row_h * st.detail_note_ratio <= rect.y1 + st.fit_slack
     {
         let n = cx.fit_label(note, st.foot_font, rect.width());
-        marks.push(text_mark(k("note"), rect.x0, y, row_h * 0.8, n, ink.tertiary));
+        marks.push(text_mark(k("note"), rect.x0, y, row_h * st.detail_note_ratio, n, ink.tertiary));
     }
 }
 
@@ -167,19 +167,19 @@ fn pair(c: &Cx<'_, '_>, p: &Pair, rect: Rect, marks: &mut Vec<Mark>) {
     };
     let tf = cx.shape(&fig(&p.taken), st.detail_figure_font, None);
     let df = cx.shape(&fig(&p.dealt), st.detail_figure_font, None);
-    let half = (centre - rect.x0 - tf.width - 6.0).min(plot_x1 - centre - df.width - 6.0).max(0.0);
+    let half = (centre - rect.x0 - tf.width - st.pair_figure_gap).min(plot_x1 - centre - df.width - st.pair_figure_gap).max(0.0);
     let bh = st.pair_bar_height;
     let by = (y + f32::midpoint(row, 0.0) - f32::midpoint(bh, 0.0)).round();
     if most > 0.0 {
         if let Some(t) = taken {
             let w = (t / most) as f32 * half;
-            marks.push(Mark::Fill { key: k("left"), rect: Rect::new(centre - w, by, centre, by + bh), colour: cx.ink(st.left_mark), radius: 2.0, corners: Corners::ROUND_LEFT });
-            marks.push(text_mark(k("left figure"), centre - w - 6.0 - tf.width, y, row, tf, ink.primary));
+            marks.push(Mark::Fill { key: k("left"), rect: Rect::new(centre - w, by, centre, by + bh), colour: cx.ink(st.left_mark), radius: st.swatch_radius, corners: Corners::ROUND_LEFT });
+            marks.push(text_mark(k("left figure"), centre - w - st.pair_figure_gap - tf.width, y, row, tf, ink.primary));
         }
         if let Some(d) = dealt {
             let w = (d / most) as f32 * half;
-            marks.push(Mark::Fill { key: k("right"), rect: Rect::new(centre, by, centre + w, by + bh), colour: cx.ink(st.right_mark), radius: 2.0, corners: Corners::ROUND_RIGHT });
-            marks.push(text_mark(k("right figure"), centre + w + 6.0, y, row, df, ink.primary));
+            marks.push(Mark::Fill { key: k("right"), rect: Rect::new(centre, by, centre + w, by + bh), colour: cx.ink(st.right_mark), radius: st.swatch_radius, corners: Corners::ROUND_RIGHT });
+            marks.push(text_mark(k("right figure"), centre + w + st.pair_figure_gap, y, row, df, ink.primary));
         }
     }
     let (text, colour) = match (taken, dealt) {
@@ -208,7 +208,7 @@ pub fn heights(c: &Cx<'_, '_>, ds: &[&Detail], width: f32, room: f32, alone: boo
         return 0.0;
     }
     let want: f32 = ds.iter().map(|d| height(c, d, width, f32::INFINITY, false)).sum();
-    if alone { room } else { want.min(room * 0.5) }
+    if alone { room } else { want.min(room * c.cx.styles.breakdown.detail_room_ratio) }
 }
 
 pub fn draw(c: &Cx<'_, '_>, ds: &[&Detail], rect: Rect, marks: &mut Vec<Mark>) {

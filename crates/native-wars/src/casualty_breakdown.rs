@@ -74,6 +74,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const WAR_UNREAD: &str = "~unread";
 pub const WAR_NOT_READ: &str = "~war:not-read";
+const WAR_BUCKET: &str = "~war:";
 pub const OWN_PREFIX: &str = "own:";
 pub const OWN_WAR: &str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies.";
 const OWN_UNNAMED: &str = "The game names a war only in the recording country's war overview, and this war is not in it";
@@ -1166,18 +1167,18 @@ struct WarPart {
     children: Vec<ChildEntry>,
 }
 
-fn enemies_name(children: &[ChildEntry]) -> TextValue {
+fn enemies_name(children: &[ChildEntry], unnamed: &str) -> TextValue {
     let named: Vec<&ChildEntry> = children.iter().take(2).collect();
     let label = |child: &ChildEntry| child.name.text().map_or_else(|| child.key.clone(), |text| text.as_str().to_owned());
     let text = match (named.as_slice(), children.len()) {
-        ([], _) => return TextValue::NotRecorded(reason(OWN_UNNAMED)),
+        ([], _) => return TextValue::NotRecorded(reason(unnamed)),
         ([one], _) => format!("War With {}", label(one)),
         ([a, b], 2) => format!("War With {} And {}", label(a), label(b)),
         ([a, b], 3) => format!("War With {}, {} And 1 Other", label(a), label(b)),
         ([a, b], all) => format!("War With {}, {} And {} Others", label(a), label(b), all - 2),
         _ => unreachable!("at most two enemies are named"),
     };
-    let Ok(text) = Text::new(text) else { return TextValue::NotRecorded(reason(OWN_UNNAMED)) };
+    let Ok(text) = Text::new(text) else { return TextValue::NotRecorded(reason(unnamed)) };
     let unsure = named.iter().find_map(|child| match &child.name {
         TextValue::Known(_) => None,
         TextValue::Partial { reason: why, .. } | TextValue::NotRecorded(why) => Some(why.clone()),
@@ -1241,9 +1242,9 @@ pub(crate) fn pair_wars(beside: &Beside<'_>) -> HashMap<(String, String), Vec<Pa
         let name = if war.starts_with('~') {
             t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)))
         } else if war.starts_with(OWN_PREFIX) {
-            enemies_name(&kids)
+            enemies_name(&kids, OWN_UNNAMED)
         } else {
-            labels.get(&war).cloned().unwrap_or_else(|| enemies_name(&kids))
+            labels.get(&war).cloned().unwrap_or_else(|| enemies_name(&kids, NO_WAR_LABEL))
         };
         let name = named_text(&name, &war);
         for kid in kids {
@@ -1344,15 +1345,15 @@ fn by_war(tag: &str, state: &State, beside: &Beside<'_>, pairs: &Pairs) -> Resul
         let neutral = war_key.starts_with('~');
         let mut children = children_by_war.remove(&war_key).unwrap_or_default();
         children.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
-        let name = if neutral {
+        let name = if war_key.starts_with(WAR_BUCKET) {
+            enemies_name(&children, NO_WAR_LABEL)
+        } else if neutral {
             t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)))
         } else if war_key.starts_with(OWN_PREFIX) {
-            enemies_name(&children)
+            enemies_name(&children, OWN_UNNAMED)
         } else {
-            match &war_labels {
-                Ok(map) => map.get(&war_key).cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_WAR_LABEL))),
-                Err(why) => TextValue::NotRecorded(reason(why)),
-            }
+            let labelled = war_labels.as_ref().ok().and_then(|map| map.get(&war_key)).filter(|label| label.text().is_some()).cloned();
+            labelled.unwrap_or_else(|| enemies_name(&children, war_labels.as_ref().err().map_or(NO_WAR_LABEL, String::as_str)))
         };
         let value = t.cell(row, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(COUNTER_NOT_RECORDED)));
         let note = cell_text(t, row, comp_col).map(str::to_owned);

@@ -171,11 +171,11 @@ fn named_cells(facts: &Facts, key: &NameKey) -> Option<(Vec<Cell>, Categorised)>
     })
 }
 
-fn type_category(definitions: &Definitions, spelling: &str) -> Result<Option<Category>, String> {
+pub(crate) fn type_category(definitions: &Definitions, spelling: &str) -> Result<Option<Category>, String> {
     definitions.equipment_category(spelling).and_then(|token| Category::of_type(token.as_deref(), false))
 }
 
-fn category_cells(names: &Names, category: Option<&Result<Option<Category>, String>>) -> [Cell; 4] {
+pub(crate) fn category_cells(names: &Names, category: Option<&Result<Option<Category>, String>>) -> [Cell; 4] {
     category.map_or([Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty], |category| categories::cells(names, category))
 }
 
