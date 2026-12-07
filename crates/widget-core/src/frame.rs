@@ -578,7 +578,7 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
         let rect = Rect::from_size(cursor + header_gap, (header.centre().y - f32::midpoint(f.control_height, 0.0)).round(), w, f.control_height).round();
         cursor = rect.x1;
         let look = match form {
-            Form::Full => Look::Chip { text: Some(cx.shape(label, TypeRole::Ui, Some((w - m.measure_chrome()).max(0.0) + 0.5))), flag: None, chevron: true, mark: None, glyph: None, date: None },
+            Form::Full => Look::Chip { text: Some(cx.shape(label, TypeRole::Ui, Some((w - m.measure_chrome()).max(0.0) + f.fit_slack))), flag: None, chevron: true, mark: None, glyph: None, date: None },
             Form::Compact | Form::Icon => {
                 let glyph = Rect::from_size(rect.x0 + f.measure_pad_x, (rect.centre().y - f32::midpoint(f.chip_icon_size, 0.0)).round(), f.chip_icon_size, f.chip_icon_size);
                 Look::Chip { text: None, flag: None, chevron: true, mark: None, glyph: Some((glyph, Icon::Sliders)), date: None }

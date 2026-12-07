@@ -25,21 +25,7 @@ pub fn unnamed(t: &TextValue) -> Option<&str> {
 }
 
 pub fn share_text(share: f64) -> String {
-    let pct = share * 100.0;
-    if pct <= 0.0 {
-        "0%".to_owned()
-    } else if pct >= 99.995 {
-        "100%".to_owned()
-    } else if pct >= 99.5 {
-        ">99%".to_owned()
-    } else if pct >= 10.0 {
-        format!("{}%", pct.round().min(99.0))
-    } else if pct >= 1.0 {
-        let tenths = (pct * 10.0).round() / 10.0;
-        if tenths >= 10.0 { "10%".to_owned() } else { format!("{tenths:.1}%") }
-    } else {
-        "<1%".to_owned()
-    }
+    widget_core::format::format_part_share(share)
 }
 
 pub fn figure(v: &Value, format: &Format, compact: bool) -> Formatted {

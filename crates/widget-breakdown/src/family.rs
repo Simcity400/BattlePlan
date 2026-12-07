@@ -353,8 +353,8 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             let mut own: Vec<&Shown> = s.own.iter().filter(|o| o.amount.is_some()).collect();
             own.sort_by(|a, b| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0)));
-            let more = own.len().saturating_sub(5);
-            for (n, o) in own.into_iter().take(5).enumerate() {
+            let more = own.len().saturating_sub(layout.tip_parts);
+            for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
                 let f = facts::figure(&o.value, &spec.format, false);
                 let mut row = TipRow::of(o.name.clone(), &f);
                 row.indent = true;
