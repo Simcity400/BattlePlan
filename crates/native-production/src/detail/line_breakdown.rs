@@ -11,8 +11,8 @@ use game_model::production_detail::{
     encode_line_modifiers,
 };
 use replay_data::rows::{ProductionModifierTree, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Text, TextValue};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Text, TextValue};
 
 use crate::organisations::{OrgColumns, lookup_organisation, stirred};
 

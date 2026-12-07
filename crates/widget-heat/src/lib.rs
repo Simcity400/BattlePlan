@@ -1,8 +1,8 @@
 mod lanes;
 mod legend;
 mod matrix;
-mod scale;
-mod span;
+
+pub(crate) use widget_models::heat::{scale, span};
 
 #[cfg(test)]
 mod kit_tests;
@@ -27,10 +27,6 @@ pub(crate) mod work {
 
 pub use lanes::family::{HeatLanes, ORDER, PICKS};
 pub use lanes::layout::{Drag, LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedTile, Size, TileLook};
-pub use lanes::model::{Gap, LaneHead, LanesBuilder, LanesDelta, LanesModel, LanesSpec, Run, Score, Tile};
-pub use matrix::facts::cell_tips;
 pub use matrix::family::{HeatMatrix, ORDER as MATRIX_ORDER, SHOWN as MATRIX_SHOWN};
 pub use matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedCell, PlacedRow};
-pub use matrix::model::{Entry, Head, MatrixBuilder, MatrixDelta, MatrixModel, MatrixSpec, Part, TipFact};
-pub use scale::{Category, Ramp, Range, Scale};
-pub use span::Span;
+pub use widget_models::heat::{Category, Entry, Gap, Head, LaneHead, LanesBuilder, LanesDelta, LanesModel, LanesSpec, MatrixBuilder, MatrixDelta, MatrixModel, MatrixSpec, Part, Ramp, Range, Run, Scale, Score, Span, Tile, TipFact, cell_tips};

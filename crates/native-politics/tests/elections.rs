@@ -10,9 +10,9 @@ use native_politics::next_elections;
 use replay_data::rows::{CountryCounterInputRow, PoliticsRow, Recorded, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Direction, Fixed, Reason, Text, TextValue, Value};
-use widget_table::TableCell;
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Direction, Fixed, Reason, Text, TextValue, Value};
+use widget_models::table::TableCell;
 
 fn base_hour() -> i32 {
     engine_hour(GameDate { year: 1936, month: 1, day: 1, hour: 1 }).unwrap()
@@ -261,10 +261,10 @@ fn next_elections_view_derives_days_and_term_served_and_propagates_not_recorded(
         TableCell::Info(info) => info.tips.iter().find(|tip| &*tip.label == "Election Interval").map(|tip| tip.figure.clone()),
         other => panic!("no row info: {other:?}"),
     };
-    let every = |words: &str| Some(widget_table::TipFigure::Text(TextValue::Known(Text::new(words).unwrap())));
+    let every = |words: &str| Some(widget_models::table::TipFigure::Text(TextValue::Known(Text::new(words).unwrap())));
     assert_eq!(interval("KRR#0"), every("Every 48 months"));
     assert_eq!(interval("ZYY#4"), every("Every 1 month"));
-    assert_eq!(interval("WQQ#5"), Some(widget_table::TipFigure::Text(TextValue::NotRecorded(missing_next.clone()))), "an interval not recorded is the dash");
+    assert_eq!(interval("WQQ#5"), Some(widget_models::table::TipFigure::Text(TextValue::NotRecorded(missing_next.clone()))), "an interval not recorded is the dash");
     assert_eq!(model_a.rows().cell(row_a("KRR#0"), next_col).value().and_then(Value::measured), Some(Fixed::integer(i128::from(next))));
     assert_eq!(model_a.rows().cell(row_a("ZYY#4"), days_col).value().and_then(Value::measured), Some(Fixed::integer(75)));
     assert_eq!(model_a.rows().cell(row_a("ZYY#4"), term_col).value(), Some(&Value::NotRecorded(cache_reason)));

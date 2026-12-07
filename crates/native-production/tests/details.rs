@@ -14,8 +14,8 @@ use replay_data::rows::{
     ProductionLineRow, ProductionModifierTree, ProductionTotalRow, Recorded, RocketProductionOutputRow, TableId, TagNameRow, VariantDefinitionRow,
 };
 use timeline::Span;
-use widget_core::model::Paint;
-use widget_core::{Text, TextValue};
+use widget_data::model::Paint;
+use widget_data::{Text, TextValue};
 
 const KQA: u32 = 400;
 const KQB: u32 = 401;

@@ -12,9 +12,9 @@ use native_land::experience_view;
 use replay_data::rows::{CountryExperienceRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, Slice, View, Window};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue};
-use widget_time_chart::{Answer, Role};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, TextValue};
+use widget_models::time_chart::{Answer, Role};
 
 
 fn synthetic_campaign() -> Campaign {
@@ -235,7 +235,7 @@ fn experience_view_shows_chosen_countrys_three_branch_lines_and_steps() {
     );
     assert!(matches!(
         model.answer(&RowKey::new("part0"), 4),
-        Some(Answer::Listed { value: widget_core::Value::NotRecorded(why), .. }) if why.as_str().contains("Army")
+        Some(Answer::Listed { value: widget_data::Value::NotRecorded(why), .. }) if why.as_str().contains("Army")
     ));
 
     let mut read_early = dataset::chart_read::read(&mut source, None, 0, 6, 0).unwrap();

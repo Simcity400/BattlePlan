@@ -7,7 +7,7 @@ use dataset::keyed::NameKey;
 use dataset::rows::reason;
 use game_model::division_career::{experience_level, experience_level_key, normalized_experience};
 use replay_data::rows::NameOperands;
-use widget_core::{Art, Bound, Fixed, Text, TextValue, Value};
+use widget_data::{Art, Bound, Fixed, Text, TextValue, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArmyName {

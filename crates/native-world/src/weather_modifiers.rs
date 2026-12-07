@@ -9,8 +9,8 @@ use dataset::stream_out::SeriesOut;
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use engine_reference_values::modifier_keys;
 use replay_data::rows::{RegionCombatWeather, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 
 use crate::weather::{REGIONS, WEATHER, region_name, unshown_region};
 

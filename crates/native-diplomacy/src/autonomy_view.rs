@@ -5,10 +5,10 @@ use dataset::rows::reason;
 use views::common::COUNTRIES;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::format::{FormatOptions, format_value};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_meter::{MeterBuilder, MeterModel, Who};
+use widget_data::format::{FormatOptions, format_value};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_models::meter::{MeterBuilder, MeterModel, Who};
 
 use crate::autonomy::{
     AUTONOMY_LEVELS, COL_LOWER, COL_OVERLORD_SLOT, COL_PROGRESS, COL_SCORE, COL_SUBJECT_SLOT, COL_TIER, COL_UPPER, NO_AUTONOMY_ROW, NO_HOLDER, NO_TIER,
@@ -170,9 +170,9 @@ mod tests {
     use crate::autonomy::{NO_AUTONOMY_ROW, table_columns};
     use dataset::rows::{count, reason};
     use views::{OptionValue, Side};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
-    use widget_meter::col;
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Fixed, Text, TextValue, Value};
+    use widget_models::meter::col;
 
     fn known(s: &str) -> Cell {
         Cell::Text(TextValue::Known(Text::new(s).unwrap()))

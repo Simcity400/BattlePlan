@@ -16,10 +16,10 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, Gain, OptionValue, Population, Program, Side, Slice, Window};
-use widget_card::col;
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Text, TextValue};
-use widget_timeline::{L, R, Since, kind_of};
+use widget_models::card::col;
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Text, TextValue};
+use widget_models::timeline::{L, R, Since, kind_of};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -481,7 +481,7 @@ fn countries(campaign: &Campaign, hour: i32) -> State {
     states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES)[&hour].clone()
 }
 
-fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_core::model::Valid<widget_card::CardModel>, String> {
+fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_data::model::Valid<widget_models::card::CardModel>, String> {
     let active = states(campaign, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
     let view = &national_spirits::DEFAULT;
     let options = view.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap();
@@ -511,11 +511,11 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert_eq!(at(&id("synth_spirit_rain"), col::SUB), Cell::Empty, "a spirit has no data line");
     assert_eq!(words(&at(national_spirits::SECTION, col::COUNT)), Some(keys.iter().filter(|k| k.starts_with("KRR#")).count().to_string()), "the section counts the spirits");
     assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))));
-    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(format!("Since {}", widget_core::date::format_day(0))), "by the owner's rule a spirit held at the recording's first read shows that date plain");
+    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(format!("Since {}", widget_data::date::format_day(0))), "by the owner's rule a spirit held at the recording's first read shows that date plain");
     assert_eq!(words(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some("Korr Mill Charter"));
     assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some_and(|f| f.starts_with("Since ")));
     assert_eq!(why(&at(&id("synth_mystery"), col::SUB)).as_deref(), Some(ideas::NOT_IN_CONTENT), "an unclassified idea keeps the reason it is listed");
-    assert_eq!(at(&id("synth_mystery"), col::TITLE), Cell::Text(TextValue::Known(widget_core::Text::new("synth_mystery").unwrap())), "an idea the localisation does not name shows its raw key, never Not Recorded");
+    assert_eq!(at(&id("synth_mystery"), col::TITLE), Cell::Text(TextValue::Known(widget_data::Text::new("synth_mystery").unwrap())), "an idea the localisation does not name shows its raw key, never Not Recorded");
     assert_eq!(at(&id("synth_mystery"), col::ART), Cell::Art(dataset::art::sprite(dataset::art::IDEA_UNKNOWN, "synth_mystery")), "an idea without a picture draws the game's idea placeholder");
     let none = card(&campaign, Some("MNN"), 4).unwrap();
     assert_eq!(words(&none.rows.cell(none.rows.position(&RowKey::from("none")).unwrap(), none.rows.column(col::NONE).unwrap()).clone()).as_deref(), Some(national_spirits::NONE));
@@ -571,7 +571,7 @@ fn timeline(
     tag: &str,
     extra: impl IntoIterator<Item = (String, OptionValue)>,
     hour: i32,
-) -> (widget_core::model::Valid<widget_timeline::TimelineModel>, views::Options, Vec<Side>) {
+) -> (widget_data::model::Valid<widget_models::timeline::TimelineModel>, views::Options, Vec<Side>) {
     let holders = states(campaign, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS);
     let names = states(campaign, Registration::Chain(&NAMES_DATASET), &NAMES);
     let mut sides = vec![Side::Read(Arc::new(holders[&hour].clone())), Side::Read(Arc::new(names[&hour].clone()))];
@@ -589,12 +589,12 @@ fn timeline(
     (model, options, sides)
 }
 
-fn lane_cell<'a>(model: &'a widget_timeline::TimelineModel, key: &str, col: L) -> &'a Cell {
+fn lane_cell<'a>(model: &'a widget_models::timeline::TimelineModel, key: &str, col: L) -> &'a Cell {
     let at = model.lanes.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no lane {key}; have {:?}", model.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
     model.lanes.cell(at, col.at())
 }
 
-fn lane_name(model: &widget_timeline::TimelineModel, key: &str) -> Option<String> {
+fn lane_name(model: &widget_models::timeline::TimelineModel, key: &str) -> Option<String> {
     words(lane_cell(model, key, L::Name))
 }
 
@@ -614,7 +614,7 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     let rain_runs: Vec<_> = model.runs.rows().filter(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from(rain.as_str()))).collect();
     assert_eq!(rain_runs.len(), 1, "the new holder's rain spirit in the same slot is not the chosen country's");
     assert_eq!(rain_runs[0].cells[R::End.at()], Cell::Int(4), "the spirit ended when it was no longer held");
-    assert_eq!(rain_runs[0].cells[R::Since.at()], Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &Since::HeldBefore)));
+    assert_eq!(rain_runs[0].cells[R::Since.at()], Cell::Int(widget_models::timeline::tag(widget_models::timeline::SINCES, &Since::HeldBefore)));
     assert_eq!(rain_runs[0].cells[R::Icon.at()], Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit"))), "the spirit's icon is drawn on its bar by default");
     let (bare, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [("iconsOnBars".to_owned(), OptionValue::Toggle(false))], 13);
     assert!(bare.runs.rows().all(|row| row.cells[R::Icon.at()] == Cell::Empty), "Icons On Bars switched off leaves the bars plain");
@@ -644,10 +644,10 @@ fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_any_chosen_categories
     assert_eq!(IDEA_TIMELINE.hosted(), Ok(()));
     let campaign = campaign();
     let (default_cat, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [], 7);
-    let groups = |model: &widget_timeline::TimelineModel| model.lanes.rows().iter().filter(|row| kind_of(row) == Some(widget_timeline::Kind::Group)).map(|row| row.key.as_str().to_owned()).collect::<Vec<_>>();
+    let groups = |model: &widget_models::timeline::TimelineModel| model.lanes.rows().iter().filter(|row| kind_of(row) == Some(widget_models::timeline::Kind::Group)).map(|row| row.key.as_str().to_owned()).collect::<Vec<_>>();
     assert_eq!(groups(&default_cat), ["category:synth_cat_laws", "category:synth_cat_design", "category:synth_cat_council"], "with no choice every category of the recording's own is drawn, each its own group in the recording's order");
     assert_eq!(lane_name(&default_cat, "category:synth_cat_laws").as_deref(), Some("Ledger Laws"));
-    assert_eq!(kind_of(&default_cat.lanes.rows()[default_cat.lanes.position(&RowKey::from("category:synth_cat_laws")).unwrap()]), Some(widget_timeline::Kind::Group));
+    assert_eq!(kind_of(&default_cat.lanes.rows()[default_cat.lanes.position(&RowKey::from("category:synth_cat_laws")).unwrap()]), Some(widget_models::timeline::Kind::Group));
     assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0").as_deref(), Some("Ledger"));
     assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Sub)).as_deref(), Some("Open Ledger"));
     assert_eq!(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::SubIcon), &Cell::Art(dataset::art::standing_in(dataset::art::IDEA_UNKNOWN, dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger"))), "the slot's current idea leads its second line with the game's icon");

@@ -106,6 +106,7 @@ unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 viewer-combat = { path = ".", features = ["test-support"] }
 viewer-counter-products = { path = "../viewer-counter-products", features = ["test-support"] }
+widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-abilities = { workspace = true, features = ["test-support"] }
@@ -132,3 +133,4 @@ unify-wgpu = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 viewer-combat = { path = ".", features = ["test-support"] }
 viewer-counter-products = { path = "../viewer-counter-products", features = ["test-support"] }
+widget-models = { workspace = true, features = ["test-support"] }

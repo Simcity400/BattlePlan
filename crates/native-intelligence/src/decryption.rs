@@ -7,8 +7,8 @@ use dataset::handover;
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";

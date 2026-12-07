@@ -7,7 +7,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Sh
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, When};
-use widget_bars::{Bind, Parts};
+use widget_models::bars::{Bind, Parts};
 
 pub const ABSENT: &str = "AirForceTotals holds no row for this country at this hour";
 

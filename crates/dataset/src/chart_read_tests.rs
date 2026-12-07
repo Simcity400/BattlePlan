@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 use timeline::Span;
-use widget_core::model::series::flag;
+use widget_data::model::series::flag;
 
 use crate::chart_read::{self, Gain, Source, level_for};
 use crate::level::{self, Held, LEVELS, RECORDED, Sum, bucket_of, bucket_start, level_span};
@@ -49,7 +49,7 @@ impl Source for Memory {
         let garble = self.garble.take_if(|(at, _)| (from..=through).contains(at));
         serve(&self.hours[chunk], self.chunks[chunk], self.shown[chunk][0], from, through, &mut |at, bytes| {
             if let Some((_, prefix)) = garble.as_ref().filter(|(hour, _)| *hour == at) {
-                let mut w = widget_core::model::Writer { bytes: prefix.clone() };
+                let mut w = widget_data::model::Writer { bytes: prefix.clone() };
                 w.bytes.extend_from_slice(bytes);
                 w.u8(200);
                 each(at, &w.bytes);
@@ -241,7 +241,7 @@ fn retrying_a_failed_cross_chunk_append_delivers_every_gain_once() {
     plan[99] = Hour::Lit { fresh: false, ops: vec![Op::Missing(1, 0)] };
     let (mut source, _) = memory(0, &plan, &[100]);
     let mut edge = chart_read::read(&mut source, None, 0, 98, 0).unwrap().edge;
-    let mut garbage = widget_core::model::Writer::default();
+    let mut garbage = widget_data::model::Writer::default();
     garbage.u8(9);
     garbage.str("a reason the hour does not hold");
     source.garble = Some((99, garbage.bytes));
@@ -353,7 +353,7 @@ fn retrying_a_failed_hour_containing_a_seed_restores_the_previous_reason_ids() {
     plan[99] = Hour::Lit { fresh: false, ops: vec![Op::Missing(2, 0)] };
     let (mut source, _) = memory(0, &plan, &[]);
     let mut edge = chart_read::read(&mut source, None, 0, 98, 0).unwrap().edge;
-    let mut garbage = widget_core::model::Writer::default();
+    let mut garbage = widget_data::model::Writer::default();
     garbage.u8(0);
     garbage.str("a seed the hour does not hold");
     source.garble = Some((99, garbage.bytes));
@@ -370,7 +370,7 @@ fn an_interior_seed_without_visibility_cannot_certify_coverage() {
     plan.extend((1..300).map(|_| Hour::Blind(0)));
     let (mut source, stream) = memory(0, &plan, &[]);
     let at = stream.iter().position(|(h, _)| *h == 256).unwrap();
-    let mut header = widget_core::model::Writer::default();
+    let mut header = widget_data::model::Writer::default();
     header.u8(0);
     header.str(crate::level_tests::ABSENT);
     source.hours[0][at].1 = header.bytes.clone();
@@ -396,7 +396,7 @@ fn a_closed_chunk_frontier_probe_counts_its_hour_bytes() {
 }
 
 fn seed_header(sight: bool) -> Vec<u8> {
-    let mut w = widget_core::model::Writer::default();
+    let mut w = widget_data::model::Writer::default();
     w.u8(0);
     w.str(crate::level_tests::ABSENT);
     if sight {
@@ -438,14 +438,14 @@ fn a_valid_edge_retry_uses_the_reason_from_before_two_refusals() {
     let (mut source, _) = memory(0, &plan, &[]);
     let at = source.hours[0].iter().position(|(h, _)| *h == 99).unwrap();
     let mut edge = chart_read::read(&mut source, None, 0, 98, 0).unwrap().edge;
-    let mut redefined = widget_core::model::Writer { bytes: seed_header(false) };
+    let mut redefined = widget_data::model::Writer { bytes: seed_header(false) };
     redefined.u8(9);
     redefined.str("wrong table");
     source.hours[0][at].1 = redefined.bytes;
     assert!(edge.append(&mut source, 99).failed.is_some(), "a seed with no mark is refused");
     source.hours[0][at].1 = vec![200];
     assert!(edge.append(&mut source, 99).failed.is_some(), "a bad tag is refused");
-    let mut valid = widget_core::model::Writer::default();
+    let mut valid = widget_data::model::Writer::default();
     valid.u8(5);
     valid.u64(1);
     valid.u64(1);

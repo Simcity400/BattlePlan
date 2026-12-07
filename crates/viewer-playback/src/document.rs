@@ -29,8 +29,8 @@ use viewer_gpu::province_schedule::Shared;
 use viewer_native_gui::sprites::Quad;
 use viewer_foundation::movement_timing::EtaCache;
 use viewer_foundation::movement_timing::Etas;
-use viewer_native_gui::tooltip_painter::TooltipPosition;
-use viewer_native_gui::tooltip_painter::draw as tooltip_painter_draw;
+use viewer_native_gui::tooltip_state::TooltipPosition;
+use viewer_native_gui::tooltip_state::draw_registered as tooltip_painter_draw;
 use viewer_raids::map::raid_arrows;
 #[cfg(any(test, feature = "test-support"))]
 use viewer_map_text::name_pass;

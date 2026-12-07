@@ -8,11 +8,11 @@ use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use views::matrix::{ORDER, arranged};
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Art, Bound, Format, Text, TextValue, Value};
-use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
+use widget_models::bars::{BarsBuilder, BarsModel, Who};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{Art, Bound, Format, Text, TextValue, Value};
+use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Part, Scale};
 
 use crate::casualty_pairs::{CASUALTY_PAIRS, DEALT, FROM, NOT_AT_WAR, TO};
 use crate::casualty_totals::LAST_HOUR;

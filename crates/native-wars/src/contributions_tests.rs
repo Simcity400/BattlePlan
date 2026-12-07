@@ -12,10 +12,10 @@ use replay_data::rows::{
 use replay_data::war_participation::share;
 use timeline::Span;
 use views::{OptionValue, Program, Side};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Fixed, TextValue, Value};
-use widget_table::TableCell;
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Fixed, TextValue, Value};
+use widget_models::table::TableCell;
 
 use crate::contribution_measure::{MEASURE_VIEW, NO_WAR};
 use crate::contribution_sides::{PARTICIPATION_IS_A_SHARE, SIDES_MEASURES, SIDES_VIEW};
@@ -239,7 +239,7 @@ fn campaign(variant: Variant) -> Campaign {
     let mut identities = Identities::default();
     identities.known(0, last);
     for slot in 0..COUNT {
-        identities.push(&tag(slot), 0, Identity { name: TextValue::Known(widget_core::Text::new(format!("Realm {slot}")).unwrap()), paint: Paint::Series(slot as u8), art: None });
+        identities.push(&tag(slot), 0, Identity { name: TextValue::Known(widget_data::Text::new(format!("Realm {slot}")).unwrap()), paint: Paint::Series(slot as u8), art: None });
     }
     let stretches = vec![(0, 0, 49), (0, 55, last)];
     let tenures = Arc::new(dataset::tenures::Tenures::read(&recording, &stretches));
@@ -387,17 +387,17 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     let b40 = views::Beside::new(view.beside(), &s40);
     let options = view.options(Vec::new()).unwrap();
     let model = project(&options, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap();
-    assert_eq!(model.spec.0.form, widget_bars::Form::Split, "sides face each other");
+    assert_eq!(model.spec.0.form, widget_models::bars::Form::Split, "sides face each other");
     let keys: Vec<&str> = model.rows.rows().iter().map(|row| row.key.as_str()).collect();
     assert_eq!(keys, [key("10.0", 4).as_str(), key("10.0", 1).as_str(), key("10.0", 0).as_str()], "main war attackers on the left, largest part first");
-    let opp = model.rows.column(widget_bars::col::OPP).unwrap();
+    let opp = model.rows.column(widget_models::bars::col::OPP).unwrap();
     assert_eq!(model.rows.cell(0, opp).key().map(RowKey::as_str), Some(key("10.0", 2).as_str()), "defenders face them on the right");
-    let action = model.rows.column(widget_bars::col::ACTION).unwrap();
+    let action = model.rows.column(widget_models::bars::col::ACTION).unwrap();
     assert!(
-        (0..model.rows.len()).all(|row| model.rows.cell(row, action).text().and_then(widget_core::TextValue::text).map(widget_core::Text::as_str) == Some(crate::contribution_measure::DETAIL)),
+        (0..model.rows.len()).all(|row| model.rows.cell(row, action).text().and_then(widget_data::TextValue::text).map(widget_data::Text::as_str) == Some(crate::contribution_measure::DETAIL)),
         "every pair row opens the contributor window, its member by its row key and the facing member by its own"
     );
-    let value = model.rows.column(widget_bars::col::VALUE).unwrap();
+    let value = model.rows.column(widget_models::bars::col::VALUE).unwrap();
     let whole = 3 * equipment(2) + equipment(0) + equipment(1) + equipment(4);
     let expected = game_model::war_overview::permyriad(i128::from(equipment(4)), i128::from(whole)).unwrap();
     assert_eq!(model.rows.cell(0, value).value().and_then(Value::measured), Some(Fixed::new(i128::from(expected), 4).unwrap()), "a member's share of the whole war's measure");
@@ -463,8 +463,8 @@ fn sides_table_shows_two_panes_with_leads_ten_shares_totals_raw_tips_war_choice_
     let options = view.options(Vec::new()).unwrap();
     let model = project(&options, &hours[&40], &dataset::rows::population(&hours[&40]), &b40, 40).unwrap();
     assert_eq!(model.spec().panes.len(), 2, "two panes, one per side");
-    assert_eq!(model.spec().panes[0].title.text().map(widget_core::Text::as_str), Some("Realm 0"), "attacking side lead");
-    assert_eq!(model.spec().panes[1].title.text().map(widget_core::Text::as_str), Some("Realm 2"), "defending side lead");
+    assert_eq!(model.spec().panes[0].title.text().map(widget_data::Text::as_str), Some("Realm 0"), "attacking side lead");
+    assert_eq!(model.spec().panes[1].title.text().map(widget_data::Text::as_str), Some("Realm 2"), "defending side lead");
     assert_eq!(model.spec().title.as_deref(), Some("X00-neutral_adj claim on Kestrel Vale"), "active war title carries the localised war name");
     let col_keys: Vec<&str> = model.columns().iter().skip(1).map(|c| &*c.key).collect();
     let mut expected_cols = vec!["country"];
@@ -496,11 +496,11 @@ fn sides_table_shows_two_panes_with_leads_ten_shares_totals_raw_tips_war_choice_
         Some(format!("X00-neutral_adj against X03-neutral_adj · As of {}", format_day(41)).as_str()),
         "ended war title carries the war name and As of date"
     );
-    assert_eq!(ended.spec().panes[1].title.text().map(widget_core::Text::as_str), Some("Realm 3"));
+    assert_eq!(ended.spec().panes[1].title.text().map(widget_data::Text::as_str), Some("Realm 3"));
 
     let by_viewpoint = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("X03"))))]).unwrap();
     let vp = project(&by_viewpoint, &hours[&48], &dataset::rows::population(&hours[&48]), &b48, 48).unwrap();
-    assert_eq!(vp.spec().panes[1].title.text().map(widget_core::Text::as_str), Some("Realm 3"), "viewpoint X03 follows its ended war 30.0");
+    assert_eq!(vp.spec().panes[1].title.text().map(widget_data::Text::as_str), Some("Realm 3"), "viewpoint X03 follows its ended war 30.0");
 
     let s20 = side_at(20);
     let b20 = views::Beside::new(view.beside(), &s20);

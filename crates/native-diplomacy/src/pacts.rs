@@ -9,8 +9,8 @@ use dataset::stream_out::HistoryOut;
 use dataset::{Cadence, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State, handover};
 use game_model::diplomacy::{PACT_TOKENS, canonical_pact_kind, normalize_pact, relation_title_key};
 use replay_data::rows::TableId;
-use widget_core::TextValue;
-use widget_core::model::{Cell, Column, Paint, RowKey};
+use widget_data::TextValue;
+use widget_data::model::{Cell, Column, Paint, RowKey};
 
 pub static PACTS: Descriptor = Descriptor {
     name: "diplomacy.pacts",

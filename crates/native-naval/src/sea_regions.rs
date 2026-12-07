@@ -7,8 +7,8 @@ use dataset::rows::Population;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::{Beside, Choices, OptionKind, OptionSpec, Options, Side, Unset};
-use widget_core::TextValue;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_data::TextValue;
+use widget_data::model::{Cell, Column, RowKey};
 
 use crate::supremacy::resolve_region_name;
 

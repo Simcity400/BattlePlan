@@ -4,10 +4,10 @@ use game_model::focus::{current_day, format_days_fixed5, progress_figures_fixed5
 use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_card::{CardBuilder, CardModel, ItemLook, StateMark};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Valid};
-use widget_core::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
+use widget_models::card::{CardBuilder, CardModel, ItemLook, StateMark};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Valid};
+use widget_data::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 
 use crate::focus::{ART_AT, COMPLETED, COMPLETED_AT, CONTINUOUS, DURATION_AT, FOCUS, GAIN_AT, LISTED_AT, NAME_AT, NO_ROW, PAUSED_AT, PROGRESS_AT, ROLE_AT};
 
@@ -75,8 +75,8 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         }
         if whole(&current[ROLE_AT]) == Some(CONTINUOUS) {
             match paused {
-                Some(0) => item.state(StateMark::Running, widget_card::named("Continuous Focus")),
-                Some(_) => item.state(StateMark::Waiting, widget_card::named("Paused")),
+                Some(0) => item.state(StateMark::Running, widget_models::card::named("Continuous Focus")),
+                Some(_) => item.state(StateMark::Waiting, widget_models::card::named("Paused")),
                 None => item,
             };
         } else {
@@ -102,7 +102,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
                     Some(permyriad) => Value::known(Fixed::new(i128::from(permyriad), 4).unwrap_or(Fixed::ZERO)),
                     None => Value::NotRecorded(value(&current[DURATION_AT]).reason().cloned().unwrap_or_else(|| reason(NO_DURATION))),
                 };
-                let _ = item.sub(widget_card::named(&sub)).meter(meter_value, Value::known(Fixed::integer(1)));
+                let _ = item.sub(widget_models::card::named(&sub)).meter(meter_value, Value::known(Fixed::integer(1)));
             } else {
                 let why_missing = if progress_raw.is_none() {
                     value(&current[PROGRESS_AT]).reason().cloned().unwrap_or_else(|| reason(NO_GAIN))
@@ -110,14 +110,14 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
                     value(&current[DURATION_AT]).reason().cloned().unwrap_or_else(|| reason(NO_DURATION))
                 };
                 if let Some(days) = value(&current[PROGRESS_AT]).exact().and_then(|days| i64::try_from(days.trunc()).ok()) {
-                    item = item.sub(widget_card::named(&format!("Day {}", days.saturating_add(1))));
+                    item = item.sub(widget_models::card::named(&format!("Day {}", days.saturating_add(1))));
                 }
                 let _ = item.meter(Value::NotRecorded(why_missing), Value::known(Fixed::integer(1)));
             }
         }
     }
     if let Some(why) = value(&current[LISTED_AT]).reason().filter(|_| value(&current[LISTED_AT]).exact().is_none()) {
-        builder.section(COMPLETED_SECTION, widget_card::named("Completed"));
+        builder.section(COMPLETED_SECTION, widget_models::card::named("Completed"));
         builder.list("completed-unread", None, Vec::new(), TextValue::NotRecorded(why.clone()));
         return builder.build().map_err(|refusal| refusal.to_string());
     }
@@ -134,7 +134,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         (None, None) => b.1.cmp(&a.1),
     });
     if !done.is_empty() {
-        builder.section(COMPLETED_SECTION, widget_card::named("Completed")).tally(widget_card::named(&done.len().to_string()));
+        builder.section(COMPLETED_SECTION, widget_models::card::named("Completed")).tally(widget_models::card::named(&done.len().to_string()));
     }
     for (at, _, key, row) in &done {
         let mut item = builder.item(key, text(&row[NAME_AT]));
@@ -147,7 +147,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         };
     }
     if done.is_empty() && matches!(text(&current[NAME_AT]), TextValue::NotApplicable(_)) {
-        builder.list("none", None, Vec::new(), widget_card::named(NONE));
+        builder.list("none", None, Vec::new(), widget_models::card::named(NONE));
     }
     builder.build().map_err(|refusal| refusal.to_string())
 }

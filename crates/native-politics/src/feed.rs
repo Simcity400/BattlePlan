@@ -23,8 +23,8 @@ use replay_data::event_feed_rows::{EventFeedCountry, EventFeedCoverage, EventFee
 use replay_data::rows::{
     FeedEventRow, NuclearBuildingDamage, NuclearEquipmentLoss, NuclearStrikePart, NuclearStrikeRefusal, NuclearUnitDamage, NuclearWarSupport, NuclearWingLoss, Recorded, TableId, TagHolderRow,
 };
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::feed_logs::{self, APPEARANCE_FIELDS, DecodedHistory, HISTORY_FIELDS, HistoryReader, LookTracker, NO_DESCRIPTION, NO_TOKEN, PARTY_FIELDS};
 

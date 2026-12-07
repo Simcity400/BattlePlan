@@ -63,6 +63,36 @@ class AppLoop(unittest.TestCase):
             design.unlink()
             self.assertEqual(dev.app_loop.changed(after, dev.app_loop.sources(root)), ["design/tokens.json"], "a removed file is a change")
 
+    def test_dev_build_uses_dev_app_profile_and_stages_dev_dylibs(self):
+        import os
+        import tempfile
+        cmd = dev.app_loop.build_command()
+        self.assertIn("--profile", cmd)
+        self.assertIn("dev-app", cmd)
+        self.assertIn("app-dev", cmd)
+        self.assertIn("battleplan-dev", cmd)
+        self.assertNotIn("--offline", cmd)
+        offline_cmd = dev.app_loop.build_command(offline=True)
+        self.assertIn("--offline", offline_cmd)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            deps = root / "target" / "dev-app" / "deps"
+            sysroot = root / "sysroot"
+            dest = root / "run"
+            deps.mkdir(parents=True)
+            sysroot.mkdir()
+            dest.mkdir()
+            exe = root / "target" / "dev-app" / dev.app_loop.EXE
+            exe.write_bytes(b"exe")
+            prefix, ext = ("", ".dll") if os.name == "nt" else ("lib", ".so")
+            for stem in dev.app_loop.DEV_DYLIBS:
+                (deps / f"{prefix}{stem}{ext}").write_bytes(b"dll")
+            (sysroot / f"{prefix}std-test{ext}").write_bytes(b"std")
+            dev.app_loop.stage_dev_libs(exe, dest, sysroot)
+            for stem in dev.app_loop.DEV_DYLIBS:
+                self.assertTrue((dest / f"{prefix}{stem}{ext}").is_file())
+            self.assertTrue((dest / f"{prefix}std-test{ext}").is_file())
+
 
 class Arguments(unittest.TestCase):
     def test_the_runs_filter_by_task_keeps_the_task_name(self):

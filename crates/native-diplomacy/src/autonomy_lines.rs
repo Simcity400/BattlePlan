@@ -1,9 +1,9 @@
 use views::common::COUNTRIES;
 use views::series::{self, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, Options, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::TimeChartModel;
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::autonomy_series::{ABSENT, AUTONOMY, PROGRESS};
 
@@ -41,8 +41,8 @@ mod tests {
     use replay_data::rows::{AutonomyRow, SubjectRow, TableId, TagNameRow};
     use timeline::Span;
     use views::{OptionValue, Side};
-    use widget_core::model::RowKey;
-    use widget_core::{Fixed, TextValue, Value};
+    use widget_data::model::RowKey;
+    use widget_data::{Fixed, TextValue, Value};
 
     use super::*;
     use crate::autonomy_series::DATASET;
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(keys, ["KQB", "KQC", "KQD"], "every country that was a subject in the window, and no overlord");
         assert_eq!(model.name(&RowKey::from("KQB")).and_then(TextValue::text).map(|t| t.as_str()), Some("KQB"));
         let at = |key: &str| match model.answer(&RowKey::from(key), 3) {
-            Some(widget_time_chart::Answer::At { value, .. } | widget_time_chart::Answer::Listed { value, .. }) => value,
+            Some(widget_models::time_chart::Answer::At { value, .. } | widget_models::time_chart::Answer::Listed { value, .. }) => value,
             other => panic!("no reading for {key} at the playhead: {other:?}"),
         };
         assert_eq!(at("KQB").measured(), Some(Fixed::new(20_000, 3).unwrap()), "the stored progress is read at the dataset's scale");

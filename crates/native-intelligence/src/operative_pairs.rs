@@ -6,8 +6,8 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::operatives::working;
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static PAIRS: Descriptor = Descriptor {
     name: "intelligence.operative-pairs",
@@ -96,7 +96,7 @@ pub fn names_of(names: &[&TextValue]) -> Cell {
             }
             TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
                 why.get_or_insert(reason.as_str());
-                widget_core::missing::DASH
+                widget_data::missing::DASH
             }
         })
         .collect();

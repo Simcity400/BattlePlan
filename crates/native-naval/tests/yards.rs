@@ -12,10 +12,10 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{OptionValue, Program, View};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
-use widget_core::format::{FormatOptions, format_text, format_value};
-use widget_table::{TableCell, TableModel, TipFigure};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
+use widget_data::format::{FormatOptions, format_text, format_value};
+use widget_models::table::{TableCell, TableModel, TipFigure};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -218,7 +218,7 @@ fn keys(model: &TableModel) -> Vec<&str> {
     (0..model.len()).map(|row| model.rows().key(row).as_str()).collect()
 }
 
-fn project(view: &'static View, state: &State, tag: &str, hour: i32) -> widget_core::model::Valid<TableModel> {
+fn project(view: &'static View, state: &State, tag: &str, hour: i32) -> widget_data::model::Valid<TableModel> {
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
     program(view)(&options, state, &state.population, &views::Beside::NONE, hour).unwrap()
 }
@@ -283,7 +283,7 @@ fn refits_list_each_line_with_its_design_progress_and_dockyards_and_the_ships_on
     assert_eq!(model.rows().info(1).parent.as_ref().map(RowKey::as_str), Some("KRR#0/l501"));
     assert_eq!(model.spec().title.as_deref(), Some("3 dockyards"));
     let progress = model.column("progress").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_core::Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_data::Direction::Descending)));
     assert!(matches!(model.rows().cell(1, progress), TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_))));
     assert!(model.spec().warnings.iter().any(|w| w.contains(refits::UNPLACED)));
     assert_eq!(tips(&model, 0), [("Work done", "1 IC".to_owned()), ("Cost", "4 IC".to_owned()), ("Remaining cost", "3 IC".to_owned()), ("Ships", "2".to_owned())]);
@@ -350,7 +350,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(keys(&model), ["KRR#0/p7001", "KRR#0/p7001/q0", "KRR#0/p7001/q1", "KRR#0/p7002", "KRR#0/p7002/q0"], "each port with its queue beneath, the country's own row left out");
     assert_eq!(model.spec().title.as_deref(), Some("2 ships waiting · 4 / 9 repair dockyards in use"));
     let priority = model.column("priority").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(priority).unwrap(), widget_core::Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(priority).unwrap(), widget_data::Direction::Descending)));
     assert_eq!(tips(&model, 0), [("Repair policy", "Zq yard first".to_owned()), ("Ships waiting", "2".to_owned())]);
     assert_eq!(tips(&model, 2)[0], ("Name", ships::DESIGN_NAME.to_owned()));
     assert_eq!(tips(&model, 2)[4], ("Class", "—".to_owned()), "a class the recording does not hold is a dash");

@@ -10,8 +10,8 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT, equipment_type};
 use crate::organisations::{OrgColumns, lookup_organisation, no_org_art_key, org_art_of_key, stirred};

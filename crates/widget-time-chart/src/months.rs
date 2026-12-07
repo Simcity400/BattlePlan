@@ -272,12 +272,12 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
         for part in &col.parts {
             match sum.checked_add(part.value) {
                 Ok(next) => sum = next,
-                Err(_) => return Some(widget_core::frame::Total { value: widget_core::Value::NotRecorded(widget_core::Reason::new(TOO_LARGE).ok()?), format: model.spec().format.clone(), unit: model.spec().unit.clone() }),
+                Err(_) => return Some(widget_core::frame::Total { value: widget_core::Value::NotRecorded(widget_core::Reason::new(TOO_LARGE).ok()?), format: model.spec().format.clone(), unit: model.spec().unit.clone(), out: None }),
             }
         }
     }
     let value = if short { widget_core::Value::Partial { value: sum, reason: widget_core::Reason::new(PART_UNREAD).ok()?, bound: widget_core::Bound::AtLeast } } else { widget_core::Value::known(sum) };
-    Some(widget_core::frame::Total { value, format: model.spec().format.clone(), unit: model.spec().unit.clone() })
+    Some(widget_core::frame::Total { value, format: model.spec().format.clone(), unit: model.spec().unit.clone(), out: None })
 }
 
 pub fn columns(model: &TimeChartModel, (a, z): (i32, i32), colours: &[(Color, f32)], kept: Option<(Vec<MonthCol>, i32)>) -> Vec<MonthCol> {

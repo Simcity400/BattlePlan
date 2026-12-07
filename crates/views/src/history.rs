@@ -3,10 +3,10 @@ use std::sync::Arc;
 
 use dataset::Descriptor;
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
-use widget_core::model::{Cell, Darkness, LogDelta, Paint, Row, RowKey, TableDelta, Valid};
-use widget_core::value::Reason;
-use widget_core::{Text, TextValue};
-use widget_timeline::{Gap, L, LANES, R, Shape, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until, run_key, tag};
+use widget_data::model::{Cell, Darkness, LogDelta, Paint, Row, RowKey, TableDelta, Valid};
+use widget_data::value::Reason;
+use widget_data::{Text, TextValue};
+use widget_models::timeline::{Gap, L, LANES, R, Shape, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until, run_key, tag};
 
 use crate::Beside;
 use crate::series::{Holding, Labels, Tenancy};
@@ -85,7 +85,7 @@ impl<'a> Lanes<'a> {
         }
     }
 
-    fn who(&self, key: &str, run: &Run) -> (TextValue, Option<Paint>, Option<widget_core::Art>) {
+    fn who(&self, key: &str, run: &Run) -> (TextValue, Option<Paint>, Option<widget_data::Art>) {
         match self.held.and_then(|t| key.strip_prefix("lane@").and_then(|id| t.country(id))) {
             Some(country) => self.labels.country_who(country),
             None if self.held.is_some() => self.labels.who_at(run.lane, run.start),
@@ -158,15 +158,15 @@ fn run_label_and_paint(look: &Look, beside: &Beside<'_>, run_labels: &Labels, ru
 fn run_cells(look: &Look, beside: &Beside<'_>, run_labels: &Labels, lane: &str, run: &Run) -> Vec<Cell> {
     let start = run.start;
     let (label, paint) = run_label_and_paint(look, beside, run_labels, run);
-    let mut cells = vec![Cell::Empty; widget_timeline::RUNS.len()];
+    let mut cells = vec![Cell::Empty; widget_models::timeline::RUNS.len()];
     cells[R::Lane.at()] = Cell::Key(RowKey::new(lane));
     cells[R::Start.at()] = Cell::Int(i64::from(start));
     cells[R::End.at()] = run.end.map_or(Cell::Empty, |e| Cell::Int(i64::from(e.max(start))));
     cells[R::Label.at()] = Cell::Text(label);
     cells[R::Paint.at()] = paint.map_or(Cell::Empty, Cell::Paint);
-    cells[R::Shape.at()] = Cell::Int(tag(widget_timeline::SHAPES, &shape(run)));
-    cells[R::Since.at()] = Cell::Int(tag(widget_timeline::SINCES, &since(run)));
-    cells[R::Until.at()] = Cell::Int(tag(widget_timeline::UNTILS, &until(run)));
+    cells[R::Shape.at()] = Cell::Int(tag(widget_models::timeline::SHAPES, &shape(run)));
+    cells[R::Since.at()] = Cell::Int(tag(widget_models::timeline::SINCES, &since(run)));
+    cells[R::Until.at()] = Cell::Int(tag(widget_models::timeline::UNTILS, &until(run)));
     cells
 }
 
@@ -176,7 +176,7 @@ fn lane_cells(lanes: &Lanes<'_>, key: &str, run: &Run) -> Vec<Cell> {
     cells[L::Name.at()] = Cell::Text(name);
     cells[L::Flag.at()] = art.map_or(Cell::Empty, Cell::Art);
     cells[L::Swatch.at()] = data_paint(paint).map_or(Cell::Empty, Cell::Paint);
-    cells[L::Kind.at()] = Cell::Int(tag(widget_timeline::KINDS, &widget_timeline::Kind::Lane));
+    cells[L::Kind.at()] = Cell::Int(tag(widget_models::timeline::KINDS, &widget_models::timeline::Kind::Lane));
     cells
 }
 
@@ -349,8 +349,8 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
     let open: Vec<Run> = model
         .open_runs()
         .filter_map(|row| {
-            let lane = widget_timeline::lane_of(row)?;
-            let id = widget_timeline::run_id(&row.key, lane)?;
+            let lane = widget_models::timeline::lane_of(row)?;
+            let id = widget_models::timeline::run_id(&row.key, lane)?;
             let (key, start, id, carried) = key_of(id)?;
             let lane = match carried {
                 Some(lane) => lane,
@@ -381,8 +381,8 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
         let key = run_key(&lane, &run_id(run, held));
         if model.runs.position(&key).is_some() {
             let end_cell = run.end.map_or(Cell::Empty, |e| Cell::Int(i64::from(e.max(run.start))));
-            let shape_cell = Cell::Int(tag(widget_timeline::SHAPES, &shape(run)));
-            let until_cell = Cell::Int(tag(widget_timeline::UNTILS, &until(run)));
+            let shape_cell = Cell::Int(tag(widget_models::timeline::SHAPES, &shape(run)));
+            let until_cell = Cell::Int(tag(widget_models::timeline::UNTILS, &until(run)));
             for (column, cell) in [(R::End, end_cell), (R::Shape, shape_cell), (R::Until, until_cell)] {
                 runs.cells.push((key.clone(), u32::try_from(column.at()).unwrap_or(u32::MAX), cell));
             }
@@ -416,7 +416,7 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
     }
     let held_gaps = usize::from(open_gap.is_some());
     let tail = open_gap.zip(gaps.first()).filter(|(was, now)| was != now).map(|(_, now)| now.clone());
-    let gaps = widget_timeline::GapStep { tail, appended: gaps.split_off(held_gaps) };
+    let gaps = widget_models::timeline::GapStep { tail, appended: gaps.split_off(held_gaps) };
     let delta = TimelineDelta { hour: (hour != base).then_some(hour), gaps, lanes: lanes_delta, runs, ..TimelineDelta::default() };
     model.apply(&delta).map_err(|e| e.to_string())
 }

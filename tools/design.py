@@ -1428,6 +1428,10 @@ class Gen:
                 fail(f"{where}: {value!r} is not a per-density size with keys {', '.join(DENSITIES)}")
             body = "ByDensity { " + ", ".join(f"{d}: {size(value[d], f'{where}.{d}')}" for d in DENSITIES) + " }"
             return "ByDensity", f"{body}.at(scale)" if scaled else body
+        if base == "bool":
+            if not isinstance(value, bool):
+                fail(f"{where}: {shown(value)} is not true or false")
+            return "bool", "true" if value else "false"
         if not is_number(value):
             fail(f"{where}: {shown(value)} is not a number")
         if base in ("ms", "count"):
@@ -1472,6 +1476,8 @@ class Gen:
             return f"t.role({k}, &{enum}::ALL, {enum}::name)?"
         if base == "density":
             return f"t.density({k})?"
+        if base == "bool":
+            return f"t.flag({k})?"
         if base in ("ms", "count"):
             return f"t.whole({k})?"
         return f"t.real({k})?"

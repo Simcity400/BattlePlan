@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use game_model::equipment_names::{NamingCountry, naming_country, variant_suffix, with_suffix};
 use replay_data::rows::TableId;
-use widget_core::model::Cell;
-use widget_core::{Art, Text, TextValue};
+use widget_data::model::Cell;
+use widget_data::{Art, Text, TextValue};
 
 use crate::art::{self, EquipmentIcon};
 use crate::categories::Category;
@@ -934,7 +934,7 @@ impl DesignQuery {
 #[cfg(test)]
 mod tests {
     use replay_data::rows::{CountryAppearanceRow, CountryLinkRow, CountryRow, FactionMemberRow, FactionRow, LexicalTokenRow, PoliticalPartyRow, PoliticsRow, Recorded, StateRow, TagNameRow, VariantDefinitionRow};
-    use widget_core::model::Paint;
+    use widget_data::model::Paint;
 
     use super::*;
     use crate::fold::HOLDER_TABLES;

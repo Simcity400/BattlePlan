@@ -7,9 +7,9 @@ use views::common::COUNTRIES;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Bound, Format, Text, TextValue, Value};
-use widget_table::{TableBuilder, TableModel, Who};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Bound, Format, Text, TextValue, Value};
+use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::feed::{DIPLOMACY, FEED_LOG, WARS_PEACE, column};
 
@@ -63,7 +63,7 @@ fn slot(cell: &Cell) -> Option<u64> {
 fn amount(cell: &Cell) -> Option<Value> {
     match cell {
         Cell::Value(value @ (Value::Known(_) | Value::Partial { .. } | Value::NotRecorded(_))) => Some(value.clone()),
-        Cell::Int(n) => Some(Value::known(widget_core::Fixed::from(*n))),
+        Cell::Int(n) => Some(Value::known(widget_data::Fixed::from(*n))),
         _ => None,
     }
 }
@@ -204,9 +204,9 @@ fn words_of(text: &TextValue) -> Option<&str> {
     text.text().map(Text::as_str)
 }
 
-fn name(labels: &Labels, slot: u64) -> (String, Option<widget_core::Reason>) {
+fn name(labels: &Labels, slot: u64) -> (String, Option<widget_data::Reason>) {
     let (named, _, _) = labels.who(slot);
-    let shown = widget_table::name_of(&named);
+    let shown = widget_models::table::name_of(&named);
     (shown.drawn, shown.reason)
 }
 
@@ -223,7 +223,7 @@ fn title(m: &Moment<'_>, labels: &Labels) -> TextValue {
         }
         None => {
             missing.get_or_insert_with(|| reason(NO_COUNTRY));
-            widget_core::missing::DASH.to_owned()
+            widget_data::missing::DASH.to_owned()
         }
     };
     let a = named(m.side);
@@ -286,14 +286,14 @@ fn detail(child: &Child) -> TextValue {
     let event = text(&child.cells[column::EVENT]);
     match (&event, amount(&child.cells[column::AMOUNT])) {
         (TextValue::NotApplicable(_), Some(Value::NotRecorded(why))) => TextValue::NotRecorded(why),
-        (TextValue::NotApplicable(_), Some(value)) => known(&widget_core::fact::printed(&value, &Format::Amount).drawn),
+        (TextValue::NotApplicable(_), Some(value)) => known(&widget_data::fact::printed(&value, &Format::Amount).drawn),
         _ => event,
     }
 }
 
 fn day(hour: i32) -> Who {
-    let time = widget_core::date::game_date(hour).map_or_else(String::new, |date| widget_core::date::format_time(date.hour));
-    Who::new(known(&widget_core::date::format_day(hour))).sub(known(&time))
+    let time = widget_data::date::game_date(hour).map_or_else(String::new, |date| widget_data::date::format_time(date.hour));
+    Who::new(known(&widget_data::date::format_day(hour))).sub(known(&time))
 }
 
 pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
@@ -310,7 +310,7 @@ pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").hidden().id();
     let when = t.who("when", "Date").fixed().keep().id();
-    let event = t.who("event", "Event").grow().keep().width(widget_table::Width::Cut).id();
+    let event = t.who("event", "Event").grow().keep().width(widget_models::table::Width::Cut).id();
     let who = t.flags("who", "Countries").led().priority(1).id();
     t.title(FEED_LOG.title).no_header().media_rows().noun("Event", "Events");
     for gap in &page.gaps {

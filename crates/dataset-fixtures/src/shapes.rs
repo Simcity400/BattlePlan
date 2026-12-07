@@ -14,8 +14,8 @@ use fold_shapes::encode::{put_i64, put_len, put_u64};
 use fold_shapes::{Amend, Carry, Encode, Entry, LogForm, Mode, Numeric, Open, SpanForm, Table, TableForm};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestError, TestRunner};
-use widget_core::model::{Cell, Codec, Column, RowKey, Writer};
-use widget_core::{Bound, Fixed, Reason, Value};
+use widget_data::model::{Cell, Codec, Column, RowKey, Writer};
+use widget_data::{Bound, Fixed, Reason, Value};
 
 use crate::feed::{Fed, feed, feed_many};
 
@@ -195,7 +195,7 @@ pub fn table_of(state: &State) -> Rows {
 }
 
 pub fn state_of(table: &Rows) -> State {
-    let mut out = widget_core::model::Table::new(table.attrs.columns.clone());
+    let mut out = widget_data::model::Table::new(table.attrs.columns.clone());
     for (key, cells) in &table.rows {
         out.push(RowKey::new(key.as_str()), cells.iter().map(|v| v.0.clone()).collect::<Vec<_>>()).expect("an assembled row fits its columns");
     }

@@ -2,7 +2,7 @@ use dataset::Names;
 use dataset::fold::{self, Holders, In};
 use dataset::rows::reason;
 use replay_data::rows::TableId;
-use widget_core::{Art, Fixed, Text, TextValue, Value};
+use widget_data::{Art, Fixed, Text, TextValue, Value};
 
 pub const NAME_FIELDS: [&str; 2] = ["name", "name_key"];
 pub const ICON_FIELDS: [&str; 3] = ["priority_unit", "priority_unit_name", "custom_icon"];
@@ -69,8 +69,8 @@ pub fn count(value: Option<i64>, why: &str) -> Value {
 
 pub fn partial(value: Value, why: Option<&str>) -> Value {
     match (value, why) {
-        (Value::Known(v), Some(why)) => Value::partial(v.get(), reason(why), widget_core::Bound::Partial),
-        (Value::Zero, Some(why)) => Value::partial(Fixed::ZERO, reason(why), widget_core::Bound::Partial),
+        (Value::Known(v), Some(why)) => Value::partial(v.get(), reason(why), widget_data::Bound::Partial),
+        (Value::Zero, Some(why)) => Value::partial(Fixed::ZERO, reason(why), widget_data::Bound::Partial),
         (value, _) => value,
     }
 }

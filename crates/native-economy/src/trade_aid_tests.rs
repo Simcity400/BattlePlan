@@ -5,20 +5,18 @@ use dataset::level::Held;
 use dataset::stream::{Dark, Reading};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Facts, Names, Registration, State, art};
-use replay_data::rows::{CountryLinkRow, CountryResourceRow, LexicalTokenRow, ProductionLicenseRecordRow, ResourceDefinitionRow, TableId, WarLendLeaseHistoryRow, WarOwnedRelationRow};
+use replay_data::rows::{CountryLinkRow, CountryResourceRow, LexicalTokenRow, ResourceDefinitionRow, TableId, WarLendLeaseHistoryRow, WarOwnedRelationRow};
 use timeline::Span;
 use views::series::part_key;
 use views::{Beside, OptionValue, Program, Side, View};
-use widget_bars::col as bars_col;
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Fixed, TextValue, Value};
-use widget_flow::col as flow_col;
+use widget_models::bars::col as bars_col;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Fixed, TextValue, Value};
 
 use crate::tests::{HANDOVER, KRR, MNN, PQQ, UNLINKED, at, cell, facts, holders, known, links, says, tag_names, value};
 
 const MOVED: u32 = 5;
 const HISTORIES_GONE: u32 = 10;
-const LICENCES_GONE: u32 = 11;
 const ROSTERS_GONE: u32 = 12;
 const RESOURCES_GONE: u32 = 13;
 const DEFINITIONS_GONE: u32 = 14;
@@ -88,14 +86,14 @@ pub(crate) fn country(view: &'static View, tag: Option<&str>) -> views::Options 
     view.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap()
 }
 
-pub(crate) fn line_value(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> Value {
+pub(crate) fn line_value(model: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32) -> Value {
     match model.answer(&RowKey::from(key), hour) {
-        Some(widget_time_chart::Answer::At { value, .. } | widget_time_chart::Answer::Listed { value, .. }) => value,
+        Some(widget_models::time_chart::Answer::At { value, .. } | widget_models::time_chart::Answer::Listed { value, .. }) => value,
         other => panic!("{key} has no reading at {hour}: {other:?}"),
     }
 }
 
-pub(crate) fn line_name(model: &widget_time_chart::TimeChartModel, key: &str) -> Option<String> {
+pub(crate) fn line_name(model: &widget_models::time_chart::TimeChartModel, key: &str) -> Option<String> {
     model.name(&RowKey::from(key)).and_then(TextValue::text).map(|t| t.as_str().to_owned())
 }
 
@@ -111,10 +109,6 @@ fn trade_aid_facts() -> Facts {
 fn history(country: u32, target: u32, figures: [i64; 4]) -> WarLendLeaseHistoryRow {
     let [industry_sent, fuel_sent, industry_received, fuel_received] = figures;
     WarLendLeaseHistoryRow { country, target, industry_sent, fuel_sent, industry_received, fuel_received }
-}
-
-fn licence(owner: u32, ordinal: u32, giver: u32) -> ProductionLicenseRecordRow {
-    ProductionLicenseRecordRow { owner, ordinal, giver, ..Default::default() }
 }
 
 fn resource(country: u32, resource: u32, special_total: i64, production_demand: i64) -> CountryResourceRow {
@@ -143,13 +137,6 @@ fn campaign() -> Campaign {
                 WarOwnedRelationRow { owner: KRR, ordinal: 0, first_country: KRR, second_country: MNN, ..Default::default() },
                 WarOwnedRelationRow { owner: KRR, ordinal: 1, first_country: KRR, second_country: UNLINKED, ..Default::default() },
             ]);
-        }
-        if hour != LICENCES_GONE {
-            let mut records = vec![licence(MNN, 0, KRR), licence(MNN, 1, KRR), licence(PQQ, 0, KRR), licence(KRR, 0, KRR), licence(PQQ, 1, UNLINKED)];
-            if hour >= MOVED {
-                records.push(licence(PQQ, 2, MNN));
-            }
-            snapshot(synthetic, TableId::ProductionLicenseRecords, &records);
         }
         if hour != DEFINITIONS_GONE {
             snapshot(synthetic, TableId::ResourceDefinitions, &[ResourceDefinitionRow { id: 1, token: 10, active: 1, factory_cost: 0 }, ResourceDefinitionRow { id: 2, token: 11, active: 1, factory_cost: 0 }, ResourceDefinitionRow { id: 3, token: 12, active: 1, factory_cost: 0 }]);
@@ -186,7 +173,7 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
     assert_eq!(cell(h0, "MNN#1", INDUSTRY_SENT), &Cell::Value(Value::known(Fixed::ZERO)), "on a war roster without a history: a recorded zero");
     for key in [INDUSTRY_RECEIVED, INDUSTRY_SENT, FUEL_RECEIVED, FUEL_SENT] {
         let format = &h0.table.columns()[h0.table.column(key).unwrap()].format;
-        assert_eq!(format, &widget_core::Format::Number(widget_core::NumberFormat::new(2).fixed()), "{key}: one precision down the column, 8,000.00 beside 2,419.71");
+        assert_eq!(format, &widget_data::Format::Number(widget_data::NumberFormat::new(2).fixed()), "{key}: one precision down the column, 8,000.00 beside 2,419.71");
     }
     assert_eq!(h0.population.unplaced, 3, "the unlinked history, the unlinked roster entry and the unheld slot 7");
     assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 lend-lease histories name a country with no identity")));
@@ -216,13 +203,13 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     let Program::Bars(bind) = BALANCE_VIEW.program else { panic!("lend-lease-balance is a bound bars view") };
     BALANCE_VIEW.hosted().unwrap();
     let h0 = at(&states, 0);
-    let project = |options: &views::Options| widget_bars::project_population(&bind(options), &h0.table, &widget_bars::Population::default(), 0).unwrap();
-    let side = |model: &widget_bars::BarsModel, key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap(), model.rows.column(col).unwrap()).clone();
+    let project = |options: &views::Options| widget_models::bars::project_population(&bind(options), &h0.table, &widget_models::bars::Population::default(), 0).unwrap();
+    let side = |model: &widget_models::bars::BarsModel, key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap(), model.rows.column(col).unwrap()).clone();
 
     let industry = project(&BALANCE_VIEW.options(Vec::new()).unwrap());
-    assert_eq!(industry.spec.0.form, widget_bars::Form::Paired);
+    assert_eq!(industry.spec.0.form, widget_models::bars::Form::Paired);
     let spec = &industry.spec.0;
-    assert_eq!((spec.ratio, spec.order, spec.name_header.as_deref()), (Some((widget_bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), Some(widget_bars::Head::Left), Some("Country")), "received against sent has no better side, so its ratio is not coloured");
+    assert_eq!((spec.ratio, spec.order, spec.name_header.as_deref()), (Some((widget_models::bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), Some(widget_models::bars::Head::Left), Some("Country")), "received against sent has no better side, so its ratio is not coloured");
     assert_eq!((spec.foot.as_deref(), spec.unit.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
     assert_eq!(side(&industry, "KRR#0", bars_col::RIGHT), value(600_000, 5), "industry is the default measure, sent on the right");
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");
@@ -233,51 +220,6 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!((BALANCE_VIEW.kind, BALANCE_VIEW.view, BALANCE_VIEW.title, BALANCE_VIEW.group, BALANCE_VIEW.label), ("lend-lease-balance", "default", "Lend-Lease Balance", "Economy", "Butterfly"));
     let unratioed = project(&BALANCE_VIEW.options([("ratio".to_owned(), OptionValue::Toggle(false))]).unwrap());
     assert_eq!(unratioed.spec.0.ratio, None, "the Ratio switch turns the column off");
-}
-
-#[test]
-fn licences_count_each_licensing_pair_and_flow_from_licensor_to_licensee() {
-    use crate::licences::{COL_LICENCES, DATASET, LICENCES};
-    use crate::licences_view::LICENCES_VIEW;
-    let campaign = campaign();
-    let states = dataset_fixtures::states(&campaign, Registration::Chain(&DATASET), &LICENCES.instance(LICENCES.defaults()));
-
-    let h0 = at(&states, 0);
-    let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["0>1", "0>2"], "a country licensing itself is left out");
-    assert_eq!(cell(h0, "0>1", COL_LICENCES), &Cell::Value(Value::known(Fixed::from(2_i64))));
-    assert_eq!(h0.population.unplaced, 1);
-    assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 licences name a country the recording cannot link")));
-    assert_eq!(cell(at(&states, MOVED), "1>2", COL_LICENCES), &Cell::Value(Value::known(Fixed::from(1_i64))));
-    assert!(at(&states, LICENCES_GONE).missing.as_ref().is_some_and(|why| why.contains("Licences are not recorded")));
-
-    let countries = baked_countries(&campaign);
-    let Program::Stamped(views::Stamped::Flow(program)) = LICENCES_VIEW.program else { panic!("production-licences is a flow view") };
-    let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
-    let beside = Beside::new(LICENCES_VIEW.beside(), &sides);
-    let options = LICENCES_VIEW.options(Vec::new()).unwrap();
-    let model = program(&options, h0, &h0.population, &beside, 0).unwrap();
-    let edge = |from: &str, to: &str| {
-        let r = model.edges.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from}->{to}"));
-        model.edges.cell(r, model.edges.column(flow_col::AMOUNT).unwrap()).value().cloned().unwrap()
-    };
-    assert_eq!(edge("l:0", "r:1"), Value::known(Fixed::from(2_i64)));
-    assert_eq!(edge("l:0", "r:2"), Value::known(Fixed::from(1_i64)));
-    let node = model.nodes.position(&RowKey::from("l:0")).unwrap();
-    assert_eq!(model.nodes.cell(node, model.nodes.column(flow_col::NAME).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
-    let edges_with = |pairs: Vec<(String, OptionValue)>| {
-        let chosen = program(&LICENCES_VIEW.options(pairs).unwrap(), h0, &h0.population, &beside, 0).unwrap();
-        chosen.edges.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
-    };
-    let countries = |tags: &[&str]| ("countries".to_owned(), OptionValue::Countries(tags.iter().map(|t| Arc::from(*t)).collect()));
-    let between = ("between".to_owned(), OptionValue::Choice(Arc::from("between")));
-    assert_eq!(edges_with(vec![countries(&["MNN"])]), [widget_flow::edge_key("l:0", "r:1").as_str().to_owned()], "a chosen country shows its licences with anyone");
-    assert_eq!(edges_with(vec![countries(&["KRR", "PQQ"]), between.clone()]), [widget_flow::edge_key("l:0", "r:2").as_str().to_owned()], "only licences between the chosen countries");
-    assert!(edges_with(vec![countries(&["MNN"]), between]).is_empty(), "one chosen country has no licences between chosen countries");
-    assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 2, "Countries shown folds the rest into others but reads every licence");
-    let refused = at(&states, LICENCES_GONE);
-    assert!(program(&options, refused, &refused.population, &beside, hour(LICENCES_GONE)).is_err());
-    assert_eq!((LICENCES_VIEW.kind, LICENCES_VIEW.view, LICENCES_VIEW.title, LICENCES_VIEW.label), ("production-licences", "default", "Production Licences", "Flow"));
 }
 
 #[test]

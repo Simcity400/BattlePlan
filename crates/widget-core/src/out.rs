@@ -617,7 +617,7 @@ impl<T: Hash + Clone> Out<T> {
         self.root
     }
 
-    pub(crate) fn set_root(&mut self, root: Key) {
+    pub fn set_root(&mut self, root: Key) {
         self.root = Some(root);
     }
 
@@ -660,7 +660,7 @@ impl<T: Hash + Clone> Out<T> {
         self.hit_any(Target::Body(target), rect)
     }
 
-    pub(crate) fn hit_frame(&mut self, control: FrameControl, rect: Rect) -> Key {
+    pub fn hit_frame(&mut self, control: FrameControl, rect: Rect) -> Key {
         self.hit_any(Target::Frame(control), rect)
     }
 
@@ -685,7 +685,7 @@ impl<T: Hash + Clone> Out<T> {
         self.record(Declaration::Axis(axis));
     }
 
-    pub(crate) fn begin_body(&mut self, dim: f32) {
+    pub fn begin_body(&mut self, dim: f32) {
         self.dim = dim;
         let key = Key::of("body");
         self.moving(Moving { key, x: 0.0, y: 0.0, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
@@ -820,6 +820,40 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn wake_after(&mut self, ms: u32) {
         self.record(Declaration::Wake(ms));
+    }
+
+    pub fn with_frame_out(&mut self, paint: impl FnOnce(&mut Out<()>)) {
+        let mut frame = Out::<()>::new();
+        std::mem::swap(&mut self.b, &mut frame.b);
+        frame.root = self.root;
+        frame.body = self.body;
+        frame.dim = self.dim;
+        paint(&mut frame);
+        std::mem::swap(&mut self.b, &mut frame.b);
+        self.root = frame.root;
+        self.body = frame.body;
+        for (key, target) in frame.picture.targets {
+            match target {
+                Target::Frame(control) => {
+                    self.picture.targets.insert(key, Target::Frame(control));
+                }
+                Target::Action(action) => {
+                    self.picture.targets.insert(key, Target::Action(action));
+                }
+                Target::Body(()) => {}
+            }
+        }
+        for p in frame.picture.pulses {
+            self.pulse(p);
+        }
+        for (handle, size) in frame.picture.wants.art {
+            self.want_art(&handle, size);
+        }
+        if let Some(ms) = frame.picture.wants.wake_ms {
+            self.wake_after(ms);
+        }
+        self.picture.moving.extend(frame.picture.moving);
+        self.picture.slides.extend(frame.picture.slides);
     }
 
     pub fn finish(self) -> (Build, Picture<T>) {

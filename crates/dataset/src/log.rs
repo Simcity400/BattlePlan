@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use timeline::Span;
-use widget_core::model::{Cell, Codec, CodecError, Reader, Refusal, Writer};
+use widget_data::model::{Cell, Codec, CodecError, Reader, Refusal, Writer};
 
 use crate::Descriptor;
 use crate::keyed::NameKey;

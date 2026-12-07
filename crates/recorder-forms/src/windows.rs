@@ -113,7 +113,7 @@ impl LogForm {
         }
     }
 
-    fn whole_cells(&self, cells: &[Cell<'static>], first: u16) -> Result<Vec<widget_core::model::Cell>, Refusal> {
+    fn whole_cells(&self, cells: &[Cell<'static>], first: u16) -> Result<Vec<widget_data::model::Cell>, Refusal> {
         self.child_fields
             .iter()
             .map(|field| {
@@ -124,7 +124,7 @@ impl LogForm {
             .collect()
     }
 
-    fn name_child(&self, out: &mut [widget_core::model::Cell], cells: &[Cell<'static>]) -> Result<Option<NameKey>, Refusal> {
+    fn name_child(&self, out: &mut [widget_data::model::Cell], cells: &[Cell<'static>]) -> Result<Option<NameKey>, Refusal> {
         let Some(key) = self.key_in(cells, CHILD_FIRST_CELL, self.child_key_at)? else { return Ok(None) };
         let unnamed = || damaged(self.name, "a child's name key that its form does not name");
         let child = self.named.as_ref().and_then(|(naming, ..)| naming.child).ok_or_else(unnamed)?;
@@ -139,7 +139,7 @@ impl LogForm {
         Ok(Some(key))
     }
 
-    fn cells(&self, cells: &[Cell<'static>], first: u16, key: &str, asked: i32, name_key: Option<&NameKey>) -> Result<Vec<widget_core::model::Cell>, Refusal> {
+    fn cells(&self, cells: &[Cell<'static>], first: u16, key: &str, asked: i32, name_key: Option<&NameKey>) -> Result<Vec<widget_data::model::Cell>, Refusal> {
         let covered = |at: usize| self.named.as_ref().is_some_and(|(_, _, covered)| covered[at]);
         let mut out = self
             .fields
@@ -150,7 +150,7 @@ impl LogForm {
                     let held = cells.get(usize::from(first + field)).and_then(bytes).ok_or_else(|| damaged(self.name, "a cell with no bytes"))?;
                     cells::cell(held).map_err(|why| damaged(self.name, format!("{why:?}")))
                 }
-                None if covered(at) => Ok(widget_core::model::Cell::Empty),
+                None if covered(at) => Ok(widget_data::model::Cell::Empty),
                 None => Err(damaged(self.name, "a column the form does not keep")),
             })
             .collect::<Result<Vec<_>, _>>()?;

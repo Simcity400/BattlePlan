@@ -9,8 +9,8 @@ use game_model::production_detail::modifier_keys::OUT_OF_POWER_IMPACT_FACTOR;
 use game_model::resources::DECIMALS;
 use replay_data::rows::{ProductionModifierTree, TableId, TagHolderRow, field_of_key};
 use views::pairs::{FROM, TO};
-use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Value};
 
 use crate::resource_defs::{ResourceDefs, unresolved_resource};
 
@@ -45,6 +45,36 @@ pub static TRADE: Descriptor = Descriptor {
     content: true,
     params: &[],
     missing: "The hour is refused, naming why, while who holds each tag or TradeFlows is not complete; a deal whose daily delivery was not recorded marks its resource and pair total not recorded; a deal whose factories were not recorded, or whose importer's civilian factory output cannot be read from the recording's defines and CountryProductionModifiers, marks its resource's and pair's paid IC not recorded naming why; deals naming an unlinked country are withheld and counted in the population refusal; a resource without a recorded definition, spelling or localised name stays listed by its token or id",
+};
+
+pub static TRADE_TOTALS: Descriptor = Descriptor {
+    name: "economy.trade-totals",
+    version: 1,
+    title: "Trade paid in IC over time",
+    shape: Shape::Table,
+    key: "from>to for every directed trade pair the branch has held: the exporter's and the importer's canonical slots",
+    columns: &[
+        ColumnSpec::new(FROM, CellKind::Value, "The exporting country's canonical holder slot").label("Exporter"),
+        ColumnSpec::new(TO, CellKind::Value, "The importing country's canonical holder slot").label("Importer"),
+        ColumnSpec::new(crate::totals::SINCE, CellKind::Value, "The hour the pair's paid IC per day last changed; the totals below are counted up to it").label("Since"),
+        ColumnSpec::new(COL_IC, CellKind::Value, "The pair's paid IC per day since that hour, as economy.trade gives it, not recorded where economy.trade's was not").label("Paid").unit("IC Per Day").decimals(DECIMALS),
+        ColumnSpec::new(IC_PART, CellKind::Value, "One resource's paid IC per day since that hour").label("Resource").unit("IC Per Day").decimals(DECIMALS).family(),
+        ColumnSpec::new("banked:ic", CellKind::Value, "IC the importer paid for the pair from the branch's first hour up to the since hour, across loads, in twenty-fourths of hundred-thousandths of an IC (each hour adds its daily rate); at least, naming why, after a gap, a load that missed hours or an hour whose rate was not recorded").label("Paid").unit("IC"),
+        ColumnSpec::new("banked:ic:", CellKind::Value, "One resource's IC paid up to the since hour, counted as the pair total is").label("Resource").unit("IC").family(),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "The sums run from the branch's first hour, across loads; an hour economy.trade refuses, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why; a pair that stops trading keeps its total",
+};
+
+pub static TOTALS_DATASET: Dataset = Dataset {
+    descriptor: &TRADE_TOTALS,
+    inputs: &INPUTS,
+    stored: Stored::Chain,
+    seed: Seed::BranchStart,
+    series: false,
+    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Trade::new(facts)), crate::totals::Spec { measured: |key| key == COL_IC || key.starts_with(IC_PART), named: &[] }), facts, TOTALS_DATASET.inputs),
 };
 
 const INPUTS: [Input; 7] = [
@@ -105,7 +135,23 @@ struct Deal {
     factories: Option<i64>,
 }
 
-type Output = Result<i64, Arc<str>>;
+pub(crate) type Output = Result<i64, Arc<str>>;
+
+pub(crate) fn civilian_output(speed: &Result<CivilianSpeed, Arc<str>>, mods_in: &In<'_>, slot: u32, (power_col, trees_col): (usize, usize), who: &str) -> Output {
+    let speed = speed.as_ref().map_err(Arc::clone)?;
+    let power = mods_in.number(power_col, slot).ok_or_else(|| Arc::from(format!("The {who}'s power share was not recorded at this hour")))?;
+    let trees = match mods_in.opaque::<Vec<ProductionModifierTree>>(trees_col, slot) {
+        Some(Ok(trees)) => trees,
+        Some(Err(why)) => return Err(Arc::from(format!("The {who}'s production modifiers could not be read: {why}"))),
+        None => return Err(Arc::from(format!("The {who}'s production modifiers were not recorded at this hour"))),
+    };
+    let tree = trees.iter().find(|tree| tree.key == OUT_OF_POWER_IMPACT_FACTOR).ok_or_else(|| Arc::from(format!("The {who}'s power impact modifier was not recorded")))?;
+    if !tree.failure.is_empty() {
+        return Err(Arc::from(format!("The {who}'s power impact modifier was not read: {}", String::from_utf8_lossy(&tree.failure))));
+    }
+    let impact = tree.nodes.first().map_or(0, |node| node.value);
+    speed.output(power, impact).ok_or_else(|| Arc::from(format!("The {who}'s civilian factory output is out of range")))
+}
 
 #[derive(Clone, Debug)]
 struct Amount {
@@ -277,23 +323,11 @@ impl Trade {
     }
 
     fn output_of(&self, mods_in: &In<'_>, slot: u32) -> Output {
-        let speed = self.speed.as_ref().map_err(Arc::clone)?;
-        let power = mods_in.number(self.power_col, slot).ok_or_else(|| Arc::from("The importer's power share was not recorded at this hour"))?;
-        let trees = match mods_in.opaque::<Vec<ProductionModifierTree>>(self.trees_col, slot) {
-            Some(Ok(trees)) => trees,
-            Some(Err(why)) => return Err(Arc::from(format!("The importer's production modifiers could not be read: {why}"))),
-            None => return Err(Arc::from("The importer's production modifiers were not recorded at this hour")),
-        };
-        let tree = trees.iter().find(|tree| tree.key == OUT_OF_POWER_IMPACT_FACTOR).ok_or_else(|| Arc::from("The importer's power impact modifier was not recorded"))?;
-        if !tree.failure.is_empty() {
-            return Err(Arc::from(format!("The importer's power impact modifier was not read: {}", String::from_utf8_lossy(&tree.failure))));
-        }
-        let impact = tree.nodes.first().map_or(0, |node| node.value);
-        speed.output(power, impact).ok_or_else(|| Arc::from(OUTPUT_OUT_OF_RANGE))
+        civilian_output(&self.speed, mods_in, slot, (self.power_col, self.trees_col), "importer")
     }
 
     fn update_outputs(&mut self, mods_in: &In<'_>, links_in: &In<'_>) -> bool {
-        if self.outputs_read && mods_in.quiet() && links_in.quiet() && !mods_in.whole && !links_in.whole {
+        if self.outputs_read && mods_in.quiet() && links_in.quiet() && !mods_in.whole && !links_in.whole && !mods_in.moved && !links_in.moved {
             return false;
         }
         self.outputs_read = true;

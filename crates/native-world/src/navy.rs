@@ -9,8 +9,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Sh
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
-use widget_bars::{BarsModel, Bind, Parts};
-use widget_core::model::{Cell, Table, Valid};
+use widget_models::bars::{BarsModel, Bind, Parts};
+use widget_data::model::{Cell, Table, Valid};
 
 pub const DETAIL: &str = "naval:management";
 pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
@@ -126,8 +126,8 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    let population = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(|e| e.to_string())
+    let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
+    widget_models::bars::project_population(&views::common::followed(race_bind(options), options, beside), &with_classes(&state.table, beside), &population, hour).map_err(|e| e.to_string())
 }
 
 const RACE_PARAMS: &[(&str, Param)] = &[PARAMS[0], PARAMS[1], (crate::navy_classes::GROUPING_PARAM.name, Param::Option(crate::navy_classes::GROUPING.name))];

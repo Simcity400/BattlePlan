@@ -215,6 +215,7 @@ impl Bench {
 
 #[test]
 fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_campaign() {
+    app_shell::install();
     let mut bench = Bench::new();
     let id = bench.open_land(200);
     bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
@@ -258,6 +259,7 @@ fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_c
 
 #[test]
 fn land_battle_details_failed_read_exposes_a_clickable_retry_that_requeues_the_course() {
+    app_shell::install();
     let mut bench = Bench::new();
     let id = bench.open_land(200);
     bench.battles.land_course_loaded(id, Err("disk read interrupted".into()));
@@ -400,6 +402,7 @@ fn sample_sinking(combat_ref: Option<u64>) -> SinkingSummary {
 
 #[test]
 fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scrolls_long_ship_lists() {
+    app_shell::install();
     let mut bench = Bench::new();
     let subject = battle::subject("combat:77:100", OccurrenceId { born: 100, id: 0 });
     bench.details.step(DetailsEvent::Open(opening(battle::NAVAL, &subject, battle::NAVAL_TITLE, 200)));
@@ -439,6 +442,7 @@ fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scro
 
 #[test]
 fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_unlinked() {
+    app_shell::install();
     let mut bench = Bench::new();
 
     let linked_subject = encode_sinking_subject(105, OccurrenceId { born: 105, id: 0 });
@@ -490,6 +494,7 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
 
 #[test]
 fn naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves() {
+    app_shell::install();
     let mut reads: Reads<NavalBattleDetail> = Reads::default();
     let owner_a = Owner::Hover { placement: PlacementId(9), key: 1 };
     let owner_b = Owner::Hover { placement: PlacementId(9), key: 2 };

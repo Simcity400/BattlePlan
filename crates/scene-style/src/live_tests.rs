@@ -49,11 +49,19 @@ fn an_edited_design_reads_its_new_values_and_a_change_that_needs_a_rebuild_is_na
     tokens["glass"]["saturation"] = 1.5.into();
     tokens["themes"][1]["name"] = "Renamed".into();
     styles["frame"]["headerHeight"] = 50.into();
+    styles["frame"]["showIcon"] = false.into();
+    styles["frame"]["controlsOrder"] = "time-view-country".into();
+    styles["bars"]["valuePlacement"] = "inside".into();
+    styles["chrome"]["tooltipAlign"] = "below".into();
     let design = crate::live::read(&tokens.to_string(), &styles.to_string()).unwrap();
     assert_eq!(design.inputs[0].accent, hex("#f0a05a"));
     assert_ne!(design.built[0].colour().get(ColourRole::Accent), Theme::dark().colour().get(ColourRole::Accent), "the accent derives again");
     assert_eq!(design.themes[0].style.corners.radii.panel, 24.0);
     assert_eq!(design.families.frame.header_height, 50.0);
+    assert!(!design.families.frame.show_icon);
+    assert_eq!(design.families.frame.controls_order, crate::FrameControlsOrder::TimeViewCountry);
+    assert_eq!(design.families.bars.value_placement, crate::BarsValuePlacement::Inside);
+    assert_eq!(design.families.chrome.tooltip_align, crate::ChromeTooltipAlign::Below);
     assert_eq!(design.themes[1].name, "Renamed");
     assert_eq!(design.stale(), ["glass.saturation"], "the gate measures with the compiled glass saturation, so its change is named rather than lost");
     let refused = |styles: &serde_json::Value| crate::live::read(DESIGN_TOKENS, &styles.to_string()).err().unwrap_or_default();
@@ -61,6 +69,12 @@ fn an_edited_design_reads_its_new_values_and_a_change_that_needs_a_rebuild_is_na
     styles["frame"]["headerHeight"] = "tall".into();
     assert!(refused(&styles).contains("frame.headerHeight"), "{}", refused(&styles));
     styles["frame"]["headerHeight"] = 44.into();
+    styles["frame"]["showIcon"] = "yes".into();
+    assert!(refused(&styles).contains("frame.showIcon"), "{}", refused(&styles));
+    styles["frame"]["showIcon"] = true.into();
+    styles["frame"]["controlsOrder"] = "sideways".into();
+    assert!(refused(&styles).contains("frame.controlsOrder"), "{}", refused(&styles));
+    styles["frame"]["controlsOrder"] = "country-view-time".into();
     styles["frame"]["headerDepth"] = 2.into();
     assert!(refused(&styles).contains(crate::live::REBUILD), "{}", refused(&styles));
 }

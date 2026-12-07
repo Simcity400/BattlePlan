@@ -7,8 +7,8 @@ use dataset::{Instance, Names, Registration, State};
 use replay_data::rows::{CountryFactoriesRow, CountryLinkRow, FactionGoalEntryRow, FactionGoalStatusRow, FactionManpowerRow, FactionMemberRow, FactionResourceRow, FactionRow, FactionTotalRow, FactionUnlockRow, LexicalTokenRow, Recorded, ResourceDefinitionRow, TableId, TagNameRow};
 use timeline::Span;
 use views::{OptionValue, Program, Side, View};
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Fixed, TextValue, Value};
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Fixed, TextValue, Value};
 
 #[derive(Clone, Copy)]
 pub struct Variant {

@@ -9,8 +9,8 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, 
 use crate::casualty_lives::BranchLives;
 use game_model::casualties::Identity;
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 const UNKNOWN_TAG: u32 = u32::MAX;
 const NO_SLOT: u32 = u32::MAX;

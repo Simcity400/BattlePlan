@@ -62,6 +62,15 @@ pub fn clipped_lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rec
     });
 }
 
+pub fn lift_plate_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    let st = &cx.styles.bars;
+    let radius = cx.radius(st.lift_radius);
+    let layers = cx.tokens.elevation.get(st.lift_shadow);
+    let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
+    shadow(out, key.child("shadow"), rect, radius, &layers);
+    out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
+}
+
 pub fn rank_cues<T: Hash + Clone>(out: &mut Out<T>, key: Key, (up, down): (Key, Key), mark: Rect, cx: &Ctx<'_>) {
     let st = &cx.styles.bars;
     let (up_ink, down_ink) = (cx.ink(st.rank_up_mark), cx.ink(st.rank_down_mark));
@@ -359,6 +368,25 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 out.node(scene_marks::Node::new(key.child("note"), scene_marks::Role::Label, Rect::new(x, top, x + t.width, top + row_h)).name(n.to_owned()));
             }
         }
+    }
+}
+
+pub fn lifted(paint: crate::model::Paint, cx: &Ctx<'_>) -> Color {
+    let colour = paint.resolve(cx.tokens);
+    if cx.tokens.mode == scene_style::Mode::Dark && matches!(paint, crate::model::Paint::Recorded(_)) {
+        crate::ctx::mix(colour, cx.ink(ColourRole::FillTint), cx.styles.time_chart.dark_lift_ratio)
+    } else {
+        colour
+    }
+}
+
+pub fn softened(paint: crate::model::Paint, soft: bool, cx: &Ctx<'_>) -> Color {
+    let colour = lifted(paint, cx);
+    if soft && matches!(paint, crate::model::Paint::Recorded(_)) {
+        let st = &cx.styles.time_chart;
+        crate::ctx::mix(colour, cx.ink(st.soft_tint), st.soft_ratio)
+    } else {
+        colour
     }
 }
 

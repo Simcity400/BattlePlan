@@ -5,10 +5,10 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, LABELS, Lines, Look};
 use views::table::{Shown, TableLook, table};
 use views::{Beside, Family, Gain, Options, Population, Program, Read, Slice, Stepping, View};
-use widget_core::model::Valid;
-use widget_core::{Direction, Format};
-use widget_table::TableModel;
-use widget_time_chart::TimeChartModel;
+use widget_data::model::Valid;
+use widget_data::{Direction, Format};
+use widget_models::table::TableModel;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::apm::{ABSENT, APM, EAPM, ORDERS, PAUSED, PLAYED, SERIES_DECIMALS};
 
