@@ -359,3 +359,36 @@ fn a_hint_sits_right_aligned_on_its_label_line_at_every_menu_width_and_the_label
         }
     }
 }
+
+#[test]
+fn a_track_drawn_in_a_row_lies_inside_that_row() {
+    let (ctx, kit) = (ctx(), kit());
+    let id = Id::new("tracks");
+    let rows: Vec<Id> = (0..3).map(|at| Id::new(("track row", at))).collect();
+    let frame = |time: f64| {
+        ctx.run_ui(input(time, Vec::new()), |ui| {
+            let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0)));
+            let _ = popover(ui.ctx(), &kit, PopoverConfig::new(id, anchor, "Tracks"), |m| {
+                m.group("Tracks");
+                for (at, row) in rows.iter().enumerate() {
+                    let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(40.0) }, ..build::row(4.0) };
+                    let _ = m.hit(*row, Look::Row { checked: false, danger: false }, egui::Sense::click(), style, |m, _| {
+                        m.boxed(build::grow(build::column(0.0)), |m| m.label(&format!("Row {at}"), scene_style::TypeRole::Body, kit.c.row_ink, false));
+                        m.boxed(build::fixed(200.0, 40.0), |m| m.span(0.0, 1.0, 4.0, kit.c.primary_band, true));
+                    });
+                }
+            });
+        })
+        .textures_delta
+        .clear();
+        sheets(&ctx).into_iter().find(|sheet| sheet.id == id).expect("the menu is shown")
+    };
+    frame(0.0);
+    let sheet = frame(0.1);
+    let spans: Vec<scene_marks::Rect> = sheet.laid.items.iter().filter(|placed| matches!(placed.kind, Kind::Span { .. })).map(|placed| placed.rect).collect();
+    assert_eq!(spans.len(), 3);
+    for (row, span) in rows.iter().zip(&spans) {
+        let rect = sheet.laid.get(*row).expect("the row").rect;
+        assert!(span.y0 >= rect.y0 - 0.5 && span.y1 <= rect.y1 + 0.5, "the track lies in its row: {span:?} {rect:?}");
+    }
+}
