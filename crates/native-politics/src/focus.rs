@@ -37,7 +37,7 @@ pub static FOCUS: Descriptor = Descriptor {
         ColumnSpec::new("completed", CellKind::Value, "The game hour a completed focus was first seen in the completed list after the list was read at the hour before: the hour by which it was completed; not recorded naming why when its completion was not seen").label("Completed"),
         ColumnSpec::new("listed", CellKind::Value, "On /current, the number of completed focuses; not recorded naming why where the completed list was not recorded whole, and then no /done rows are given").label("Completed Focuses"),
         ColumnSpec::new("duration", CellKind::Value, "Duration of the national focus in progress in days from the recording's own focus cost and defines; not recorded naming why where absent; empty on a completed, continuous or empty focus").label("Duration").unit("Days").decimals(5),
-        ColumnSpec::new("gain", CellKind::Value, "Observed daily progress gain of the focus in progress in days from its last contiguous positive progress step; not recorded naming why before the first step; empty on a completed, continuous or empty focus").label("Daily Gain").unit("Days").decimals(5),
+        ColumnSpec::new("gain", CellKind::Value, "Observed daily progress gain of the focus in progress in days from its last contiguous positive progress step, or zero once its progress has stood still through a whole day; not recorded naming why before the first step; empty on a completed, continuous or empty focus").label("Daily Gain").unit("Days").decimals(5),
         ColumnSpec::new("art", CellKind::Art, "The focus's sprite from the recording's own content; empty where no sprite is declared").label("Icon"),
     ],
     cadence: Cadence::Hourly,
@@ -95,7 +95,9 @@ struct ProgressTrack {
     raw: Option<i64>,
     gain: Option<i64>,
     contiguous: bool,
+    since: Option<i32>,
 }
+
 
 #[derive(Clone)]
 struct FocusLook {
@@ -197,10 +199,17 @@ fn put_track(track: &ProgressTrack, w: &mut Writer) {
     w.opt(&track.raw, |w, raw| w.i64(*raw));
     w.opt(&track.gain, |w, gain| w.i64(*gain));
     w.bool(track.contiguous);
+    w.opt(&track.since, |w, since| w.i64(i64::from(*since)));
 }
 
 fn track_of(r: &mut Reader<'_>) -> Result<ProgressTrack, CodecError> {
-    Ok(ProgressTrack { token: r.opt(|r| Ok(r.str()?.to_string()))?, raw: r.opt(|r| r.i64())?, gain: r.opt(|r| r.i64())?, contiguous: r.bool()? })
+    Ok(ProgressTrack {
+        token: r.opt(|r| Ok(r.str()?.to_string()))?,
+        raw: r.opt(|r| r.i64())?,
+        gain: r.opt(|r| r.i64())?,
+        contiguous: r.bool()?,
+        since: r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?,
+    })
 }
 
 fn columns() -> Vec<Column> {
@@ -312,7 +321,7 @@ impl Focuses {
         found
     }
 
-    fn track_progress(&mut self, id: u32) {
+    fn track_progress(&mut self, id: u32, hour: i32) {
         let Some(row) = self.rows.get(&id) else {
             self.track.remove(&id);
             return;
@@ -326,17 +335,36 @@ impl Focuses {
             entry.raw = raw;
             entry.gain = None;
             entry.contiguous = token.is_some() && raw.is_some();
+            entry.since = Some(hour);
             return;
         }
         if let (Some(prev), Some(now)) = (entry.raw, raw) {
             if now != prev {
                 entry.gain = (now > prev).then_some(now - prev);
+                entry.since = Some(hour);
             }
         } else {
             entry.gain = None;
+            entry.since = Some(hour);
         }
         entry.raw = raw;
         entry.contiguous = raw.is_some();
+    }
+
+    fn stood_still(&mut self, hour: i32) -> Vec<u32> {
+        let due: Vec<u32> = self
+            .track
+            .iter()
+            .filter(|(_, track)| track.contiguous && track.gain != Some(0) && track.since.is_some_and(|since| hour - since >= game_model::calendar::HOURS_PER_DAY))
+            .map(|(&id, _)| id)
+            .collect();
+        for &id in &due {
+            if let Some(track) = self.track.get_mut(&id) {
+                track.gain = Some(0);
+                track.since = Some(hour);
+            }
+        }
+        due
     }
 
     fn read_row(&self, rows: &In<'_>, slot: u32) -> Row {
@@ -517,11 +545,13 @@ impl Fold for Focuses {
         let ids: Vec<u32> = if all { self.rows.keys().copied().chain(self.done.keys().map(|key| (key >> 32) as u32)).collect::<BTreeSet<_>>().into_iter().collect() } else { dirty.iter().copied().collect() };
         for &id in &ids {
             self.date(id, at.hour);
-            self.track_progress(id);
+            self.track_progress(id, at.hour);
         }
         self.dated.retain(|id, _| self.rows.contains_key(id));
         self.track.retain(|id, _| self.rows.contains_key(id));
-        if !all && dirty.is_empty() && !holders_changed && !was_refused {
+        let still = self.stood_still(at.hour);
+        let ids: Vec<u32> = ids.into_iter().chain(still).collect::<BTreeSet<_>>().into_iter().collect();
+        if !all && ids.is_empty() && !holders_changed && !was_refused {
             return;
         }
         let mut slots: BTreeSet<u32> = ids.iter().flat_map(|&id| holding.slots_of_id(id).collect::<Vec<_>>()).collect();
