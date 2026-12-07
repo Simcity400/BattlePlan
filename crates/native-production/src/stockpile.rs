@@ -21,7 +21,7 @@ pub const ABSENT: &str = "No stockpile reading for this equipment type at this h
 pub const STORED: ColumnSpec = ColumnSpec::new("stored", CellKind::Value, "Total units stored in stockpile for this equipment type (sum of StockByVariant.amount, five decimals)")
     .label("Stored")
     .decimals(5);
-pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Daily units produced by military production lines for this equipment type (sum of speed_raw * 100,000 / cost_raw, five decimals)")
+pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Daily units the production lines making this equipment type complete, the military, naval, refit and railway-gun lines alike as the lines table counts them (sum of speed_raw * 100,000 / cost_raw, five decimals); ships and railway guns are deployed rather than stored, and a refit remakes a unit it already holds")
     .label("Produced / Day")
     .decimals(5);
 pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "Daily equipment need from LogisticsEquipment (available_raw or stock_raw.max(0) minus balance_raw, five decimals)")
@@ -56,7 +56,7 @@ const LOGISTICS: usize = ARCHETYPES + 3;
 
 const ARCHETYPE_FIELDS: [&str; 1] = ["archetype_token"];
 const STOCK_FIELDS: [&str; 1] = ["amount"];
-const LINE_FIELDS: [&str; 5] = ["country", "kind", "variant", "cost_raw", "speed_raw"];
+const LINE_FIELDS: [&str; 4] = ["country", "variant", "cost_raw", "speed_raw"];
 const LOGISTICS_FIELDS: [&str; 4] = ["token", "balance_raw", "stock_raw", "available_raw"];
 
 const INPUTS: [Input; 18] = [
@@ -89,7 +89,6 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(Stockpile::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-const KIND_MILITARY: i64 = 0;
 const NEED_BOUND_RAW: i64 = 0x53e2_d620_fb40;
 const AI_NEED: &str = "The game doesn't compute surplus or shortage for AI-controlled countries.";
 const NO_LOGISTICS: &str = "The game's logistics lists this type for none of the country's needs at this hour.";
@@ -97,7 +96,6 @@ const NEED_UNAVAILABLE: &str = "Need unavailable.";
 const UNTYPED_HOLDS: &str = "Designs with no recorded type hold or make some of this; its total may miss them.";
 const STOCK_UNRECORDED: &str = "A design's stock was not recorded at this hour.";
 const NON_POSITIVE_COST: &str = "A line making it has no positive cost, so its output a day is unknown.";
-const NON_MILITARY_LINE: &str = "A naval, refit or railway-gun line makes it: its output a day is not established.";
 const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
 const TOO_LARGE: &str = "The figure is too large to show";
 const UNPLACED: &str = "Some stockpile entries could not be placed on a country because no tag holds their country at this hour";
@@ -147,7 +145,6 @@ struct Fields {
     literal: usize,
     stock_amount: usize,
     line_country: usize,
-    line_kind: usize,
     line_variant: usize,
     line_cost: usize,
     line_speed: usize,
@@ -165,7 +162,6 @@ impl Fields {
             literal: c(TableId::LexicalTokens, "literal"),
             stock_amount: c(TableId::StockByVariant, "amount"),
             line_country: c(TableId::ProductionLines, "country"),
-            line_kind: c(TableId::ProductionLines, "kind"),
             line_variant: c(TableId::ProductionLines, "variant"),
             line_cost: c(TableId::ProductionLines, "cost_raw"),
             line_speed: c(TableId::ProductionLines, "speed_raw"),
@@ -304,21 +300,16 @@ impl Stockpile {
                 let entry = by_country.entry(country_slot).or_default().entry(token).or_default();
                 entry.add_variant(variant);
                 entry.has_daily = true;
-                let kind = lines.number(self.fields.line_kind, slot_row).unwrap_or(-1);
-                if kind == KIND_MILITARY {
-                    match (lines.number(self.fields.line_speed, slot_row), lines.number(self.fields.line_cost, slot_row)) {
-                        (Some(speed), Some(cost)) if cost > 0 => {
-                            entry.daily_sum += i128::from(speed) * 100_000 / i128::from(cost);
-                        }
-                        (Some(_), Some(_)) => {
-                            entry.daily_missing.get_or_insert(NON_POSITIVE_COST);
-                        }
-                        _ => {
-                            entry.daily_missing.get_or_insert("A line's speed or cost was not recorded at this hour.");
-                        }
+                match (lines.number(self.fields.line_speed, slot_row), lines.number(self.fields.line_cost, slot_row)) {
+                    (Some(speed), Some(cost)) if cost > 0 => {
+                        entry.daily_sum += i128::from(speed) * 100_000 / i128::from(cost);
                     }
-                } else {
-                    entry.daily_missing.get_or_insert(NON_MILITARY_LINE);
+                    (Some(_), Some(_)) => {
+                        entry.daily_missing.get_or_insert(NON_POSITIVE_COST);
+                    }
+                    _ => {
+                        entry.daily_missing.get_or_insert("A line's speed or cost was not recorded at this hour.");
+                    }
                 }
             }
         }
