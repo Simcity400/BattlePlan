@@ -65,7 +65,7 @@ pub enum Size {
 impl Size {
     pub fn of(body: Rect, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.heat_lanes;
-        let width = body.width() + cx.styles.frame.body_pad_x * 2.0;
+        let width = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x;
         if width >= st.wide_min {
             Size::Wide
         } else if width >= st.medium_min {
@@ -464,46 +464,43 @@ fn date_chip(hour: i32, x: f32, geo: &Geo, prior: Option<&DateChip>, cx: &Ctx<'_
     Some(DateChip { date, rect: Rect::new(x0, y0, x0 + w, y0 + st.date_chip_height) })
 }
 
-const QUARTER: i32 = 3;
-const WEEK_DAYS: i32 = 7;
-const YEARS_FOR_YEARLY: i32 = 3;
-const DAYS_FOR_QUARTERS: i32 = 92;
-
-fn tick_hours(geo: &Geo) -> Vec<(i32, String)> {
+fn tick_hours(geo: &Geo, cx: &Ctx<'_>) -> Vec<(i32, String)> {
+    let st = &cx.styles.heat_lanes;
+    let count = |n: u32| i32::try_from(n).unwrap_or(i32::MAX).max(1);
+    let (quarter, week_days) = (count(st.quarter_months_count), count(st.week_days_count));
     let (Some(a), Some(b)) = (game_date(geo.start), game_date(geo.end)) else { return Vec::new() };
     let span = geo.end - geo.start;
     let year_hours = HOURS_PER_DAY * game_base::calendar::DAYS_PER_YEAR;
+    let per_year = i32::try_from(game_base::calendar::MONTH_NAMES.len()).unwrap_or(i32::MAX);
     let year_label = |y: i32| if geo.short_years { short_year(y) } else { year_tick(y) };
     let mut out = Vec::new();
-    if span > YEARS_FOR_YEARLY * year_hours {
+    if span > count(st.yearly_above_years_count) * year_hours {
         for y in (a.year + 1)..=b.year {
             if let Some(h) = first_hour_of_month(y, 1) {
                 out.push((h, year_label(y)));
             }
         }
-    } else if span > DAYS_FOR_QUARTERS * HOURS_PER_DAY {
-        let months = |y: i32, m: u8| y * 12 + i32::from(m) - 1;
+    } else if span > count(st.quarterly_above_days_count) * HOURS_PER_DAY {
+        let months = |y: i32, m: u8| y * per_year + i32::from(m) - 1;
         for k in months(a.year, a.month)..=months(b.year, b.month) {
-            if k.rem_euclid(QUARTER) != 0 {
+            if k.rem_euclid(quarter) != 0 {
                 continue;
             }
-            let (y, m) = (k.div_euclid(12), u8::try_from(k.rem_euclid(12) + 1).unwrap_or(1));
+            let (y, m) = (k.div_euclid(per_year), u8::try_from(k.rem_euclid(per_year) + 1).unwrap_or(1));
             if let Some(h) = first_hour_of_month(y, m).filter(|h| *h > geo.start) {
                 out.push((h, if m == 1 { year_label(y) } else { short_month(m).to_owned() }));
             }
         }
     } else {
-        let mut h = geo.start - geo.start.rem_euclid(HOURS_PER_DAY);
-        while h <= geo.end {
-            if let Some(d) = game_date(h)
-                && (i32::from(d.day) - 1) % WEEK_DAYS == 0
-                && i32::from(d.day) + WEEK_DAYS <= 31 + 1
-                && h > geo.start
-            {
+        let week = week_days * HOURS_PER_DAY;
+        let mut h = geo.end - geo.end.rem_euclid(HOURS_PER_DAY);
+        while h > geo.start {
+            if let Some(d) = game_date(h) {
                 out.push((h, day_tick(d, false)));
             }
-            h += HOURS_PER_DAY;
+            h -= week;
         }
+        out.reverse();
     }
     out
 }
@@ -512,7 +509,7 @@ fn ticks(geo: &Geo, chips: &[Rect], cx: &Ctx<'_>) -> (Vec<Tick>, Vec<f32>) {
     let st = &cx.styles.heat_lanes;
     let mut out: Vec<Tick> = Vec::new();
     let mut grid = Vec::new();
-    for (h, label) in tick_hours(geo) {
+    for (h, label) in tick_hours(geo, cx) {
         let gx = geo.x(h).round();
         if gx <= geo.plot.x0 || gx >= geo.plot.x1 {
             continue;

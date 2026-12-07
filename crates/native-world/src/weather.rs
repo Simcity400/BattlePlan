@@ -276,7 +276,7 @@ impl Fold for RegionalWeather {
     }
 }
 
-const NEUTRAL: u16 = widget_heat::PER_MILLE / 2;
+const NEUTRAL: u16 = 500;
 const PALE_BLUE: u16 = 350;
 
 pub const CODES: &[Code] = &[
