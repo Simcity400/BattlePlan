@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dataset::State;
 use dataset::rows::reason;
@@ -6,8 +6,8 @@ use views::breakdown::{self, IC_DECIMALS, LABELS_ON_BAR, LABELS_ON_RING, Look, P
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, PATH, Who};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{TextValue, Value};
+use widget_core::model::{Cell, Paint, RowKey, Valid};
+use widget_core::{OptionHold, TextValue, Value};
 
 use crate::construction::CONSTRUCTION;
 use crate::conversions::CONVERSIONS as CONVERSION_LINES;
@@ -188,10 +188,37 @@ pub(crate) fn category_of<'a>(cats: &'a HashMap<String, Cat>, keys: &[String]) -
     keys.iter().find_map(|k| cats.get(k))
 }
 
+#[derive(Clone, Copy, Default)]
+struct Can {
+    refit: Option<bool>,
+    convert: Option<bool>,
+}
+
+impl Can {
+    fn allow(self, group: Group) -> bool {
+        match group {
+            Group::Refit => self.refit != Some(false),
+            Group::Converted => self.refit != Some(false) || self.convert != Some(false),
+            Group::New | Group::Other | Group::Unrecorded | Group::Repair => true,
+        }
+    }
+}
+
+fn can_of(state: &State) -> HashMap<String, Can> {
+    let t = &state.table;
+    let (Some(refit), Some(convert)) = (t.column(crate::tree::CAN_REFIT.key), t.column(crate::tree::CAN_CONVERT.key)) else { return HashMap::new() };
+    let said = |i: usize, c: usize| match t.cell(i, c) {
+        Cell::Text(TextValue::Known(text)) => Some(text.as_str() == "Yes"),
+        _ => None,
+    };
+    t.rows().iter().enumerate().filter(|&(i, _)| !matches!(t.cell(i, refit), Cell::Empty)).map(|(i, r)| (r.key.as_str().to_owned(), Can { refit: said(i, refit), convert: said(i, convert) })).collect()
+}
+
 #[derive(Default)]
 struct TypeAcc {
     who: Option<Who>,
     order: usize,
+    can: Can,
     groups: BTreeMap<Group, Vec<Part>>,
 }
 
@@ -210,42 +237,54 @@ fn merge_design(into: &mut Vec<Part>, d: Part) {
     }
 }
 
-fn place<'a>(cats: &'a mut Cats, cat: Option<&Cat>, ty: &Part) -> &'a mut TypeAcc {
+fn place<'a>(cats: &'a mut Cats, cat: Option<&Cat>, ty: &Part, can: Can) -> &'a mut TypeAcc {
     let cat = cat.cloned().unwrap_or_else(|| Cat::unknown(None));
     let entry = cats.entry((cat.order, cat.key.clone())).or_default();
     entry.cat.get_or_insert(cat);
     let next = entry.types.len();
-    let acc = entry.types.entry(ty.key.clone()).or_insert_with(|| TypeAcc { order: next, ..TypeAcc::default() });
+    let acc = entry.types.entry(ty.key.clone()).or_insert_with(|| TypeAcc { order: next, can, ..TypeAcc::default() });
     acc.who.get_or_insert_with(|| ty.who.clone());
     acc
 }
 
-fn regroup(read: &Parts, owner: &str, naval: bool, keep: &dyn Fn(Group) -> bool, wanted: &dyn Fn(&Cat) -> bool, lookup: &HashMap<String, Cat>, cats: &mut Cats) {
+struct Source<'a> {
+    owner: &'a str,
+    naval: bool,
+    cats: HashMap<String, Cat>,
+    can: HashMap<String, Can>,
+}
+
+impl<'a> Source<'a> {
+    fn of(state: &State, owner: &'a str, naval: bool) -> Self {
+        Self { owner, naval, cats: categories_of(state), can: can_of(state) }
+    }
+}
+
+fn regroup(read: &Parts, from: &Source<'_>, keep: &dyn Fn(Group) -> bool, gated: Group, open: &mut BTreeSet<String>, cats: &mut Cats) {
     for purpose in &read.parts {
-        let Some(group) = group_of(&purpose.key, naval) else { continue };
-        if !keep(group) {
-            continue;
-        }
+        let Some(group) = group_of(&purpose.key, from.naval) else { continue };
         for ty in &purpose.children {
-            let type_key = format!("{owner}/{}/{}", purpose.key, ty.key);
-            if ty.children.is_empty() {
-                let cat = category_of(lookup, std::slice::from_ref(&type_key));
-                if cat.is_some_and(|c| !wanted(c)) {
-                    continue;
+            let type_key = format!("{}/{}/{}", from.owner, purpose.key, ty.key);
+            let can = from.can.get(&type_key).copied().unwrap_or_default();
+            let designs: Vec<(Option<&Cat>, Part)> = if ty.children.is_empty() {
+                vec![(category_of(&from.cats, std::slice::from_ref(&type_key)), Part::new(format!("~{}", ty.key), ty.who.clone(), ty.value.clone()))]
+            } else {
+                ty.children.iter().map(|d| (category_of(&from.cats, &[format!("{type_key}/{}", d.key), type_key.clone()]), d.clone())).collect()
+            };
+            for (cat, design) in designs {
+                if can.allow(gated) {
+                    open.insert(format!("{}{PATH}{}", cat.map_or(UNKNOWN_CATEGORY, |c| c.key.as_str()), ty.key));
                 }
-                let acc = place(cats, cat, ty);
-                merge_design(acc.groups.entry(group).or_default(), Part::new(format!("~{}", ty.key), ty.who.clone(), ty.value.clone()));
-            }
-            for d in &ty.children {
-                let cat = category_of(lookup, &[format!("{type_key}/{}", d.key), type_key.clone()]);
-                if cat.is_some_and(|c| !wanted(c)) {
-                    continue;
+                if keep(group) {
+                    merge_design(place(cats, cat, ty, can).groups.entry(group).or_default(), design);
                 }
-                let acc = place(cats, cat, ty);
-                merge_design(acc.groups.entry(group).or_default(), d.clone());
             }
         }
     }
+}
+
+fn hold(option: &OptionSpec, why: &str, open: BTreeSet<String>) -> OptionHold {
+    OptionHold::new(option.name, why, open.into_iter().map(|key| RowKey::from(key.as_str())).collect())
 }
 
 fn group_part(group: Group, naval: bool, type_name: &str, designs: Vec<Part>) -> Part {
@@ -262,7 +301,8 @@ fn types_parts(types: BTreeMap<String, TypeAcc>, naval: bool, title_suffix: &str
         .map(|(key, acc)| {
             let who = acc.who.unwrap_or_else(|| Who::plain(&key));
             let type_name = who.name.text().map_or_else(|| key.clone(), |t| t.as_str().to_owned());
-            let groups: Vec<Part> = acc.groups.into_iter().map(|(g, designs)| group_part(g, naval, &type_name, designs)).collect();
+            let can = acc.can;
+            let groups: Vec<Part> = acc.groups.into_iter().filter(|(g, designs)| can.allow(*g) || designs.iter().any(|d| d.value.measured().is_some_and(|f| !f.is_zero()))).map(|(g, designs)| group_part(g, naval, &type_name, designs)).collect();
             let values: Vec<&Value> = groups.iter().map(|g| &g.value).collect();
             let value = sum(&values);
             Part::new(key, Who { paint: None, ..who }, value).title(format!("{type_name} {title_suffix}")).children(groups)
@@ -470,15 +510,16 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let first = breakdown::read(&FACTORY, options, state)?;
     let owner = owner_of(state, &first);
     let lines = line_rows(beside, &owner);
-    let wanted = |_: &Cat| true;
     let mut cats = Cats::new();
-    regroup(&first, &owner, false, &keep, &wanted, &categories_of(state), &mut cats);
+    let mut open = BTreeSet::new();
+    regroup(&first, &Source::of(state, &owner, false), &keep, Group::Converted, &mut open, &mut cats);
     let mut whole = first.whole.clone();
     if scope == "all" {
         match beside.of(&SPENDING) {
             Some(Side::Read(s)) => {
                 let air = breakdown::read(&FACTORY, options, s).unwrap_or_else(|why| Parts::unrecorded(first.format.clone(), &why));
-                regroup(&air, &owner_of(s, &air), false, &keep, &wanted, &categories_of(s), &mut cats);
+                let air_owner = owner_of(s, &air);
+                regroup(&air, &Source::of(s, &air_owner, false), &keep, Group::Converted, &mut open, &mut cats);
                 whole = if whole.measured().is_some() { air.whole.clone() } else { whole };
             }
             Some(Side::Without(why)) => whole = Value::NotRecorded(reason(why)),
@@ -491,6 +532,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), if whole.measured().is_some() { whole_of(&parts, &first) } else { whole });
     out.parts = parts;
     out.details = details;
+    out.holds = vec![hold(&COUNT_CONVERSIONS, crate::produced_view::NOTHING_CONVERTS, open)];
     let basis = format!("{}:{scope}:{count}", options.country(COUNTRY.name).unwrap_or(""));
     breakdown::build(&FACTORY, &Setup { form, basis: &basis, hierarchy: scope }, options, out, hour)
 }
@@ -502,7 +544,8 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let owner = owner_of(state, &built);
     let tag = options.country(COUNTRY.name).unwrap_or("").to_owned();
     let mut cats = Cats::new();
-    regroup(&built, &owner, true, &keep, &|_| true, &categories_of(state), &mut cats);
+    let mut open = BTreeSet::new();
+    regroup(&built, &Source::of(state, &owner, true), &keep, Group::Refit, &mut open, &mut cats);
     if let Some(Side::Read(s)) = beside.of(&REPAIRS)
         && let Ok(rep) = breakdown::read(&REPAIR, options, s)
     {
@@ -512,11 +555,11 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
             let type_key = format!("{rep_owner}/{}", ty.key);
             for d in &ty.children {
                 let cat = category_of(&lookup, &[format!("{type_key}/{}", d.key), type_key.clone()]);
-                merge_design(place(&mut cats, cat, ty).groups.entry(Group::Repair).or_default(), d.clone());
+                merge_design(place(&mut cats, cat, ty, Can::default()).groups.entry(Group::Repair).or_default(), d.clone());
             }
             if ty.children.is_empty() {
                 let cat = category_of(&lookup, std::slice::from_ref(&type_key));
-                merge_design(place(&mut cats, cat, ty).groups.entry(Group::Repair).or_default(), Part::new(format!("~{}", ty.key), ty.who.clone(), ty.value.clone()));
+                merge_design(place(&mut cats, cat, ty, Can::default()).groups.entry(Group::Repair).or_default(), Part::new(format!("~{}", ty.key), ty.who.clone(), ty.value.clone()));
             }
         }
     }
@@ -526,6 +569,7 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, &built));
     out.parts = parts;
     out.details = details;
+    out.holds = vec![hold(&COUNT_REFITS, crate::produced_view::NOTHING_REFITS, open)];
     let basis = format!("{tag}:{count}");
     breakdown::build(&DOCKYARD, &Setup { form, basis: &basis, hierarchy: "type" }, options, out, hour)
 }

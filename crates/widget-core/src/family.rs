@@ -100,6 +100,11 @@ pub trait Family {
         state.clone()
     }
 
+    fn held_options(model: &Self::Model, state: &Self::State) -> Vec<crate::hold::HeldOption> {
+        let _ = (model, state);
+        Vec::new()
+    }
+
     fn root_of(model: Option<&Self::Model>, state: &Self::State) -> Vec<String> {
         let _ = (model, state);
         Vec::new()

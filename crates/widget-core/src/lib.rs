@@ -9,6 +9,7 @@ pub mod fit;
 pub mod fixed;
 pub mod format;
 pub mod frame;
+pub mod hold;
 pub mod icons;
 pub mod legend_at;
 pub mod legend_toggle;
@@ -36,6 +37,7 @@ pub use fixed::{Fixed, NumberError, Overflow, Ratio, Scale};
 pub use format::{
     Format, FormatError, FormatOptions, Formatted, Look, NumberFormat, Percent, format_value,
 };
+pub use hold::{HeldOption, OptionHold};
 pub use frame::{CountryChip, Drill, Exported, FrameContent, FrameControl, StaticTime, TimeChip, ViewSwitch};
 pub use icons::Icon;
 pub use model::{Cell, Codec, Column, Model, Paint, Refusal, RowKey, Scalars, Spec, Table, Valid};

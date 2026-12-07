@@ -35,7 +35,10 @@ const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "IC spe
     .decimals(5)
     .unit("IC");
 
-const COLUMNS: [ColumnSpec; 12] = tree::categorised(SPENT);
+const COLUMNS: [ColumnSpec; 14] = {
+    let [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key] = tree::categorised(SPENT);
+    [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key, tree::CAN_REFIT, tree::CAN_CONVERT]
+};
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
@@ -113,7 +116,10 @@ const JOINED: u8 = 0;
 const STALE: u8 = 1;
 
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
-    tree::categorised_cells(facts, key?).map(Named::Cells)
+    let key = key?;
+    let mut cells = tree::categorised_cells(facts, key)?;
+    cells.extend(tree::moves_cells(&facts.definitions, key));
+    Some(Named::Cells(cells))
 }
 
 pub(crate) fn put_spent(spent: &Option<i64>, w: &mut Writer) {
@@ -596,7 +602,7 @@ impl Spending {
         let definitions = at.input(DEFINITIONS);
         let lexical = at.input(LEXICAL);
         let scope = self.scope;
-        let mut tree = Tree::categorised(Arc::clone(&self.names));
+        let mut tree = Tree::moved(Arc::clone(&self.names), Arc::clone(&self.definitions));
         let mut equipment: Result<(), &'static str> = Ok(());
         let mut unproven = false;
         let mut leaves: BTreeMap<(u64, Option<OutputPurpose>), (Acc, u32)> = BTreeMap::new();
