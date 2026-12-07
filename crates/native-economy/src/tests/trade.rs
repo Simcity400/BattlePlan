@@ -172,6 +172,15 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     assert_eq!(edge("l:2", "r:0", &flow_col::part("part:resource:5")), Value::known(Fixed::from_i64(400_000, 5).unwrap()));
     assert_eq!(edge("l:1", "r:2", flow_col::AMOUNT), Value::Zero);
 
+    let held = |follow: &str| {
+        let options = FLOW_VIEW.options([("top".to_owned(), OptionValue::Count(Some(1))), ("follow".to_owned(), OptionValue::Country(Some(Arc::from(follow))))]).unwrap();
+        let model = program(&options, h0, &h0.population, &beside, 0).unwrap();
+        let held = model.nodes.column(flow_col::HELD).unwrap();
+        model.nodes.rows().iter().filter(|r| r.cells[held].int() == Some(1)).map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(held("PQQ"), ["l:2", "r:2"], "the country always shown is held on both sides");
+    assert_eq!(held("MNN"), ["l:1", "r:1"], "and follows the selection");
+
     let refused = at(&states, FLOWS_GONE);
     assert!(program(&options, refused, &refused.population, &beside, i32::try_from(FLOWS_GONE).unwrap()).is_err());
     assert_eq!((FLOW_VIEW.kind, FLOW_VIEW.view, FLOW_VIEW.group, FLOW_VIEW.label), ("trade-flows", "flow", "Economy", "Flow"));

@@ -539,6 +539,31 @@ fn an_unread_sender_is_never_folded_and_sits_after_others() {
 }
 
 #[test]
+fn a_held_sender_outside_the_top_is_shown_after_it_and_one_inside_keeps_its_rank() {
+    let kit = Kit::new();
+    let top_ten_holding = |held: usize| {
+        let mut b = trade();
+        b.top(10);
+        b.node("USA", Side::Centre, Who::named("United States"));
+        for i in 0..15 {
+            let k = format!("C{i:04}");
+            let node = b.node(&k, Side::Left, Who::named(&k));
+            if i == held {
+                node.held();
+            }
+            b.edge(&k, "USA", known(100 - i as i64));
+        }
+        let d = draw(&kit, &b.build().unwrap().into_model(), 846.0, 900.0);
+        d.layout.plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| (e.end.id(), e.members.len())).collect::<Vec<_>>()
+    };
+    let top: Vec<(String, usize)> = (0..10).map(|i| (format!("C{i:04}"), 1)).collect();
+    let others = End::Others(Side::Left).id();
+    assert_eq!(top_ten_holding(13), [top.clone(), vec![("C0013".to_owned(), 1), (others.clone(), 4)]].concat(), "the 14th is added after the top ten and leaves Others");
+    assert_eq!(top_ten_holding(11), [top.clone(), vec![("C0011".to_owned(), 1), (others.clone(), 4)]].concat(), "holding another moves the added sender");
+    assert_eq!(top_ten_holding(2), [top, vec![(others, 5)]].concat(), "a held sender in the top keeps its rank");
+}
+
+#[test]
 fn an_unread_or_at_least_contender_leaves_the_fold_unknown_and_says_nothing_about_it() {
     let kit = Kit::new();
     let d = draw(&kit, &many(40, None), 846.0, 360.0);
