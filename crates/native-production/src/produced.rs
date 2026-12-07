@@ -454,7 +454,7 @@ impl Stream for Produced {
             }
         }
         let held_slots: BTreeSet<u32> = self.readings.keys().chain(self.bank.banked_keys()).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
-        let changed: BTreeSet<u32> = if listing { held_slots.clone() } else { ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed.iter().copied()).collect() };
+        let changed: BTreeSet<u32> = if listing { held_slots } else { ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed.iter().copied()).collect() };
         let rekeyed: BTreeSet<u32> = if listing { self.holding.slots().chain(self.holders.keys().copied()).collect() } else { rekeyed };
         if self.measure != Measure::Total {
             self.rekey(&rekeyed, at.hour);
