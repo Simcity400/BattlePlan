@@ -516,6 +516,17 @@ pub(crate) fn option_cell(definitions: &Definitions, names: &Names, key: &NameKe
     })
 }
 
+pub(crate) fn event_hidden(definitions: &Definitions, token: &str) -> bool {
+    matches!(definitions.event(token), Ok(Some(event)) if event.hidden)
+}
+
+pub fn choice_hidden(facts: &Facts, key: &NameKey) -> bool {
+    match key.list() {
+        [NameKey::Code(KEY_CHOICE), event, ..] => text_of_key(event).flatten().is_some_and(|token| event_hidden(&facts.definitions, token)),
+        _ => false,
+    }
+}
+
 pub fn choices_named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [NameKey::Code(KEY_CHOICE), event, NameKey::Code(opened), option] = key?.list() else { return None };
     let (title, description, art) = event_cells(&facts.definitions, &facts.names, text_of_key(event)?);
@@ -664,7 +675,7 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
             let art = match ev.picture {
                 Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
                 Ok(None) => Cell::Empty,
-                Err(why) => Cell::Art(widget_core::Art::missing(short, &why)),
+                Err(why) => Cell::Art(dataset::art::unknown(dataset::art::EVENT_UNKNOWN, short, &why)),
             };
             let options = Ok(ev
                 .option_keys
@@ -727,7 +738,7 @@ pub(crate) fn decision_art(definitions: &Definitions, token: &str, name: &TextVa
     match definitions.decision_icon(token) {
         Ok(Some(sprite)) => Cell::Art(dataset::art::standing_in(dataset::art::DECISION_UNKNOWN, dataset::art::sprite(&sprite, short))),
         Ok(None) => Cell::Art(dataset::art::sprite(dataset::art::DECISION_UNKNOWN, short)),
-        Err(why) => Cell::Art(widget_core::Art::missing(short, &why)),
+        Err(why) => Cell::Art(dataset::art::unknown(dataset::art::DECISION_UNKNOWN, short, &why)),
     }
 }
 

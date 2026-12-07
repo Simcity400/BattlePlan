@@ -59,10 +59,18 @@ pub struct Facts {
     pub identities: Arc<Identities>,
     pub groups: Arc<crate::army::Groups>,
     pub names: Arc<crate::Names>,
+    pub scripted: Arc<crate::Scripted>,
     pub definitions: Arc<crate::definitions::Definitions>,
     pub commands: Arc<crate::commands::Commands>,
     pub tenures: Arc<crate::tenures::Tenures>,
     pub resolved: Arc<crate::keyed::Resolved>,
+    pub show_hidden: bool,
+}
+
+impl Facts {
+    pub fn text_in(&self, key: &str, scope: crate::Scope<'_>, hour: i32) -> widget_core::TextValue {
+        self.names.text_in(key, &self.scripted, scope, hour)
+    }
 }
 
 pub struct Dataset {

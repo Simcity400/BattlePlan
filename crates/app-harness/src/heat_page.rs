@@ -48,12 +48,11 @@ pub struct TradeReply {
 
 pub fn trade_flows(reply: &TradeReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::sequential(Format::Integer).unit("per day"));
-    b.wide().corner("Exporter ↓ · importer →");
     for &e in &reply.countries {
         b.column(TAGS[e], head(e));
     }
     for &e in &reply.countries {
-        let mut r = b.row(TAGS[e], head(e)).absent(Entry::word("No trade")).cell(TAGS[e], Entry::word("Itself"));
+        let mut r = b.row(TAGS[e], head(e));
         for (from, to, v) in reply.links.iter().filter(|l| l.0 == e) {
             let v = v.map_or_else(|| Value::NotRecorded(reason("This trade link was not recorded.")), known);
             if from != to {
@@ -72,12 +71,11 @@ pub struct RelationsReply {
 
 pub fn diplomatic_relations(reply: &RelationsReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::diverging(Format::Integer).fixed(Fixed::integer(-200), Fixed::integer(200)));
-    b.corner("Opinion of ↓ · toward →");
-    for &(e, g, l) in &reply.countries {
-        b.column(TAGS[e], head(e).group(g, l));
+    for &(e, _, _) in &reply.countries {
+        b.column(TAGS[e], head(e));
     }
-    for &(e, g, l) in &reply.countries {
-        let mut r = b.row(TAGS[e], head(e).group(g, l)).absent(Entry::value(Value::Zero)).cell(TAGS[e], Entry::word("Itself"));
+    for &(e, _, _) in &reply.countries {
+        let mut r = b.row(TAGS[e], head(e));
         for (_, to, v) in reply.opinions.iter().filter(|o| o.0 == e && o.1 != e) {
             r = r.cell(TAGS[*to], Entry::value(v.map_or_else(|| Value::NotRecorded(reason("Opinions are not recorded for this pair.")), known)));
         }
@@ -123,7 +121,7 @@ pub struct SpiesReply {
 
 pub fn who_spies(reply: &SpiesReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::sequential(Format::Integer));
-    b.wide().corner("Spy ↓ · target →").margin("Active / maximum", Format::Integer).own("Own country: counter-intelligence");
+    b.margin("Operatives", Format::Integer);
     for &e in &reply.countries {
         b.column(TAGS[e], head(e));
     }

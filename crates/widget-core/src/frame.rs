@@ -662,7 +662,7 @@ fn laid(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx:
 
     let room = (controls_left - left).max(0.0);
     let measure_room = content.measure.as_deref().zip(st.measure).map(|(label, form)| match form {
-        Form::Full if drilled => (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, TypeRole::Ui))).ceil(),
+        Form::Full if drilled && title_w + header_gap + m.measure(label) > room => (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, TypeRole::Ui))).ceil(),
         Form::Full => m.measure(label),
         Form::Compact | Form::Icon => m.measure_icon(),
     });

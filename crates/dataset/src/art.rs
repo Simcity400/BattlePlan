@@ -21,6 +21,7 @@ pub const DECISION_UNKNOWN: &str = "GFX_decision_unknown";
 pub const TRAIT_UNKNOWN: &str = "GFX_trait_unknown";
 pub const PORTRAIT_UNKNOWN: &str = "GFX_portrait_unknown";
 pub const UNIT_UNKNOWN: &str = "GFX_unit_category_unknown";
+pub const EVENT_UNKNOWN: &str = "GFX_report_event_PLACEHOLDER";
 
 pub const EQUIPMENT_TYPE_ABSENT_REASON: &str = "No equipment type icon sprite is defined in the recording's content";
 
@@ -124,6 +125,14 @@ pub fn standing_in(stand_in: &str, art: Art) -> Art {
     Art { handle: format!("{STAND_IN_PREFIX}{stand_in}/{}", art.handle).into(), short: art.short }
 }
 
+pub fn unknown(placeholder: &str, short: &str, why: &str) -> Art {
+    standing_in(placeholder, Art::missing(short, why))
+}
+
+pub fn missing_reason(handle: &str) -> Option<&str> {
+    stand_in(handle).1.strip_prefix(widget_core::art::MISSING_PREFIX)
+}
+
 pub fn stand_in(handle: &str) -> (Option<&str>, &str) {
     handle.strip_prefix(STAND_IN_PREFIX).and_then(|rest| rest.split_once('/')).map_or((None, handle), |(stand_in, inner)| (Some(stand_in), inner))
 }
@@ -131,6 +140,7 @@ pub fn stand_in(handle: &str) -> (Option<&str>, &str) {
 pub fn placeholders(handle: &str) -> Vec<&str> {
     let (stand_in, inner) = stand_in(handle);
     let (kind, drawn) = match parse(inner) {
+        Err(_) if missing_reason(handle).is_some() => (None, None),
         Ok(Handle::Flag(_)) | Err(_) => return Vec::new(),
         Ok(Handle::Portrait { .. }) => (Some(PORTRAIT_UNKNOWN), None),
         Ok(Handle::Unit(_) | Handle::Template { .. }) => (Some(UNIT_UNKNOWN), None),
@@ -348,6 +358,11 @@ mod tests {
         assert_eq!(placeholders(&resource("zz_ore", 1, "ore").handle), [FALLBACK]);
         assert!(placeholders(&flag(["ZZA"], "ZZA").handle).is_empty(), "the game draws no placeholder for a flag");
         assert!(placeholders(&standing_in(TRAIT_UNKNOWN, flag(["ZZA"], "ZZA")).handle).is_empty());
+        let unread = unknown(GOAL_UNKNOWN, "Focus", "The focus tree is unreadable");
+        assert_eq!((&*unread.short, unread.why_missing()), ("Focus", None), "a picture that cannot be found still asks for its kind's placeholder");
+        assert_eq!(placeholders(&unread.handle), [GOAL_UNKNOWN, FALLBACK]);
+        assert_eq!(missing_reason(&unread.handle), Some("The focus tree is unreadable"));
+        assert_eq!(missing_reason(&idea.handle), None);
         assert_eq!(stand_in("sprite/1/0/GFX_zz"), (None, "sprite/1/0/GFX_zz"));
         assert!(parse("stand-in/1/GFX_idea_unknown").is_err(), "a stand-in alone names no picture");
     }

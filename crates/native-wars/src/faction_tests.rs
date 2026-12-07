@@ -136,13 +136,14 @@ impl dataset::definitions::DefinitionSource for Content {
             Ok(Some(dataset::definitions::FactionGoalDetails {
                 name: name.map(str::to_owned).map_err(str::to_owned),
                 description: description.map(|d| d.map(str::to_owned)).map_err(str::to_owned),
+                description_scripted: description.is_ok_and(|d| d.is_some_and(|d| d.contains('['))),
                 term: term.map(str::to_owned),
                 term_name: term_name.map(str::to_owned),
             }))
         };
         match goal {
             "zz_goal_unity" => make(Ok("Unity of the Pact"), Ok(Some("Unite every member under one banner.")), Some("long_term"), Some("Long Term")),
-            "zz_goal_dawn" => make(Err("the name holds a scripted expression"), Ok(None), Some("short_term"), Some("Short Term")),
+            "zz_goal_dawn" => make(Err("the name holds a scripted expression"), Ok(Some("[faction.GetName] rises")), Some("short_term"), Some("Short Term")),
             "zz_goal_forge" => make(Ok(""), Ok(None), Some("medium_term"), Some("Medium Term")),
             _ => Ok(None),
         }
@@ -161,6 +162,17 @@ impl dataset::definitions::DefinitionSource for Content {
     }
 
     fn digest(&self, _: &mut dataset::definitions::Hasher) {}
+}
+
+struct Factions;
+
+impl dataset::ScriptedSource for Factions {
+    fn expand(&self, scope: dataset::Scope<'_>, _: i32, key: &str, text: &str) -> Result<String, String> {
+        match scope {
+            dataset::Scope::Faction(EMBER) => Ok(text.replace("[faction.GetName]", "Ember Pact")),
+            _ => Err(format!("{key}: {scope:?} is not a faction here")),
+        }
+    }
 }
 
 pub fn definitions() -> dataset::definitions::Definitions {
@@ -238,7 +250,7 @@ pub fn campaign(variant: Variant) -> Campaign {
         }
     });
     let last = i32::try_from(HOURS).unwrap() - 1;
-    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(definitions()), ..Facts::default() };
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(definitions()), scripted: Arc::new(dataset::Scripted::with_source(Arc::new(Factions))), ..Facts::default() };
     Campaign { facts, recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
 }
 

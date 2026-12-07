@@ -63,7 +63,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
-        Input { table: TableId::Characters, columns: &["token"], keyed: true },
+        Input { table: TableId::Characters, columns: &CHARACTER_FIELDS, keyed: true },
         Input { table: TableId::UnitLeaderTraits, columns: &["token"], keyed: false },
         Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
         Input { table: TableId::LeaderTraitDates, columns: &TRAIT_DATE_FIELDS, keyed: false },
@@ -175,11 +175,32 @@ pub fn rank(names: &Names, kind: u8, category: i32) -> TextValue {
     }
 }
 
-pub fn person(names: &Names, token: Option<&[u8]>) -> TextValue {
-    match token {
+pub const CHARACTER_FIELDS: [&str; 2] = ["name", "token"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Person<'a> {
+    pub name: &'a [u8],
+    pub token: &'a [u8],
+}
+
+pub fn character_columns() -> [usize; 2] {
+    CHARACTER_FIELDS.map(|field| fold::column(TableId::Characters, field))
+}
+
+pub fn person_of<'a>(characters: &In<'a>, columns: [usize; 2], character: u32) -> Option<Person<'a>> {
+    let slot = characters.find(u128::from(character))?;
+    Some(Person { name: characters.text(columns[0], slot).unwrap_or_default(), token: characters.text(columns[1], slot).unwrap_or_default() })
+}
+
+pub fn person(names: &Names, character: Option<Person<'_>>) -> TextValue {
+    match character {
         None => TextValue::NotRecorded(reason(NO_CHARACTER)),
-        Some([]) => TextValue::NotRecorded(reason(AUTHORED_NAME)),
-        Some(token) => match std::str::from_utf8(token) {
+        Some(Person { name, .. }) if !name.is_empty() => match std::str::from_utf8(name) {
+            Ok(text) => widget_core::Text::new(text.trim()).map_or_else(|_| TextValue::NotRecorded(reason("The character's stored name is blank")), TextValue::Known),
+            Err(_) => TextValue::NotRecorded(reason("The character's stored name is not text")),
+        },
+        Some(Person { token: [], .. }) => TextValue::NotRecorded(reason(AUTHORED_NAME)),
+        Some(Person { token, .. }) => match std::str::from_utf8(token) {
             Ok(key) => names.text(key),
             Err(_) => TextValue::NotRecorded(reason("The character's recorded name key is not text")),
         },
@@ -274,7 +295,7 @@ pub struct Leaders {
     skill_icons: [Option<Art>; 5],
     skills_written: bool,
     fields: [usize; 12],
-    character: usize,
+    character: [usize; 2],
     token: usize,
     portraits: usize,
     trait_date_fields: [usize; 4],
@@ -314,7 +335,7 @@ impl Leaders {
             skill_icons,
             skills_written: false,
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
-            character: fold::column(TableId::Characters, "token"),
+            character: character_columns(),
             token: fold::column(TableId::UnitLeaderTraits, "token"),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
             trait_date_fields: TRAIT_DATE_FIELDS.map(|f| fold::column(TableId::LeaderTraitDates, f)),
@@ -430,7 +451,7 @@ impl Leaders {
         self.withheld.remove(&handle);
         let characters = at.input(3);
         let name = if characters.complete() {
-            person(&self.names, characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default()))
+            person(&self.names, person_of(&characters, self.character, leader.character))
         } else {
             TextValue::NotRecorded(reason(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters))))
         };

@@ -78,7 +78,7 @@ fn a_menu_fits_its_widest_row_and_stacks_rows_in_order_without_overlap() {
         assert!(pair[1].y0 >= pair[0].y1 - 0.5, "rows stack downward without overlap: {pair:?}");
         assert!((pair[0].width() - pair[1].width()).abs() < 0.5, "rows share the menu's width");
     }
-    assert!(rows[2].y0 - rows[1].y1 >= kit.c.control_stroke + kit.c.menu_separator_pad_y, "the separator sits between the second and third rows");
+    assert!(rows[2].y0 - rows[1].y1 >= kit.hairline() + kit.c.menu_separator_pad_y, "the separator sits between the second and third rows");
     assert!(sheet.laid.size.1 >= rows[3].y1 + kit.c.popover_pad - 0.5, "the plate holds its last row and its padding: {} for a last row ending at {}", sheet.laid.size.1, rows[3].y1);
     for placed in sheet.laid.items.iter().filter(|placed| matches!(placed.kind, Kind::Text { .. })) {
         let row = rows.iter().find(|row| placed.rect.x0 >= row.x0 && placed.rect.x1 <= row.x1 + 0.5 && placed.rect.y0 < row.y1 && placed.rect.y1 > row.y0).expect("each label sits in its row");

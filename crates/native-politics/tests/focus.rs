@@ -29,7 +29,14 @@ struct Localised(BTreeMap<&'static str, &'static str>);
 
 impl NameSource for Localised {
     fn lookup(&self, key: &str) -> Result<Option<String>, String> {
-        Ok(self.0.get(key).map(|text| (*text).to_owned()))
+        match self.0.get(key) {
+            Some(text) if text.contains('[') => Err(format!("localisation {key} holds the scripted expression {text:?}")),
+            held => Ok(held.map(|text| (*text).to_owned())),
+        }
+    }
+
+    fn scripted(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+        self.0.get(key).filter(|text| text.contains('[')).map(|text| (*text).to_owned())
     }
 
     fn format(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
@@ -154,6 +161,31 @@ fn campaign() -> Campaign {
         },
         witnessed: BTreeMap::new(),
     }
+}
+
+struct Adjectives;
+
+impl dataset::ScriptedSource for Adjectives {
+    fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        match scope {
+            dataset::Scope::Tag("KRR") => Ok(text.replace("[ROOT.GetAdjective]", &format!("Korran ({hour})"))),
+            _ => Err(format!("localisation {key}: {scope:?} is not held")),
+        }
+    }
+}
+
+#[test]
+fn a_scripted_focus_name_is_evaluated_for_the_country_whose_tree_holds_it() {
+    let mut campaign = campaign();
+    campaign.facts.names = Arc::new(Names::with_source(Arc::new(Localised(BTreeMap::from([
+        ("synth_focus_charter_title", "Grand Charter"),
+        ("synth_focus_bridge_title", "[ROOT.GetAdjective] Bridge"),
+        ("synth_focus_cont_title", "Continuous Industry"),
+    ])))));
+    campaign.facts.scripted = Arc::new(dataset::Scripted::with_source(Arc::new(Adjectives)));
+    let states = states(&campaign);
+    assert_eq!(words(cell(&states[&4], "KRR#0/current", focus::NAME_AT)).as_deref(), Some("Korran (4) Bridge"));
+    assert_eq!(words(cell(&states[&6], "KRR#0/done/2", focus::NAME_AT)).as_deref(), Some("Korran (6) Bridge"), "a scripted name is evaluated at the hour it is read");
 }
 
 fn states(campaign: &Campaign) -> BTreeMap<i32, State> {

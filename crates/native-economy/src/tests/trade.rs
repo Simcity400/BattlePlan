@@ -408,8 +408,18 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
 
     let all = MATRIX_VIEW.options(Vec::new()).unwrap();
     let model = program(&all, h0, &h0.population, &beside, 0).unwrap();
-    assert_eq!(matrix_entry(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(850_000, 5).unwrap())));
-    assert_eq!(matrix_entry(&model, "MNN#1", "KRR#0"), &Entry::Value(Value::known(Fixed::from_i64(300_000, 5).unwrap())));
+    assert_eq!(matrix_entry(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::integer(9))), "each resource is whole units on its own, as the game's trade screen rounds it: Amber 6 and Cobalt 2.5 make 6 + 3");
+    assert_eq!(matrix_entry(&model, "MNN#1", "KRR#0"), &Entry::Value(Value::known(Fixed::integer(3))));
+    let whole_parts = |m: &MatrixModel| {
+        let r = m.rows.position(&RowKey::from("KRR#0")).unwrap();
+        let list = m.rows.get(r, m.rows.column("parts").unwrap()).unwrap().parts();
+        list.iter().find(|(c, _)| &**c == "MNN#1").map(|(_, p)| p.iter().map(|p| (p.key.to_string(), p.value.clone())).collect::<Vec<_>>()).unwrap_or_default()
+    };
+    assert_eq!(whole_parts(&model), [("part:zq_amber".to_owned(), Value::known(Fixed::integer(6))), ("part:zq_cobalt".to_owned(), Value::known(Fixed::integer(3)))], "the drill's parts are whole units");
+    let r = model.rows.position(&RowKey::from("KRR#0")).unwrap();
+    assert_eq!(model.rows.get(r, model.rows.column("margin").unwrap()).unwrap().base().value(), Some(&Value::known(Fixed::integer(9))), "and the Total adds the whole figures");
+    let tips = widget_heat::cell_tips(&model, r, "MNN#1");
+    assert!(tips.iter().any(|t| t.value == widget_core::tooltip::TipValue::Figure("3".into())), "the hover's resources are whole units: {tips:?}");
     assert_eq!(matrix_entry(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::Zero), "an unlisted pair on a complete hour is zero trade, not missing");
     assert!(matches!(matrix_entry(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(why)) if why.as_str() == NOT_RECORDED));
     assert_eq!(model.spec.0.scale.unit.as_deref(), Some("Units Per Day"));
@@ -418,6 +428,16 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
     let paid = program(&paid_options, h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(paid.spec.0.scale.unit.as_deref(), Some("IC Per Day"));
     assert_eq!(matrix_entry(&paid, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(2_000_000, 5).unwrap())));
+    let parts_of = |m: &MatrixModel| {
+        let r = m.rows.position(&RowKey::from("KRR#0")).unwrap();
+        let list = m.rows.get(r, m.rows.column("parts").unwrap()).unwrap().parts();
+        list.iter().find(|(c, _)| &**c == "MNN#1").map(|(_, p)| p.iter().map(|p| p.key.to_string()).collect::<Vec<_>>()).unwrap_or_default()
+    };
+    assert!(!parts_of(&model).is_empty() && parts_of(&model).iter().all(|k| k.starts_with("part:")), "units drill by delivered resource: {:?}", parts_of(&model));
+    assert!(!parts_of(&paid).is_empty() && parts_of(&paid).iter().all(|k| k.starts_with("ic:")), "IC drills by the IC paid per resource: {:?}", parts_of(&paid));
+    assert_eq!(paid.spec.0.drill.as_ref().map(|d| &*d.unit), Some("IC Per Day"), "the drilled total takes the measure's unit");
+    let r = paid.rows.position(&RowKey::from("KRR#0")).unwrap();
+    assert!(!widget_heat::cell_tips(&paid, r, "MNN#1").is_empty(), "the hover breaks the pair down by resource");
 
     let top2 = MATRIX_VIEW.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let ranked = program(&top2, h0, &h0.population, &beside, 0).unwrap();

@@ -199,7 +199,7 @@ impl Ledger {
                     }
                     _ => unreachable!("level 0 whole node already exists in the ledger"),
                 };
-                tree::emit_part(shown, keyed, palette, id, owner, parent, path[level - 1], value, priced);
+                tree::emit_part(shown, keyed, palette, None, id, owner, parent, path[level - 1], value, priced);
                 leaf_nodes[level] = node_at;
             }
         }

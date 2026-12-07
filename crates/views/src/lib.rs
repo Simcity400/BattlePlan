@@ -37,19 +37,6 @@ pub const AIR_WITH_PARTS: &[&str] = &["planes", "wings", "equipment"];
 
 const PARTS_ONLY: &[(&str, &str, &[&str])] = &[("army-size", "breakdown", army_size::WITH_PARTS), ("army-size", "mix", army_size::WITH_PARTS), ("air-force-size", "mix", AIR_WITH_PARTS)];
 
-pub const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
-pub const ONE_BRANCH_SHOWN: &str = "One Branch Shown";
-pub const LAND_ONLY: &str = "Land Losses Only";
-
-pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
-    match (kind, option, choice) {
-        ("casualties-breakdown", "splitBy", Some("war")) => (chosen("measure").as_deref() == Some("dealt")).then_some(RECORDED_BY_ENEMY_ONLY),
-        ("equipment-losses", "splitBy", Some("branch")) => chosen("scope").is_some_and(|s| s != "all").then_some(ONE_BRANCH_SHOWN),
-        ("equipment-losses", "landLosses", _) => chosen("scope").is_some_and(|s| s == "air" || s == "naval").then_some(LAND_ONLY),
-        _ => None,
-    }
-}
-
 pub fn unoffered(view: &View, choice: &str) -> Option<&'static str> {
     let (.., with) = PARTS_ONLY.iter().find(|(kind, name, _)| *kind == view.kind && *name == view.view)?;
     (!with.contains(&choice)).then_some(NO_PARTS)

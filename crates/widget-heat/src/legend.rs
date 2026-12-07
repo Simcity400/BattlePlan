@@ -24,6 +24,7 @@ pub enum Sample {
     Missing,
     Unaccounted,
     Outline(Color),
+    Own,
     Blank,
 }
 
@@ -340,6 +341,14 @@ fn status_bar<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f
     }
 }
 
+pub fn own_mark<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, cx: &Ctx<'_>) {
+    let st = &cx.styles.heat_matrix;
+    out.b.rect(key, rect, &RectStyle::fill(cx.ink(st.track_ground)).radius(radius));
+    let d = st.own_dot.min(rect.width()).min(rect.height());
+    let dot = Rect::from_size((rect.x0 + f32::midpoint(rect.width(), -d)).round(), (rect.y0 + f32::midpoint(rect.height(), -d)).round(), d, d);
+    out.b.rect(key.child("dot"), dot, &RectStyle::fill(cx.ink(st.own_mark)).radius(d));
+}
+
 pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
     let l = &cx.styles.legend;
     let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
@@ -381,6 +390,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                     let line = if *c == Color::TRANSPARENT { cx.ink(cx.styles.heat_lanes.track_ground) } else { *c };
                     out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line));
                 }
+                Sample::Own => own_mark(out, k, *rect, radius, cx),
                 Sample::Blank => {}
             },
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),

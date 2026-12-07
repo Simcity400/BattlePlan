@@ -4,6 +4,7 @@ use app_state::layout::{Catalogue, Cell, DefaultPage, Is, OptionEntry, OptionKin
 use widget_core::icons::Icon;
 
 const SIZE: Size = Size { w: 4, h: 10 };
+const MATRIX_SIZE: Size = Size { h: 13, ..SIZE };
 const MIN: Size = Size { w: 3, h: 6 };
 
 fn option(spec: &views::OptionSpec) -> OptionEntry {
@@ -499,7 +500,7 @@ pub fn build() -> Catalogue {
             title: view.title.to_owned(),
             category: category(view.kind, view.group).to_owned(),
             min: MIN,
-            size: SIZE,
+            size: if view.family == views::Family::HeatMatrix { MATRIX_SIZE } else { SIZE },
             options: view.options.iter().map(option).collect(),
             times: time_kinds(view),
             map: false,
@@ -517,7 +518,12 @@ pub fn build() -> Catalogue {
         };
         let page = &mut pages[at];
         let n = u16::try_from(page.views.len()).unwrap_or(u16::MAX);
-        page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y: n / columns * SIZE.h, w: SIZE.w, h: SIZE.h }));
+        let row_top = page.views.iter().skip(usize::from(n - n % columns)).map(|(_, c)| c.y).next();
+        let y = match row_top {
+            Some(y) => y,
+            None => page.views.iter().map(|(_, c)| c.y + c.h).max().unwrap_or(0),
+        };
+        page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y, w: SIZE.w, h: entry.size.h }));
     }
     Catalogue { views, presets: crate::presets::static_presets(), pages }
 }

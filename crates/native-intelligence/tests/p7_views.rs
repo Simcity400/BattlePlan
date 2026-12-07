@@ -175,8 +175,12 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     };
     assert_eq!(side("KRR#0", "margin"), Some(Cell::Value(Value::known(Fixed::from(3)))), "a spy's active operatives beside it");
     assert_eq!(side("KRR#0", "cap"), Some(Cell::Value(Value::known(Fixed::from(5)))), "out of its maximum");
-    assert_eq!(side("MNN#1", "trailing"), Some(known_text("No agency")), "a country that has not created its agency says so");
-    assert!(matches!(side("PQQ#2", "trailing"), Some(c) if c == known_text("No agency")), "as does one with no agency row");
+    assert_eq!(side("MNN#1", "trailing"), Some(known_text("No Agency")), "a country that has not created its agency says so");
+    assert!(matches!(side("PQQ#2", "trailing"), Some(c) if c == known_text("No Agency")), "as does one with no agency row");
+    assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Operatives"));
+    let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    let held: Vec<&str> = model.columns.rows().iter().map(|r| r.key.as_str()).filter(|k| *k != "unknown").collect();
+    assert_eq!(order, held, "one order on both axes, the unknown-target column last");
 
     assert_eq!(entry_at(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
     assert_eq!(entry_at(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::known(Fixed::from(1))));
@@ -190,9 +194,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     };
     assert_eq!(tip("KRR#0", "MNN#1"), [("Names".to_owned(), TipValue::Text("Ash Vole, Pale Lynx".to_owned()))], "a pair's hover names its operatives");
     assert!(matches!(tip("KRR#0", "PQQ#2").as_slice(), [(label, TipValue::Partial { figure, .. })] if label == "Names" && figure == "\u{2014}"), "a name that is not recorded is a dash: {:?}", tip("KRR#0", "PQQ#2"));
-    assert_eq!(tip("PQQ#2", "KRR#0"), [("No operatives".to_owned(), TipValue::Text(String::new()))], "an empty pair says it has no operatives");
-    assert!(tip("MNN#1", "KRR#0").is_empty(), "a spy whose operatives' targets are not all known says nothing of an empty pair");
-    assert_eq!(tip("KRR#0", "unknown"), [("No operatives with target not recorded".to_owned(), TipValue::Text(String::new()))]);
+    assert!(tip("PQQ#2", "KRR#0").is_empty() && tip("MNN#1", "KRR#0").is_empty(), "an empty pair carries no facts; its card says Nothing Recorded Between Them");
 
     let top2 = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let top_model = project(&top2, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
@@ -452,34 +454,37 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let mmodel = project_matrix(&m_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
     assert_eq!(entry_at(&mmodel, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::integer(50))));
     assert!(matches!(entry_at(&mmodel, "PQQ#2", "KRR#0"), Entry::Value(Value::NotApplicable(_))));
-    assert!(matches!(entry_at(&mmodel, "KRR#0", "PQQ#2"), Entry::Value(Value::Partial { value, .. }) if *value == Fixed::integer(100)));
+    assert_eq!(entry_at(&mmodel, "KRR#0", "PQQ#2"), &Entry::category("broken"), "a broken cipher is its own colour");
+    assert_eq!(entry_at(&mmodel, "MNN#1", "KRR#0"), &Entry::category("paused"), "and a paused one is grey");
+    let census_missing = mmodel.rows.rows().iter().enumerate().any(|(i, _)| {
+        let absent = mmodel.rows.get(i, mmodel.rows.column("absent").unwrap()).unwrap().entry().unwrap();
+        matches!(absent, Entry::Value(Value::NotRecorded(_)))
+    });
+    assert!(!census_missing, "a pair with no row on an hour that was read is empty, never Not Recorded");
     let tip = |row: &str, column: &str| {
         let i = mmodel.rows.position(&RowKey::from(row)).unwrap();
         widget_heat::cell_tips(&mmodel, i, column).into_iter().map(|r| (r.label, r.value)).collect::<Vec<_>>()
     };
-    let dated = |label: &str| (label.to_owned(), TipValue::Text(day(0)));
-    assert_eq!(tip("KRR#0", "PQQ#2"), [dated("Started"), dated("Broken")], "a broken pair's hover dates its attempt and its break");
-    assert_eq!(tip("KRR#0", "MNN#1"), [dated("Started")], "a pair not broken gives no break date");
+    let status = |s: &str| ("Status".to_owned(), TipValue::Text(s.into()));
+    let broken = tip("KRR#0", "PQQ#2");
+    assert_eq!(broken[0].0, "Progress", "a broken pair's hover gives its progress: {broken:?}");
+    let by = |label: &str| (label.to_owned(), TipValue::Text(format!("By {}", day(0))));
+    assert_eq!(broken[1..], [status("Broken"), by("Started"), by("Broken")], "then its status, and when it started and broke; a date known only as a bound reads By");
+    assert_eq!(tip("KRR#0", "MNN#1"), [status("Decrypting"), by("Started")], "a pair not broken gives no break date");
 
     let unheld_opts = matrix_view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
     let umodel = project_matrix(&unheld_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
     assert!(matches!(entry_at(&umodel, "unheld:VZZ", "MNN#1"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")), "a chosen tag no country holds says so down the side");
-    let unheld_targets = matrix_view
-        .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")])), ("role".to_owned(), OptionValue::Choice(Arc::from("target")))])
-        .unwrap();
-    let tmodel = project_matrix(&unheld_targets, &states[&0], &Population::default(), &m_beside, 0).unwrap();
-    assert!(matches!(entry_at(&tmodel, "MNN#1", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")), "and across the top as a target");
-
-    let axes = |tag: &str, role: Option<&str>| {
-        let mut given = vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)]))];
-        given.extend(role.map(|role| ("role".to_owned(), OptionValue::Choice(Arc::from(role)))));
+    let axes = |tags: &[&str]| {
+        let given = vec![("countries".to_owned(), OptionValue::Countries(tags.iter().map(|t| Arc::from(*t)).collect()))];
         let model = project_matrix(&matrix_view.options(given).unwrap(), &states[&0], &Population::default(), &m_beside, 0).unwrap();
         let rows = model.rows.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
         let columns = model.columns.rows().iter().map(|r| r.key.as_str().to_owned()).collect::<Vec<_>>();
         (rows, columns)
     };
-    assert_eq!(axes("KRR", None), (vec!["KRR#0".to_owned()], vec!["MNN#1".to_owned(), "PQQ#2".to_owned()]), "by default the chosen country reads, down the side, the ciphers across the top");
-    assert_eq!(axes("KRR", Some("target")), (vec!["MNN#1".to_owned()], vec!["KRR#0".to_owned()]), "as the target, the countries that read its cipher");
+    let (rows, columns) = axes(&["KRR", "PQQ"]);
+    assert_eq!((rows.len(), &rows), (2, &columns), "the chosen countries are both axes, in one order");
+    assert_eq!(matrix_view.options([]).unwrap().count("top"), None, "Who Reads Whom shows every country by default");
 }
 
 fn coverage_campaign() -> Campaign {
@@ -540,8 +545,7 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let view = &coverage_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel Network Coverage", "Matrix", "Intelligence"));
-    assert_eq!(view.options(Vec::new()).unwrap().count("top"), Some(12), "the old matrix opens on twelve countries");
-    assert!(view.options([("top".to_owned(), OptionValue::Count(Some(1)))]).is_err(), "and shows at least two");
+    assert_eq!(view.options(Vec::new()).unwrap().count("top"), Some(10), "the matrix opens on ten countries, an offered count");
     let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("coverage is HeatMatrix") };
     let sides = [Side::Read(countries), Side::Read(factories)];
     let beside = Beside::new(view.beside(), &sides);
