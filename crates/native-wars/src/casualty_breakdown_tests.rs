@@ -438,7 +438,7 @@ fn casualty_breakdown_attributes_client_and_own_wars_ended_relations_and_departe
     let m_no_labels = project(&options, &states[&25], &dataset::rows::population(&states[&25]), &beside_none, 25).unwrap();
     let war_pos = m_no_labels.rows.position(&RowKey::from("10.0")).unwrap();
     let name_col = m_no_labels.rows.column(col::NAME).unwrap();
-    assert!(matches!(m_no_labels.rows.cell(war_pos, name_col), Cell::Text(widget_core::TextValue::NotRecorded(why)) if why.as_str() == "War labels not loaded"));
+    assert_eq!(m_no_labels.rows.cell(war_pos, name_col).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()), Some("War With Zland 2"), "a war whose overview label is not read is named by its enemies, never Not Recorded");
 }
 
 #[test]
