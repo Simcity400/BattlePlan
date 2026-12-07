@@ -772,6 +772,14 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     let naval = project(vec![kqa(), ("scope".to_owned(), OptionValue::Choice(Arc::from("naval")))], &models).unwrap();
     assert!(naval.rows.rows().iter().all(|r| r.key.as_str().starts_with("Dockyards")), "one branch holds only its own factories' losses");
     assert_eq!(views::greyed("equipment-losses", "splitBy", Some("branch"), &|o| (o == "scope").then(|| "naval".to_owned())), Some(views::ONE_BRANCH_SHOWN));
+
+    let opts = view.options(vec![kqa()]).unwrap();
+    let Program::Stamped(views::Stamped::Breakdown(f)) = view.program else { panic!("expected breakdown") };
+    let sides = [Side::Without(Arc::from("not read live")), Side::Without(Arc::from("not read")), Side::Without(Arc::from("not read"))];
+    let unread = f(&opts, &states[&(BASE_HOUR + 2)], &Population::default(), &Beside::new(view.beside(), &sides), BASE_HOUR + 2).unwrap();
+    let says = |v: &Value| matches!(v, Value::NotRecorded(r) if r.as_str().starts_with(losses_view::UNREAD_COSTS) && r.as_str().ends_with("not read live"));
+    let at = unread.rows.position(&RowKey::new(key.as_str())).unwrap();
+    assert!(says(unread.rows.cell(at, unread.rows.column("value").unwrap()).value().unwrap()), "costs that were not read say so with the read's reason, never that the design was never built");
 }
 
 #[test]

@@ -138,6 +138,9 @@ fn group_of(purpose: &str, naval: bool) -> Option<Group> {
 
 pub const CATEGORY_NOT_RECORDED: &str = "Category Not Recorded";
 
+pub(crate) const UNKNOWN_CATEGORY: &str = "~category";
+pub const NO_CATEGORY: &str = "The recording holds no production category for this equipment";
+
 #[derive(Clone)]
 pub(crate) struct Cat {
     order: usize,
@@ -152,8 +155,8 @@ impl Cat {
         (self.order, self.key.clone(), self.name.clone(), self.art.clone())
     }
 
-    fn unknown(why: Option<String>) -> Cat {
-        Cat { order: usize::MAX, key: "~category".to_owned(), name: TextValue::Known(widget_core::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None, why }
+    pub(crate) fn unknown(why: Option<String>) -> Cat {
+        Cat { order: usize::MAX, key: UNKNOWN_CATEGORY.to_owned(), name: TextValue::Known(widget_core::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None, why: Some(why.unwrap_or_else(|| NO_CATEGORY.to_owned())) }
     }
 }
 
@@ -346,7 +349,7 @@ fn converted_from() -> Detail {
         title: CONVERTED_FROM.into(),
         columns: vec![DetailColumn { head: "".into(), end: false, unit: None }],
         rows: vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(CONVERTED_FROM_WHY)))]],
-        note: Some(CONVERTED_FROM_WHY.into()),
+        note: None,
         roomy: false,
     })
 }

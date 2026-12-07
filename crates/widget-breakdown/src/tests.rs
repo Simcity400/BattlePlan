@@ -368,15 +368,15 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     assert!(tip.rows.iter().any(|r| matches!(&r.value, widget_core::TipValue::Text(t) if t.contains("no recorded production cost"))));
 
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
-    b.title("Casualties").noun("Casualties").whole(known(1_390_517));
+    b.title("Casualties").unit("Casualties").whole(known(1_390_517));
     b.part("war", plain("Spanish Civil War"), known(1_390_517));
     let model = b.build().unwrap();
     let feet = |w: f32| -> Vec<String> {
         let p = panel(&kit, model.clone(), (w, 320.0));
         p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect()
     };
-    assert_eq!(feet(640.0), ["Total 1,390,517"], "a measure noun is never in the foot, only a unit");
-    assert_eq!(feet(200.0), ["Total 1.39M"], "a tiny widget still says Total");
+    assert_eq!(feet(640.0), ["Total 1,390,517 Casualties"], "the foot says the unit, never the verb");
+    assert_eq!(feet(200.0), ["Total 1.39M Casualties"], "a tiny widget still says Total");
 }
 
 #[test]
@@ -528,6 +528,8 @@ fn a_widget_rooted_at_a_drilled_part_starts_there_never_steps_above_it_and_says_
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.layout().unwrap().level.parts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["New Production", "Conversions"], "the widget opens at its root");
     assert!(p.drill().is_none(), "no back button at its own root");
+    let total: Vec<String> = p.semantics().into_iter().filter(|n| n.name == "Total").map(|n| n.value.map(|v| v.printed).unwrap_or_default()).collect();
+    assert_eq!(total, ["Total 300 IC"], "the foot totals the part shown, not the whole it was drilled from");
     let _ = p.key(&cx, Nav::Escape, Mods::default(), 0);
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.state().path.len(), 2, "Escape never steps above the root");

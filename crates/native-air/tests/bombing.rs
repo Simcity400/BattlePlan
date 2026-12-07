@@ -236,7 +236,7 @@ fn bombing_views_project_suffered_and_inflicted_damage_in_every_view_with_a_dril
 
     let suffered_opts = bombing_view::PARTS.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let suffered = project(&suffered_opts, &taken[&2], &taken[&2].population, &Beside::NONE, 2).unwrap();
-    assert_eq!((suffered.spec.0.label.as_ref(), suffered.spec.0.unit.as_deref(), suffered.spec.0.noun.as_deref(), suffered.spec.0.title.as_ref()), ("Suffered", None, Some("Building Levels"), "Bombing Damage Breakdown"));
+    assert_eq!((suffered.spec.0.label.as_ref(), suffered.spec.0.unit.as_deref(), suffered.spec.0.title.as_ref()), ("Suffered", Some("Building Levels"), "Bombing Damage Breakdown"));
     assert_eq!(suffered.spec.0.whole, Value::known(Fixed::new(31_000_000, 7).unwrap()));
     assert_eq!(suffered.rows.len(), 6);
     let titles: Vec<String> = (0..suffered.rows.len())
