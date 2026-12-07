@@ -1279,7 +1279,9 @@ fn by_war(tag: &str, state: &State, beside: &Beside<'_>, pairs: &Pairs) -> Resul
         let neutral = war_key.starts_with('~');
         let mut children = children_by_war.remove(&war_key).unwrap_or_default();
         children.sort_by(|a, b| sort_key(&a.value).cmp(&sort_key(&b.value)).then_with(|| a.key.cmp(&b.key)));
-        let name = if neutral {
+        let name = if war_key == WAR_NOT_READ {
+            enemies_name(&children, NO_WAR_LABEL)
+        } else if neutral {
             t.cell(row, name_col).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)))
         } else if war_key.starts_with(OWN_PREFIX) {
             enemies_name(&children, OWN_UNNAMED)
