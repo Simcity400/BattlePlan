@@ -64,7 +64,7 @@ pub static PROJECTS: Descriptor = Descriptor {
         ColumnSpec::new(COL_STATE, CellKind::Text, "Running, Paused, Completed, Cancelled, Unknown, or not recorded when projects were not read at this date").label("State"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "The project's name from the recording's names fact, trying TAG_token then token, or partial/not recorded naming why").label("Project"),
         ColumnSpec::new(COL_ART, CellKind::Art, "The project's sprite handle from the recorded sprite catalogue; empty when undeclared"),
-        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Prototype progress percentage clamped to -100..=100, or 100 when completed").label("Progress"),
+        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Prototype progress in percent, held at 0 to 100 as the game's progress writer holds it, or 100 when completed").label("Progress"),
         ColumnSpec::new(COL_SCIENTIST, CellKind::Text, "The assigned scientist's name, not applicable when unassigned, or not recorded naming why").label("Scientist"),
         ColumnSpec::new(COL_SCIENTIST_ART, CellKind::Art, "The assigned scientist's large portrait handle; empty when unassigned or unavailable"),
         ColumnSpec::new(COL_COMPLETED_AT, CellKind::Value, "The completion game hour from ProjectHistory for completed projects; not recorded when undated; empty otherwise").label("Completed"),
@@ -285,8 +285,8 @@ pub const fn is_visible(phase: u32, started: u8, program_ref: u64, not_completed
 pub const fn progress_value(phase: u32, not_completed: u8, prototype_progress: i32) -> i32 {
     if is_completed(phase, not_completed) {
         100
-    } else if prototype_progress < -100 {
-        -100
+    } else if prototype_progress < 0 {
+        0
     } else if prototype_progress > 100 {
         100
     } else {
@@ -1701,6 +1701,13 @@ pub(crate) mod tests {
             span: Span::new(0, 35).unwrap(),
             witnessed: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn prototype_progress_keeps_the_games_0_to_100_range_and_a_completed_project_reads_100() {
+        let read = |progress| progress_value(PHASE_ACTIVE, 1, progress);
+        assert_eq!([read(-40), read(0), read(57), read(140)], [0, 0, 57, 100], "the game's progress writer holds prototype progress at 0 to 100");
+        assert_eq!(progress_value(PHASE_COMPLETED, 0, -40), 100);
     }
 
     #[test]
