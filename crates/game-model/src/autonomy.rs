@@ -1,12 +1,11 @@
-pub const NO_AUTONOMY_RANGE: &str = "No autonomy range";
 pub const WHOLE_MILLI: i64 = 100_000;
 
-pub fn progress_milli(score: i64, lower: i64, upper: i64) -> Result<Option<i64>, &'static str> {
-    let room = i128::from(upper) - i128::from(lower);
-    if room <= 0 {
-        return Err(NO_AUTONOMY_RANGE);
-    }
-    Ok(i64::try_from((i128::from(score) - i128::from(lower)) * i128::from(WHOLE_MILLI) / room).ok())
+pub fn progress_milli(score: i64, lower: i64, upper: i64) -> i64 {
+    let above = (i128::from(score) - i128::from(lower)).max(0);
+    let below = (i128::from(upper) - i128::from(score)).max(0);
+    let room = above + below;
+    let ratio = if room > 0 { above * i128::from(WHOLE_MILLI) / room } else { above };
+    i64::try_from(ratio.clamp(0, i128::from(WHOLE_MILLI))).unwrap_or(WHOLE_MILLI)
 }
 
 pub fn closeness_milli(progress: i64) -> i64 {
@@ -24,12 +23,14 @@ mod tests {
 
     #[test]
     fn autonomy_progress_and_closeness_match_game_rules() {
-        assert_eq!(progress_milli(200_000, 0, 1_000_000), Ok(Some(20_000)));
-        assert_eq!(progress_milli(600_000, 0, 1_000_000), Ok(Some(60_000)));
-        assert_eq!(progress_milli(1_500_000, 0, 1_000_000), Ok(Some(150_000)));
-        assert_eq!(progress_milli(-100_000, 0, 1_000_000), Ok(Some(-10_000)));
-        assert_eq!(progress_milli(500_000, 1_000_000, 1_000_000), Err(NO_AUTONOMY_RANGE));
-        assert_eq!(progress_milli(500_000, 2_000_000, 1_000_000), Err(NO_AUTONOMY_RANGE));
+        assert_eq!(progress_milli(200_000, 0, 1_000_000), 20_000);
+        assert_eq!(progress_milli(600_000, 0, 1_000_000), 60_000);
+        assert_eq!(progress_milli(512_500_000, 400_000_000, 500_000_000), 100_000, "a score past the tier's upper bound fills the bar, as the game's ratio clamps (a satellite at 5,125 of 4,000 to 5,000)");
+        assert_eq!(progress_milli(-100_000, 0, 1_000_000), 0, "a score below the lower bound is an empty bar");
+        assert_eq!(progress_milli(500_000, 1_000_000, 1_000_000), 0, "no room between the bounds and a score below them: empty");
+        assert_eq!(progress_milli(1_500_000, 1_000_000, 1_000_000), 100_000, "no room and a score above them: full");
+        assert_eq!(progress_milli(1_000_000, 1_000_000, 1_000_000), 0);
+        assert_eq!(progress_milli(1_500_000, 2_000_000, 1_000_000), 0, "bounds out of order: the game's two clamped distances still decide");
 
         assert_eq!(closeness_milli(150_000), 0);
         assert_eq!(closeness_milli(-10_000), 0);

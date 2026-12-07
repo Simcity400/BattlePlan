@@ -560,15 +560,6 @@ impl<'u> Menu<'u> {
         response
     }
 
-    pub fn switch_held(&mut self, id: Id, on: bool, label: &str) -> Response {
-        let c = self.kit.c;
-        let (response, ()) = self.hit(id, Look::Bare, Sense::hover(), fixed(c.switch_width, c.switch_height), |m, _| {
-            m.add(fixed(c.switch_width, c.switch_height), Kind::Switch { on, live: Live { dim: true, ..Live::default() } });
-        });
-        response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, false, on, label));
-        response
-    }
-
     pub fn switch_row(&mut self, id: Id, on: &mut bool, label: &str) -> Response {
         let c = self.kit.c;
         let style = Style { min_size: Size { width: auto(), height: length(c.row_height) }, padding: pad(c.menu_row_pad_x, 0.0), ..row(c.menu_row_gap) };

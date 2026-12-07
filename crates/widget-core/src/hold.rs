@@ -9,7 +9,7 @@ pub struct OptionHold {
     pub open: Vec<RowKey>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HeldOption {
     pub option: Arc<str>,
     pub why: Arc<str>,

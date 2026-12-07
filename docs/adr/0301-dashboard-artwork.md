@@ -43,3 +43,9 @@ Texture loading goes through the same native resource resolver and decode state 
 The shield draws the flag with the shield's mask, then any declared loadable overlay with its authored blend. The overlay's extents and the texture's native placement govern framing, including fractional mask centering. The flag atlas and placement are not available in the recording. A standalone flag texture is equivalent only when compiled stages establish that the atlas rectangle maps its texture coordinates. A program using the rectangle for anything else gets a named refusal.
 
 [Artwork storage](../../crates/dashboard-text/src/artwork.rs) · [Texture and sprite catalogue](../../crates/dashboard-text/src/catalogue.rs) · [Shield drawing](../../crates/dashboard-text/src/catalogue/shield.rs) · [Sprite drawing](../../crates/dashboard-text/src/catalogue/sprite.rs)
+
+## Draw a focus's icon as the focus window shows it by default
+
+A focus with an `alternate_icon` shows it only while the viewer turns on the focus window's alternate-icon toggle (`CNationalFocus::GetIconName` gates it on that window), which is the player's interface state, not the campaign's. The dashboard draws the icon the window shows with the toggle off.
+
+[Focus icons](../../crates/recording-facts/src/definitions.rs)

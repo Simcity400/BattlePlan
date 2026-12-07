@@ -726,6 +726,11 @@ impl Database {
         self.get(name).map(|at| &self.equipment[at])
     }
 
+    pub fn reworkable(&self, name: impl AsRef<[u8]>) -> Option<bool> {
+        let at = self.get(name)?;
+        Some(self.equipment.iter().enumerate().any(|(i, kind)| (i == at || kind.archetype == Some(at)) && (!kind.module_slots.is_empty() || !kind.can_convert_from.is_empty())))
+    }
+
     pub fn technology_child(
         &self,
         name: &str,

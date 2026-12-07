@@ -31,3 +31,9 @@ Assigned traits, timed traits, training amounts and per-trait experience factors
 HQ portraits use a complete current orders census without camera or selection inputs. Choose at most one leader per admitted orders root, keep distinct selected leaders in full-handle order and reject one identity at different addresses. Preserve each leader's raw country and link authentication before reusing a complete tag. The memo has one cell per canonical slot and a per-walk epoch, allowing aliases to reuse the same validated tag without letting observations cross captures. Short memo storage records demand and uses ordinary reads for unstored slots. Null or unlinked countries preserve known empty tag data, and exact non-UTF-8 bytes survive copied strings.
 
 [Unit leader reader](../../crates/engine-native/src/cunit_leader.rs) · [Skill definitions](../../crates/engine-native-parts/src/cunit_leader_skill.rs) · [Trait definitions](../../crates/engine-native-parts/src/cunit_leader_trait.rs) · [HQ portrait fixtures](../../crates/engine-native/src/cunit_leader/hq_portrait_tests.rs)
+
+## Withhold a commander only for a visible trigger
+
+`CUnitLeader::IsVisible` evaluates the leader's own role choice at +0x18 or, when the byte at +0xF50 links its character, the character template's role at template +0x230; with neither, it shows the leader. The +0xF50 byte marks that link, not a condition, and nearly every commander has it. So the commander folds withhold a commander as scripted only when its recorded `visible_state` names a role whose `visible` block holds a trigger, and show one with no role or an empty `visible`. A commander whose visibility was not recorded is withheld with that reason.
+
+[Leader visibility read](../../crates/engine-characters/src/unit_leader_visibility.rs) · [Commander folds](../../crates/native-land/src/leaders.rs)

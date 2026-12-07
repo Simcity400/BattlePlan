@@ -39,12 +39,12 @@ pub static WAR_GOALS: Descriptor = Descriptor {
         ColumnSpec::new(TARGET, CellKind::Text, "The target country's name from who holds each tag; not recorded where no slot holds the target at the hour").label("Target"),
         ColumnSpec::new(TARGET_ART, CellKind::Art, "The target country's recorded flag chain; empty where no slot holds the target"),
         ColumnSpec::new(PLACE, CellKind::Text, "The states the goal claims, then the countries it would liberate or puppet, joined with a dot; a state by its recorded custom or owner name, else by its name in the recording's own content or that name's key where the localisation has no entry for it, else State and its id, partial; empty where the goal lists none").label("Targets"),
-        ColumnSpec::new(EXPIRES, CellKind::Value, "A held goal's expiry as a game hour; not recorded where the recording saves no expiry date; empty for a justification").label("Expires"),
+        ColumnSpec::new(EXPIRES, CellKind::Value, "A held goal's expiry as a game hour; not applicable, never expiring, where the goal has no expiry date, as the game expires only a goal with one; empty for a justification").label("Expires"),
         ColumnSpec::new(AVAILABLE, CellKind::Value, "1 where the held goal is listed among the country's unused war goals, else 0; empty for a justification").label("Unused"),
         ColumnSpec::new(AT_WAR, CellKind::Value, "1 where the goal's actor owns a live war relation with its target, else 0; not recorded naming why while WarOwnedRelations is not complete; empty for a justification").label("At War"),
         ColumnSpec::new(PROGRESS, CellKind::Value, "A justification's progress in political power points as recorded; empty for a held goal").label("Progress").unit("Points").decimals(5),
         ColumnSpec::new(COST, CellKind::Value, "A justification's total cost in political power points as recorded; empty for a held goal").label("Cost").unit("Points").decimals(5),
-        ColumnSpec::new(COMPLETION, CellKind::Value, "A justification's completion as a game hour: its recorded end, or where none is recorded the hour its remaining cost at its daily cost would complete; empty for a held goal").label("Completes"),
+        ColumnSpec::new(COMPLETION, CellKind::Value, "A justification's completion as a game hour: its end date, or where the game holds none (its end of time) the hour its remaining cost at its daily cost would complete; not applicable where it holds neither; empty for a held goal").label("Completes"),
         ColumnSpec::new(PAUSED, CellKind::Value, "1 where a justification paying daily lacks the political power to pay, 0 where it pays or pays upfront; not recorded where the country's political power is not; empty for a held goal").label("Paused"),
     ],
     cadence: Cadence::Hourly,
@@ -91,6 +91,8 @@ pub const ACTOR_UNHELD: &str = "The war goal's localised name takes its actor's 
 pub const TARGET_UNNAMED: &str = "The war goal's localised name takes its target's name, and no slot holds the target at this hour, so its kind is shown by its key";
 pub const TARGETS_INCOMPLETE: &str = "The war goal's target list is incomplete at this hour";
 pub const NO_EXPIRY: &str = "The war goal's expiry was not recorded";
+pub const NEVER_EXPIRES: &str = "Never expires: the game expires only a war goal with an expiry date, and this one has none";
+pub const NO_COMPLETION: &str = "The game holds neither an end date nor a daily cost for this justification, so it sets no completion";
 pub const POWER_NOT_RECORDED: &str = "The country's political power is not recorded at this hour";
 pub const ROW_NOT_RECORDED: &str = "This war goal's row is not fully recorded at this hour";
 
@@ -464,7 +466,10 @@ impl Fold for WarGoals {
                 target,
                 art,
                 hourly.place(&fields, goal.country, 0, goal.ordinal, &[(1, "Liberate"), (2, "Puppet")]),
-                count(expires.map(i64::from), Some(NO_EXPIRY), None),
+                match expires {
+                    Some(hour) => count(Some(i64::from(hour)), None, None),
+                    None => Cell::Value(Value::NotApplicable(reason(NEVER_EXPIRES))),
+                },
                 flag(unused.contains(&goal.handle)),
                 hourly.at_war(goal.actor, goal.recipient),
                 Cell::Empty,
@@ -505,7 +510,10 @@ impl Fold for WarGoals {
                 Cell::Empty,
                 points(row.progress_raw),
                 points(row.total_cost_raw),
-                count(Some(i64::from(row.completion_hour(at.hour))), None, None),
+                match row.completion_hour(at.hour) {
+                    Some(hour) => count(Some(i64::from(hour)), None, None),
+                    None => Cell::Value(Value::NotApplicable(reason(NO_COMPLETION))),
+                },
                 paused,
             ];
             for owner in owners {
@@ -515,7 +523,7 @@ impl Fold for WarGoals {
                 self.shown.set(key, RowKey::new(format!("{}/justify/{}", country.key.as_str(), justification.ordinal)), cells.clone());
             }
         }
-        self.unended = justifications.iter().any(|j| j.row.end == WargoalJustificationRow::INVALID_HOUR);
+        self.unended = justifications.iter().any(|j| j.row.dated_end().is_none());
         for &old in self.keys.difference(&next) {
             self.shown.remove(old);
         }
@@ -627,7 +635,7 @@ pub(crate) mod tests {
                 daily_cost_raw: 100_000,
                 progress_raw: 1_000_000,
                 start: 0,
-                end: WargoalJustificationRow::INVALID_HOUR,
+                end: WargoalJustificationRow::END_OF_TIME,
                 pay_upfront: 0,
                 threat_raw: 0,
             };
@@ -661,12 +669,12 @@ pub(crate) mod tests {
         assert_eq!(shown(first, "KQA#0/goal/1", PLACE).as_deref(), Some("Liberate Dovrin Isles"), "liberated countries are named");
         assert_eq!(number(first, "KQA#0/goal/1", AT_WAR), Some(1), "a live war relation owned by the actor against the target");
         assert_eq!(number(first, "KQA#0/goal/1", AVAILABLE), Some(0));
-        assert_eq!(why(first, "KQA#0/goal/1", EXPIRES), NO_EXPIRY);
+        assert!(matches!(cell(first, "KQA#0/goal/1", EXPIRES), Cell::Value(Value::NotApplicable(why)) if why.as_str() == NEVER_EXPIRES), "a goal with no expiry date never expires, as the game's daily pass removes only a goal whose expiry is set: {:?}", cell(first, "KQA#0/goal/1", EXPIRES));
         assert_eq!(number(first, "KQB#1/justify/0", HELD), Some(0));
         assert_eq!(shown(first, "KQB#1/justify/0", NAME).as_deref(), Some("syn_unnamed"), "a goal the recording does not localise is shown as its key, as the game shows it");
         assert_eq!(number(first, "KQB#1/justify/0", PROGRESS), Some(10));
         assert_eq!(number(first, "KQB#1/justify/0", COST), Some(50));
-        assert_eq!(number(first, "KQB#1/justify/0", COMPLETION), Some(40 * 24), "no recorded end: the remaining cost at the daily cost");
+        assert_eq!(number(first, "KQB#1/justify/0", COMPLETION), Some(40 * 24), "an end at the game's end of time is no end date: the remaining cost at the daily cost");
         assert_eq!(number(first, "KQB#1/justify/0", PAUSED), Some(1), "too little political power to pay the daily cost");
         assert_eq!(first.population.unplaced, 1, "a goal whose owner no slot holds is counted");
         assert_eq!(first.population.refused.as_ref().map(Reason::as_str), Some(UNPLACED));

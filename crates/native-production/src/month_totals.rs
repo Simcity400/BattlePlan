@@ -32,7 +32,7 @@ pub const COLUMNS: [ColumnSpec; 4] = [SLOT, MONTH, PART, AMOUNT];
 
 pub static MONTH_TOTALS: Descriptor = Descriptor {
     name: "production.spending-month-totals",
-    version: 1,
+    version: 2,
     title: "Production spending of each month the recording has seen",
     shape: Shape::Table,
     key: "s<slot>/m<month>/<part>: one row per holder slot, calendar month the branch has read and part, and one row per slot and month with an empty part that says whether the whole month is recorded",
@@ -40,7 +40,7 @@ pub static MONTH_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[SCOPE],
-    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour, otherwise not recorded with its reason (the stretch began after the month began, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
+    missing: "The hour is refused while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete, and in a gap; the months already read are kept behind the refusal. Every slot held at an hour has a row with an empty part for that hour's month: 0 when the month is counted from its first hour, otherwise not recorded with its reason (the stretch began after the month began, a carried load that missed no hour continuing it, the recording began or restarted counting during it, spending at the end of the month before was not recorded, or the recording marks spending unknown), and a month whose last hour was not read is not recorded so. A month not recorded keeps no part rows, never a partial sum. A part is not recorded with its reason as production.spending-months names it; a part with no spending has no row and spent nothing in a recorded month. A month is final at its last hour; months the branch never read are not listed",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -156,7 +156,7 @@ impl MonthTotals {
 
 impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
-        if at.fresh || self.from.is_none() {
+        if (at.fresh && !self.counting.joining()) || self.from.is_none() {
             self.from = Some(at.hour);
         }
         self.close_before(month_index(at.hour));
@@ -212,6 +212,10 @@ impl Fold for MonthTotals {
         self.shown.import(handover::SHOWN, records)?;
         self.open = self.shown.ids().filter(|&(_, month, _)| closed.is_none_or(|closed| month > closed)).collect();
         Ok(())
+    }
+
+    fn joined(&mut self, missed: bool) {
+        self.counting.joined(missed);
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
