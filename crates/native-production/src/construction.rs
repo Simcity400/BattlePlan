@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
@@ -155,8 +155,11 @@ pub struct Construction {
     held: Kept<u128, Spent>,
     banked: Kept<u128, Spent>,
     missed: Kept<u8, ()>,
+    emitted: HashMap<u32, Vec<Id>>,
+    unplaced: BTreeSet<u128>,
     refused: bool,
     reread: bool,
+    kept_held: bool,
 }
 
 impl Construction {
@@ -172,14 +175,19 @@ impl Construction {
             held: Kept::new(),
             banked: Kept::new(),
             missed: Kept::new(),
+            emitted: HashMap::new(),
+            unplaced: BTreeSet::new(),
             refused: true,
             reread: false,
+            kept_held: false,
         }
     }
 
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.keyed.clear();
+        self.emitted.clear();
+        self.unplaced.clear();
         self.missed.insert(STALE, ());
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
@@ -212,66 +220,121 @@ impl Construction {
         }
     }
 
-    fn rebuild(&mut self, at: &Hour<'_>) {
-        let holders = at.holders();
-        let (spend, lexical) = (at.input(SPEND), at.input(LEXICAL));
-        let mut by_slot: BTreeMap<u32, BTreeMap<(bool, bool, u32), Acc>> = BTreeMap::new();
-        let mut unplaced = 0_u32;
-        let now: BTreeMap<u128, Spent> = spend.rows().into_iter().map(|(row, key)| (key, Spent { total: spend.number(self.total, row), unknown: spend.number(self.unknown, row).unwrap_or(0) > 0 })).collect();
-        self.held.retain(|key, _| now.contains_key(key));
-        for (&key, &spent) in &now {
-            self.held.insert(key, spent);
+    fn slot_bounds(slot: u32) -> (u128, u128) {
+        let encoded = if slot == TagHolderRow::NONE { replay_data::rows::KEY_FIELD_NONE } else { slot & replay_data::rows::KEY_FIELD_NONE };
+        let lo = u128::from(encoded) << 90;
+        (lo, lo | ((1u128 << 90) - 1))
+    }
+
+    fn combined(&self, key: u128) -> Option<Spent> {
+        match (self.banked.get(&key), self.held.get(&key)) {
+            (Some(before), Some(now)) => Some(Spent { total: sum_spent(before.total, now.total), unknown: before.unknown || now.unknown }),
+            (Some(&only), None) | (None, Some(&only)) => Some(only),
+            (None, None) => None,
         }
-        self.missed.remove(&STALE);
-        let mut keys: BTreeSet<u128> = now.keys().copied().collect();
-        keys.extend(self.banked.keys().copied());
+    }
+
+    fn emit_slot(&mut self, at: &Hour<'_>, slot: u32) {
+        let holders = at.holders();
+        let lexical = at.input(LEXICAL);
+        let old = self.emitted.remove(&slot);
+        let (lo, hi) = Self::slot_bounds(slot);
+        let mut keys: BTreeSet<u128> = self.held.range(lo..=hi).map(|(&k, _)| k).collect();
+        keys.extend(self.banked.range(lo..=hi).map(|(&k, _)| k));
+        let country = (slot != TagHolderRow::NONE).then(|| holders.country(slot)).flatten();
+        let mut parts: BTreeMap<(bool, bool, u32), Acc> = BTreeMap::new();
         for key in keys {
-            let spent = match (self.banked.get(&key), now.get(&key)) {
-                (Some(before), Some(now)) => Spent { total: sum_spent(before.total, now.total), unknown: before.unknown || now.unknown },
-                (Some(&only), None) | (None, Some(&only)) => only,
-                (None, None) => continue,
+            let Some(spent) = self.combined(key) else {
+                self.unplaced.remove(&key);
+                continue;
             };
-            let slot = field_of_key(key, 90);
-            let (total, unknown) = (spent.total, spent.unknown);
-            if total == Some(0) && !unknown {
+            if spent.total == Some(0) && !spent.unknown {
+                self.unplaced.remove(&key);
                 continue;
             }
-            if slot == TagHolderRow::NONE || holders.country(slot).is_none() {
-                unplaced += 1;
+            if country.is_none() {
+                self.unplaced.insert(key);
                 continue;
             }
+            self.unplaced.remove(&key);
             let (repair, railway) = ((key >> 65) & 1 == 1, (key >> 64) & 1 == 1);
-            let acc = by_slot.entry(slot).or_default().entry((repair, railway, if railway { TagHolderRow::NONE } else { key as u32 })).or_default();
-            match total {
+            let acc = parts.entry((repair, railway, if railway { TagHolderRow::NONE } else { key as u32 })).or_default();
+            match spent.total {
                 Some(total) => {
                     acc.sum += i128::from(total);
                     acc.measured = true;
                 }
                 None => acc.missing = true,
             }
-            acc.unknown |= unknown;
+            acc.unknown |= spent.unknown;
         }
-        let before: Vec<Id> = self.shown.ids().collect();
+        let Some(country) = country.filter(|_| !parts.is_empty()) else {
+            if let Some(old) = old {
+                for id in old {
+                    self.shown.remove(id);
+                }
+            }
+            return;
+        };
+        let mut tree = Tree::default();
+        for (&(repair, railway, token), acc) in &parts {
+            let Some(value) = acc.value() else { continue };
+            let purpose = if repair { top(2, "repair", "Repairs", true) } else { top(1, "new", "New buildings", true) };
+            tree.add(&[purpose, self.building(&lexical, railway, token)], &value);
+        }
+        if self.missed.contains_key(&JOINED) {
+            tree.at_least(MISSED_AT_LOAD);
+        }
         let mut ids = Vec::new();
-        for (slot, parts) in by_slot {
-            let Some(country) = holders.country(slot) else { continue };
-            let mut tree = Tree::default();
-            for (&(repair, railway, token), acc) in &parts {
-                let Some(value) = acc.value() else { continue };
-                let purpose = if repair { top(2, "repair", "Repairs", true) } else { top(1, "new", "New buildings", true) };
-                tree.add(&[purpose, self.building(&lexical, railway, token)], &value);
+        tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut ids, Some(&mut self.keyed));
+        if let Some(old) = old {
+            let keep: HashSet<Id> = ids.iter().copied().collect();
+            for id in old {
+                if !keep.contains(&id) {
+                    self.shown.remove(id);
+                }
             }
-            if self.missed.contains_key(&JOINED) {
-                tree.at_least(MISSED_AT_LOAD);
-            }
-            tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut ids, Some(&mut self.keyed));
         }
-        let shown: BTreeSet<Id> = ids.iter().copied().collect();
+        self.emitted.insert(slot, ids);
+    }
+
+    fn populate_unplaced(&mut self, at: &Hour<'_>) {
+        let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
+        let refused = (unplaced > 0).then(|| reason(&at.holders().holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
+        self.shown.populate(Population { unplaced, refused, ..Population::default() });
+    }
+
+    fn rebuild(&mut self, at: &Hour<'_>) {
+        let spend = at.input(SPEND);
+        let now: BTreeMap<u128, Spent> = spend.rows().into_iter().map(|(row, key)| (key, Spent { total: spend.number(self.total, row), unknown: spend.number(self.unknown, row).unwrap_or(0) > 0 })).collect();
+        self.held.retain(|key, _| now.contains_key(key));
+        for (&key, &spent) in &now {
+            if self.held.get(&key) != Some(&spent) {
+                self.held.insert(key, spent);
+            }
+        }
+        self.missed.remove(&STALE);
+        self.emitted.clear();
+        self.unplaced.clear();
+        let before: Vec<Id> = self.shown.ids().collect();
+        let mut slots: BTreeSet<u32> = self.held.keys().chain(self.banked.keys()).map(|&key| field_of_key(key, 90)).collect();
+        slots.remove(&TagHolderRow::NONE);
+        let (none_lo, none_hi) = Self::slot_bounds(TagHolderRow::NONE);
+        for key in self.held.range(none_lo..=none_hi).map(|(&k, _)| k).chain(self.banked.range(none_lo..=none_hi).map(|(&k, _)| k)).collect::<BTreeSet<u128>>() {
+            if let Some(spent) = self.combined(key)
+                && !(spent.total == Some(0) && !spent.unknown)
+            {
+                self.unplaced.insert(key);
+            }
+        }
+        for slot in slots {
+            self.emit_slot(at, slot);
+        }
+        let shown: HashSet<Id> = self.emitted.values().flatten().copied().collect();
         for id in before.into_iter().filter(|id| !shown.contains(id)) {
             self.shown.remove(id);
         }
-        let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| UNPLACED.to_owned())));
-        self.shown.populate(Population { unplaced, refused, ..Population::default() });
+        self.populate_unplaced(at);
     }
 }
 
@@ -297,15 +360,72 @@ impl Fold for Construction {
             let why = spend.refusal(TableId::ConstructionSpend);
             return self.refuse(&why);
         }
-        let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
-        if !(self.refused || std::mem::take(&mut self.reread) || at.fresh || held || stirred(&spend) || stirred(&at.input(LEXICAL))) {
-            return;
-        }
+        let rebuild_all = self.refused
+            || std::mem::take(&mut self.reread)
+            || at.fresh
+            || holders.whole()
+            || holders.renamed()
+            || spend.whole
+            || spend.moved
+            || stirred(&at.input(LEXICAL));
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
-        self.rebuild(at);
+        if rebuild_all {
+            self.rebuild(at);
+            return;
+        }
+        let mut dirty_slots: BTreeSet<u32> = holders.changed().iter().copied().collect();
+        if !spend.quiet() {
+            for &(_, key) in spend.deleted() {
+                if self.held.remove(&key).is_some() {
+                    let slot = field_of_key(key, 90);
+                    if slot == TagHolderRow::NONE {
+                        if let Some(spent) = self.combined(key)
+                            && !(spent.total == Some(0) && !spent.unknown)
+                        {
+                            self.unplaced.insert(key);
+                        } else {
+                            self.unplaced.remove(&key);
+                        }
+                    } else {
+                        dirty_slots.insert(slot);
+                    }
+                }
+            }
+            for (row, key) in spend.touched() {
+                let next = Spent { total: spend.number(self.total, row), unknown: spend.number(self.unknown, row).unwrap_or(0) > 0 };
+                if self.held.get(&key) != Some(&next) {
+                    self.held.insert(key, next);
+                    let slot = field_of_key(key, 90);
+                    if slot == TagHolderRow::NONE {
+                        if let Some(spent) = self.combined(key)
+                            && !(spent.total == Some(0) && !spent.unknown)
+                        {
+                            self.unplaced.insert(key);
+                        } else {
+                            self.unplaced.remove(&key);
+                        }
+                    } else {
+                        dirty_slots.insert(slot);
+                    }
+                }
+            }
+        }
+        if !holders.changed().is_empty() {
+            for &key in &self.unplaced {
+                let slot = field_of_key(key, 90);
+                if slot != TagHolderRow::NONE {
+                    dirty_slots.insert(slot);
+                }
+            }
+        }
+        self.missed.remove(&STALE);
+        for slot in dirty_slots {
+            self.emit_slot(at, slot);
+        }
+        self.populate_unplaced(at);
     }
 
     fn gap(&mut self, why: &str) {
@@ -359,6 +479,44 @@ impl Fold for Construction {
         let missed = self.missed.changed(MISSED, out, put_missed);
         let keyed = self.keyed.changed(out);
         shown && held && banked && missed && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let held = !self.missed.contains_key(&STALE) || self.held.export_packed(HELD, out, put_held);
+        held && self.banked.export_packed(BANKED, out, put_held) && self.missed.export_packed(MISSED, out, put_missed)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[HELD, BANKED, MISSED])?;
+        self.held.import_packed(HELD, records, held_of)?;
+        self.banked.import_packed(BANKED, records, held_of)?;
+        self.missed.import_packed(MISSED, records, missed_of)?;
+        self.kept_held = self.missed.contains_key(&STALE);
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let banked = self.banked.changed_packed(BANKED, out, put_held);
+        let missed = self.missed.changed_packed(MISSED, out, put_missed);
+        let held = self.missed.contains_key(&STALE);
+        let was = std::mem::replace(&mut self.kept_held, held);
+        if !(banked && missed) {
+            return false;
+        }
+        if held {
+            let mut blob = None;
+            if !self.held.export_packed(HELD, &mut |_, b| blob = Some(b.to_vec()), put_held) {
+                return false;
+            }
+            out(handover::key(HELD, 0), blob.as_deref());
+        } else if was {
+            out(handover::key(HELD, 0), None);
+        }
+        true
     }
 
     fn keys(&self) -> Option<&Keyed> {

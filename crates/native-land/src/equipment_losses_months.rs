@@ -404,6 +404,10 @@ impl Fold for EquipmentMonths {
         self.carried.take(out)
     }
 
+    fn settle(&mut self) -> bool {
+        self.carried.settle()
+    }
+
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         self.carried.take_day(out)
     }
@@ -429,6 +433,25 @@ impl Fold for EquipmentMonths {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.carried.changed(out)
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.carried.export_kept(out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.carried.import_kept(records)?;
+        self.refused = false;
+        self.stale = true;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.carried.changed_kept(out)
     }
 
     fn keys(&self) -> Option<&Keyed> {

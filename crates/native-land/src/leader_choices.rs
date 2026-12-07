@@ -174,6 +174,16 @@ impl Remembered {
 const SCALARS: u8 = handover::OWN;
 const REMEMBERED: u8 = handover::OWN + 1;
 const BANK: u8 = handover::OWN + 2;
+const DEAD_KEYED: u8 = handover::OWN + 5;
+const REFUSED_ALIVE: u8 = handover::OWN + 6;
+
+fn put_name_key(key: &NameKey, w: &mut Writer) {
+    key.put(w);
+}
+
+fn name_key_of(r: &mut Reader<'_>) -> Result<NameKey, CodecError> {
+    NameKey::take(r)
+}
 
 fn put_remembered(row: &Remembered, w: &mut Writer) {
     row.name.encode(w);
@@ -218,6 +228,9 @@ pub struct LeaderChoices {
     seen: u64,
     told: handover::Scalars,
     keyed: Keyed,
+    dead_keyed: Kept<u64, NameKey>,
+    unread_look: bool,
+    kept_alive: bool,
 }
 
 const NO_CHARACTER_KEY: u8 = 0;
@@ -288,11 +301,31 @@ impl LeaderChoices {
             seen: u64::MAX,
             told: handover::Scalars::default(),
             keyed: Keyed::default(),
+            dead_keyed: Kept::new(),
+            unread_look: false,
+            kept_alive: false,
         }
     }
 
     fn scalars(&self) -> Vec<u8> {
         handover::bytes(|w| w.bool(self.refused))
+    }
+
+    fn alive_blob(&self) -> Vec<u8> {
+        let alive: Vec<(u64, &Remembered, Option<&NameKey>)> = self
+            .remembered
+            .iter()
+            .filter(|(_, r)| r.serving != 0)
+            .map(|(&id, r)| (id, r, self.keyed.get(&RowKey::new(id.to_string()))))
+            .collect();
+        handover::bytes(|w| {
+            w.usize(alive.len());
+            for (id, r, key) in alive {
+                w.u64(id);
+                put_remembered(r, w);
+                w.opt(&key, |w, k| k.put(w));
+            }
+        })
     }
 
     fn read(&self, table: &In<'_>, slot: u32) -> Leader {
@@ -336,10 +369,16 @@ impl LeaderChoices {
                 prev.serving = 0;
                 prev.skill = not_serving;
             }
+            let row = RowKey::new(handle.to_string());
+            if let Some(key) = self.keyed.get(&row).cloned()
+                && self.dead_keyed.get(&handle) != Some(&key)
+            {
+                self.dead_keyed.insert(handle, key);
+            }
             if (changed || force_write)
                 && let Some(prev) = self.remembered.get(&handle)
             {
-                self.shown.set(handle, RowKey::new(handle.to_string()), prev.cells());
+                self.shown.set(handle, row, prev.cells());
             }
             return;
         };
@@ -383,6 +422,7 @@ impl LeaderChoices {
         let next = Remembered { name, art, country, kind: leader.kind, serving, skill, won, fought, components_sum: comp, character: leader.character };
         let changed = self.remembered.get(&handle) != Some(&next);
         self.keyed.set(&row, NameKey::List(vec![name_key, art_key]));
+        self.dead_keyed.remove(&handle);
         if changed || force_write {
             self.shown.set(handle, row, next.cells());
             self.remembered.insert(handle, next);
@@ -402,6 +442,7 @@ impl Fold for LeaderChoices {
         let held = at.holders();
         let holding = held.holding();
         let (holders, leaders, characters, portraits, battles) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5));
+        self.unread_look = !characters.complete() || !portraits.complete();
         hold_battles(&mut self.bank, &battles, self.battles);
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if leaders.whole {
@@ -478,6 +519,7 @@ impl Fold for LeaderChoices {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.remembered.settle();
         self.keyed.settle();
+        self.dead_keyed.settle();
         self.bank.settle();
         self.shown.take(out)
     }
@@ -485,6 +527,7 @@ impl Fold for LeaderChoices {
     fn settle(&mut self) -> bool {
         self.remembered.settle();
         self.keyed.settle();
+        self.dead_keyed.settle();
         self.bank.settle();
         self.shown.settle()
     }
@@ -525,7 +568,17 @@ impl Fold for LeaderChoices {
         self.shown.import(handover::SHOWN, records)?;
         self.remembered.import(REMEMBERED, records, remembered_of)?;
         self.bank.import(BANK, records)?;
-        self.keyed.import(records)
+        self.keyed.import(records)?;
+        self.dead_keyed.clear();
+        for (&id, r) in self.remembered.iter() {
+            if r.serving == 0
+                && let Some(key) = self.keyed.get(&RowKey::new(id.to_string())).cloned()
+            {
+                self.dead_keyed.insert(id, key);
+            }
+        }
+        self.dead_keyed.settle();
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -535,6 +588,72 @@ impl Fold for LeaderChoices {
         let bank = self.bank.changed(BANK, out);
         let keyed = self.keyed.changed(out);
         scalars && shown && remembered && bank && keyed
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if self.refused || self.unread_look {
+            out(handover::key(REFUSED_ALIVE, 0), self.alive_blob().as_slice());
+        }
+        self.remembered.export_by_key_where(REMEMBERED, out, put_remembered, |_, r| r.serving == 0)
+            && self.dead_keyed.export_by_key(DEAD_KEYED, out, put_name_key)
+            && self.bank.export_kept(BANK, out)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[REMEMBERED, DEAD_KEYED, REFUSED_ALIVE, BANK, BANK + 1, BANK + 2])?;
+        self.remembered.import_by_key(REMEMBERED, records, remembered_of)?;
+        self.dead_keyed.import_by_key(DEAD_KEYED, records, name_key_of)?;
+        self.bank.import_kept(BANK, records)?;
+        for (&id, key) in self.dead_keyed.iter() {
+            self.keyed.set(&RowKey::new(id.to_string()), key.clone());
+        }
+        let mut had_alive = false;
+        for (_, bytes) in handover::of(records, REFUSED_ALIVE) {
+            had_alive = true;
+            let alive = handover::read("commander choices' alive state", bytes, |r| {
+                let count = r.usize()?;
+                let mut alive = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    let id = r.u64()?;
+                    let row = remembered_of(r)?;
+                    let key = r.opt(name_key_of)?;
+                    alive.push((id, row, key));
+                }
+                Ok(alive)
+            })?;
+            for (id, row, key) in alive {
+                self.remembered.insert(id, row);
+                if let Some(key) = key {
+                    self.keyed.set(&RowKey::new(id.to_string()), key);
+                }
+            }
+        }
+        self.remembered.settle();
+        self.keyed.settle();
+        self.refused = true;
+        self.kept_alive = had_alive;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let remembered = self.remembered.changed_by_key_where(REMEMBERED, out, put_remembered, |_, r| r.serving == 0);
+        let dead_keyed = self.dead_keyed.changed_by_key(DEAD_KEYED, out, put_name_key);
+        let bank = self.bank.changed_kept(BANK, out);
+        let keep_alive = self.refused || self.unread_look;
+        let was = std::mem::replace(&mut self.kept_alive, keep_alive);
+        if !(remembered && dead_keyed && bank) {
+            return false;
+        }
+        if keep_alive {
+            out(handover::key(REFUSED_ALIVE, 0), Some(self.alive_blob().as_slice()));
+        } else if was {
+            out(handover::key(REFUSED_ALIVE, 0), None);
+        }
+        true
     }
 
     fn keys(&self) -> Option<&Keyed> {

@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::fold::{Dataset, Fold, Hour, Seed, Stored};
-use dataset::handover::{self, Scalars};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use game_model::calendar::{month_first_hour, month_index, month_last_hour};
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Text, TextValue, Value};
 
-use crate::months::{Amount, CLAIMED, Counting, FIRST_FREE, INPUTS, MONTHS, SCOPE, Scope, Tally};
+use crate::months::{Amount, CLAIMED, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, SCOPE, Scope, Tally};
 
 pub const SLOT: ColumnSpec = ColumnSpec::new(views::months::SLOT, CellKind::Value, "The holder's slot (the slot of world.countries' TAG#slot rows)").label("Slot");
 pub const MONTH: ColumnSpec = ColumnSpec::new(views::months::MONTH, CellKind::Value, "The calendar month, counted as year × 12 + month − 1 on the game's calendar").label("Month");
@@ -57,8 +57,21 @@ const LAST_HOUR: &str = "The month's last hour was not read, so the month's tota
 const TOO_LARGE: &str = "The month's spending is too large to hold";
 const WHOLE: u32 = u32::MAX;
 const OWN: u8 = FIRST_FREE;
+const CLOSED_ROWS: u8 = FIRST_FREE + 1;
+const OPEN_ROWS: u8 = FIRST_FREE + 2;
 
 type Id = (u32, i32, u32);
+
+fn put_value(value: &Value, w: &mut Writer) {
+    Cell::Value(value.clone()).encode(w);
+}
+
+fn value_of(r: &mut Reader<'_>) -> Result<Value, CodecError> {
+    match Cell::decode(r)? {
+        Cell::Value(v) => Ok(v),
+        _ => Err(CodecError::BadTag(0)),
+    }
+}
 
 fn whole_value(v: i64) -> Cell {
     Cell::Value(Value::known(Fixed::integer(i128::from(v))))
@@ -78,9 +91,12 @@ fn part_key(part: u32) -> &'static str {
 pub struct MonthTotals {
     counting: Counting,
     shown: Shown<Id>,
-    open: BTreeSet<Id>,
+    open: BTreeMap<Id, Value>,
+    closed_rows: Kept<Id, Value>,
     from: Option<i32>,
     closed: Option<i32>,
+    refused: bool,
+    kept_open: bool,
     told: Scalars,
 }
 
@@ -89,9 +105,12 @@ impl MonthTotals {
         Self {
             counting: Counting::new(scope),
             shown: Shown::new(COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect()),
-            open: BTreeSet::new(),
+            open: BTreeMap::new(),
+            closed_rows: Kept::new(),
             from: None,
             closed: None,
+            refused: false,
+            kept_open: false,
             told: Scalars::default(),
         }
     }
@@ -104,15 +123,17 @@ impl MonthTotals {
     }
 
     fn close_before(&mut self, month: i32) {
-        let Some(open) = self.open.first().map(|&(_, open, _)| open).filter(|&open| open < month) else { return };
-        let slots: BTreeSet<u32> = self.open.iter().map(|&(slot, ..)| slot).collect();
-        for id in std::mem::take(&mut self.open) {
+        let Some(open) = self.open.keys().next().map(|&(_, open, _)| open).filter(|&open| open < month) else { return };
+        let slots: BTreeSet<u32> = self.open.keys().map(|&(slot, ..)| slot).collect();
+        for (id, _) in std::mem::take(&mut self.open) {
             if id.2 != WHOLE {
                 self.shown.remove(id);
             }
         }
         for slot in slots {
-            self.set((slot, open, WHOLE), Value::NotRecorded(reason(LAST_HOUR)));
+            let value = Value::NotRecorded(reason(LAST_HOUR));
+            self.set((slot, open, WHOLE), value.clone());
+            self.closed_rows.insert((slot, open, WHOLE), value);
         }
         self.closed = Some(open);
     }
@@ -131,19 +152,37 @@ impl MonthTotals {
         if unknown.is_none() {
             rows.extend(tally.iter().map(|(&(slot, part), amount)| ((slot, month, part), ic(amount))));
         }
-        let stale: Vec<Id> = self.open.iter().filter(|id| !rows.contains_key(id)).copied().collect();
+        let stale: Vec<Id> = self.open.keys().filter(|id| !rows.contains_key(id)).copied().collect();
         for id in stale {
             self.open.remove(&id);
             self.shown.remove(id);
         }
+        let closing = month_last_hour(month) == hour;
         for (id, amount) in rows {
-            self.open.insert(id);
+            if closing {
+                self.closed_rows.insert(id, amount.clone());
+            } else {
+                self.open.insert(id, amount.clone());
+            }
             self.set(id, amount);
         }
-        if month_last_hour(month) == hour {
+        if closing {
             self.open.clear();
             self.closed = Some(month);
         }
+    }
+
+    fn open_blob(&self) -> Option<Vec<u8>> {
+        if self.open.is_empty() {
+            return None;
+        }
+        Some(handover::bytes(|w| {
+            w.usize(self.open.len());
+            for (&id, value) in &self.open {
+                handover::StateKey::put(id, w);
+                put_value(value, w);
+            }
+        }))
     }
 
     fn scalars(&self) -> Vec<u8> {
@@ -161,8 +200,12 @@ impl Fold for MonthTotals {
         }
         self.close_before(month_index(at.hour));
         match self.counting.hour(at) {
-            Err(why) => self.shown.refuse(Some(why)),
+            Err(why) => {
+                self.refused = true;
+                self.shown.refuse(Some(why));
+            }
             Ok(tally) => {
+                self.refused = false;
                 self.shown.refuse(None);
                 self.publish(at.hour, tally);
             }
@@ -172,12 +215,20 @@ impl Fold for MonthTotals {
     fn gap(&mut self, reason: &str) {
         self.counting.gap();
         self.from = None;
+        self.refused = true;
         self.shown.refuse(Some(Arc::from(reason)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.counting.settle();
+        self.closed_rows.settle();
         self.shown.take(out)
+    }
+
+    fn settle(&mut self) -> bool {
+        self.counting.settle();
+        self.closed_rows.settle();
+        self.shown.settle()
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -203,14 +254,30 @@ impl Fold for MonthTotals {
         let (Some((0, bytes)), None) = (own.next(), own.next()) else {
             return Err("the spending month totals' loose fields are not one record".to_owned());
         };
-        let hour = |r: &mut widget_core::model::Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| widget_core::model::CodecError::BadNumber));
+        let hour = |r: &mut Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber));
         let (from, closed) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?)))?;
         self.from = from;
         self.closed = closed;
         self.told.import();
         self.counting.import(records)?;
         self.shown.import(handover::SHOWN, records)?;
-        self.open = self.shown.ids().filter(|&(_, month, _)| closed.is_none_or(|closed| month > closed)).collect();
+        self.refused = self.shown.shown().missing.is_some();
+        self.open.clear();
+        self.closed_rows.clear();
+        let rows = self.shown.shown().table.rows();
+        let ids: Vec<Id> = self.shown.ids().collect();
+        for (at, id) in ids.into_iter().enumerate() {
+            let value = match rows.get(at).and_then(|r| r.cells.get(3)) {
+                Some(Cell::Value(v)) => v.clone(),
+                _ => Value::known(Fixed::ZERO),
+            };
+            if closed.is_none_or(|c| id.1 > c) {
+                self.open.insert(id, value);
+            } else {
+                self.closed_rows.insert(id, value);
+            }
+        }
+        self.closed_rows.settle();
         Ok(())
     }
 
@@ -223,5 +290,74 @@ impl Fold for MonthTotals {
         let counting = self.counting.changed(out);
         let shown = self.shown.changed(handover::SHOWN, out);
         own && counting && shown
+    }
+
+    fn reach(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(OWN, 0), self.scalars().as_slice());
+        if self.refused
+            && let Some(blob) = self.open_blob()
+        {
+            out(handover::key(OPEN_ROWS, 0), blob.as_slice());
+        }
+        self.counting.export_kept(out) && self.closed_rows.export_by_key(CLOSED_ROWS, out, put_value)
+    }
+
+    fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[KEPT_CLAIMED.as_slice(), &[OWN, CLOSED_ROWS, OPEN_ROWS]].concat())?;
+        let mut own = handover::of(records, OWN);
+        let (Some((0, bytes)), None) = (own.next(), own.next()) else {
+            return Err("the spending month totals' loose fields are not one record".to_owned());
+        };
+        let hour = |r: &mut Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber));
+        let (from, closed) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?)))?;
+        self.from = from;
+        self.closed = closed;
+        self.told.import();
+        self.counting.import_kept(records)?;
+        self.closed_rows.import_by_key(CLOSED_ROWS, records, value_of)?;
+        let closed_entries: Vec<(Id, Value)> = self.closed_rows.iter().map(|(&id, v)| (id, v.clone())).collect();
+        for (id, value) in closed_entries {
+            self.set(id, value);
+        }
+        self.open.clear();
+        let mut had_open = false;
+        for (_, bytes) in handover::of(records, OPEN_ROWS) {
+            had_open = true;
+            let entries = handover::read("spending month totals' open rows", bytes, |r| {
+                let count = r.usize()?;
+                let mut entries = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    entries.push((<Id as handover::StateKey>::take(r)?, value_of(r)?));
+                }
+                Ok(entries)
+            })?;
+            for (id, value) in entries {
+                self.open.insert(id, value.clone());
+                self.set(id, value);
+            }
+        }
+        self.kept_open = had_open;
+        Ok(())
+    }
+
+    fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let own = self.told.changed(handover::key(OWN, 0), self.scalars(), out);
+        let counting = self.counting.changed_kept(out);
+        let closed = self.closed_rows.changed_by_key(CLOSED_ROWS, out, put_value);
+        let keep_open = self.refused && !self.open.is_empty();
+        let was = std::mem::replace(&mut self.kept_open, keep_open);
+        if !(own && counting && closed) {
+            return false;
+        }
+        if keep_open {
+            out(handover::key(OPEN_ROWS, 0), self.open_blob().as_deref());
+        } else if was {
+            out(handover::key(OPEN_ROWS, 0), None);
+        }
+        true
     }
 }

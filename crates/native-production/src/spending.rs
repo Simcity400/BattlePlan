@@ -536,7 +536,7 @@ impl Spending {
 
     fn lines_of(&self, id: u32) -> Vec<Line> {
         let mut keys: BTreeSet<(u64, u8)> = self.lines.get(&id).map(|lines| lines.keys().copied().collect()).unwrap_or_default();
-        keys.extend(self.banked.keys().filter(|&&(held, _, _)| held == id).map(|&(_, variant, purpose)| (variant, purpose)));
+        keys.extend(self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).map(|(&(_, variant, purpose), _)| (variant, purpose)));
         keys.into_iter().filter_map(|(variant, purpose)| self.line(id, variant, purpose)).collect()
     }
 
@@ -560,7 +560,7 @@ impl Spending {
     }
 
     fn spends(&self, id: u32) -> bool {
-        self.lines.contains_key(&id) || self.country_spent.contains_key(&id) || self.banked_countries.contains_key(&id) || self.banked.keys().any(|&(held, _, _)| held == id)
+        self.lines.contains_key(&id) || self.country_spent.contains_key(&id) || self.banked_countries.contains_key(&id) || self.banked.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).next().is_some()
     }
 
     fn refuse(&mut self, why: &str) {
@@ -815,20 +815,24 @@ impl Fold for Spending {
             for &(_, key) in totals.deleted() {
                 let id = (key >> 72) as u32;
                 let variant = (key >> 8) as u64;
+                let purpose = key as u8;
                 if let Some(map) = self.lines.get_mut(&id) {
-                    map.remove(&(variant, key as u8));
+                    map.remove(&(variant, purpose));
                     if map.is_empty() {
                         self.lines.remove(&id);
                     }
+                    self.held.remove(&(id, variant, purpose));
                     dirty_ids.insert(id);
                 }
             }
             for (slot, key) in totals.touched() {
                 let id = (key >> 72) as u32;
                 let line = self.read_line(&totals, slot, key);
+                let purpose = key as u8;
                 let map = self.lines.entry(id).or_default();
-                let entry_key = (line.variant, key as u8);
+                let entry_key = (line.variant, purpose);
                 if map.get(&entry_key) != Some(&line) {
+                    self.held.insert((id, line.variant, purpose), Line { variant: 0, purpose: OutputPurpose::default(), ..line.clone() });
                     map.insert(entry_key, line);
                     dirty_ids.insert(id);
                 }
@@ -839,6 +843,7 @@ impl Fold for Spending {
             for &(_, key) in countries.deleted() {
                 let id = key as u32;
                 if self.country_spent.remove(&id).is_some() {
+                    self.held_countries.remove(&id);
                     dirty_ids.insert(id);
                 }
             }
@@ -846,6 +851,7 @@ impl Fold for Spending {
                 let id = key as u32;
                 let next = countries.number(spent_col, slot);
                 if self.country_spent.insert(id, next) != Some(next) {
+                    self.held_countries.insert(id, next);
                     dirty_ids.insert(id);
                 }
             }
@@ -873,7 +879,6 @@ impl Fold for Spending {
         if dirty_ids.is_empty() && dirty_slots.is_empty() {
             return;
         }
-        self.mirror();
         self.missed.remove(&STALE);
         for id in dirty_ids {
             self.update_unplaced(holders, id);
@@ -971,30 +976,43 @@ impl Fold for Spending {
     }
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        let held = !self.missed.contains_key(&STALE) || (self.held.export_by_key(HELD, out, put_line) && self.held_countries.export_by_key(HELD_COUNTRIES, out, put_spent));
-        held && self.banked.export_by_key(BANKED, out, put_line) && self.banked_countries.export_by_key(BANKED_COUNTRIES, out, put_spent) && self.missed.export_by_key(MISSED, out, put_missed) && self.keyed.export_by_key(out)
+        let held = !self.missed.contains_key(&STALE) || (self.held.export_packed(HELD, out, put_line) && self.held_countries.export_packed(HELD_COUNTRIES, out, put_spent));
+        held && self.banked.export_packed(BANKED, out, put_line) && self.banked_countries.export_packed(BANKED_COUNTRIES, out, put_spent) && self.missed.export_packed(MISSED, out, put_missed)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[HELD, HELD_COUNTRIES, BANKED, BANKED_COUNTRIES, MISSED, handover::KEYS])?;
-        self.held.import_by_key(HELD, records, line_of)?;
-        self.held_countries.import_by_key(HELD_COUNTRIES, records, spent_of)?;
-        self.banked.import_by_key(BANKED, records, line_of)?;
-        self.banked_countries.import_by_key(BANKED_COUNTRIES, records, spent_of)?;
-        self.missed.import_by_key(MISSED, records, missed_of)?;
-        self.keyed.import_by_key(records)?;
+        handover::claimed(records, &[HELD, HELD_COUNTRIES, BANKED, BANKED_COUNTRIES, MISSED])?;
+        self.held.import_packed(HELD, records, line_of)?;
+        self.held_countries.import_packed(HELD_COUNTRIES, records, spent_of)?;
+        self.banked.import_packed(BANKED, records, line_of)?;
+        self.banked_countries.import_packed(BANKED_COUNTRIES, records, spent_of)?;
+        self.missed.import_packed(MISSED, records, missed_of)?;
         self.kept_held = self.missed.contains_key(&STALE);
         Ok(())
     }
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let banked = self.banked.changed_by_key(BANKED, out, put_line);
-        let banked_countries = self.banked_countries.changed_by_key(BANKED_COUNTRIES, out, put_spent);
-        let missed = self.missed.changed_by_key(MISSED, out, put_missed);
-        let keyed = self.keyed.changed_by_key(out);
+        let banked = self.banked.changed_packed(BANKED, out, put_line);
+        let banked_countries = self.banked_countries.changed_packed(BANKED_COUNTRIES, out, put_spent);
+        let missed = self.missed.changed_packed(MISSED, out, put_missed);
         let held = self.missed.contains_key(&STALE);
         let was = std::mem::replace(&mut self.kept_held, held);
-        banked && banked_countries && missed && keyed && !held && !was
+        if !(banked && banked_countries && missed) {
+            return false;
+        }
+        if held {
+            let mut lines = None;
+            let mut countries = None;
+            if !self.held.export_packed(HELD, &mut |_, b| lines = Some(b.to_vec()), put_line) || !self.held_countries.export_packed(HELD_COUNTRIES, &mut |_, b| countries = Some(b.to_vec()), put_spent) {
+                return false;
+            }
+            out(handover::key(HELD, 0), lines.as_deref());
+            out(handover::key(HELD_COUNTRIES, 0), countries.as_deref());
+        } else if was {
+            out(handover::key(HELD, 0), None);
+            out(handover::key(HELD_COUNTRIES, 0), None);
+        }
+        true
     }
 
     fn keys(&self) -> Option<&Keyed> {
