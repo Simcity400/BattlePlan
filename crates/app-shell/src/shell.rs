@@ -2505,7 +2505,8 @@ impl Shell {
                     Some(views::Side::Read(state)) if state.missing.is_none() => views::choices::listed(choices, &state),
                     _ => Vec::new(),
                 };
-                let label = crate::catalogue::header_rows_label(&placement.view, &placement.options, |key| listed.iter().find(|row| row.key == key).map(|row| row.label.clone()));
+                let shown = self.dashboard.lanes_shown(placement.id);
+                let label = crate::catalogue::header_rows_label(&placement.view, &placement.options, |key| listed.iter().find(|row| row.key == key).map(|row| row.label.clone()), shown);
                 if let Some(presentation) = presentations.get_mut(&placement.id) {
                     presentation.measure = label;
                 }

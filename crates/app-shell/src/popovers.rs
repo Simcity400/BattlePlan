@@ -574,7 +574,9 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
     let labels: Vec<std::borrow::Cow<'_, str>> = listed.iter().map(named).collect();
     let rows: Vec<(&views::choices::Listed, &str)> = listed.iter().zip(labels.iter().map(AsRef::as_ref)).collect();
     let mut entries: Vec<PickerEntry<'_>> = Vec::with_capacity(rows.len() + 1);
-    entries.push(picker::unset_entry(every, Icon::Layers, chosen.is_empty()));
+    if choices.every.is_some() {
+        entries.push(picker::unset_entry(every, Icon::Layers, chosen.is_empty()));
+    }
     for (row, label) in chosen_first(&rows, &chosen, |(row, _)| row.key.as_str()) {
         entries.push(row_entry(row, label, chosen.contains(&row.key.as_str())));
     }
@@ -652,7 +654,7 @@ pub const PERCENT: &str = "%";
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
-    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != views::lanes::ORDER && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
 }
 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
@@ -686,7 +688,7 @@ fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(
 }
 
 fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
-    let measured = crate::catalogue::measure_label(&placement.view, &placement.options).is_some() || crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None).is_some();
+    let measured = crate::catalogue::measure_label(&placement.view, &placement.options).is_some() || crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None).is_some();
     let switched = own_views(&placement.view.kind).len() > 1;
     let timed = crate::catalogue::find(&placement.view).is_some_and(|view| crate::catalogue::time_kinds(view).len() > 1);
     let header_drawn = spot.controls.menu.is_some();
@@ -699,7 +701,7 @@ fn folded(spot: &Spot, placement: &Placement) -> Vec<Popover> {
 fn folded_rows(m: &mut Menu<'_>, placement: &Placement, folded: &[Popover], acts: &mut Vec<Act>) {
     for &popover in folded {
         let (current, icon) = match popover {
-            Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None)), Icon::Sliders),
+            Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)), Icon::Sliders),
             Popover::View => own_views(&placement.view.kind).into_iter().find(|(view, ..)| *view == placement.view).map_or((None, Icon::Layers), |(_, label, icon)| (Some(label), icon)),
             Popover::Time => (None, Icon::Clock),
             Popover::Settings | Popover::Countries => continue,

@@ -895,6 +895,12 @@ impl Dashboard {
         self.hosted(at)?.drilled()
     }
 
+    pub fn lanes_shown(&self, placement: PlacementId) -> Option<usize> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        let panel = self.hosted(at)?.panel().downcast_ref::<Panel<views::lanes::HeatLanes>>()?;
+        Some(panel.model()?.lanes.len())
+    }
+
     pub fn table_menu(&self, at: usize) -> Option<widget_table::Menu> {
         let panel = self.table_panel(at)?;
         Some(widget_table::Menu::of(panel.model()?, panel.state()))
