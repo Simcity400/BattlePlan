@@ -46,6 +46,6 @@ The shield draws the flag with the shield's mask, then any declared loadable ove
 
 ## Draw a focus's icon as the focus window shows it by default
 
-A focus with an `alternate_icon` shows it only while the viewer turns on the focus window's alternate-icon toggle (`CNationalFocus::GetIconName` gates it on that window), which is the player's interface state, not the campaign's. The dashboard draws the icon the window shows with the toggle off.
+A focus with an `alternate_icon` shows it only while the viewer turns on the focus window's alternate-icon toggle (the focus's icon lookup gates it on that window), which is the player's interface state, not the campaign's. The dashboard draws the icon the window shows with the toggle off.
 
 [Focus icons](../../crates/recording-facts/src/definitions.rs)
