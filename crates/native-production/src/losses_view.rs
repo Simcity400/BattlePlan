@@ -10,7 +10,7 @@ use widget_breakdown::{BreakdownModel, Form, Who};
 use widget_core::model::{Cell, RowKey, Table, Valid};
 use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
-use crate::losses::{IC, LOSSES, NEVER_BUILT, SOURCE};
+use crate::losses::{IC, LOSSES, NO_COST, SOURCE};
 use crate::spending_views::{CATEGORY_NOT_RECORDED, categories_of, category_of};
 
 pub const SCOPE: OptionSpec = OptionSpec {
@@ -191,8 +191,8 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
                     .map(|(d, v)| {
                         let mut p = Part::new(d.key.clone(), d.who, v);
                         p.count = Some(Value::known(d.units));
-                        if matches!(&p.value, Value::NotRecorded(why) if why.as_str() == NEVER_BUILT) {
-                            p.note = Some(NEVER_BUILT.to_owned());
+                        if matches!(&p.value, Value::NotRecorded(why) if why.as_str() == NO_COST) {
+                            p.note = Some(NO_COST.to_owned());
                         }
                         p
                     })
