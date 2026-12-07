@@ -256,23 +256,30 @@ pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, si
     if let Some((mark, words)) = p.state {
         pen.state((x, width, y + f32::midpoint(state_lh, 0.0)), mark, &text_of(words, "State"));
     }
-    if let (Some(line), Some((bx, by))) = (p.line, battles) {
+    if let (Some(line), Some((right, by))) = (p.line, battles) {
         let f = text_of(line, "Battles");
         if f.look.is_missing() {
-            let _ = pen.stub(Rect::new(bx, by - f32::midpoint(sub_lh, 0.0), rect.x1.max(bx), by + f32::midpoint(sub_lh, 0.0)), &f, false);
+            let _ = pen.stub(Rect::new(rect.x0, by - f32::midpoint(sub_lh, 0.0), right, by + f32::midpoint(sub_lh, 0.0)), &f, true);
             pen.shows(Field::Figure, Shown::of(f.look));
         } else {
-            let mut lx = bx;
-            for part in f.drawn.split(crate::facts::SUB_JOIN) {
-                let (figure, word) = part.split_once(' ').unwrap_or((part, ""));
-                let shaped = cx.shape(figure, st.battle_font, None);
-                let w = shaped.width;
-                pen.text(lx, by, shaped, cx.ink(st.battle_ink));
-                lx += w + st.battle_word_gap;
-                if !word.is_empty() {
-                    let shaped = cx.shape(word, st.battle_word_font, None);
-                    let w = shaped.width;
-                    pen.text(lx, by, shaped, cx.ink(st.battle_word_ink));
+            let parts: Vec<(ShapedText, Option<ShapedText>)> = f
+                .drawn
+                .split(crate::facts::SUB_JOIN)
+                .map(|part| {
+                    let (figure, word) = part.split_once(' ').unwrap_or((part, ""));
+                    (cx.shape(figure, st.battle_font, None), (!word.is_empty()).then(|| cx.shape(word, st.battle_word_font, None)))
+                })
+                .collect();
+            let total: f32 = parts.iter().map(|(n, w)| n.width + w.as_ref().map_or(0.0, |w| st.battle_word_gap + w.width)).sum::<f32>() + st.battle_gap * parts.len().saturating_sub(1) as f32;
+            let mut lx = right - total;
+            for (figure, word) in parts {
+                let w = figure.width;
+                pen.text(lx, by, figure, cx.ink(st.battle_ink));
+                lx += w;
+                if let Some(word) = word {
+                    lx += st.battle_word_gap;
+                    let w = word.width;
+                    pen.text(lx, by, word, cx.ink(st.battle_word_ink));
                     lx += w;
                 }
                 lx += st.battle_gap;
