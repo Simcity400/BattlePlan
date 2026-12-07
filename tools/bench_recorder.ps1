@@ -483,10 +483,20 @@ if (Test-Path -LiteralPath $runDir) {
     if (-not $Force) {
         throw "Run directory already exists: $runDir. Pass a unique -Tag or -Force."
     }
-    for ($entry = Get-Item -LiteralPath $runDir -Force; $null -ne $entry; $entry = $entry.Parent) {
+    $runItem = Get-Item -LiteralPath $runDir -Force
+    if (-not $runItem.PSIsContainer) {
+        throw "Refusing -Force deletion of non-directory path: $runDir"
+    }
+    for ($entry = $runItem; $null -ne $entry; $entry = $entry.Parent) {
         if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Refusing -Force deletion through junction or symbolic link: $($entry.FullName)"
         }
+    }
+    $nestedReparse = Get-ChildItem -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
+        Select-Object -First 1
+    if ($nestedReparse) {
+        throw "Refusing -Force recursive deletion containing junction or symbolic link: $($nestedReparse.FullName)"
     }
     Remove-Item -LiteralPath $runDir -Recurse -Force
 }
@@ -626,8 +636,9 @@ function Read-JsonSafe([string]$Path) {
         $expectedProfileNorm = [IO.Path]::GetFullPath($profileDir).TrimEnd('\')
         $userDirArgs = New-Object System.Collections.Generic.List[string]
         foreach ($arg in $argv) {
-            if ($arg -match '^(?i)-userdir=(.+)$') {
-                $userDirArgs.Add($Matches[1].Trim('"'))
+            if ($arg -match '^(?i)-userdir(?:=(.*))?$') {
+                $val = if ($null -ne $Matches[1]) { $Matches[1].Trim('"') } else { '' }
+                $userDirArgs.Add($val)
             }
         }
         $matchedUserDir = $false
