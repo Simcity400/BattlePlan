@@ -9,7 +9,7 @@ pub const RECORD: u16 = 0;
 pub const NO_STATE: &str = "This dataset's fold keeps no state it can hand over, so a later session cannot carry it";
 pub const NOT_CARRIED: &str = "This session's value is its own: the session that came before it was not known for certain when it began";
 const KEPT: u128 = u128::MAX;
-const KEPT_LAW: u8 = 1;
+const KEPT_LAW: u8 = 2;
 
 fn digest(record: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -137,6 +137,7 @@ fn kept_of(mut records: Vec<(u128, Vec<u8>)>, name: &str) -> Result<Vec<(u128, V
     let law = records.iter().position(|(key, _)| *key == KEPT).map(|at| records.swap_remove(at).1);
     match law.as_deref() {
         Some([KEPT_LAW]) => Ok(records),
+        Some([other]) => Err(format!("{name} was carried under an older kept layout (v{other}); this recorder reads v{KEPT_LAW}")),
         _ => Err(format!("{name} was carried by an older recorder, which kept its whole state every hour instead of what a load needs; this recorder does not read it")),
     }
 }

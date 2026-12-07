@@ -325,6 +325,10 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
     }
 
     pub fn changed_by_key(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+        self.changed_by_key_where(part, out, put, |_, _| true)
+    }
+
+    pub fn changed_by_key_where(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
         if !self.fresh.is_empty() {
             return false;
         }
@@ -332,10 +336,76 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
             return false;
         };
         for (key, was) in told.was {
-            let now = self.map.get(&key).map(|(_, value)| value);
-            if was.as_ref().map(|(_, value)| value) != now {
+            let before = was.as_ref().map(|(_, value)| value).filter(|value| keep(&key, value));
+            let now = self.map.get(&key).map(|(_, value)| value).filter(|value| keep(&key, value));
+            if before != now {
                 out(self::key(part, Self::stable(&key)), now.map(|value| Self::record(&key, value, &put)).as_deref());
             }
+        }
+        true
+    }
+
+    fn packed(&self, put: &impl Fn(&V, &mut Writer)) -> Vec<u8> {
+        bytes(|w| {
+            w.usize(self.map.len());
+            for (key, (_, value)) in &self.map {
+                key.put(w);
+                put(value, w);
+            }
+        })
+    }
+
+    pub fn export_packed(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        if !self.map.is_empty() {
+            out(self::key(part, 0), self.packed(&put).as_slice());
+        }
+        true
+    }
+
+    pub fn import_packed(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
+        if !self.map.is_empty() || self.next != 1 {
+            return Err("a kept map is handed over only into a freshly opened fold".to_owned());
+        }
+        let mut seen = false;
+        for (low, record) in of(records, part) {
+            if low != 0 || seen {
+                return Err("the handed-over packed map holds unexpected records".to_owned());
+            }
+            seen = true;
+            let entries = read("packed map", record, |r| {
+                let count = r.usize()?;
+                let mut entries = Vec::with_capacity(count.min(4096));
+                for _ in 0..count {
+                    entries.push((K::take(r)?, take(r)?));
+                }
+                Ok(entries)
+            })?;
+            for (key, value) in entries {
+                if self.map.contains_key(&key) {
+                    return Err(format!("the handed-over map holds entry {key:?} twice"));
+                }
+                self.insert(key, value);
+            }
+        }
+        self.settle();
+        self.told = None;
+        Ok(())
+    }
+
+    pub fn changed_packed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let Some(told) = self.told.replace(KeptTold { next: self.next, was: BTreeMap::new() }) else {
+            return false;
+        };
+        let dirty = told.was.iter().any(|(key, was)| was.as_ref().map(|(_, value)| value) != self.map.get(key).map(|(_, value)| value));
+        if dirty {
+            let packed = (!self.map.is_empty()).then(|| self.packed(&put));
+            out(self::key(part, 0), packed.as_deref());
         }
         true
     }
