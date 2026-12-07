@@ -107,6 +107,9 @@ pub struct MeterLayout {
     pub chips: Vec<Option<ChipSpot>>,
     pub owner: (f32, f32),
     pub visible: Vec<Placed>,
+    pub folding: bool,
+    pub arrived: Vec<Key>,
+    pub left: Vec<Key>,
 }
 
 impl MeterLayout {
@@ -200,6 +203,12 @@ struct Prior<'a> {
 fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Meters>>) -> MeterLayout {
     let st = &cx.styles.meter;
     let t = &model.rows;
+    let folding = previous.as_ref().is_some_and(|p| p.state.folded != state.folded);
+    let read_on = previous.as_ref().filter(|p| p.model.hour != model.hour).map(|p| p.model);
+    let left: Vec<Key> = match (read_on, &previous) {
+        (Some(_), Some(p)) => p.layout.visible.iter().filter(|r| t.position(&r.key).is_none()).map(|r| r.ids.slot).collect(),
+        _ => Vec::new(),
+    };
     let prior = previous
         .filter(|p| p.body == body && p.model.spec == model.spec && p.model.rows.columns() == t.columns())
         .map(|p| Prior { model: p.model, next: p.next, cols: p.layout.cols, columns: p.layout.columns, rows: p.layout.visible });
@@ -317,5 +326,6 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         };
         visible.push(Placed { index: i, key: key.clone(), top, height, heading: head, focused, hovered, folded: shut, row, chip, ids: Ids::of(key), stamp: Stamp::fresh() });
     }
-    MeterLayout { body, cols, columns, tops, rows_top, viewport, extent, scroll, chips, owner, visible }
+    let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
+    MeterLayout { body, cols, columns, tops, rows_top, viewport, extent, scroll, chips, owner, visible, folding, arrived, left }
 }

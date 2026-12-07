@@ -204,6 +204,9 @@ pub struct Picture<T> {
     pub stacks: Vec<Stack>,
     pub layers: HashMap<Key, f32>,
     pub painted: Vec<Vec<(Key, f32)>>,
+    pub entering: Vec<(Key, f32)>,
+    pub leaving: Vec<(Key, f32, f32)>,
+    pub glide: Option<f32>,
     pub wants: Wants,
     pub hour: Option<i32>,
 }
@@ -237,6 +240,9 @@ impl<T> Default for Picture<T> {
             stacks: Vec::new(),
             layers: HashMap::new(),
             painted: Vec::new(),
+            entering: Vec::new(),
+            leaving: Vec::new(),
+            glide: None,
             wants: Wants::default(),
             hour: None,
         }
@@ -262,6 +268,9 @@ enum Declaration {
     Projection(Projection),
     Stack(Stack),
     Layered(Vec<(Key, f32)>),
+    Entering(Key, f32),
+    Leaving(Key, f32, f32),
+    Glide(f32),
     Art(Arc<str>, ArtSize),
     Wake(u32),
     Clock(i32),
@@ -287,6 +296,9 @@ impl<T> Picture<T> {
             Declaration::Projection(p) => self.projections.push(Projection { opacity: p.opacity * dim, ..p }),
             Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
             Declaration::Layered(rows) => self.painted.push(rows),
+            Declaration::Entering(key, from) => self.entering.push((key, from)),
+            Declaration::Leaving(key, to, offset) => self.leaving.push((key, to, offset)),
+            Declaration::Glide(seconds) => self.glide = Some(self.glide.map_or(seconds, |s| s.max(seconds))),
             Declaration::Art(handle, size) => {
                 if !self.wants.art.iter().any(|(held, at)| *held == handle && *at == size) {
                     self.wants.art.push((handle, size));
@@ -450,6 +462,9 @@ impl<T: Hash + Clone> Out<T> {
         p.stacks.clear();
         p.layers.clear();
         p.painted.clear();
+        p.entering.clear();
+        p.leaving.clear();
+        p.glide = None;
         p.wants.art.clear();
         p.wants.wake_ms = None;
         self.body = None;
@@ -615,6 +630,18 @@ impl<T: Hash + Clone> Out<T> {
         let slot = self.b.slot(moving.key, transform);
         self.b.set_slot(slot);
         slot
+    }
+
+    pub fn entering(&mut self, key: Key, from: f32) {
+        self.record(Declaration::Entering(key, from));
+    }
+
+    pub fn leaving(&mut self, key: Key, to: f32, offset: f32) {
+        self.record(Declaration::Leaving(key, to, offset));
+    }
+
+    pub fn glide(&mut self, seconds: f32) {
+        self.record(Declaration::Glide(seconds));
     }
 
     pub fn ranked(&mut self, ranked: Ranked) -> RankedSlots {

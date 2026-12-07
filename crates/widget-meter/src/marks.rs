@@ -25,6 +25,9 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom));
     out.b.set_clip(clip);
     out.clock(model.hour);
+    if l.folding {
+        out.glide(cx.tokens.motion.get(st.fold_motion).seconds());
+    }
     out.node(Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom)).clocked());
     let offset = l.rows_top - l.scroll;
     let inset = cx.hairline();
@@ -33,6 +36,9 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     let divide = model.spec.0.height != Height::Compact;
     for p in &l.visible {
         let slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+        if l.arrived.contains(&p.ids.slot) {
+            out.entering(p.ids.slot, p.top - p.height);
+        }
         out.b.set_slot(slot);
         out.group(p.ids.group, p.stamp, |out| {
             let row = p.target(l.body);
@@ -56,6 +62,9 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
             };
             out.b.node_in(node, list_key());
         });
+    }
+    for &key in &l.left {
+        out.leaving(key, l.extent, offset);
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
