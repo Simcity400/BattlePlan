@@ -49,7 +49,7 @@ pub use handover::StateKey;
 pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use names::{Arg, NameSource, Names, Scope, Scripted, ScriptedSource};
-pub use state::{Changed, MISPLACED, Shown, State, StateCodec, changed, take_changed_with};
+pub use state::{Changed, MISPLACED, Shown, State, StateCodec, changed};
 pub use store::{CHUNK_HOURS, chunk_of, chunks, revision_identity};
 
 #[cfg(test)]
