@@ -656,17 +656,6 @@ unsafe fn live_read<T: Copy>(addr: usize) -> Option<T> {
 }
 
 #[inline(always)]
-unsafe fn live_copy(addr: usize, out: &mut [u8]) -> bool {
-    if addr < 0x10000 || !engine_native_memory::memory::is_canonical_range(addr, out.len()) {
-        return false;
-    }
-    unsafe {
-        core::ptr::copy_nonoverlapping(addr as *const u8, out.as_mut_ptr(), out.len());
-    }
-    true
-}
-
-#[inline(always)]
 unsafe fn prefetch_t0(addr: usize) {
     #[cfg(target_arch = "x86_64")]
     if engine_native_memory::memory::is_canonical_range(addr, 64) {
@@ -750,7 +739,7 @@ pub unsafe fn unit_with_name_hinted_live(
                 let (hint_data, hint_span) = if let Some((source, span)) =
                     msvc_string::heap_span(&desc)
                     && span <= EAGER_NAME_BYTES
-                    && unsafe { live_copy(source, &mut heap_bytes[..span]) }
+                    && memory.copy(source, &mut heap_bytes[..span])
                 {
                     (source, span)
                 } else {

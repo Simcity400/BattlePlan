@@ -439,6 +439,7 @@ pub fn sites_quiet() -> Option<u64> {
     if !WATCHES.hooks.load(Ordering::SeqCst)
         || WATCHES.sites.poisoned()
         || WATCHES.sites.active() != 0
+        || DAILY_FLIGHTS.active() != 0
     {
         return None;
     }
@@ -805,9 +806,6 @@ unsafe extern "system" fn set_country_pool_capacity(
             DAILY_UNCHANGED.set(DAILY_UNCHANGED.get().wrapping_add(1));
             return unsafe { original(first, second, third, fourth) };
         }
-        if !DAILY_ANY_CHANGED.replace(true) {
-            WATCHES.sites_version.fetch_add(1, Ordering::SeqCst);
-        }
         let _mark = match raw.filter(|&r| r != 0) {
             Some(r) => WATCHES.sites.notify(r as usize),
             None => {
@@ -815,6 +813,7 @@ unsafe extern "system" fn set_country_pool_capacity(
                 WATCHES.sites.notify_every()
             }
         };
+        WATCHES.sites_version.fetch_add(1, Ordering::SeqCst);
         let _carry = crate::air_base_carry_changes::capacity_written(first);
         return unsafe { original(first, second, third, fourth) };
     }
@@ -880,14 +879,12 @@ thread_local! {
     static DAILY_LINKS: std::cell::Cell<Option<(usize, u32)>> = const { std::cell::Cell::new(None) };
     static DAILY_SEEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static DAILY_UNCHANGED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static DAILY_ANY_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct DailyFastPass {
     prev_links: Option<(usize, u32)>,
     prev_seen: u64,
     prev_unchanged: u64,
-    prev_changed: bool,
 }
 
 impl DailyFastPass {
@@ -896,7 +893,6 @@ impl DailyFastPass {
             prev_links: DAILY_LINKS.replace(Some(links)),
             prev_seen: DAILY_SEEN.replace(0),
             prev_unchanged: DAILY_UNCHANGED.replace(0),
-            prev_changed: DAILY_ANY_CHANGED.replace(false),
         }
     }
 }
@@ -905,11 +901,7 @@ impl Drop for DailyFastPass {
     fn drop(&mut self) {
         let seen = DAILY_SEEN.replace(self.prev_seen);
         let unchanged = DAILY_UNCHANGED.replace(self.prev_unchanged);
-        let changed = DAILY_ANY_CHANGED.replace(self.prev_changed);
         DAILY_LINKS.set(self.prev_links);
-        if changed {
-            WATCHES.sites_version.fetch_add(1, Ordering::SeqCst);
-        }
         if unchanged != 0 {
             WATCHES.stats.add(STAT_UNCHANGED_CAPACITIES, unchanged);
         }

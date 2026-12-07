@@ -82,20 +82,20 @@ pub fn prepare(demand: usize) {
     let mine_demand = mine_needed.max(if reset { 0 } else { MINES.registered() });
     let accident_demand = demand.max(if reset { 0 } else { ACCIDENTS.registered() });
     let ledger_demand = demand.max(if reset { 0 } else { LEDGERS.registered() });
-    let mine_growth = mine_demand > prepared.mine_offer;
-    let accident_growth = accident_demand > prepared.accident_offer;
-    let ledger_growth = ledger_demand > prepared.ledger_offer;
-    if mine_growth {
+    let mine_growth = mine_demand > prepared.mine_offer || MINES.has_pending_offer();
+    let accident_growth = accident_demand > prepared.accident_offer || ACCIDENTS.has_pending_offer();
+    let ledger_growth = ledger_demand > prepared.ledger_offer || LEDGERS.has_pending_offer();
+    if mine_demand > prepared.mine_offer {
         prepared.mine_offer = mine_demand
             .checked_next_power_of_two()
             .unwrap_or(usize::MAX);
     }
-    if accident_growth {
+    if accident_demand > prepared.accident_offer {
         prepared.accident_offer = accident_demand
             .checked_next_power_of_two()
             .unwrap_or(usize::MAX);
     }
-    if ledger_growth {
+    if ledger_demand > prepared.ledger_offer {
         prepared.ledger_offer = ledger_demand
             .checked_next_power_of_two()
             .unwrap_or(usize::MAX);
@@ -116,11 +116,16 @@ pub fn prepare(demand: usize) {
         ledgers_b,
         collector_certificates::watch_registry::Boundary::Deferred
     );
+    let pending_offer = MINES.has_pending_offer()
+        || ACCIDENTS.has_pending_offer()
+        || LEDGERS.has_pending_offer();
     LAST_PREP_MINE_OFFER.store(prepared.mine_offer, Ordering::Relaxed);
     LAST_PREP_ACCIDENT_OFFER.store(prepared.accident_offer, Ordering::Relaxed);
     LAST_PREP_LEDGER_OFFER.store(prepared.ledger_offer, Ordering::Relaxed);
     if deferred {
         prepared.lifetime = None;
+        LAST_PREP_LIFETIME.store(0, Ordering::Release);
+    } else if pending_offer {
         LAST_PREP_LIFETIME.store(0, Ordering::Release);
     } else {
         LAST_PREP_LIFETIME.store(lifetime_id, Ordering::Release);
