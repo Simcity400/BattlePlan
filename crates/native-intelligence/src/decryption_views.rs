@@ -6,11 +6,11 @@ use views::common::{COUNTRIES, FOLLOW};
 use views::matrix::{MatrixLook, ORDER, Ranking, Status, matrix};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::format::{FormatOptions, format_value};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_heat::{Category, MatrixModel, Ramp, Scale};
-use widget_meter::{MeterBuilder, MeterModel, Who};
+use widget_data::format::{FormatOptions, format_value};
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_models::heat::{Category, MatrixModel, Ramp, Scale};
+use widget_models::meter::{MeterBuilder, MeterModel, Who};
 
 use crate::decryption::{
     COL_AMOUNT, COL_BONUS_DAYS, COL_BROKEN_AT, COL_FROM, COL_PROGRESS, COL_STARTED, COL_STATUS, COL_THRESHOLD, COL_TO, DECRYPTION, NO_ATTEMPT, STATUS_BROKEN, STATUS_DECRYPTING,
@@ -73,7 +73,7 @@ const PROGRESS: &str = "Progress";
 
 fn day_of(value: &Value) -> TextValue {
     match (value.measured().and_then(|h| i32::try_from(h.trunc()).ok()), value) {
-        (Some(hour), _) => Text::new(widget_core::date::format_day(hour)).map_or_else(|_| TextValue::NotRecorded(reason(NO_SLOT)), TextValue::Known),
+        (Some(hour), _) => Text::new(widget_data::date::format_day(hour)).map_or_else(|_| TextValue::NotRecorded(reason(NO_SLOT)), TextValue::Known),
         (None, Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         (None, Value::Pending(why)) => TextValue::Pending(why.clone()),
         (None, other) => TextValue::NotRecorded(other.reason().cloned().unwrap_or_else(|| reason(NO_SLOT))),

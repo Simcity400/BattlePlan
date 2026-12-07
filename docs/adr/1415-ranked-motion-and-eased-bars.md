@@ -7,4 +7,4 @@ Played fast (a campaign in three minutes is about 360 game hours a second), a ra
 3. **Tick labels are placed against the scale on screen.** The pose places the axis's labels at the eased scale every frame, keeps each within the axis, and hides one that would touch its neighbour. Labels never overlap mid-ease.
 4. **Changing figures in a fixed place hold still.** The export's date stamp, the timeline's playhead chip, a widget header's Reading chip and the date chips of time charts, heat lanes and the timeline widget draw the date in fixed slots: the day right-aligned in a slot for the widest day, the month in a slot for the widest month, then the year and the hour. The slot is one width for every date, so the stamp's plate and every part of it stay put. Value labels at bar ends are tabular. The history chip and the speed readout do not change while playing.
 
-[Pose](../../crates/widget-core/src/pose.rs) · [Date slots](../../crates/widget-core/src/date.rs) · [Bars marks](../../crates/widget-bars/src/marks.rs)
+[Pose](../../crates/widget-core/src/pose.rs) · [Date slots](../../crates/widget-data/src/date.rs) · [Bars marks](../../crates/widget-bars/src/marks.rs)

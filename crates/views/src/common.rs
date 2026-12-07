@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use widget_bars::{Bind, Who};
-use widget_core::model::{RowKey, Table};
+use widget_models::bars::{Bind, Who};
+use widget_data::model::{RowKey, Table};
 
 use crate::labels::Labels;
 use crate::{Beside, CountryScope, OptionKind, OptionSpec, Options, When};
@@ -76,7 +76,7 @@ pub fn followed_who(options: &Options, beside: &Beside<'_>) -> Option<Who> {
     let labels = Labels::of(beside);
     let [slot] = labels.slots(tag)[..] else { return None };
     let (name, paint, art) = labels.who(slot);
-    if !matches!(name, widget_core::TextValue::Known(_)) {
+    if !matches!(name, widget_data::TextValue::Known(_)) {
         return None;
     }
     let who = match paint {

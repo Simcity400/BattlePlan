@@ -11,8 +11,8 @@ use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{EquipmentDomain, OutputPurpose, ProductionCoverageRow, ProductionTotalRow, TableId};
-use widget_core::model::{CodecError, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Value};
+use widget_data::model::{CodecError, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Value};
 
 use crate::tree::{self, Id, Part, Tree, Whole, ic, not_recorded};
 

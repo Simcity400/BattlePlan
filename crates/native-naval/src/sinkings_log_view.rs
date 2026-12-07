@@ -7,10 +7,10 @@ use views::common::COUNTRY;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::date::format_date_time;
-use widget_core::{Text, TextValue};
-use widget_table::{TableBuilder, TableModel, TipLine, Who};
+use widget_data::model::{Cell, Valid};
+use widget_data::date::format_date_time;
+use widget_data::{Text, TextValue};
+use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 
 use crate::sinkings_log::{COL_ART, COL_ATTACKER, COL_CAUSE, COL_CLASS, COL_DATE, COL_SEA_ZONE, COL_SHIP, COL_VICTIM, KEY_COUNTRY, SINKINGS_LOG};
 
@@ -128,8 +128,8 @@ mod tests {
     use dataset::log::{Birth, Occurrence};
     use dataset::log_read::{Ask, Cost, Page, Row as LogRow};
     use views::{OptionValue, Side};
-    use widget_core::model::{Column, Paint, RowKey, Table};
-    use widget_core::Text;
+    use widget_data::model::{Column, Paint, RowKey, Table};
+    use widget_data::Text;
 
     use super::*;
     use crate::sinkings_log::COL_COUNTRY;
@@ -198,10 +198,10 @@ mod tests {
         assert_eq!(model.spec().gaps.len(), 1);
         assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "1 Sunk"));
         let countries_col = model.column("countries").unwrap();
-        let flags_text = widget_table::exact_text(&model, 0, countries_col);
+        let flags_text = widget_models::table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Bexholm") && flags_text.contains("Aldenmark"), "{flags_text}");
-        let tips: Vec<(&str, &widget_table::TipFigure)> = model.rows().info(0).tips.iter().map(|line| (&*line.label, &line.figure)).collect();
-        assert_eq!(tips, [(FIRST_RECORDED, &widget_table::TipFigure::Text(TextValue::Known(Text::new(format_date_time(2)).unwrap())))], "the hover gives the hour the sinking was first recorded");
+        let tips: Vec<(&str, &widget_models::table::TipFigure)> = model.rows().info(0).tips.iter().map(|line| (&*line.label, &line.figure)).collect();
+        assert_eq!(tips, [(FIRST_RECORDED, &widget_models::table::TipFigure::Text(TextValue::Known(Text::new(format_date_time(2)).unwrap())))], "the hover gives the hour the sinking was first recorded");
         let detail = model.rows().info(0).detail.clone().expect("a sinking row opens the sinking window");
         assert_eq!((&*detail.detail, &*detail.subject), (DETAIL, "sinking:2@2.0"));
 

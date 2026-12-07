@@ -15,7 +15,7 @@ use recording_format::forms::{total_number, total_status};
 use recording_format::scan::{column_at, log_at, spans_at};
 use recording_format::{Carry, Evidence, Field, FileWriter, FormId, Hour, Join, Key, Lexicon, OwnedCell, RecordingFile, RunDir, RunId, RunStart, Standing, StartReason, StringId, TableId};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
-use widget_core::model::{Cell, Column, RowKey, Table};
+use widget_data::model::{Cell, Column, RowKey, Table};
 
 use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, ROW, column_id, column_of, row_of};
 use crate::decl::kept;
@@ -670,11 +670,11 @@ impl dataset::NameSource for EveryKeyLocalised {
     }
 }
 
-fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_core::TextValue) -> Facts {
+fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_data::TextValue) -> Facts {
     let mut identities = dataset::Identities::default();
     identities.known(i32::MIN / 4, i32::MAX / 4);
     for (number, tag) in (0u8..).zip(dataset::testing::TAGS) {
-        identities.push(tag, i32::MIN / 4, dataset::Identity { name: name(tag), paint: widget_core::model::Paint::Series(number), art: None });
+        identities.push(tag, i32::MIN / 4, dataset::Identity { name: name(tag), paint: widget_data::model::Paint::Series(number), art: None });
     }
     let mut groups = dataset::army::Groups::default();
     for (ordinal, literal) in (0u32..).zip(dataset::testing::LITERALS) {
@@ -687,11 +687,11 @@ fn localised_facts(names: dataset::Names, name: impl Fn(&str) -> widget_core::Te
 }
 
 fn localisations() -> [(&'static str, Facts); 3] {
-    let known = |text: String| widget_core::TextValue::Known(widget_core::Text::new(text.as_str()).expect("a made-up name"));
+    let known = |text: String| widget_data::TextValue::Known(widget_data::Text::new(text.as_str()).expect("a made-up name"));
     let mut one = dataset::Names::default();
     one.insert("zz_only_entry", "Only Entry");
     [
-        ("no localisation", localised_facts(dataset::Names::default(), |_| widget_core::TextValue::NotRecorded(widget_core::Reason::new("This recording holds no localisation").expect("a reason")))),
+        ("no localisation", localised_facts(dataset::Names::default(), |_| widget_data::TextValue::NotRecorded(widget_data::Reason::new("This recording holds no localisation").expect("a reason")))),
         ("one entry", localised_facts(one, |key| known(key.to_owned()))),
         ("every key localised", localised_facts(dataset::Names::with_source(Arc::new(EveryKeyLocalised)), |key| known(format!("{key} as localised")))),
     ]
@@ -1150,12 +1150,12 @@ impl Lab {
             let dataset = &mut self.forms.datasets[at];
             if step > 0 {
                 let Writer::Log(log) = &dataset.writer else { panic!("the service record is a log") };
-                let mut saved = widget_core::model::Writer::default();
+                let mut saved = widget_data::model::Writer::default();
                 log.save(&mut saved);
                 self.writer.commit()?;
                 let committed = RecordingFile::open(Arc::new(self.writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
                 let Writer::Log(mut taken) = RecordedForms::writer(dataset) else { panic!("the service record is a log") };
-                taken.load(&mut widget_core::model::Reader::new(&saved.bytes)).map_err(|why| io::Error::other(format!("{why:?}")))?;
+                taken.load(&mut widget_data::model::Reader::new(&saved.bytes)).map_err(|why| io::Error::other(format!("{why:?}")))?;
                 taken.reopen(&committed).map_err(io::Error::other)?;
                 dataset.writer = Writer::Log(taken);
             }
@@ -1309,8 +1309,8 @@ fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_rea
 }
 
 fn packed_row(key: &str, name_key: Option<&dataset::keyed::NameKey>, cells: &[Cell]) -> Vec<u8> {
-    use widget_core::Codec as _;
-    let mut w = widget_core::model::Writer::default();
+    use widget_data::Codec as _;
+    let mut w = widget_data::model::Writer::default();
     w.str(key);
     w.opt(&name_key, |w, name_key| {
         let bytes = name_key.bytes();
@@ -1455,10 +1455,10 @@ impl Lane {
         if records_of(&fresh) != Some(records.into_iter().collect()) {
             return Err("an imported fold hands over other records than it was given".to_owned());
         }
-        let mut saved = widget_core::model::Writer::default();
+        let mut saved = widget_data::model::Writer::default();
         self.driver.save(&mut saved);
         let mut driver = Driver::new(&[registration], facts);
-        driver.resume(&mut widget_core::model::Reader::new(&saved.bytes)).map_err(|why| format!("the driver's saved inputs do not read: {why}"))?;
+        driver.resume(&mut widget_data::model::Reader::new(&saved.bytes)).map_err(|why| format!("the driver's saved inputs do not read: {why}"))?;
         self.driver = driver;
         self.fold = fresh;
         self.watch();

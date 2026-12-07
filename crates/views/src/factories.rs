@@ -3,11 +3,11 @@ use std::sync::Arc;
 use dataset::State;
 use dataset::catalogue::FACTORY_GROUPS;
 use dataset::factories::FACTORY_TYPES;
-use widget_bars::{BarsBuilder, BarsModel, Bind, Measure, Parts, Who};
-use widget_core::model::{Cell, Paint};
-use widget_core::missing::DASH;
-use widget_core::value::Direction;
-use widget_core::{Reason, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, Bind, Measure, Parts, Who};
+use widget_data::model::{Cell, Paint};
+use widget_data::missing::DASH;
+use widget_data::value::Direction;
+use widget_data::{Reason, TextValue, Value};
 
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, countries};
 use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View};
@@ -118,7 +118,7 @@ pub static MIX: View = View {
 
 const NO_COUNTRY: &str = "Choose a country to see its factories";
 
-fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<BarsModel>, String> {
+fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<widget_data::model::Valid<BarsModel>, String> {
     let tag = o.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
     let table = &state.table;
     let row = dataset::rows::holder(table, tag)?.ok_or_else(|| format!("The recording holds no factories for {tag} at this hour"))?;

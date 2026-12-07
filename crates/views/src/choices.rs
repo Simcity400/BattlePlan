@@ -1,6 +1,6 @@
 use dataset::State;
-use widget_core::model::Cell;
-use widget_core::{Art, TextValue};
+use widget_data::model::Cell;
+use widget_data::{Art, TextValue};
 
 use crate::common::{COUNTRIES, COUNTRY, SCOPE, scope};
 use crate::{Beside, Choices, CountryScope, Followed, OptionKind, OptionSpec, Options, Scoped, Side, Unset};
@@ -93,7 +93,7 @@ fn label_of(choices: &Choices, state: &State, row: usize) -> TextValue {
     let t = &state.table;
     match t.column(choices.label).map(|c| t.cell(row, c)) {
         Some(Cell::Text(text)) => text.clone(),
-        _ => TextValue::from_option(key_at(choices, state, row), widget_core::Reason::new("The recording holds no name for this choice").expect("fixed reason")),
+        _ => TextValue::from_option(key_at(choices, state, row), widget_data::Reason::new("The recording holds no name for this choice").expect("fixed reason")),
     }
 }
 
@@ -220,8 +220,8 @@ mod tests {
     use std::sync::Arc;
 
     use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, State};
-    use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Reason, Text, TextValue};
+    use widget_data::model::{Cell, Column, RowKey, Table};
+    use widget_data::{Reason, Text, TextValue};
 
     use super::*;
     use crate::{OptionValue, Read};
@@ -292,7 +292,7 @@ mod tests {
         let t = &state.table;
         let (country, skill) = (t.column("country").unwrap(), t.column("skill").unwrap());
         let tag = |row: usize| t.cell(row, country).text().and_then(TextValue::text).map(|text| text.as_str().to_owned()).unwrap_or_default();
-        let best = (0..t.len()).filter(|&row| scope.holds(&tag(row))).max_by_key(|&row| t.cell(row, skill).value().and_then(widget_core::Value::measured));
+        let best = (0..t.len()).filter(|&row| scope.holds(&tag(row))).max_by_key(|&row| t.cell(row, skill).value().and_then(widget_data::Value::measured));
         Ok(best.map_or_else(|| Followed::Absent("no leader in the scope".to_owned()), |row| Followed::Row(t.rows()[row].key.as_str().to_owned())))
     }
 
@@ -340,7 +340,7 @@ mod tests {
         static PLAIN: [OptionSpec; 2] = [COUNTRY, LEADER];
         let mut table = Table::new(vec![Column::new("name", "Name"), Column::new("country", "Country"), Column::new("skill", "Skill")]);
         let known = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
-        let skill = |n: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::integer(i128::from(n))));
+        let skill = |n: i64| Cell::Value(widget_data::Value::known(widget_data::Fixed::integer(i128::from(n))));
         for (key, name, tag, level) in [("1", "Arno Vell", "ZZA", 3), ("2", "Brin Oster", "ZZA", 5), ("3", "Cato Rhee", "ZZB", 7), ("4", "Dace Lund", "ZZC#2", 9)] {
             table.push(RowKey::from(key), vec![known(name), known(tag), skill(level)]).unwrap();
         }

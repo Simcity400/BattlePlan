@@ -1,7 +1,7 @@
 use std::fmt::Debug;
 
-use widget_core::model::{CodecError, Reader, Writer};
-use widget_core::{Bound, Fixed, Reason, Value};
+use widget_data::model::{CodecError, Reader, Writer};
+use widget_data::{Bound, Fixed, Reason, Value};
 
 use crate::fold::In;
 use crate::handover::{Kept, StateKey};

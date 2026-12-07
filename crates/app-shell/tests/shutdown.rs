@@ -147,6 +147,7 @@ fn begin_dirty_theme() -> AppEvent {
 
 #[test]
 fn dirty_state_prompt_queued_event_and_uncommitted_write_never_produce_y_on_control_pipe() {
+    app_shell::install();
     let exit = fresh_exit();
     let coordinator = Arc::new(CloseCoordinator::with_exit(exit, false));
     let gate = WakeGate::new();
@@ -240,6 +241,7 @@ fn dirty_state_prompt_queued_event_and_uncommitted_write_never_produce_y_on_cont
 
 #[test]
 fn clean_state_returns_idle_then_commits_exit_on_close_and_acknowledges_repeat_close() {
+    app_shell::install();
     let exit = fresh_exit();
     let coordinator = Arc::new(CloseCoordinator::with_exit(exit, false));
     let gate = WakeGate::new();
@@ -326,6 +328,7 @@ impl UpdateBackend for ScriptedBackend {
 
 #[test]
 fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on_failed_restart() {
+    app_shell::install();
     let exit = fresh_exit();
     let coordinator = Arc::new(CloseCoordinator::with_exit(exit, false));
     let gate = WakeGate::new();
@@ -412,6 +415,7 @@ fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on
 
 #[test]
 fn dirty_restart_prompts_user_and_only_installs_after_explicit_discard() {
+    app_shell::install();
     let exit = fresh_exit();
     let coordinator = Arc::new(CloseCoordinator::with_exit(exit, false));
     let gate = WakeGate::new();
@@ -480,6 +484,7 @@ fn dirty_restart_prompts_user_and_only_installs_after_explicit_discard() {
 
 #[test]
 fn shared_channel_preference_writes_through_admitted_exit_and_refuses_after_seal() {
+    app_shell::install();
     let exit = fresh_exit();
     let coordinator = CloseCoordinator::with_exit(exit, false);
     let profile: PathBuf = std::env::temp_dir().join(format!("battleplan-shared-channel-{}", std::process::id()));
@@ -505,6 +510,7 @@ fn shared_channel_preference_writes_through_admitted_exit_and_refuses_after_seal
 
 #[test]
 fn windows_session_end_reports_unsaved_drafts_and_commits_cleanly_on_endsession() {
+    app_shell::install();
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, ENDSESSION_LOGOFF, SendMessageW, WM_ENDSESSION};
 
     let exit = fresh_exit();
@@ -556,6 +562,7 @@ fn windows_session_end_reports_unsaved_drafts_and_commits_cleanly_on_endsession(
 
 #[test]
 fn preview_and_development_builds_explain_disabled_updates_by_name() {
+    app_shell::install();
     let preview = app_update::Build::Preview.disabled().unwrap();
     assert!(preview.contains("Preview"), "{preview}");
     let dev = app_update::Build::Development.disabled().unwrap();

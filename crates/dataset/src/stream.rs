@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 use crate::fold::{Dataset, Facts, Hour, Input, Seed};
 use crate::{Descriptor, Instance};
@@ -301,7 +301,7 @@ impl Decoder {
 }
 
 fn refused(text: String) -> CodecError {
-    CodecError::Refused(widget_core::model::Refusal::new(text))
+    CodecError::Refused(widget_data::model::Refusal::new(text))
 }
 
 fn checked(hour: i32, records: Vec<Record>) -> Result<Vec<Record>, CodecError> {

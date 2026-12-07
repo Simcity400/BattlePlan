@@ -6,8 +6,8 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::{Beside, Choices, OptionKind, OptionSpec, Options, Side, Unset};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::aces::display_text;
 

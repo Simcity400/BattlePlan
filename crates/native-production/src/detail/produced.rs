@@ -14,8 +14,8 @@ use game_model::production_detail::{
     CountryProducedSnapshot, DesignRow, ProducedDesignSnapshot, ProductionCoverage, RocketRow, decode_design_rows, decode_rocket_row, encode_design_rows, encode_rocket_row,
 };
 use replay_data::rows::{ProductionCoverageRow, TableId};
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::organisations::spell_token;
 use crate::spending::{DEFINITIONS_INPUT, stirred};

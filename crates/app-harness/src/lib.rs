@@ -30,6 +30,7 @@ impl Gpu {
     }
 
     pub fn with_limits(limits: wgpu::Limits) -> Result<Self, String> {
+        widget_frame::install();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,

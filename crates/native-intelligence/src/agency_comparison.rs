@@ -2,9 +2,9 @@ use dataset::State;
 use views::common::{COUNTRIES, FOLLOW};
 use views::table::{Link, Shown, Subject, TableLook, linked_tipped};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::{Direction, Value};
-use widget_core::model::{Cell, Table, Valid};
-use widget_table::TableModel;
+use widget_data::{Direction, Value};
+use widget_data::model::{Cell, Table, Valid};
+use widget_models::table::TableModel;
 
 use crate::agencies::{AGENCIES, COUNTRY_ID};
 

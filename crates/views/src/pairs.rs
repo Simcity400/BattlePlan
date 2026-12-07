@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use dataset::State;
 use dataset::rows::reason;
-use widget_core::Value;
-use widget_core::model::Cell;
+use widget_data::Value;
+use widget_data::model::Cell;
 
 pub const FROM: &str = "from";
 pub const TO: &str = "to";

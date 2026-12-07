@@ -5,9 +5,9 @@ use views::common::COUNTRY;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
-use widget_table::{MarkCell, Segment, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_data::model::{Cell, Paint, Valid};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
+use widget_models::table::{MarkCell, Segment, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::battles_log::{
     BATTLES_LOG, COL_ATTACKER, COL_ATTACKER_CONVOYS, COL_ATTACKER_CONVOYS_SUNK, COL_ATTACKER_IC, COL_ATTACKER_SHIPS, COL_ATTACKER_SUNK, COL_BATTLE, COL_DATE, COL_DEFENDER,
@@ -268,8 +268,8 @@ mod tests {
     use dataset::log::{Birth, Occurrence};
     use dataset::log_read::{Ask, Cost, Page, Row as LogRow};
     use views::{OptionValue, Side};
-    use widget_core::model::{Column, RowKey, Table};
-    use widget_core::Text;
+    use widget_data::model::{Column, RowKey, Table};
+    use widget_data::Text;
 
     use super::*;
     use crate::battles_log::{COL_COUNTRY, FIXED5};
@@ -348,16 +348,16 @@ mod tests {
         assert_eq!(model.rows().len(), 1);
         assert_eq!(model.spec().end_note.as_deref(), Some("1 Battle"));
         let countries_col = model.column("countries").unwrap();
-        let flags_text = widget_table::exact_text(&model, 0, countries_col);
+        let flags_text = widget_models::table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Aldenmark") && flags_text.contains("Bexholm"), "{flags_text}");
         let kind_col = model.column("kind").unwrap();
-        assert!(matches!(model.rows().cell(0, kind_col), widget_table::TableCell::Mark(widget_table::MarkCell::Art(art)) if art.handle.ends_with(KIND_SPRITE)), "every naval battle row carries the naval battle mark");
+        assert!(matches!(model.rows().cell(0, kind_col), widget_models::table::TableCell::Mark(widget_models::table::MarkCell::Art(art)) if art.handle.ends_with(KIND_SPRITE)), "every naval battle row carries the naval battle mark");
         let tips = &model.rows().info(0).tips;
         let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
         assert_eq!(labels, ["Attacker", "Ships", "Ships Sunk", "IC Lost", "Defender", "Ships", "Ships Sunk", "IC Lost"], "each side's readings, convoys left out where a side had none");
-        assert!(matches!(&tips[0].figure, widget_table::TipFigure::Text(TextValue::Known(name)) if name.as_str() == "Aldenmark"));
-        assert_eq!(tips[1].figure, widget_table::TipFigure::Value(Value::known(Fixed::integer(2)), Format::Integer));
-        assert_eq!(tips[6].figure, widget_table::TipFigure::Value(Value::known(Fixed::integer(1)), Format::Integer));
+        assert!(matches!(&tips[0].figure, widget_models::table::TipFigure::Text(TextValue::Known(name)) if name.as_str() == "Aldenmark"));
+        assert_eq!(tips[1].figure, widget_models::table::TipFigure::Value(Value::known(Fixed::integer(2)), Format::Integer));
+        assert_eq!(tips[6].figure, widget_models::table::TipFigure::Value(Value::known(Fixed::integer(1)), Format::Integer));
         let detail = model.rows().info(0).detail.clone().expect("a battle row opens the battle window");
         assert_eq!((&*detail.detail, &*detail.subject), (DETAIL, "combat:77:2@2.0"));
 

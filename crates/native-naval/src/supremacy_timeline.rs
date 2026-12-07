@@ -10,10 +10,10 @@ use replay_data::rows::NavalRegionControlRow;
 use views::common::COUNTRY;
 use views::series::{self, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
-use widget_core::model::series::flag;
-use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
-use widget_core::{Drillable, Fixed, Format, Reason, TextValue, Value};
-use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Ramp, Run, Scale, Tile};
+use widget_data::model::series::flag;
+use widget_data::model::{Cell, LogDelta, Row, RowKey, Valid};
+use widget_data::{Drillable, Fixed, Format, Reason, TextValue, Value};
+use widget_models::heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Ramp, Run, Scale, Tile};
 
 use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_CHOICES, SEA_REGIONS, picked, sea_region_label};
 use crate::supremacy::{COL_ENEMY_SHIPS, COL_NAME, COL_OWN_SHIPS, COL_REGION, SUPREMACY, partial_region_name, series_key};
@@ -570,9 +570,9 @@ mod tests {
     use replay_data::rows::NavalRegionControlRow;
     use timeline::Span;
     use views::{Base, OptionValue, Side, Window};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
-    use widget_heat::Tile;
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Fixed, Text, TextValue, Value};
+    use widget_models::heat::Tile;
 
     fn known(s: &str) -> Cell {
         Cell::Text(TextValue::Known(Text::new(s).unwrap()))

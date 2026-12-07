@@ -1481,7 +1481,11 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
                     g.plot_left = name_x + g.name_w + st.name_gap;
                 }
             } else {
-                g.value_inside = w < st.value_inside_below;
+                g.value_inside = match st.value_placement {
+                    scene_style::BarsValuePlacement::Auto => w < st.value_inside_below,
+                    scene_style::BarsValuePlacement::Outside => false,
+                    scene_style::BarsValuePlacement::Inside => true,
+                };
                 let inside = g.value_inside;
                 let usable = ((right - name_x) * st.race_plot_ratio).round();
                 let gutter = |short: bool| if inside { 0.0 } else { (st.value_gap + sample_value_width(t, cols.value, shown, sample, short, st.value_font, cx)).ceil() };
@@ -1641,7 +1645,7 @@ fn place(
             if focused {
                 r.marks.push(Mark::Focus { rect: band });
             }
-            if matches!(spec.form, Form::Net | Form::Paired) && !last {
+            if st.show_row_rules && matches!(spec.form, Form::Net | Form::Paired) && !last {
                 r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: st.row_rule });
             }
             let who_name = cell(t, i, cols.name).text().map(|n| widget_core::format::name_or_tag(name_of(n), alt_of(t, cols, i)));

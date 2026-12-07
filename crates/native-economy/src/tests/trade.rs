@@ -7,10 +7,10 @@ use game_model::production_detail::modifier_keys as keys;
 use replay_data::rows::{CountryProductionModifiersRow, LexicalTokenRow, ModifierBreakdownNode, ProductionModifierTree, Recorded, ResourceDefinitionRow, TableId, TagHolderRow, TradeFlowRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side};
-use widget_core::model::Cell;
-use widget_core::{Direction, Fixed, TextValue, Value};
-use widget_flow::col as flow_col;
-use widget_heat::{Entry, MatrixModel};
+use widget_data::model::Cell;
+use widget_data::{Direction, Fixed, TextValue, Value};
+use widget_models::flow::col as flow_col;
+use widget_models::heat::{Entry, MatrixModel};
 
 use super::*;
 use crate::trade::{COL_DELIVERED, COL_IC, DATASET, FACTORIES_UNRECORDED, NOT_RECORDED, TRADE};
@@ -289,7 +289,7 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     assert_eq!(node_name("l:2").as_deref(), Some("Peqq Freeholds"));
 
     let edge = |from: &str, to: &str, col: &str| {
-        let r = model.edges.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from}->{to}"));
+        let r = model.edges.position(&widget_models::flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from}->{to}"));
         model.edges.cell(r, model.edges.column(col).unwrap()).value().cloned().unwrap()
     };
     assert_eq!(edge("l:0", "r:1", flow_col::AMOUNT), Value::known(Fixed::from_i64(850_000, 5).unwrap()));
@@ -303,7 +303,7 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     let paid_options = FLOW_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("ic")))]).unwrap();
     let paid = program(&paid_options, h0, &h0.population, &beside, 0).unwrap();
     let paid_edge = |col: &str| {
-        let r = paid.edges.position(&widget_flow::edge_key("l:0", "r:1")).unwrap();
+        let r = paid.edges.position(&widget_models::flow::edge_key("l:0", "r:1")).unwrap();
         paid.edges.cell(r, paid.edges.column(col).unwrap()).value().cloned().unwrap()
     };
     assert_eq!(paid.spec.0.unit.as_deref(), Some("IC Per Day"));
@@ -418,8 +418,8 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
     assert_eq!(whole_parts(&model), [("part:zq_amber".to_owned(), Value::known(Fixed::integer(6))), ("part:zq_cobalt".to_owned(), Value::known(Fixed::integer(3)))], "the drill's parts are whole units");
     let r = model.rows.position(&RowKey::from("KRR#0")).unwrap();
     assert_eq!(model.rows.get(r, model.rows.column("margin").unwrap()).unwrap().base().value(), Some(&Value::known(Fixed::integer(9))), "and the Total adds the whole figures");
-    let tips = widget_heat::cell_tips(&model, r, "MNN#1");
-    assert!(tips.iter().any(|t| t.value == widget_core::tooltip::TipValue::Figure("3".into())), "the hover's resources are whole units: {tips:?}");
+    let tips = widget_models::heat::cell_tips(&model, r, "MNN#1");
+    assert!(tips.iter().any(|t| t.value == widget_data::tooltip::TipValue::Figure("3".into())), "the hover's resources are whole units: {tips:?}");
     assert_eq!(matrix_entry(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::Zero), "an unlisted pair on a complete hour is zero trade, not missing");
     assert!(matches!(matrix_entry(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(why)) if why.as_str() == NOT_RECORDED));
     assert_eq!(model.spec.0.scale.unit.as_deref(), Some("Units Per Day"));
@@ -437,7 +437,7 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
     assert!(!parts_of(&paid).is_empty() && parts_of(&paid).iter().all(|k| k.starts_with("ic:")), "IC drills by the IC paid per resource: {:?}", parts_of(&paid));
     assert_eq!(paid.spec.0.drill.as_ref().map(|d| &*d.unit), Some("IC Per Day"), "the drilled total takes the measure's unit");
     let r = paid.rows.position(&RowKey::from("KRR#0")).unwrap();
-    assert!(!widget_heat::cell_tips(&paid, r, "MNN#1").is_empty(), "the hover breaks the pair down by resource");
+    assert!(!widget_models::heat::cell_tips(&paid, r, "MNN#1").is_empty(), "the hover breaks the pair down by resource");
 
     let top2 = MATRIX_VIEW.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let ranked = program(&top2, h0, &h0.population, &beside, 0).unwrap();

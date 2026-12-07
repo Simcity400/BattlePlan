@@ -9,8 +9,8 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape
 use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, TableId};
 
 use crate::bombing::MISSED_HOURS;
-use widget_core::model::{Cell, CodecError, Column, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Value};
 
 pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
     "taken",

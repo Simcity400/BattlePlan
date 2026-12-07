@@ -10,8 +10,8 @@ use dataset::{Facts, Names, Shown};
 use dataset::fold::Country;
 use dataset::parts::{self, Row};
 use dataset::rows::reason;
-use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Art, Bound, Fixed, Format, NumberFormat, Reason, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey};
+use widget_data::{Art, Bound, Fixed, Format, NumberFormat, Reason, Text, TextValue, Value};
 
 #[derive(Clone, Default)]
 struct FastHash;

@@ -5,10 +5,10 @@ use dataset::chart_read;
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use views::series::{self, HOLDERS, Labels, VARIES};
 use views::{Beside, Family, Gain, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
-use widget_core::model::series::flag;
-use widget_core::model::{Cell, LogDelta, Paint, Row, RowKey, Valid};
-use widget_core::{Bound, Fixed, Format, Reason, TextValue, Value};
-use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
+use widget_data::model::series::flag;
+use widget_data::model::{Cell, LogDelta, Paint, Row, RowKey, Valid};
+use widget_data::{Bound, Fixed, Format, Reason, TextValue, Value};
+use widget_models::heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::strategic_name;

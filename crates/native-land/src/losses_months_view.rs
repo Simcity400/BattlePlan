@@ -2,9 +2,9 @@ use views::common::COUNTRY;
 use views::months::{MonthTable, month_bars};
 use views::series::HOLDERS;
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
-use widget_core::model::Valid;
-use widget_time_chart::TimeChartModel;
+use widget_data::Format;
+use widget_data::model::Valid;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::equipment_losses_months::{EQUIPMENT_LOSSES_MONTHS, LEDGER as EQUIPMENT_LEDGER, STACK as EQUIPMENT_STACK_PARAM};
 use crate::losses_month_totals::{LOSSES_MONTH_TOTALS, STACK};
@@ -32,7 +32,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let spec = if options.choice(MANPOWER_STACK.name) == "army-group" { &BY_GROUP } else { &MANPOWER };
     let chart = month_bars(spec, options, slice, beside, hour)?;
     match options.country(COUNTRY.name) {
-        Some(tag) => widget_time_chart::linked(chart, DETAIL, Some(tag)).map_err(|refusal| refusal.to_string()),
+        Some(tag) => widget_models::time_chart::linked(chart, DETAIL, Some(tag)).map_err(|refusal| refusal.to_string()),
         None => Ok(chart),
     }
 }

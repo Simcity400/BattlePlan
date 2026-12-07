@@ -1,9 +1,9 @@
 use views::common::{COUNTRIES, COUNTRY};
 use views::series::{self, Axis, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::{Format, NumberFormat};
-use widget_core::model::Valid;
-use widget_time_chart::{Role, TimeChartModel};
+use widget_data::{Format, NumberFormat};
+use widget_data::model::Valid;
+use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::fuel::{ABSENT, CAPACITY_PART, FUEL, FUEL_PART, FUEL_SCALE};
 
@@ -41,7 +41,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     let model = series::chart_scaled(&look(options), FUEL_SCALE, Axis::FromZero, &Lines::each(options, beside, parts(options)), slice, hour)?;
     let chosen = options.countries(COUNTRIES.name);
     let one = if chosen.len() < 2 { chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)) } else { None };
-    widget_time_chart::linked(model, DETAIL, one).map_err(|e| e.to_string())
+    widget_models::time_chart::linked(model, DETAIL, one).map_err(|e| e.to_string())
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {

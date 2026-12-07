@@ -12,8 +12,8 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape
 use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, enemy_killed_men, history_division, history_list, history_ordinal, manpower_sum, unidentified_awards};
 use replay_data::rows::{DivisionEventRow, DivisionManpowerContributor, NameOperands, TableId};
 use views::{Choices, OptionKind, OptionSpec, Unset};
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::division_log::event_status;
 use crate::division_name;
@@ -414,7 +414,7 @@ fn awards_text(names: &Names, key: &NameKey) -> Option<TextValue> {
     let joined = parts.join(", ");
     Some(match (Text::new(joined), partial_why) {
         (Ok(text), None) => TextValue::Known(text),
-        (Ok(text), Some(why)) => TextValue::Partial { text, reason: reason(&why), bound: widget_core::Bound::Partial },
+        (Ok(text), Some(why)) => TextValue::Partial { text, reason: reason(&why), bound: widget_data::Bound::Partial },
         (Err(_), why) => TextValue::NotRecorded(reason(why.as_deref().unwrap_or("Medal summary is blank"))),
     })
 }

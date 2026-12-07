@@ -2,9 +2,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column};
-use widget_core::missing::DASH;
-use widget_core::{Format, NumberFormat, Reason};
+use widget_data::model::{Cell, Column};
+use widget_data::missing::DASH;
+use widget_data::{Format, NumberFormat, Reason};
 
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::definitions::{Definitions, FactoryBuilding};

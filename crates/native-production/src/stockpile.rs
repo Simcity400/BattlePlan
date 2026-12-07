@@ -11,8 +11,8 @@ use dataset::stream_out::SeriesOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::series::part_key;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::organisations::{holder_tag, known_text, spell_token, stirred};
 

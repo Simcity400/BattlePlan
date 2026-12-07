@@ -11,7 +11,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Sh
 use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 use replay_data::rows::{DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCoverageRow, TableId};
 use views::series::part_key;
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 use crate::spending::{DEFINITIONS_INPUT, Kinds, NOT_RECORDED, unknown};
 

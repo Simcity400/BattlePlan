@@ -11,8 +11,8 @@ use dataset::stream_out::HistoryOut;
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::war_overview::{self, Capitulated, GoalCountry, NameArguments, NameKeys, WarGoal};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader as WireReader, RowKey, Writer};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader as WireReader, RowKey, Writer};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::casualty_totals::{hour_of, number_of, one_record};
 use crate::contributions::WAR;

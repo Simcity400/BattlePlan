@@ -7,8 +7,8 @@ use dataset::parts::{self, Row, VALUE};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{TableId, TerritoryRegionTotalRow, TerritoryTotalRow};
-use widget_core::model::{Cell, Column};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::territory::{BREAKDOWN_RULE_PARAM, MEASURE_PARAM, info};
 

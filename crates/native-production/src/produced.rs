@@ -8,7 +8,7 @@ use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape};
 use replay_data::rows::{ProducedValueRow, TableId};
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 pub const ABSENT: &str = "ProducedValues holds no total of this equipment for this country at this hour";
 pub const INCOMPLETE: &str = "The recording does not hold this whole period for this country";

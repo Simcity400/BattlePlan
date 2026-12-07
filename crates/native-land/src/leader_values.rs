@@ -6,8 +6,8 @@ use dataset::fold::{Dataset, Fold, Hour, In, Seed, Stored};
 use dataset::modifier_values::{self, Line, ModifierBook, Tone, fixed5, known};
 use dataset::rows::{Population, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 pub const ROW_TRAIT: &str = "trait";
 pub const ROW_VALUE: &str = "value";

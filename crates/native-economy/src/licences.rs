@@ -6,8 +6,8 @@ use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::pairs::{FROM, TO};
-use widget_core::Format;
-use widget_core::model::{Column, RowKey};
+use widget_data::Format;
+use widget_data::model::{Column, RowKey};
 
 use crate::lend_lease_balance::slot_of;
 

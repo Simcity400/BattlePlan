@@ -5,9 +5,9 @@ use views::common::COUNTRIES as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
-use widget_table::{Figure, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_models::table::{Figure, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
 
 use crate::ledger::{self, LEDGER};
 use crate::market::FIXED5;

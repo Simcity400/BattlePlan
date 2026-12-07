@@ -21,7 +21,7 @@ use dataset::{Descriptor, Facts, Identities, Instance, Kind, Names, Registration
 use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, Join, RecordingFile, Refresh, Seed, Standing, TableId, TableSpec};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use replay_data::rows::TableId as RecordedTable;
-use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter};
+use widget_data::model::{CodecError, Reader as WireReader, Writer as WireWriter};
 
 use crate::carry::CarryWriter;
 use crate::chain::ChainWriter;

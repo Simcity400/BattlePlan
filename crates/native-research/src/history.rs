@@ -10,8 +10,8 @@ use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, TableId};
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Text, TextValue};
 
 use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, PaintedTech, base_cost, folder_ordinals, progress_thousandths, resolve_technology};
 

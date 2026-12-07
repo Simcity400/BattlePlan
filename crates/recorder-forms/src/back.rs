@@ -14,8 +14,8 @@ use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as StoredCell, Kind as Stored};
 use replay_columnar::store::{Store, Value};
 use replay_data::rows::{LOGS, TableId as RecordedTable};
-use widget_core::TextValue;
-use widget_core::model::{Cell as Shown, Column, RowKey, Table};
+use widget_data::TextValue;
+use widget_data::model::{Cell as Shown, Column, RowKey, Table};
 
 use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, PACKED_RANK, PACKED_ROW, ROW, column_id, column_of, row_of};
 use crate::decl::{Decl, decl_of, kept};

@@ -8,8 +8,8 @@ use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, Seed, Shape, Shown, State, Stored};
 use game_model::apm::{MINUTES_OVERFLOW, Minutes};
-use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Bound, Fixed, Format, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Bound, Fixed, Format, Value};
 
 pub const NOT_RECORDED: &str = "Player orders were not recorded in this campaign.";
 pub const ABSENT: &str = "No player of this country was observed in this hour.";

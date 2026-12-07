@@ -6,10 +6,10 @@ use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{LABELS, PART};
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::{BarsModel, Bind, Parts};
-use widget_core::model::{Cell, Column, RowKey, Table, Valid};
-use widget_core::fact::printed;
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_models::bars::{BarsModel, Bind, Parts};
+use widget_data::model::{Cell, Column, RowKey, Table, Valid};
+use widget_data::fact::printed;
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 use crate::raid_tally::COUNT;
 use crate::raids::{LAUNCHED, RAIDS, SUCCEEDED};
@@ -88,8 +88,8 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     };
     let both = !matches!(shown, "launched" | "succeeded");
     let bind = Bind { ranks: true, readout: both.then(|| Arc::from(READOUT)), readout_header: both.then(|| Arc::from(READOUT_KEY)), ..views::common::countries(measure, options) };
-    let pop = widget_bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
+    let pop = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {

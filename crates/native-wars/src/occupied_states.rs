@@ -6,8 +6,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{OccupationGroupLaw, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 const fn percent(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
     ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("%").decimals(5)

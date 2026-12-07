@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::fold::{Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};

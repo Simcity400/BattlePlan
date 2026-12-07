@@ -6,8 +6,8 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_FOLDER_ORDINAL: &str = "folder-ordinal";
 pub const COL_FOLDER_ID: &str = "folder-id";

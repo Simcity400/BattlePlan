@@ -3,8 +3,8 @@ use dataset::art;
 use replay_data::rows::{MarketContractTermsRow, MarketPriceLevel, TableId};
 use timeline::Span;
 use views::{Beside, Program};
-use widget_core::Direction;
-use widget_core::model::Cell;
+use widget_data::Direction;
+use widget_data::model::Cell;
 
 use super::*;
 use crate::requests::{DATASET, NO_LEVEL};
@@ -60,7 +60,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     let h0 = at(&states, 0);
     assert_eq!((h0.missing.as_deref(), h0.population.refused.as_ref()), (None, None));
     assert_eq!(h0.table.len(), 4, "a contract is not a request, and a request listing two designs is a row for each");
-    assert!(h0.table.position(&widget_core::model::RowKey::from(terms_key(KRR, 0x13, 1).as_str())).is_none());
+    assert!(h0.table.position(&widget_data::model::RowKey::from(terms_key(KRR, 0x13, 1).as_str())).is_none());
 
     let one = terms_key(KRR, 0x10, 0);
     assert_eq!(cell(h0, &one, "name"), &known("Menn Directorate"), "the buyer leads the row");
@@ -85,7 +85,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
     assert!(says(cell(h0, &empty, "amount"), crate::market::NO_EQUIPMENT));
 
     let filled = at(&states, FILLED);
-    assert!(filled.table.position(&widget_core::model::RowKey::from(one.as_str())).is_none(), "a request that leaves the market leaves the table");
+    assert!(filled.table.position(&widget_data::model::RowKey::from(one.as_str())).is_none(), "a request that leaves the market leaves the table");
     let new = terms_key(MNN, 0x14, 0);
     assert_eq!(cell(filled, &new, "equipment"), &known("Korr pattern rifle"));
     assert!(says(cell(filled, &new, "level"), NO_LEVEL));

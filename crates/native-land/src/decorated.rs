@@ -7,8 +7,8 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, history_division, history_list, history_ordinal, manpower_sum};
 use replay_data::rows::{DivisionManpowerContributor, NameOperands, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::division_name;
 use crate::template::{self, NO_TEMPLATE};

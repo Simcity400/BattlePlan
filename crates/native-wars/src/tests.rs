@@ -13,8 +13,8 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{OptionValue, Program, View};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, TextValue};
 
 #[derive(Clone, Copy)]
 struct Variant {
@@ -403,7 +403,7 @@ fn labels() -> Arc<State> {
     let mut t = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     for (key, name, paint) in [("KAA#3", "Kandor", 4), ("KBB#5", "Brell", 6), ("KCC#9", "Covet", 8)] {
         let tag = key.split_once('#').map_or(key, |(tag, _)| tag);
-        let art = Cell::Art(widget_core::Art::new(format!("flag-chain/1/{tag}"), tag));
+        let art = Cell::Art(widget_data::Art::new(format!("flag-chain/1/{tag}"), tag));
         t.push(RowKey::from(key), vec![Cell::Text(known(name)), Cell::Paint(Paint::Series(paint)), art, Cell::Text(known(tag))]).unwrap();
     }
     Arc::new(State::new(t))
@@ -424,17 +424,17 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     let name = model.name(&RowKey::new("KCC")).and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!(name.as_deref(), Some("Covet"), "a line is a country, named as itself");
     assert_eq!(measured(&model, "KAA", 10), Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
-    let states = |model: &widget_time_chart::TimeChartModel, line: &str, hour: i32| model.fact_at(line, hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
-    assert_eq!(states(&model, "KAA", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(3)))], "a line's hover gives the number of states behind its average");
-    assert_eq!(states(&model, "KCC", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(1)))]);
+    let states = |model: &widget_models::time_chart::TimeChartModel, line: &str, hour: i32| model.fact_at(line, hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
+    assert_eq!(states(&model, "KAA", 10), [("States".to_owned(), widget_data::Value::known(Fixed::from(3)))], "a line's hover gives the number of states behind its average");
+    assert_eq!(states(&model, "KCC", 10), [("States".to_owned(), widget_data::Value::known(Fixed::from(1)))]);
     let complied = view.options([("top".to_owned(), OptionValue::Count(Some(2))), ("measure".to_owned(), OptionValue::Choice(Arc::from("compliance")))]).unwrap();
     let model = (stepping.project)(&complied, &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(keys, ["KAA", "KBB"], "compliance draws the two occupiers with the most compliance; the one whose compliance is not recorded is not among them");
     assert_eq!(measured(&model, "KBB", 10), Some(Fixed::new(8_000_000, 5).unwrap()));
-    use widget_time_chart::Role;
+    use widget_models::time_chart::Role;
     let both = |rank: &str| view.options([("top".to_owned(), OptionValue::Count(Some(2))), ("measure".to_owned(), OptionValue::Choice(Arc::from("both"))), ("rank".to_owned(), OptionValue::Choice(Arc::from(rank)))]).unwrap();
-    let looks = |model: &widget_time_chart::TimeChartModel| model.keys().map(|k| (k.as_str().to_owned(), model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(k))).collect::<Vec<_>>();
+    let looks = |model: &widget_models::time_chart::TimeChartModel| model.keys().map(|k| (k.as_str().to_owned(), model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(k))).collect::<Vec<_>>();
     let line = |id: &str, name: &str, role: Role| (id.to_owned(), Some(name.to_owned()), role);
     let paired = (stepping.project)(&both("resistance"), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     assert_eq!(
@@ -444,8 +444,8 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     );
     assert_eq!(paired.paint(&RowKey::new("KAA~part0")), paired.paint(&RowKey::new("KAA~part1")), "a country's two lines share its colour");
     assert_eq!(measured(&paired, "KAA~part1", 10), Some(Fixed::new(500_000, 5).unwrap()));
-    assert!(matches!(paired.answer(&RowKey::new("KCC~part1"), 10), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing on its comparison line, never zero");
-    assert_eq!(states(&paired, "KAA~part0", 10), [("States".to_owned(), widget_core::Value::known(Fixed::from(3)))], "the number of states is given once, under the ranked line");
+    assert!(matches!(paired.answer(&RowKey::new("KCC~part1"), 10), Some(widget_models::time_chart::Answer::Listed { value: widget_data::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing on its comparison line, never zero");
+    assert_eq!(states(&paired, "KAA~part0", 10), [("States".to_owned(), widget_data::Value::known(Fixed::from(3)))], "the number of states is given once, under the ranked line");
     assert!(states(&paired, "KAA~part1", 10).is_empty());
     let by_compliance = (stepping.project)(&both("compliance"), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     assert_eq!(
@@ -466,16 +466,16 @@ fn line(part: u32) -> String {
     format!("part{part}")
 }
 
-fn measured(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> Option<Fixed> {
+fn measured(model: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32) -> Option<Fixed> {
     match model.answer(&RowKey::from(key), hour) {
-        Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+        Some(widget_models::time_chart::Answer::At { value, .. }) => value.measured(),
         other => panic!("{key} has no reading at {hour}: {other:?}"),
     }
 }
 
 #[test]
 fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part() {
-    use widget_time_chart::Role;
+    use widget_models::time_chart::Role;
     let view: &View = &crate::occupation_trend::MIX;
     let Program::TimeChart(stepping) = view.program else { panic!("the occupation mix is a line chart") };
     let mut source = three_occupiers(12);
@@ -488,7 +488,7 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     };
     let read = slice(&mut source, 7);
     let project = |options: &views::Options, hour: i32| (stepping.project)(options, &read, &beside, hour);
-    let looks = |model: &widget_time_chart::TimeChartModel| model.keys().map(|k| (k.as_str().to_owned(), model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(k))).collect::<Vec<_>>();
+    let looks = |model: &widget_models::time_chart::TimeChartModel| model.keys().map(|k| (k.as_str().to_owned(), model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.role(k))).collect::<Vec<_>>();
     assert!(view.unbound(&options(None, "resistance")).is_some(), "with no country chosen the view asks for one");
     assert!(project(&options(None, "resistance"), 7).is_err_and(|why| why.contains("no country is chosen")));
     assert!(project(&options(Some("KZZ"), "resistance"), 7).is_err_and(|why| why.contains("holds no country KZZ")), "a country the labels do not hold is named, never another country's lines");
@@ -505,7 +505,7 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
 
     assert_eq!(looks(&complied), [(line(COMPLIED), Some("Average Compliance".to_owned()), Role::Primary)]);
     let missing = project(&options(Some("KCC"), "compliance"), 7).unwrap();
-    assert!(matches!(missing.answer(&RowKey::new(line(COMPLIED)), 7), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing, never zero");
+    assert!(matches!(missing.answer(&RowKey::new(line(COMPLIED)), 7), Some(widget_models::time_chart::Answer::Listed { value: widget_data::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing, never zero");
     let mut played = played(&mut source, 7);
     let chosen = options(Some("KBB"), "both");
     let mut stepped = (stepping.project)(&chosen, &played.slice(7), &beside, 7).unwrap();
@@ -514,7 +514,7 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     assert_eq!(*stepped, *(stepping.project)(&chosen, &played.slice(12), &beside, 12).unwrap(), "stepping one country's parts equals projecting them");
     assert_eq!(measured(&stepped, &line(COMPLIED), 12), Some(Fixed::new(8_000_000, 5).unwrap()));
     let states = |hour: i32| stepped.fact_at("", hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
-    assert_eq!((states(7), states(12)), (vec![("States".to_owned(), widget_core::Value::known(Fixed::from(2)))], vec![("States".to_owned(), widget_core::Value::known(Fixed::from(4)))]), "the chosen country's hover gives its number of states at the hovered hour, stepped as projected");
+    assert_eq!((states(7), states(12)), (vec![("States".to_owned(), widget_data::Value::known(Fixed::from(2)))], vec![("States".to_owned(), widget_data::Value::known(Fixed::from(4)))]), "the chosen country's hover gives its number of states at the hovered hour, stepped as projected");
 }
 
 struct Played {
@@ -570,14 +570,14 @@ fn text(cell: Option<&Cell>) -> Option<(String, bool)> {
 
 fn why(cell: Option<&Cell>) -> Option<String> {
     match cell? {
-        Cell::Text(TextValue::NotRecorded(why)) | Cell::Value(widget_core::Value::NotRecorded(why)) => Some(why.as_str().to_owned()),
+        Cell::Text(TextValue::NotRecorded(why)) | Cell::Value(widget_data::Value::NotRecorded(why)) => Some(why.as_str().to_owned()),
         Cell::Text(TextValue::Partial { reason, .. }) => Some(reason.as_str().to_owned()),
         _ => None,
     }
 }
 
 fn figure(cell: Option<&Cell>) -> Option<Fixed> {
-    cell?.value().and_then(widget_core::Value::measured)
+    cell?.value().and_then(widget_data::Value::measured)
 }
 
 fn keys(state: &State) -> Vec<&str> {
@@ -636,7 +636,7 @@ fn occupied_states_carry_the_law_garrison_manpower_speeds_and_occupied_country_o
     assert_eq!(figure_of(2, "assigned-manpower"), Some(Fixed::from(0_i64)), "a state without assignment rows has none assigned");
     assert_eq!(figure_of(1, "garrison-strength"), Some(Fixed::new(1_000_000, 5).unwrap()), "strength is a fraction of the whole, shown in percent");
     assert!(why(cell(at, "state#5", "garrison-strength")).is_some_and(|why| why.contains("operands")), "a strength the derivation could not give is not recorded");
-    assert!(matches!(cell(at, "state#3", "garrison"), Some(Cell::Value(widget_core::Value::NotApplicable(why))) if why.as_str().contains("keeps no garrison")), "a state the complete garrison records hold none for has no garrison, never zero and never unread");
+    assert!(matches!(cell(at, "state#3", "garrison"), Some(Cell::Value(widget_data::Value::NotApplicable(why))) if why.as_str().contains("keeps no garrison")), "a state the complete garrison records hold none for has no garrison, never zero and never unread");
     let (speed, compliance_speed) = speeds(6, 7);
     assert_eq!(figure_of(6, "resistance-speed"), Some(Fixed::new(i128::from(speed), 5).unwrap()), "the daily change in percentage points");
     assert_eq!(figure_of(6, "compliance-speed"), Some(Fixed::new(i128::from(compliance_speed), 5).unwrap()));
@@ -661,7 +661,7 @@ fn the_occupied_states_table_sorts_by_resistance_and_shows_owner_and_occupier_wi
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(columns[1..], ["item", "owner", "resistance", "compliance", "law", "occupier", "garrison"], "the state, its owner, resistance, compliance, occupation law, its occupier and garrison");
     let resistance = model.column("resistance").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(resistance).unwrap(), widget_core::Direction::Descending)), "the most resisted state first");
+    assert_eq!(model.spec().sort, Some((u16::try_from(resistance).unwrap(), widget_data::Direction::Descending)), "the most resisted state first");
     assert_eq!(model.len(), 12);
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 occupied state is not shown")), "the table says a state is missing: {:?}", model.spec().warnings);
     let row = model.rows().position(&RowKey::from("state#6")).unwrap();

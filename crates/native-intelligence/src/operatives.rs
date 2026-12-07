@@ -11,8 +11,8 @@ use game_model::operatives::{
     skill_progress, terminal,
 };
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static OPERATIVES: Descriptor = Descriptor {
     name: "intelligence.operatives",
@@ -505,7 +505,7 @@ impl Operatives {
         };
         let day = match member.captured_hour {
             None | Some(NULL_CAPTURE_HOUR) => not(NO_CAPTURE_DATE),
-            Some(hour) => Text::new(widget_core::date::format_day(hour).as_str()).map_or_else(|_| not(NO_CAPTURE_DATE), |day| Cell::Text(TextValue::Known(day))),
+            Some(hour) => Text::new(widget_data::date::format_day(hour).as_str()).map_or_else(|_| not(NO_CAPTURE_DATE), |day| Cell::Text(TextValue::Known(day))),
         };
         [captor, day]
     }

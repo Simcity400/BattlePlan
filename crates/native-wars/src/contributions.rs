@@ -9,8 +9,8 @@ use game_model::war_overview::{self, LEND_LEASE_FACTORS, LEND_LEASE_SECTION, Led
 use game_model::war_participation::{DeliveryHistory, Scores};
 use replay_data::rows::TableId;
 use replay_data::war_participation::{self as derive, Factors};
-use widget_core::model::{Cell, CodecError, Column, Reader as WireReader, RowKey, Writer};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Reader as WireReader, RowKey, Writer};
+use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{number_of, one_record, put_why, why_of};
 use crate::war_view::{self, Follow, Reader, Seen, War, WarId};

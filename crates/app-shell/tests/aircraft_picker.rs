@@ -205,6 +205,7 @@ fn node_text(node: &app_shell::chrome::A11y) -> Option<&str> {
 
 #[test]
 fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_then_refused() {
+    app_shell::install();
     let mut chrome = offscreen_chrome();
     let (mut app, map_token) = ready_fly_app();
     let mut picker = AircraftPicker::default();
@@ -354,6 +355,7 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
 
 #[test]
 fn virtual_list_filters_by_search_and_origin_keeps_stable_ids_and_disables_refused_rows() {
+    app_shell::install();
     let mut chrome = offscreen_chrome();
     let (mut app, _) = ready_fly_app();
     let mut picker = AircraftPicker::default();
@@ -421,6 +423,7 @@ fn virtual_list_filters_by_search_and_origin_keeps_stable_ids_and_disables_refus
 
 #[test]
 fn missing_art_failure_banner_shows_named_reason_and_retry_button() {
+    app_shell::install();
     let mut chrome = offscreen_chrome();
     let (mut app, _) = ready_fly_app();
     let mut picker = AircraftPicker::default();
@@ -462,6 +465,7 @@ fn missing_art_failure_banner_shows_named_reason_and_retry_button() {
 
 #[test]
 fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh_geometry() {
+    app_shell::install();
     let root = std::env::temp_dir().join(format!("bp-aircraft-picker-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();

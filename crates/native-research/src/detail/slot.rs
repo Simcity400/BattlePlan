@@ -12,8 +12,8 @@ use game_model::research::{
     rate_at_hour, remaining_estimate, saved_research_credit,
 };
 use replay_data::rows::{ResearchAssignmentRow, ResearchCoverageRow, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::slots::{
     DAYS_LEFT_NOT_RECORDED, IDLE_NOT_APPLICABLE, NO_COVERAGE, NO_READ, NO_READ_BY_HOUR, PROGRESS_NOT_RECORDED, SLOTS_INVALID, SLOTS_SPLIT_READ,

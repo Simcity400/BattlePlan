@@ -60,7 +60,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
 
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
     out.b.set_clip(clip);
-    if matches!(spec.form, Form::Net | Form::Paired) {
+    if cx.styles.bars.show_baseline && matches!(spec.form, Form::Net | Form::Paired) {
         let role = if spec.form == Form::Net { cx.styles.bars.net_baseline } else { cx.styles.bars.paired_divider };
         let x = l.geo.centre;
         out.group(Key::of(("bars", "centre-group")), l.chrome, |out| {
@@ -80,7 +80,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let offset = l.rows_top - l.scroll;
     let st = &cx.styles.bars;
     let ranking = spec.ranks && spec.form == Form::Race || matches!(spec.form, Form::Shares | Form::Paired);
-    let cued = spec.form == Form::Race && l.geo.ranked;
+    let cued = st.show_rank_cues && spec.form == Form::Race && l.geo.ranked;
     let below = (l.extent <= l.viewport).then_some(l.extent);
     let place = |p: &Placed| u32::try_from(p.slot).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());

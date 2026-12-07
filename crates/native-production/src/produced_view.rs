@@ -6,13 +6,13 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, LABELS, Labels, Lines, Look};
 use views::table::{Shown as Col, TableLook};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Slice, Stepping, View};
-use widget_bars::{BarsModel, Bind, Measure, Parts};
-use widget_core::drill::Into;
-use widget_core::frame::Total;
-use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
-use widget_core::{ColourRole, Direction, Drillable, Fixed, Format, HeldOption, NumberFormat, Text, TextValue, Value};
-use widget_table::TableModel;
-use widget_time_chart::TimeChartModel;
+use widget_models::bars::{BarsModel, Bind, Measure, Parts};
+use widget_data::drill::Into;
+use widget_data::frame::Total;
+use widget_data::model::{Cell, Column, Paint, RowKey, Table, Valid};
+use widget_data::{ColourRole, Direction, Drillable, Fixed, Format, HeldOption, NumberFormat, Text, TextValue, Value};
+use widget_models::table::TableModel;
+use widget_models::time_chart::TimeChartModel;
 
 use crate::detail::produced::{PRODUCED_MODELS, TYPE_KEY};
 use crate::produced::{ABSENT, AMOUNT, COUNT as COUNT_PARAM, MEASURE as MEASURE_PARAM, PRODUCED, REFITS as REFITS_PARAM};
@@ -306,7 +306,7 @@ fn part_paints(r: &Read2<'_>, country_paint: &dyn Fn(usize) -> Option<Paint>) ->
         .collect()
 }
 
-fn labelled(beside: &Beside<'_>, produced: &Produced, country: usize) -> (TextValue, Option<Paint>, Option<widget_core::Art>) {
+fn labelled(beside: &Beside<'_>, produced: &Produced, country: usize) -> (TextValue, Option<Paint>, Option<widget_data::Art>) {
     let labels = Labels::of(beside);
     let c = &produced.countries[country];
     let (name, paint, art) = labels.who(c.slot);
@@ -388,7 +388,7 @@ fn bars(w: &Widget, mix: bool, options: &Options, state: &State, population: &Po
     };
     let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), ..bind };
     let Population { refused, unplaced, breakdown } = population.clone();
-    let model = widget_bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
+    let model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
     with_drill(model, &r, &keys)
 }
 

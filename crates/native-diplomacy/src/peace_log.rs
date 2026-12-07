@@ -9,8 +9,8 @@ use dataset::stream::Dark;
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, Instance, Kind, Names, Shape, Stream, StreamDataset, handover};
 use replay_data::rows::{NativeValue, SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer, TableId};
-use widget_core::model::{Cell, Codec, RowKey};
-use widget_core::{Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, RowKey};
+use widget_data::{Text, TextValue, Value};
 
 use crate::places::{STATE_COLUMNS, state_key, state_text};
 
@@ -211,7 +211,7 @@ fn terms_key(cell: &Cell) -> NameKey {
         Cell::Text(text) => text.clone(),
         _ => TextValue::NotRecorded(reason(UNREADABLE)),
     };
-    let mut w = widget_core::model::Writer::default();
+    let mut w = widget_data::model::Writer::default();
     text.encode(&mut w);
     NameKey::Bytes(Arc::from(w.bytes))
 }
@@ -265,7 +265,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
     let [first, first_art] = party_cells(&facts.identities, first)?;
     let [second, second_art] = party_cells(&facts.identities, second)?;
     let third = match third {
-        NameKey::Bytes(bytes) => Cell::Text(TextValue::decode(&mut widget_core::model::Reader::new(bytes)).ok()?),
+        NameKey::Bytes(bytes) => Cell::Text(TextValue::decode(&mut widget_data::model::Reader::new(bytes)).ok()?),
         item => item_cell(facts, item)?,
     };
     Some(Named::Cells(vec![first, first_art, second, second_art, third]))

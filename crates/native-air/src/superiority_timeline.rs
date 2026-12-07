@@ -8,10 +8,10 @@ use dataset::sided::{self, Measure};
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
-use widget_core::model::series::flag;
-use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
-use widget_core::{Bound, Drillable, Fixed, Format, Reason, Text, TextValue, Value};
-use widget_heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
+use widget_data::model::series::flag;
+use widget_data::model::{Cell, LogDelta, Row, RowKey, Valid};
+use widget_data::{Bound, Drillable, Fixed, Format, Reason, Text, TextValue, Value};
+use widget_models::heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_CHOICES, STRATEGIC_REGIONS, picked};
 use crate::superiority::{COL_NAME, COL_REGION, SUPERIORITY, row_id};

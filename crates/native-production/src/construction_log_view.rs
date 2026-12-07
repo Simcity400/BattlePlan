@@ -5,9 +5,9 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Format, TextValue, Value};
-use widget_table::{Figure, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Format, TextValue, Value};
+use widget_models::table::{Figure, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
 
 use crate::construction_log::{self as log, LOG};
 
@@ -30,7 +30,7 @@ fn text(cell: &Cell) -> TextValue {
 
 fn value(cell: &Cell) -> Value {
     match cell {
-        Cell::Int(n) => widget_core::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
+        Cell::Int(n) => widget_data::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
         Cell::Value(value) => value.clone(),
         Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
         _ => Value::NotApplicable(reason(NOT_A_FIGURE)),

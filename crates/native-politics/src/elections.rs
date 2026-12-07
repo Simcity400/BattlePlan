@@ -6,8 +6,8 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::elections::{needs_election_cache, next_election};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column};
-use widget_core::{Fixed, Format, Reason, Value};
+use widget_data::model::{Cell, Column};
+use widget_data::{Fixed, Format, Reason, Value};
 
 pub static ELECTIONS: Descriptor = Descriptor {
     name: "politics.elections",

@@ -1,9 +1,9 @@
 use dataset::State;
 use views::table::{Link, Shown, Subject, TableLook, linked};
 use views::{Beside, Family, Options, Population, Program, Read, View};
-use widget_core::Direction;
-use widget_core::model::Valid;
-use widget_table::TableModel;
+use widget_data::Direction;
+use widget_data::model::Valid;
+use widget_models::table::TableModel;
 
 use crate::inventory::INVENTORY;
 

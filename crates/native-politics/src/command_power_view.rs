@@ -2,9 +2,9 @@ use views::chart;
 use views::common::{COUNTRIES, COUNTRY};
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::{Format, NumberFormat};
-use widget_core::model::Valid;
-use widget_time_chart::{Role, TimeChartModel};
+use widget_data::{Format, NumberFormat};
+use widget_data::model::Valid;
+use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::command_power::{ABSENT, CEILING_PART, COMMAND_POWER, POINTS, VALUE_PART};
 
@@ -35,7 +35,7 @@ fn parts(options: &Options) -> &'static Parts {
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     if series::single_country_tag(options).is_some() {
-        widget_core::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
+        widget_data::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
     }
     series::chart(&look(options), &Lines::each(options, beside, parts(options)), slice, hour)
 }

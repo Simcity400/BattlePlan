@@ -5,10 +5,10 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
-use widget_core::date::format_date_time;
-use widget_core::model::{Cell, Valid};
-use widget_core::{Text, TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_data::date::format_date_time;
+use widget_data::model::{Cell, Valid};
+use widget_data::{Text, TextValue, Value};
+use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::division_log::{self, DIVISION_LOG};
 

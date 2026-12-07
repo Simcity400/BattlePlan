@@ -7,10 +7,10 @@ use dataset::{NAME, State};
 use views::common::COUNTRIES;
 use views::series::{HOLDERS, Holding, Labels};
 use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_core::model::{Column, Darkness, Paint, Table, Valid};
-use widget_core::value::{Direction, Reason};
-use widget_core::{Text, TextValue};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
+use widget_data::model::{Column, Darkness, Paint, Table, Valid};
+use widget_data::value::{Direction, Reason};
+use widget_data::{Text, TextValue};
+use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Tone, Until};
 
 use crate::faction_history::FACTION_HISTORY;
 use crate::factions::{FACTION_NAMES, name_runs};
@@ -134,7 +134,7 @@ struct MemberLane {
     ongoing: bool,
     name: TextValue,
     paint: Option<Paint>,
-    art: Option<widget_core::Art>,
+    art: Option<widget_data::Art>,
     runs: Vec<Run>,
 }
 
@@ -186,11 +186,11 @@ struct FactionEntry {
     ongoing: bool,
     held_before: bool,
     unseen: bool,
-    leader: Option<(TextValue, Option<widget_core::Art>)>,
+    leader: Option<(TextValue, Option<widget_data::Art>)>,
     members: Vec<MemberLane>,
 }
 
-fn leader_of(members: &[MemberLane]) -> Option<(TextValue, Option<widget_core::Art>)> {
+fn leader_of(members: &[MemberLane]) -> Option<(TextValue, Option<widget_data::Art>)> {
     let leads = |lane: &&MemberLane| lane.runs.iter().filter(|run| run.id == 1).map(|run| run.end.map_or(i32::MAX, |end| end.max(run.start))).max();
     members.iter().filter_map(|lane| Some((leads(&lane)?, lane))).max_by_key(|(last, _)| *last).map(|(_, lane)| (lane.name.clone(), lane.art.clone()))
 }
@@ -205,10 +205,10 @@ fn member_spans(members: &[MemberLane], through: i32) -> BTreeMap<String, TextVa
         .filter(|lane| shared(lane))
         .map(|lane| {
             let span = if lane.ongoing {
-                format!("Since {}", widget_core::date::format_day(lane.first))
+                format!("Since {}", widget_data::date::format_day(lane.first))
             } else {
                 let last = lane.runs.iter().map(|run| run.end.unwrap_or(through).max(run.start)).max().unwrap_or(lane.first);
-                widget_core::date::format_date_range(lane.first, last)
+                widget_data::date::format_date_range(lane.first, last)
             };
             (lane.key.clone(), TextValue::Known(Text::new(span).expect("a date span")))
         })
@@ -231,7 +231,7 @@ fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, TextValue> {
         for entry in same {
             let said = match leader(entry).filter(|_| distinct) {
                 Some(leader) => format!("Led by {leader}"),
-                None => format!("Founded {}", widget_core::date::format_day(entry.first)),
+                None => format!("Founded {}", widget_data::date::format_day(entry.first)),
             };
             out.insert(entry.id, TextValue::Known(Text::new(said).expect("a short line")));
         }
@@ -239,7 +239,7 @@ fn told_apart(factions: &[FactionEntry]) -> BTreeMap<u64, TextValue> {
     out
 }
 
-fn split_by_holder(countries: &Labels, run: &Run, through: i32) -> Vec<(String, Option<usize>, TextValue, Option<Paint>, Option<widget_core::Art>, Run)> {
+fn split_by_holder(countries: &Labels, run: &Run, through: i32) -> Vec<(String, Option<usize>, TextValue, Option<Paint>, Option<widget_data::Art>, Run)> {
     let end = run.end.unwrap_or(through).max(run.start);
     let Some(tenancy) = countries.tenancy() else {
         let (name, paint, art) = countries.who_at(run.key, run.start);
@@ -526,9 +526,9 @@ mod tests {
     use replay_data::rows::{CountryLinkRow, FactionMemberRow, FactionRow, TableId, TagNameRow};
     use timeline::Span;
     use views::{Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::RowKey;
-    use widget_core::TextValue;
-    use widget_timeline::{Kind, L, R, kind_of, run_key};
+    use widget_data::model::RowKey;
+    use widget_data::TextValue;
+    use widget_models::timeline::{Kind, L, R, kind_of, run_key};
 
     use super::*;
     use crate::faction_history::DATASET;
@@ -711,9 +711,9 @@ mod tests {
         assert_eq!(kind_of(&model.lanes.rows()[cobalt_pos]), Some(Kind::Group));
         assert_eq!(kind_of(&model.lanes.rows()[amber_pos]), Some(Kind::Group));
         let cobalt_subject = crate::factions::key(COBALT);
-        assert_eq!(widget_timeline::detail_of(&model.lanes.rows()[cobalt_pos]), Some((DETAIL, cobalt_subject.as_str())), "a faction's lane opens its faction window");
+        assert_eq!(widget_models::timeline::detail_of(&model.lanes.rows()[cobalt_pos]), Some((DETAIL, cobalt_subject.as_str())), "a faction's lane opens its faction window");
         let member = model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V01").as_str())).unwrap();
-        assert_eq!(widget_timeline::detail_of(&model.lanes.rows()[member]), Some((DETAIL, cobalt_subject.as_str())), "and so does each member's lane");
+        assert_eq!(widget_models::timeline::detail_of(&model.lanes.rows()[member]), Some((DETAIL, cobalt_subject.as_str())), "and so does each member's lane");
         assert_eq!(model.lanes.cell(cobalt_pos, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Union"));
         assert_eq!(
             model.lanes.cell(amber_pos, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()),
@@ -724,12 +724,12 @@ mod tests {
         let second_name_run = model.runs.row(&run_key(&cobalt_key, "span@38")).expect("renamed historical faction name run");
         assert_eq!(first_name_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Accord"));
         assert_eq!(second_name_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cobalt Union"));
-        assert_eq!(model.runs.columns().get(widget_timeline::RUNS.len()).map(|c| &*c.label), Some(MEMBERS_FACT), "the members at the hour are a hover fact of the faction's run");
+        assert_eq!(model.runs.columns().get(widget_models::timeline::RUNS.len()).map(|c| &*c.label), Some(MEMBERS_FACT), "the members at the hour are a hover fact of the faction's run");
         let spans: Vec<(String, Option<String>)> = model
             .runs
             .rows()
             .filter(|r| r.key.as_str().starts_with(run_key(&cobalt_key, "span@").as_str()))
-            .map(|r| (r.key.as_str().rsplit('@').next().unwrap_or_default().to_owned(), r.cells[widget_timeline::RUNS.len()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned())))
+            .map(|r| (r.key.as_str().rsplit('@').next().unwrap_or_default().to_owned(), r.cells[widget_models::timeline::RUNS.len()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned())))
             .collect();
         let counted = |start: &str, members: Option<&str>| (start.to_owned(), members.map(str::to_owned));
         assert_eq!(
@@ -742,7 +742,7 @@ mod tests {
         assert!(model.lanes.position(&RowKey::from(format!("{cobalt_key}:c:V05").as_str())).is_some(), "slot 1 after hour 55 belongs to V05, not merged into V01");
         let leader_run = model.runs.row(&run_key(&format!("{cobalt_key}:c:V00"), "0@1")).unwrap();
         assert_eq!(leader_run.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Leader"));
-        let tone = |lane: &str, id: &str| model.runs.row(&run_key(&format!("{cobalt_key}:{lane}"), id)).and_then(|r| widget_timeline::pick(widget_timeline::TONES, &r.cells[R::Tone.at()]));
+        let tone = |lane: &str, id: &str| model.runs.row(&run_key(&format!("{cobalt_key}:{lane}"), id)).and_then(|r| widget_models::timeline::pick(widget_models::timeline::TONES, &r.cells[R::Tone.at()]));
         assert_eq!((tone("c:V00", "0@1"), tone("c:V05", "55@0")), (Some(Tone::Full), Some(Tone::Light)), "the leader is drawn solid and a member lighter, even while both hold");
         assert_eq!(model.lanes.cell(cobalt_pos, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 Members"), "a faction's second line counts its members");
         assert!(model.lanes.cell(cobalt_pos, L::Swatch.at()).paint().is_none(), "a faction's row is its name, with no swatch");

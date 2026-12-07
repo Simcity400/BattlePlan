@@ -6,8 +6,8 @@ use dataset::handover::{self, Scalars};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use game_model::calendar::{month_first_hour, month_index, month_last_hour};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::months::{Amount, CLAIMED, Counting, FIRST_FREE, INPUTS, MONTHS, SCOPE, Scope, Tally};
 
@@ -203,7 +203,7 @@ impl Fold for MonthTotals {
         let (Some((0, bytes)), None) = (own.next(), own.next()) else {
             return Err("the spending month totals' loose fields are not one record".to_owned());
         };
-        let hour = |r: &mut widget_core::model::Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| widget_core::model::CodecError::BadNumber));
+        let hour = |r: &mut widget_data::model::Reader<'_>| r.opt(|r| i32::try_from(r.i64()?).map_err(|_| widget_data::model::CodecError::BadNumber));
         let (from, closed) = handover::read("spending month totals' fields", bytes, |r| Ok((hour(r)?, hour(r)?)))?;
         self.from = from;
         self.closed = closed;

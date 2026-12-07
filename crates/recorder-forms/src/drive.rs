@@ -5,7 +5,7 @@ use rayon::prelude::*;
 
 use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, Input};
 use dataset::source::{self, Listings, StoreInputs};
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 use dataset::{Facts, Fold, Identities, Registration, Stream};
 use replay_columnar::manifest::Status;
 use replay_columnar::store::Store;
