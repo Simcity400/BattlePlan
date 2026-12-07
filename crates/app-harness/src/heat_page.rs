@@ -24,9 +24,11 @@ pub enum HeatKind {
     Air,
     Weather,
     Convoys,
+    AirDrill,
+    NavalDrill,
 }
 
-pub const HEAT: [HeatKind; 7] = [HeatKind::TradeFlows, HeatKind::Relations, HeatKind::Coverage, HeatKind::Spies, HeatKind::Air, HeatKind::Weather, HeatKind::Convoys];
+pub const HEAT: [HeatKind; 9] = [HeatKind::TradeFlows, HeatKind::Relations, HeatKind::Coverage, HeatKind::Spies, HeatKind::Air, HeatKind::Weather, HeatKind::Convoys, HeatKind::AirDrill, HeatKind::NavalDrill];
 
 fn known(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
@@ -201,6 +203,57 @@ pub fn lanes_of(reply: &LanesReply, scale: HeatScale, categories: &[Category]) -
     b.build().expect("lanes build")
 }
 
+fn drill_into(name: &str, title: &str) -> widget_core::drill::Into {
+    widget_core::drill::Into { ids: vec![Arc::from("ch")], name: Arc::from(name), title: Arc::from(format!("{name} {title}")) }
+}
+
+fn drilled_region(hour: i32, naval: bool) -> Valid<LanesModel> {
+    let first = JAN_1936;
+    let scale = if naval { HeatScale::sequential(Format::Integer) } else { HeatScale::diverging(Format::RecordedPercent).fixed(Fixed::ZERO, Fixed::integer(100)).around(Fixed::integer(50)).unit("%") };
+    let mut b = LanesBuilder::new(hour, (first, first + 24 * 120 - 1), scale);
+    if naval {
+        b.category(Category::on_ramp("friendly", "Friendly Control", widget_heat::Ramp::Diverging, Fixed::integer(1)).shortened("Friendly"))
+            .category(Category::on_ramp("contested", "Contested Control", widget_heat::Ramp::Diverging, Fixed::new(5, 1).expect("half")).shortened("Contested"))
+            .category(Category::on_ramp("enemy", "Enemy Control", widget_heat::Ramp::Diverging, Fixed::ZERO).shortened("Enemy"))
+            .scored("Dominance")
+            .ships(known(0), known(452));
+    } else {
+        b.ends("Enemy", "Friendly").scored("Air Score");
+    }
+    let (name, title) = if naval { ("English Channel", "Naval Supremacy") } else { ("Belarus", "Air Superiority") };
+    b.lane("ch", LaneHead::named(if naval { "Control" } else { "Friendly Share" }));
+    b.drill(widget_core::Drillable { trail: vec![drill_into(name, title)], ..widget_core::Drillable::default() });
+    let days = day_of(first, hour);
+    let mut open: Option<(i32, Tile)> = None;
+    let mut runs = Vec::new();
+    for d in 0..=days {
+        let start = first + d as i32 * 24;
+        let (friendly, enemy) = if d < 20 { (0, 0) } else { (wave(1, start, 3_000.0).max(0), wave(5, start, 1_200.0).max(0)) };
+        let tile = (friendly + enemy > 0).then(|| match naval {
+            true if friendly > enemy * 2 => Tile::Category(Arc::from("friendly")),
+            true if enemy > friendly * 2 => Tile::Category(Arc::from("enemy")),
+            true => Tile::Category(Arc::from("contested")),
+            false => Tile::Level(Value::known(Fixed::new(i128::from(friendly * 10_000 / (friendly + enemy)), 2).expect("share"))),
+        });
+        if open.as_ref().map(|(_, t)| Some(t)) != Some(tile.as_ref()) {
+            if let Some((s, t)) = open.take() {
+                runs.push((s, Some(start - 1), t));
+            }
+            open = tile.map(|t| (start, t));
+        }
+        if friendly + enemy > 0 {
+            b.score("ch", start, if d == days { None } else { Some(start + 23) }, known(friendly), known(enemy));
+        }
+    }
+    if let Some((s, t)) = open {
+        runs.push((s, None, t));
+    }
+    for (s, e, t) in runs {
+        b.run("ch", s, e, t);
+    }
+    b.build().expect("a drilled region builds")
+}
+
 fn day_of(reply_first: i32, hour: i32) -> usize {
     usize::try_from((hour - reply_first) / 24).unwrap_or(0)
 }
@@ -320,6 +373,8 @@ pub fn lanes(kind: HeatKind, hour: i32) -> Option<Valid<LanesModel>> {
         HeatKind::Air => air(hour),
         HeatKind::Weather => weather(hour),
         HeatKind::Convoys => convoys(hour),
+        HeatKind::AirDrill => drilled_region(hour, false),
+        HeatKind::NavalDrill => drilled_region(hour, true),
         _ => return None,
     })
 }
@@ -333,6 +388,8 @@ pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
         HeatKind::Air => ("Air superiority timeline", "By region", widget_core::Icon::Plane),
         HeatKind::Weather => ("Weather by region", "Conditions", widget_core::Icon::Cloud),
         HeatKind::Convoys => ("Convoy health", "Efficiency", widget_core::Icon::Anchor),
+        HeatKind::AirDrill => ("Air Superiority", "Timeline", widget_core::Icon::Plane),
+        HeatKind::NavalDrill => ("Naval Supremacy", "Timeline", widget_core::Icon::Anchor),
     };
     FrameContent {
         title: title.into(),
@@ -370,7 +427,11 @@ impl HeatLive {
         let panel = if matrix(kind, JAN_1936).is_some() {
             HeatPanel::Matrix(Box::new(Panel::new(frame(kind, true), subject(), size)), None)
         } else {
-            HeatPanel::Lanes(Box::new(Panel::new(frame(kind, true), subject(), size)), None)
+            let mut panel = Box::new(Panel::new(frame(kind, true), subject(), size));
+            if let Some(into) = lanes(kind, JAN_1936).and_then(|m| m.spec.0.drill.clone()).and_then(|d| d.trail.into_iter().next()) {
+                panel.set_drilling(widget_core::Drilling { steps: vec![into], ..widget_core::Drilling::default() });
+            }
+            HeatPanel::Lanes(panel, None)
         };
         Self { kind, panel, reading: i32::MIN }
     }
