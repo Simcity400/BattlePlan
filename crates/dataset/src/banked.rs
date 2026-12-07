@@ -116,6 +116,10 @@ impl<K: StateKey + Ord + Debug, const N: usize> Banked<K, N> {
         self.banked.keys()
     }
 
+    pub fn banked_range(&self, keys: impl std::ops::RangeBounds<K>) -> impl Iterator<Item = (&K, &[i64; N])> + '_ {
+        self.banked.range(keys)
+    }
+
     pub fn total(&self, key: &K, now: [i64; N]) -> [i64; N] {
         let before = self.banked.get(key).copied().unwrap_or([0; N]);
         std::array::from_fn(|at| before[at].saturating_add(now[at]))
