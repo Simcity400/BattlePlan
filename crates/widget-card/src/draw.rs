@@ -32,6 +32,7 @@ pub enum Field {
     Gutter,
     Items,
     Portrait,
+    Numeral,
 }
 
 impl Field {
@@ -54,6 +55,7 @@ impl Field {
             Field::Gutter => "gutter",
             Field::Items => "items",
             Field::Portrait => "portrait",
+            Field::Numeral => "numeral",
         }
     }
 }
@@ -65,6 +67,7 @@ pub enum Mark {
     Ring { rect: Rect, width: f32, ink: Color },
     Line { from: Point, to: Point, width: f32, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
+    Emblem { rect: Rect, art: Art },
     Icon { rect: Rect, icon: Icon, ink: Color },
     Wedge { area: Area, ink: Color },
     Flip(Option<(Point, f32)>),
@@ -209,11 +212,31 @@ pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
     pen.marks
 }
 
-pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, size: Size, cx: &Ctx<'_>) -> HeroDrawn {
+pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model::CardModel>, key: &widget_core::model::RowKey, span: Rect, cx: &Ctx<'_>) -> Vec<Mark> {
+    let st = &cx.styles.card;
+    let cols = widget_meter::Cols::of(&model.meters.rows);
+    let Some(j) = model.meters.rows.position(key) else { return Vec::new() };
+    let mut facts = widget_meter::compose(&model.meters.rows, &cols, &model.meters.spec.0, j);
+    let next_cols = next.map(|n| widget_meter::Cols::of(&n.meters.rows));
+    let later = next.zip(next_cols.as_ref()).and_then(|(n, c)| n.meters.rows.position(key).map(|k| widget_meter::compose(&n.meters.rows, c, &n.meters.spec.0, k)));
+    let mut pen = Pen { cx, marks: Vec::new() };
+    let cy = span.centre().y;
+    let mut x = span.x0;
+    if let Some(label) = facts.name {
+        let (_, end) = pen.words((x, span.width(), cy), &text_of(label, "Name"), (st.sub_font, cx.ink(st.label_ink)), Field::Label, false);
+        x = end + st.profile_gap;
+    }
+    let figure = widget_meter::row::figure_width(&facts, cx).ceil();
+    let mut row = place(&mut facts, later.as_ref(), (x, span.x1), &columns(0.0, figure, cy + cy), &model.meters.spec.0, cx);
+    item_meter(&mut row);
+    pen.marks.push(Mark::Meter(row));
+    pen.marks
+}
+
+pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, (pw, ph): (f32, f32), size: Size, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
     let mut names = Vec::new();
-    let (pw, ph) = if size == Size::Tiny { (st.portrait_tiny_w, st.portrait_tiny_h) } else { (st.portrait_w, st.portrait_h) };
     let mut x = rect.x0;
     if let Some(a) = p.art {
         pen.art(Rect::from_size(x, rect.y0, pw, ph), a, st.art_radius, "Portrait", Field::Portrait, &mut names);
@@ -334,15 +357,21 @@ fn skill_hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> He
 fn badge_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
-    let mut names = Vec::new();
     if let Some(a) = facts.art {
-        pen.art(rect, a, 0.0, "Picture", Field::Art, &mut names);
+        pen.marks.push(Mark::Emblem { rect, art: a.clone() });
+        pen.shows(Field::Art, if unshown(a, cx).is_some() { Shown::Missing } else { Shown::Exact });
     }
     let v = facts.value.text();
-    if v.look.is_missing() {
+    let centre = Point::new(rect.x0 + rect.width() * st.badge_centre_x_ratio, rect.y0 + rect.height() * st.badge_centre_y_ratio);
+    let glyphs = facts.numeral.filter(|a| !v.look.is_missing() && !widget_core::art::missing(a, cx));
+    if let Some(a) = glyphs {
+        let side = rect.height() * st.badge_numeral_ratio;
+        let slot = Rect::new(centre.x - side, centre.y - f32::midpoint(side, 0.0), centre.x + side, centre.y + f32::midpoint(side, 0.0));
+        pen.marks.push(Mark::Emblem { rect: slot, art: a.clone() });
+        pen.shows(Field::Numeral, if unshown(a, cx).is_some() { Shown::Missing } else { Shown::Exact });
+    } else if v.look.is_missing() {
         let _ = pen.stub(rect, v, false);
     } else {
-        let centre = Point::new(rect.x0 + rect.width() * st.badge_centre_x_ratio, rect.y0 + rect.height() * st.badge_centre_y_ratio);
         let shaped = cx.shape(&v.drawn, st.badge_font, None);
         let x = centre.x - f32::midpoint(shaped.width, 0.0);
         let edge = cx.hairline();

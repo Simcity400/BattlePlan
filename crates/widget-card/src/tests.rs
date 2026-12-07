@@ -1215,7 +1215,7 @@ fn mark_bounds(mark: &crate::Mark) -> Vec<Rect> {
     let union = |a: Rect, b: Rect| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1));
     match mark {
         crate::Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => vec![Rect::new(origin.x, origin.y - text.ascent, origin.x + text.width, origin.y + text.descent)],
-        crate::Mark::Fill { rect, .. } | crate::Mark::Ring { rect, .. } | crate::Mark::Art { rect, .. } => vec![*rect],
+        crate::Mark::Fill { rect, .. } | crate::Mark::Ring { rect, .. } | crate::Mark::Art { rect, .. } | crate::Mark::Emblem { rect, .. } => vec![*rect],
         crate::Mark::Line { from, to, .. } => vec![Rect::new(from.x.min(to.x), from.y.min(to.y), from.x.max(to.x), from.y.max(to.y))],
         crate::Mark::Wedge { area, .. } => vec![Rect::new(area.x0, area.top0.min(area.top1).min(area.bottom), area.x1, area.top0.max(area.top1).max(area.bottom))],
         crate::Mark::Meter(row) => row

@@ -517,7 +517,21 @@ fn widest(facts: &[(usize, RowFacts<'_>)], kind: RowKind, base: f32, cx: &Ctx<'_
 struct HeadParts {
     height: f32,
     profile: Option<Rect>,
+    meter: Option<Rect>,
     heroes: Vec<Rect>,
+}
+
+pub fn narrow_profile(body: Rect, cx: &Ctx<'_>) -> bool {
+    body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x < cx.styles.card.profile_narrow_below
+}
+
+pub fn portrait_size(body: Rect, cx: &Ctx<'_>) -> (f32, f32) {
+    let st = &cx.styles.card;
+    match Size::of(body, cx) {
+        Size::Tiny => (st.portrait_tiny_w, st.portrait_tiny_h),
+        _ if narrow_profile(body, cx) => (st.portrait_compressed_w, st.portrait_compressed_h),
+        _ => (st.portrait_w, st.portrait_h),
+    }
 }
 
 fn hero_width(model: &CardModel, h: &crate::model::Hero, size: Size, cx: &Ctx<'_>) -> (f32, f32) {
@@ -543,22 +557,32 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
     let size = Size::of(body, cx);
     let left = (body.x0 + st.pad_x).min(body.x1);
     let right = (body.x1 - st.pad_x).max(left);
-    let (pw, ph) = if size == Size::Tiny { (st.portrait_tiny_w, st.portrait_tiny_h) } else { (st.portrait_w, st.portrait_h) };
-    let narrow = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x < st.profile_narrow_below;
+    let (pw, ph) = portrait_size(body, cx);
+    let narrow = narrow_profile(body, cx);
+    let profiled = profile_of(&model.head);
+    let has_meter = profiled.as_ref().is_some_and(|p| p.meter.is_some());
     let heroes = &model.spec.0.heroes;
     let badge = heroes.iter().position(|h| h.look == HeroLook::Badge);
     let sizes: Vec<(f32, f32)> = heroes.iter().map(|h| hero_width(model, h, size, cx)).collect();
     let skills: Vec<usize> = (0..heroes.len()).filter(|&k| heroes[k].look != HeroLook::Badge).collect();
     let skills_w: f32 = skills.iter().map(|&k| sizes[k].0).sum::<f32>() + st.skill_gap * skills.len().saturating_sub(1) as f32;
-    let battles_w = profile_of(&model.head).and_then(|p| p.line).map_or(0.0, |line| draw::battles_width(line, cx));
-    let block_w = skills_w.max(battles_w);
+    let battles_w = profiled.as_ref().and_then(|p| p.line).map_or(0.0, |line| draw::battles_width(line, cx));
+    let line_h = cx.ty(st.battle_font).line_height;
+    let block_w = skills_w.max(battles_w).max(if has_meter { st.profile_meter_min_width } else { 0.0 });
     let skill_h = skills.iter().map(|&k| sizes[k].1).fold(0.0f32, f32::max);
-    let battle_h = cx.ty(st.battle_font).line_height;
-    let block_h = skill_h + st.profile_row_gap + battle_h;
+    let block_h = skill_h + st.profile_row_gap + line_h;
+    let meter_h = if has_meter { st.profile_row_gap + line_h } else { 0.0 };
     let badge_size = badge.map_or((0.0, 0.0), |k| sizes[k]);
     let top = st.profile_pad_top;
     let mut rects = vec![Rect::default(); heroes.len()];
-    let (profile, height) = if narrow {
+    let place_skills = |rects: &mut Vec<Rect>, x0: f32, sy: f32| {
+        let mut x = x0;
+        for &k in &skills {
+            rects[k] = Rect::from_size(x, sy + f32::midpoint(skill_h, -sizes[k].1).round(), sizes[k].0, sizes[k].1);
+            x += sizes[k].0 + st.skill_gap;
+        }
+    };
+    let (profile, meter, height) = if narrow {
         let row_top = top + ph + st.profile_row_gap;
         let row_h = badge_size.1.max(block_h);
         let mut x = left;
@@ -566,29 +590,26 @@ fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
             rects[k] = Rect::from_size(x, row_top + f32::midpoint(row_h, -badge_size.1).round(), badge_size.0, badge_size.1);
             x += badge_size.0 + st.profile_gap;
         }
-        let sy = row_top + f32::midpoint(row_h, -block_h).round();
-        for &k in &skills {
-            rects[k] = Rect::from_size(x, sy + f32::midpoint(skill_h, -sizes[k].1).round(), sizes[k].0, sizes[k].1);
-            x += sizes[k].0 + st.skill_gap;
-        }
-        (Rect::new(left, top, right, top + ph), row_top + row_h + st.profile_pad_bottom)
+        place_skills(&mut rects, x, row_top + f32::midpoint(row_h, -block_h).round());
+        let meter_top = row_top + row_h + st.profile_row_gap;
+        let meter = has_meter.then(|| Rect::new(left, meter_top, right, meter_top + line_h));
+        let bottom = if has_meter { meter_top + line_h } else { row_top + row_h };
+        (Rect::new(left, top, right, top + ph), meter, bottom + st.profile_pad_bottom)
     } else {
-        let row_h = ph.max(badge_size.1).max(block_h);
-        let mut x = right - skills_w;
-        let sy = top + f32::midpoint(row_h, -block_h).round();
-        for &k in &skills {
-            rects[k] = Rect::from_size(x, sy + f32::midpoint(skill_h, -sizes[k].1).round(), sizes[k].0, sizes[k].1);
-            x += sizes[k].0 + st.skill_gap;
-        }
+        let row_h = ph.max(badge_size.1).max(block_h + meter_h);
+        let sy = top + f32::midpoint(row_h, -(block_h + meter_h)).round();
+        place_skills(&mut rects, right - skills_w, sy);
+        let meter_top = sy + block_h + st.profile_row_gap;
+        let meter = has_meter.then(|| Rect::new(right - block_w, meter_top, right, meter_top + line_h));
         let mut name_right = right - block_w - st.profile_gap;
         if let Some(k) = badge {
             let bx = name_right - badge_size.0;
             rects[k] = Rect::from_size(bx, top + f32::midpoint(row_h, -badge_size.1).round(), badge_size.0, badge_size.1);
             name_right = bx - st.profile_gap;
         }
-        (Rect::new(left, top, name_right.max(left + pw), top + row_h), top + row_h + st.profile_pad_bottom)
+        (Rect::new(left, top, name_right.max(left + pw), top + row_h), meter, top + row_h + st.profile_pad_bottom)
     };
-    HeadParts { height: height.ceil(), profile: Some(profile), heroes: rects }
+    HeadParts { height: height.ceil(), profile: Some(profile), meter, heroes: rects }
 }
 
 pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], narrow: bool, cx: &Ctx<'_>) -> Option<(f32, f32)> {
@@ -602,7 +623,7 @@ pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], narrow: bool, cx
     (!skills.is_empty()).then(|| (right, bottom + st.profile_row_gap + f32::midpoint(cx.ty(st.battle_font).line_height, 0.0)))
 }
 
-fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&Prior<'_>>, cx: &Ctx<'_>) -> Head {
+fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &CardState, prior: Option<&Prior<'_>>, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.card;
     let spec = &model.spec.0;
     let left = (body.x0 + st.pad_x).min(body.x1);
@@ -627,7 +648,7 @@ fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&
                 Rect::new(x, line as f32 * st.hero_height, (x + column).round().min(right), (line + 1) as f32 * st.hero_height)
             })
             .collect();
-        HeadParts { height, profile: None, heroes }
+        HeadParts { height, profile: None, meter: None, heroes }
     };
     let flag = crate::facts::flag_of(&model.head).filter(|_| profiled.is_none() && right - left >= st.flag_column);
     let flag_rect = Rect::from_size(left, st.flag_top, st.flag_w, st.flag_h);
@@ -641,11 +662,12 @@ fn head_layout(model: &CardModel, body: Rect, state: &CardState, prior: Option<&
     };
     let (profile, profile_stamp) = match (profiled, parts.profile) {
         (Some(p), Some(rect)) => {
-            let narrow = body.width() + cx.styles.frame.body_pad_x + cx.styles.frame.body_pad_x < st.profile_narrow_below;
-            let battles = battles_origin(model, &parts.heroes, narrow, cx);
-            let same = before.zip(prior).and_then(|(b, pr)| b.profile.as_ref().filter(|(r, _)| *r == rect && crate::facts::profile_of(&pr.model.head).map(|q| q.speech()) == Some(p.speech()) && pr.model.head == model.head).map(|(_, d)| (d.clone(), b.profile_stamp)));
-            let (drawn, stamp) = same.unwrap_or_else(|| (draw::profile(&p, rect, battles, Size::of(body, cx), cx), Stamp::fresh()));
-            (Some((rect, drawn)), stamp)
+            let battles = battles_origin(model, &parts.heroes, narrow_profile(body, cx), cx);
+            let mut drawn = draw::profile(&p, rect, battles, portrait_size(body, cx), Size::of(body, cx), cx);
+            if let (Some(span), Some(key)) = (parts.meter, p.meter) {
+                drawn.marks.extend(draw::profile_meter(model, next, key, span, cx));
+            }
+            (Some((rect, drawn)), Stamp::fresh())
         }
         _ => (None, Stamp::fresh()),
     };
@@ -736,7 +758,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         .map(|p| Prior { model: p.model, next: p.next, geo: p.layout.geo, rows: p.layout.visible, head: p.layout.head });
     let cols = Cols::of(t);
     let meter_cols = widget_meter::Cols::of(&model.meters.rows);
-    let head = head_layout(model, body, state, prior.as_ref(), cx);
+    let head = head_layout(model, next, body, state, prior.as_ref(), cx);
     let head_top = st.pad_top;
     let has_item = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && !matches!(t.cell(i, c), Cell::Empty)));
     let has_figure = has_item(cols.figure);
