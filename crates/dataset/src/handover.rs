@@ -284,10 +284,14 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
     }
 
     pub fn export_by_key(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+        self.export_by_key_where(part, out, put, |_, _| true)
+    }
+
+    pub fn export_by_key_where(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer), keep: impl Fn(&K, &V) -> bool) -> bool {
         if !self.fresh.is_empty() {
             return false;
         }
-        for (key, (_, value)) in &self.map {
+        for (key, (_, value)) in self.map.iter().filter(|(key, (_, value))| keep(key, value)) {
             out(self::key(part, Self::stable(key)), Self::record(key, value, &put).as_slice());
         }
         true
