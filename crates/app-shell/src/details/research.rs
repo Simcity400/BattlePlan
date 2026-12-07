@@ -895,7 +895,7 @@ fn draw_slot(c: &mut Composer<'_>, detail: &SlotDetail, effects: &Effects, focus
         Some(pct) => c.kv_row("Progress", &format!("{:.1}%", (pct as f64) / 1000.0), primary, None, 0.0),
         None => c.kv_row("Progress", DASH, missing_ink, None, 0.0),
     }
-    match detail.days_left_at_hour {
+    match detail.remaining_days {
         Some(days) => {
             let label = if days == 1 { "1 day left".to_owned() } else { format!("{days} days left") };
             let source_note = detail.estimate_source.map(|src| match src {
