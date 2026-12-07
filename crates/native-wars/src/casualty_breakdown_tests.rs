@@ -531,7 +531,8 @@ fn every_casualty_falls_in_its_owners_own_war_once_and_unread_wars_name_their_ho
     assert_eq!(name_of(&jap, WAR_NOT_READ).as_deref(), Some("Not Recorded"));
     assert_eq!(value_of(&jap, &child_key(WAR_NOT_READ, "Z08#8")), Some(Value::known(Fixed::from(10))));
     let note = note_of(&jap, WAR_NOT_READ).unwrap();
-    assert!(note.contains(&widget_core::date::format_day(68)) && note.contains(&widget_core::date::format_day(72)), "the hours the war was not read are named: {note}");
+    assert!(note.contains(&widget_core::date::format_day(68)), "the hours the war was not read are named: {note}");
+    assert_eq!(note_of(&run(70, "Z11"), WAR_NOT_READ).as_deref(), Some(note.as_str()), "a relation still fought unread names where its unread hours began, not the hour shown");
 }
 
 #[test]
