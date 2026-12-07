@@ -13,5 +13,5 @@ pub use facts::{Cols, EdgeFacts, Index, NodeFacts, Unaccounted, compose_edge, co
 pub use family::{Flow, OTHERS, tooltip};
 pub use layout::{FlowLayout, FlowState, FlowTarget, Mark, Placed, Stop};
 pub use marks::{content_key, list_key};
-pub use model::{BuildError, EdgeMut, FlowBuilder, FlowDelta, FlowModel, FlowSpec, Form, NodeMut, Of, Side, Who, col, edge_key};
+pub use model::{BuildError, EdgeMut, FlowBuilder, FlowDelta, FlowModel, FlowSpec, Form, NodeMut, Of, Side, Tint, Who, col, edge_key};
 pub use plan::{End, Entry, Link, Plan};

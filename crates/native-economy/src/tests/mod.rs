@@ -1,6 +1,7 @@
 mod inventory;
 mod ledger;
 mod lend_lease;
+mod licences;
 mod contracts;
 mod requests;
 mod resources;

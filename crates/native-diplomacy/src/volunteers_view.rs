@@ -1,5 +1,5 @@
-use views::common::{COUNTRIES, FOLLOW};
-use views::flow::{Chosen, FlowLook, SHOWN, between, chosen_flow};
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::flow::{Chosen, FlowLook, Heads, between};
 use views::series::LABELS;
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_core::model::Valid;
@@ -8,21 +8,25 @@ use widget_flow::FlowModel;
 use crate::volunteers::{COL_DIVISIONS, NOT_RECORDED, VOLUNTEERS};
 
 pub const LOOK: FlowLook = FlowLook {
-    value: COL_DIVISIONS,
-    parts: Some("part:"),
     names: &dataset::countries::COUNTRIES,
-    label: "Divisions",
-    headers: ("Senders", "Hosts"),
+    heads: Heads { left: "Senders", right: "Hosts", out: "Sent", into: "Hosted" },
     unread: NOT_RECORDED,
-    unit: None,
+    tint: widget_flow::Tint::Own,
+    drill: None,
+    legend: true,
 };
+
+pub const UNIT: &str = "Divisions";
+
+static HIDDEN_CHOICES: views::Choices = views::Choices { dataset: &dataset::countries::COUNTRIES, key: "", label: "label", art: None, group: None, choose: "Choose Forces", find: "Find A Force", every: None, unset: views::Unset::Every };
 
 const BETWEEN: OptionSpec = between(&[("touching", "Their Forces With Anyone"), ("between", "Only Forces Between Them")]);
 
 pub static READS: &[Read] = &[Read { dataset: &VOLUNTEERS, params: &[] }, LABELS];
 
 fn project(options: &Options, state: &dataset::State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
-    chosen_flow(&LOOK, &Chosen::of(options), state, beside, hour)
+    let flows = views::flow::rates(state, COL_DIVISIONS, Some("part:"), NOT_RECORDED)?;
+    views::flow::project(&LOOK, &Chosen::of(options), flows, beside, hour, UNIT)
 }
 
 pub static DEFAULT: View = View {
@@ -33,7 +37,7 @@ pub static DEFAULT: View = View {
     label: "Flow",
     family: Family::Flow,
     reads: READS,
-    options: &[SHOWN, FOLLOW, COUNTRIES, BETWEEN],
+    options: &[TOP, FOLLOW, COUNTRIES, BETWEEN, views::chart::LEGEND, views::lanes::hidden(&HIDDEN_CHOICES)],
     choose: None,
     program: Program::Stamped(views::Stamped::Flow(project)),
 };
@@ -116,7 +120,7 @@ mod tests {
         assert_eq!(edges_with(vec![countries(&["KQA", "KQB"]), between.clone()]), [key("l:1", "r:2")], "only forces between the chosen countries");
         assert!(edges_with(vec![countries(&["KQC"]), between]).is_empty(), "one chosen country has no forces between chosen countries");
         assert_eq!(edges_with(vec![("top".to_owned(), OptionValue::Count(Some(1)))]).len(), 3, "Countries shown folds the rest into others but reads every force");
-        assert_eq!(DEFAULT.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["top", "countries", "between"]);
+        assert_eq!(DEFAULT.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["top", "follow", "countries", "between", "legend", "hidden"]);
 
         let refused = State::with_missing(widget_core::model::Table::default(), "Military aid not recorded");
         assert!(project(&options, &refused, &Population::default(), &beside, 1).is_err_and(|why| why.contains("Military aid not recorded")));

@@ -1767,14 +1767,26 @@ fn pairs_state() -> State {
     State::new(t)
 }
 
-const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook { value: "shipped", parts: Some("part:"), names: &dataset::countries::COUNTRIES, label: "Shipped", headers: ("Exporter", "Importer"), unread: "The recording holds no figure for this route", unit: None };
+const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook {
+    names: &dataset::countries::COUNTRIES,
+    heads: crate::flow::Heads { left: "Exporter", right: "Importer", out: "Exported", into: "Imported" },
+    unread: "The recording holds no figure for this route",
+    tint: widget_flow::Tint::Own,
+    drill: None,
+    legend: true,
+};
+
+fn routes(state: &State, beside: &crate::Beside<'_>) -> Result<widget_core::model::Valid<widget_flow::FlowModel>, String> {
+    let flows = crate::flow::rates(state, "shipped", Some("part:"), ROUTES.unread)?;
+    crate::flow::project(&ROUTES, &crate::flow::Chosen::default(), flows, beside, 9, "Tonnes")
+}
 
 #[test]
 fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_never_draws_a_negative_or_missing_figure() {
     use widget_flow::col;
     let reads = [crate::series::LABELS];
     let sides = [crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 1), ("BBB#5", Some("Beta"), 2)]))];
-    let model = crate::flow::flow(&ROUTES, &pairs_state(), &crate::Beside::new(&reads, &sides), 9).unwrap();
+    let model = routes(&pairs_state(), &crate::Beside::new(&reads, &sides)).unwrap();
     let nodes: Vec<(String, Option<String>)> = model.nodes.rows().iter().map(|r| (r.key.as_str().to_owned(), r.cells[model.nodes.column(col::NAME).unwrap()].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))).collect();
     assert_eq!(nodes, [("l:3".to_owned(), Some("Alpha".to_owned())), ("l:5".to_owned(), Some("Beta".to_owned())), ("r:5".to_owned(), Some("Beta".to_owned())), ("r:9".to_owned(), None)], "each from end on the left and each to end on the right, named by the labels; an owner row draws nothing");
     let edge = |from: &str, to: &str, column: &str| {
@@ -1786,7 +1798,7 @@ fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_neve
     assert!(matches!(edge("l:3", "r:9", col::AMOUNT), Value::NotRecorded(why) if why.as_str() == "This route was not read at this hour"), "a figure not recorded stays missing with its reason, never zero");
     assert!(matches!(edge("l:5", "r:9", col::AMOUNT), Value::NotApplicable(why) if why.as_str().contains("below zero")), "a negative figure is withheld by name, never drawn as a flow");
     let refused = State::with_missing(Table::default(), "Trade routes are not known at this hour");
-    assert!(crate::flow::flow(&ROUTES, &refused, &crate::Beside::new(&reads, &sides), 9).is_err_and(|why| why.contains("Trade routes are not known")));
+    assert!(routes(&refused, &crate::Beside::new(&reads, &sides)).is_err_and(|why| why.contains("Trade routes are not known")));
 }
 
 static COMPOSITE_SERIES: dataset::Descriptor = dataset::Descriptor {

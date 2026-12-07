@@ -1179,6 +1179,8 @@
    "othersOpacity",
    "ribbonCurvature",
    "nameFont",
+   "nameStrongFont",
+   "tinyTopCount",
    "figureFont",
    "headerFont",
    "noneFont",

@@ -1,32 +1,54 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::rows::reason;
 use dataset::{Descriptor, State};
+use widget_core::drill::{Drillable, Into as DrillInto};
 use widget_core::model::{Paint, Valid};
-use widget_core::{Format, TextValue, Value};
-use widget_flow::{FlowBuilder, FlowModel, Side, Who};
+use widget_core::{Art, Format, TextValue, Value};
+use widget_flow::{FlowBuilder, FlowModel, Side, Tint, Who};
 
 use crate::common::{COUNTRIES, FOLLOW};
 use crate::pairs;
-use crate::{Beside, OptionKind, OptionSpec, Options};
 use crate::series::Labels;
+use crate::{OptionKind, OptionSpec, Options, Plain, When};
 
-#[derive(Clone, Copy, Debug)]
-pub struct FlowLook {
-    pub value: &'static str,
-    pub parts: Option<&'static str>,
-    pub names: &'static Descriptor,
-    pub label: &'static str,
-    pub headers: (&'static str, &'static str),
-    pub unread: &'static str,
-    pub unit: Option<&'static str>,
+pub const RATE: &str = "rate";
+pub const TOTAL: &str = "total";
+const PERIODS: &[(&str, &str)] = &[(RATE, "Rate"), (TOTAL, "Total")];
+
+pub const PERIOD: OptionSpec = OptionSpec { name: "flow-period", label: "Period", kind: OptionKind::Choice { choices: PERIODS, default: RATE } };
+pub const SINCE: OptionSpec = OptionSpec { name: "flow-since", label: "Since", kind: OptionKind::Number { min: i32::MIN as i64, max: i32::MAX as i64 } };
+
+pub const fn period(when: When) -> OptionSpec {
+    OptionSpec { kind: OptionKind::Shown { when, kind: Plain::Choice { choices: PERIODS, default: RATE } }, ..PERIOD }
 }
-
-pub const SHOWN: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", kind: OptionKind::Count { min: 1, max: 1_500, default: None } };
 
 pub const fn between(choices: &'static [(&'static str, &'static str); 2]) -> OptionSpec {
     OptionSpec { name: "between", label: "With Countries Chosen, Show", kind: OptionKind::Choice { choices, default: choices[0].0 } }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Period {
+    Rate,
+    Total { since: Option<i32> },
+}
+
+impl Period {
+    pub fn of(options: &Options) -> Period {
+        if options.choice(PERIOD.name) != TOTAL {
+            return Period::Rate;
+        }
+        Period::Total { since: options.number(SINCE.name).and_then(|h| i32::try_from(h).ok()) }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Heads {
+    pub left: &'static str,
+    pub right: &'static str,
+    pub out: &'static str,
+    pub into: &'static str,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -35,15 +57,20 @@ pub struct Chosen {
     pub between: bool,
     pub top: Option<u32>,
     pub follow: Option<Arc<str>>,
+    pub hidden: Vec<Arc<str>>,
+    pub drilled: Option<Arc<str>>,
+    pub legend: widget_core::legend_at::LegendAt,
 }
 
 impl Chosen {
     pub fn of(options: &Options) -> Chosen {
         let countries = options.countries(COUNTRIES.name).to_vec();
         let between = options.choice("between") == "between";
-        let top = if countries.is_empty() { options.count(SHOWN.name) } else { None };
+        let top = if countries.is_empty() { options.count(crate::common::TOP.name) } else { None };
         let follow = options.country(FOLLOW.name).map(Arc::from);
-        Chosen { countries, between, top, follow }
+        let hidden = options.rows(widget_core::legend_toggle::OPTION).to_vec();
+        let drilled = options.drill().and_then(|d| d.path.last().cloned());
+        Chosen { countries, between, top, follow, hidden, drilled, legend: crate::chart::legend_at(options) }
     }
 
     fn keeps(&self, labels: &Labels, from: u64, to: u64) -> bool {
@@ -84,48 +111,205 @@ fn amount(value: Value, what: &str) -> Value {
     }
 }
 
-pub fn flow(look: &FlowLook, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
-    chosen_flow(look, &Chosen::default(), state, beside, hour)
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub key: String,
+    pub label: TextValue,
+    pub paint: Option<Paint>,
+    pub art: Option<Art>,
 }
 
-pub fn chosen_flow(look: &FlowLook, chosen: &Chosen, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, String> {
-    let mut read = pairs::read(state, look.value, look.unread)?;
-    let at = pairs::column(state, look.value)?;
+#[derive(Clone, Debug)]
+pub struct Pair {
+    pub from: u64,
+    pub to: u64,
+    pub amount: Value,
+    pub parts: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Unlinked {
+    pub amount: Value,
+    pub label: Arc<str>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Flows {
+    pub format: Format,
+    pub label: String,
+    pub parts: Vec<Part>,
+    pub pairs: Vec<Pair>,
+    pub unlinked: BTreeMap<u64, Unlinked>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FlowLook {
+    pub names: &'static Descriptor,
+    pub heads: Heads,
+    pub unread: &'static str,
+    pub tint: Tint,
+    pub drill: Option<&'static str>,
+    pub legend: bool,
+}
+
+pub fn parts_of(state: &State, prefix: &str) -> Vec<usize> {
+    let t = &state.table;
+    (0..t.columns().len()).filter(|&c| t.columns()[c].key.starts_with(prefix) && t.columns()[c].key.len() > prefix.len()).collect()
+}
+
+pub fn rates(state: &State, value: &str, prefix: Option<&str>, unread: &str) -> Result<Flows, String> {
+    let read = pairs::read(state, value, unread)?;
+    let at = pairs::column(state, value)?;
     let t = &state.table;
     let format = t.columns().get(at).map_or(Format::Integer, |c| c.format.clone());
-    let parts: Vec<usize> = look.parts.map_or_else(Vec::new, |prefix| (0..t.columns().len()).filter(|&c| t.columns()[c].key.starts_with(prefix) && t.columns()[c].key.len() > prefix.len()).collect());
-    let labels = Labels::from(beside, look.names);
-    read.pairs.retain(|&(from, to), _| chosen.keeps(&labels, from, to));
-    let mut b = FlowBuilder::bipartite(hour, look.label, format);
-    b.headers(look.headers.0, look.headers.1);
-    if let Some(unit) = look.unit {
-        b.unit(unit);
+    let columns: Vec<usize> = prefix.map_or_else(Vec::new, |p| parts_of(state, p));
+    let parts = columns.iter().map(|&c| part_of(t.columns()[c].key.as_ref(), &t.columns()[c].label, t.columns()[c].paint, unread)).collect();
+    let pairs = read
+        .pairs
+        .iter()
+        .map(|(&(from, to), &row)| Pair {
+            from,
+            to,
+            amount: amount(pairs::value(state, row, at, unread), &t.columns()[at].label),
+            parts: columns.iter().map(|&c| amount(pairs::value(state, row, c, unread), &t.columns()[c].label)).collect(),
+        })
+        .collect();
+    Ok(Flows { format, label: t.columns()[at].label.to_string(), parts, pairs, unlinked: BTreeMap::new() })
+}
+
+pub fn part_of(key: &str, label: &str, paint: Option<Paint>, unread: &str) -> Part {
+    Part { key: key.to_owned(), label: TextValue::from_option(Some(label), reason(unread)), paint, art: None }
+}
+
+pub fn hide(flows: &mut Flows, hidden: &[Arc<str>]) {
+    if hidden.is_empty() || flows.parts.is_empty() {
+        return;
     }
-    if let Some(top) = chosen.top {
+    let shown: Vec<bool> = flows.parts.iter().map(|p| !widget_core::legend_toggle::is_hidden(hidden, &p.key)).collect();
+    for pair in &mut flows.pairs {
+        for (v, keep) in pair.parts.iter_mut().zip(&shown) {
+            if !keep {
+                *v = Value::Zero;
+            }
+        }
+        if pair.parts.iter().zip(&shown).all(|(_, keep)| !keep) {
+            pair.amount = Value::Zero;
+            continue;
+        }
+        pair.amount = Value::sum(pair.parts.iter()).unwrap_or_else(|_| pair.amount.clone());
+    }
+    flows.pairs.retain(|p| !matches!(p.amount, Value::Zero) || p.parts.is_empty());
+}
+
+fn drill_into(labels: &Labels, end: u64, suffix: &str) -> Option<DrillInto> {
+    let tag = bare(labels, end)?;
+    let name = labels.who(end).0.text().map_or_else(|| tag.clone(), |t| t.as_str().to_owned());
+    Some(DrillInto { ids: vec![Arc::from(tag.as_str())], title: Arc::from(format!("{name} {suffix}")), name: Arc::from(name) })
+}
+
+fn drilled_slot(labels: &Labels, tag: &str) -> Result<u64, String> {
+    match labels.slots(tag).as_slice() {
+        [slot] => Ok(*slot),
+        [] => Err(format!("No country holds {tag} at this hour.")),
+        many => Err(format!("{tag} is held by {} countries at this hour.", many.len())),
+    }
+}
+
+pub fn project(look: &FlowLook, chosen: &Chosen, mut flows: Flows, beside: &crate::Beside<'_>, hour: i32, unit: &str) -> Result<Valid<FlowModel>, String> {
+    let labels = Labels::from(beside, look.names);
+    hide(&mut flows, &chosen.hidden);
+    let drilled = match (&chosen.drilled, look.drill) {
+        (Some(tag), Some(_)) => Some(drilled_slot(&labels, tag)?),
+        _ => None,
+    };
+    let mut pairs: Vec<&Pair> = flows.pairs.iter().filter(|p| p.from != p.to).collect();
+    match drilled {
+        Some(c) => pairs.retain(|p| p.from == c || p.to == c),
+        None => pairs.retain(|p| chosen.keeps(&labels, p.from, p.to)),
+    }
+    let mut b = match drilled {
+        Some(_) => FlowBuilder::centred(hour, &flows.label, flows.format.clone()),
+        None => FlowBuilder::bipartite(hour, &flows.label, flows.format.clone()),
+    };
+    let heads = look.heads;
+    match look.drill.filter(|_| drilled.is_some()) {
+        Some(_) => b.headers("Suppliers", "Customers").verbs("Supplied", "Bought"),
+        None => b.headers(heads.left, heads.right).verbs(heads.out, heads.into),
+    };
+    b.unit(unit).tint(look.tint).hidden(chosen.hidden.clone()).legend(chosen.legend, look.legend);
+    if let (Some(top), None) = (chosen.top, drilled) {
         b.top(top);
     }
-    for &c in &parts {
-        let column = &t.columns()[c];
-        b.part(&column.key, TextValue::from_option(Some(column.label.as_ref()), reason(look.unread)), column.paint);
-    }
-    let froms: BTreeSet<u64> = read.pairs.keys().map(|(from, _)| *from).collect();
-    let tos: BTreeSet<u64> = read.pairs.keys().map(|(_, to)| *to).collect();
-    for (side, prefix, ends) in [(Side::Left, "l", &froms), (Side::Right, "r", &tos)] {
-        for &end in ends {
-            let mut node = b.node(&format!("{prefix}:{end}"), side, who(&labels, end));
-            if chosen.follows(&labels, end) {
-                node = node.held();
-            }
-            if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
-                node.country(TextValue::Known(tag));
-            }
+    for p in &flows.parts {
+        b.part(&p.key, p.label.clone(), p.paint);
+        if let Some(art) = &p.art {
+            b.part_art(&p.key, art.clone());
         }
     }
-    for (&(from, to), &row) in &read.pairs {
-        let mut edge = b.edge(&format!("l:{from}"), &format!("r:{to}"), amount(pairs::value(state, row, at, look.unread), &t.columns()[at].label));
-        for &c in &parts {
-            edge = edge.part(&t.columns()[c].key, amount(pairs::value(state, row, c, look.unread), &t.columns()[c].label));
+    let ends = |side: Side| -> BTreeSet<u64> {
+        pairs
+            .iter()
+            .filter_map(|p| match (side, drilled) {
+                (Side::Left, Some(c)) => (p.to == c).then_some(p.from),
+                (Side::Right, Some(c)) => (p.from == c).then_some(p.to),
+                (Side::Left, None) => Some(p.from),
+                (Side::Right, None) => Some(p.to),
+                (Side::Centre, _) => None,
+            })
+            .collect()
+    };
+    let mut drill = Drillable::default();
+    let suffix = look.drill.unwrap_or_default();
+    let mut add = |b: &mut FlowBuilder, key: &str, side: Side, end: u64| {
+        let mut node = b.node(key, side, who(&labels, end));
+        if chosen.follows(&labels, end) {
+            node = node.held();
         }
+        if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
+            node = node.country(TextValue::Known(tag));
+        }
+        if let Some(u) = flows.unlinked.get(&end).filter(|_| side == Side::Right) {
+            let flowed: Vec<&Value> = pairs.iter().filter(|p| p.to == end).map(|p| &p.amount).collect();
+            if let Ok(total) = Value::sum(flowed.into_iter().chain(std::iter::once(&u.amount))) {
+                node.total(total).unaccounted(&u.label);
+            }
+        }
+        if look.drill.is_some() && side != Side::Centre && drilled.is_none()
+            && let Some(into) = drill_into(&labels, end, suffix)
+        {
+            drill.parts.push((Arc::from(key), into));
+        }
+    };
+    if let Some(c) = drilled {
+        add(&mut b, &format!("c:{c}"), Side::Centre, c);
+        if let Some(into) = drill_into(&labels, c, suffix) {
+            drill.trail.push(into);
+        }
+    }
+    for (side, prefix) in [(Side::Left, "l"), (Side::Right, "r")] {
+        for end in ends(side) {
+            add(&mut b, &format!("{prefix}:{end}"), side, end);
+        }
+    }
+    for p in &pairs {
+        let (from, to) = match drilled {
+            Some(c) if p.to == c => (format!("l:{}", p.from), format!("c:{c}")),
+            Some(c) => (format!("c:{c}"), format!("r:{}", p.to)),
+            None => (format!("l:{}", p.from), format!("r:{}", p.to)),
+        };
+        let mut edge = b.edge(&from, &to, p.amount.clone());
+        for (part, v) in flows.parts.iter().zip(&p.parts) {
+            edge = edge.part(&part.key, v.clone());
+        }
+    }
+    if look.drill.is_some() {
+        b.drill(drill);
+    }
+    if let Some(c) = drilled {
+        let into: Vec<&Value> = pairs.iter().filter(|p| p.to == c).map(|p| &p.amount).collect();
+        let out: Vec<&Value> = pairs.iter().filter(|p| p.from == c).map(|p| &p.amount).collect();
+        let sum = |v: Vec<&Value>| Value::sum(v).unwrap_or_else(|_| Value::NotRecorded(reason("The total is too large to show")));
+        b.foot(sum(into), sum(out), flows.format.clone());
     }
     b.build().map_err(|e| e.to_string())
 }

@@ -46,10 +46,16 @@ pub fn lift_plate<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &
     let layers = cx.tokens.elevation.get(st.lift_shadow);
     let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
     let shadows = layers.map(|s| ([s.x, s.y, s.blur, s.spread].map(f32::to_bits), Color::from(s.colour)));
-    out.group(key.child("group"), drawn_stamp((rect_bits(rect), radius.to_bits(), fill, shadows)), |out| {
-        shadow(out, key.child("shadow"), rect, radius, &layers);
-        out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
-    });
+    out.group(key.child("group"), drawn_stamp((rect_bits(rect), radius.to_bits(), fill, shadows)), |out| lift_plate_in(out, key, rect, cx));
+}
+
+pub fn lift_plate_in<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    let st = &cx.styles.bars;
+    let radius = cx.radius(st.lift_radius);
+    let layers = cx.tokens.elevation.get(st.lift_shadow);
+    let fill: Color = cx.tokens.colour(st.lift_plate).with_alpha(1.0).into();
+    shadow(out, key.child("shadow"), rect, radius, &layers);
+    out.b.rect(key.child("plate"), rect, &RectStyle::fill(fill).radius(radius));
 }
 
 pub fn rank_cues<T: Hash + Clone>(out: &mut Out<T>, key: Key, (up, down): (Key, Key), mark: Rect, cx: &Ctx<'_>) {
@@ -145,6 +151,7 @@ pub enum Pattern {
     Solid,
     Hatched,
     Outlined,
+    Hidden,
 }
 
 pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
@@ -200,7 +207,7 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
                 out.b.hatch(k, sw, &hatch(cx, radius));
             } else if e.pattern == Pattern::Hatched {
                 out.b.hatch(k, sw, &hatch_in(cx, e.colour, radius));
-            } else if e.pattern == Pattern::Outlined {
+            } else if matches!(e.pattern, Pattern::Outlined | Pattern::Hidden) {
                 out.b.rect(k, sw, &outline_in(cx, e.colour, radius));
             } else if let Some(dash) = e.dash {
                 let y = f32::midpoint(sw.y0, sw.y1);
@@ -209,6 +216,7 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
                 out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
             let tx = sw.x1 + l.swatch_gap;
+            let ink = if e.pattern == Pattern::Hidden { cx.ink(scene_style::ColourRole::TextTertiary) } else { ink };
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, ink);
@@ -227,6 +235,43 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
             }
         }
     }
+}
+
+pub fn lifted(paint: crate::model::Paint, cx: &Ctx<'_>) -> Color {
+    let colour = paint.resolve(cx.tokens);
+    if cx.tokens.mode == scene_style::Mode::Dark && matches!(paint, crate::model::Paint::Recorded(_)) {
+        crate::ctx::mix(colour, cx.ink(ColourRole::FillTint), cx.styles.time_chart.dark_lift_ratio)
+    } else {
+        colour
+    }
+}
+
+pub fn softened(paint: crate::model::Paint, soft: bool, cx: &Ctx<'_>) -> Color {
+    let colour = lifted(paint, cx);
+    if soft && matches!(paint, crate::model::Paint::Recorded(_)) {
+        let st = &cx.styles.time_chart;
+        crate::ctx::mix(colour, cx.ink(st.soft_tint), st.soft_ratio)
+    } else {
+        colour
+    }
+}
+
+pub fn legend_hits(entries: &[LegendEntry], rect: Rect, note: Option<&str>, cx: &Ctx<'_>) -> Vec<Rect> {
+    let l = &cx.styles.legend;
+    let rows = legend_rows(entries, rect.width(), note, cx);
+    let row_h = if rows.is_empty() { rect.height() } else { rect.height() / rows.len() as f32 };
+    let mut hits = vec![Rect::default(); entries.len()];
+    for (r, range) in rows.iter().enumerate() {
+        let top = rect.y0 + row_h * r as f32;
+        let mut x = rect.x0;
+        for i in range.clone() {
+            let w = cx.fit_words(&entries[i].label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0)).map_or(0.0, |t| t.width);
+            let end = x + l.swatch + l.swatch_gap + w;
+            hits[i] = Rect::new(x, top, end, top + row_h);
+            x = end + l.entry_gap;
+        }
+    }
+    hits
 }
 
 pub fn tick_label(tick: Decimal, format: &Format) -> String {
