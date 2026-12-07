@@ -876,9 +876,42 @@ impl PagesDocument {
     }
 }
 
+const OLD_FOLLOW_MODES: &[(&str, &str, bool, u32)] = &[
+    ("air-kills-losses", "lines", true, 21),
+    ("naval-losses", "lines", true, 14),
+    ("navy-size", "lines", true, 14),
+    ("stability", "default", true, 21),
+    ("occupation-trend", "lines", true, 21),
+    ("raid-tally", "lines", false, 365),
+    ("command-power", "default", false, 365),
+    ("nuclear-arsenal", "lines", false, 365),
+    ("occupation-trend", "mix", false, 365),
+    ("political-power", "default", false, 365),
+];
+const LIVE_WINDOWS: [(&str, u32); 3] = [("month", 31), ("quarter", 92), ("year", 365)];
+
+impl PagesDocument {
+    fn live_windows(&mut self) {
+        let placements = self.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            let Some(&(_, _, recent_default, days_default)) = OLD_FOLLOW_MODES.iter().find(|(kind, view, ..)| placement.view.kind == *kind && placement.view.view == *view) else { continue };
+            let recent = match placement.options.remove("playback") {
+                Some(OptionValue::Choice(mode)) => mode == "Recent window",
+                _ => recent_default,
+            };
+            let days = match placement.options.remove("days") {
+                Some(OptionValue::Count(Some(days))) => days,
+                _ => days_default,
+            };
+            let window = if recent { LIVE_WINDOWS.into_iter().min_by_key(|(_, length)| length.abs_diff(days)).map_or("start", |(window, _)| window) } else { "start" };
+            placement.options.insert("window".to_owned(), OptionValue::Choice(window.to_owned()));
+        }
+    }
+}
+
 impl Document for PagesDocument {
     const NAME: &'static str = "pages and layouts";
-    const VERSION: u32 = 13;
+    const VERSION: u32 = 14;
     const OLDEST: u32 = 7;
 
     fn upgraded(mut self, from: u32) -> Self {
@@ -899,6 +932,9 @@ impl Document for PagesDocument {
         }
         if from < 13 {
             self.flows();
+        }
+        if from < 14 {
+            self.live_windows();
         }
         self
     }

@@ -250,12 +250,12 @@ impl Family for Breakdown {
         s
     }
 
-    fn holding(state: &BreakdownState, drill: &[String]) -> BreakdownState {
+    fn holding(state: &BreakdownState, drill: &[String]) -> Option<BreakdownState> {
         let steps: Vec<Step> = drill.iter().filter_map(|t| step(t)).collect();
         if !steps.starts_with(&state.path[..state.root.min(state.path.len())]) {
-            return state.clone();
+            return Some(state.clone());
         }
-        BreakdownState { held: steps.len(), path: steps, list: widget_core::ListState::default(), ..state.clone() }
+        Some(BreakdownState { held: steps.len(), path: steps, list: widget_core::ListState::default(), ..state.clone() })
     }
 
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {

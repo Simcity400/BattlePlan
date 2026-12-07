@@ -117,6 +117,9 @@ const MIX_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRI
 const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 const TABLE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const TABLE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES];
+const LINES_CHART: [OptionSpec; 8] = [views::chart::WINDOW, views::chart::END_LABELS, views::chart::LOG, views::chart::AXIS, views::chart::AXIS_FROM, views::chart::AXIS_TO, views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const LINES_OPTIONS_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
+const LINES_OPTIONS_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
 
 fn not_found(name: &str) -> String {
     format!("This recording has no {name}.")
@@ -415,7 +418,7 @@ fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, populat
     let (paints, colours) = part_paints(&r, &paint_of, &kept);
     let opened: Vec<Arc<str>> = r.level.opened_id.iter().cloned().collect();
     let keys = part_keys(&r);
-    let table = country_table(&r, beside, &paints, &keys, counted(&r));
+    let table = with_hover_facts(country_table(&r, beside, &paints, &keys, counted(&r)), &r, w);
     let parts = Parts::Columns(keys.clone());
     let split = !r.level.parts.is_empty() && (designs(&r) || options.toggle_or(SPLIT.name, true) && !(r.counting.units && matches!(r.level.node, Node::Kind(_))));
     let bind = match (mix, split) {
@@ -423,12 +426,63 @@ fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, populat
         (false, true) => Bind { ranks: true, ..views::common::countries(Bind::new(Measure::RaceParts { value: Arc::from("value"), parts }), options) },
         (false, false) => Bind { ranks: true, ..views::common::countries(Bind::race("value"), options) },
     };
-    let own_parts = designs(&r).then(|| r.level.parts.iter().zip(&keys).filter_map(|(p, key)| Some((Arc::clone(key), p.art.clone()?))).collect());
+    let arts: Vec<(Arc<str>, widget_data::Art)> = r.level.parts.iter().zip(&keys).filter_map(|(p, key)| Some((Arc::clone(key), p.art.clone()?))).collect();
+    let (own_parts, part_art) = if designs(&r) { (Some(arts), Vec::new()) } else { (None, arts) };
     let kept = widget_data::drill::Kept { opened, colours: merged(&kept, colours) };
-    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), own_parts, kept: Some(kept), ..bind };
+    let facts = HOVER_FACTS.iter().filter(|key| table.column(key).is_some()).map(|key| Arc::from(*key)).collect();
+    let secondary = (!mix && table.column(BESIDE).is_some()).then(|| (Some(Arc::from(SAID)), Some(Arc::from(BESIDE))));
+    let (readout, readout_note) = secondary.unwrap_or_default();
+    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), own_parts, part_art, kept: Some(kept), facts, readout, readout_note, ..bind };
     let Population { refused, unplaced, breakdown } = population.clone();
     let model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string())?;
     with_drill(model, &r, &keys)
+}
+
+const WORLD_SHARE: &str = "Share Of The World";
+const AVERAGE_COST: &str = "Average Production Cost";
+const HOVER_FACTS: [&str; 4] = ["share", "other", "per-unit", "main"];
+const SAID: &str = "said";
+const BESIDE: &str = "beside";
+
+fn printed(value: &Value) -> Cell {
+    Text::new(widget_data::fact::printed(value, &Format::Integer).drawn).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)))
+}
+
+fn with_hover_facts(table: Table, r: &Read2<'_>, w: &Widget) -> Table {
+    let at_type = matches!(r.level.node, Node::Kind(_));
+    let world = r.world.measured().map(Fixed::approx_f64).filter(|w| *w > 0.0);
+    let mut columns = table.columns().to_vec();
+    columns.push(Column::new("share", WORLD_SHARE));
+    let other_unit = if r.counting.units { IC_UNIT } else { w.unit };
+    if at_type {
+        columns.extend([
+            Column::new("other", other_unit).format(Format::Integer),
+            Column::new("per-unit", AVERAGE_COST).format(Format::Number(NumberFormat::new(2))),
+            Column::new("main", MAIN_DESIGN),
+            Column::new(SAID, "Readout"),
+            Column::new(BESIDE, "Readout Note"),
+        ]);
+    }
+    let mut out = Table::new(columns);
+    for (row, (_, f)) in table.rows().iter().zip(&r.level.rows) {
+        let mut cells: Vec<Cell> = row.cells.to_vec();
+        let mine = counted(r)(f).measured().map(Fixed::approx_f64);
+        let share = world.zip(mine).and_then(|(world, mine)| Text::new(percent(mine / world)).ok());
+        cells.push(share.map_or(Cell::Empty, |s| Cell::Text(TextValue::Known(s))));
+        if at_type {
+            let other = if r.counting.units { f.total.clone() } else { f.units.clone() };
+            let beside = other.measured().and_then(|_| Text::new(format!("{} {other_unit}", widget_data::fact::printed(&other, &Format::Integer).drawn)).ok());
+            cells.extend([
+                Cell::Value(other),
+                Cell::Value(per_unit(f)),
+                f.main_design.map(|d| r.produced.designs[d].name.clone()).map_or(Cell::Empty, Cell::Text),
+                printed(&counted(r)(f)),
+                beside.map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t))),
+            ]);
+        }
+        let _ = out.push(row.key.clone(), cells);
+    }
+    out
 }
 
 const ABOVE_TYPE: &[Col] = &[Col::Figure("value"), Col::Family("part:")];
@@ -592,9 +646,9 @@ pub static LINES: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: LINES_EQ,
-    options: TABLE_EQ,
+    options: LINES_OPTIONS_EQ,
     choose: None,
-    program: Program::TimeChart(Stepping { project: lines_eq, step: step_eq, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: lines_eq, step: step_eq, trailing: views::chart::trailing }),
 };
 pub static MIX: View = View { kind: "equipment-produced", view: "mix", title: "Equipment Produced", group: "Economy", label: "Mix", family: Family::Bars, reads: READS_EQ, options: MIX_EQ, choose: None, program: Program::BarsAt(mix_eq) };
 pub static TABLE: View = View { kind: "equipment-produced", view: "table", title: "Equipment Produced", group: "Economy", label: "Table", family: Family::Table, reads: READS_EQ, options: TABLE_EQ, choose: None, program: Program::Table(table_eq) };
@@ -608,9 +662,9 @@ pub static SHIPS_LINES: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: LINES_SHIPS,
-    options: TABLE_SHIPS,
+    options: LINES_OPTIONS_SHIPS,
     choose: None,
-    program: Program::TimeChart(Stepping { project: lines_ships, step: step_ships, trailing: |_| None }),
+    program: Program::TimeChart(Stepping { project: lines_ships, step: step_ships, trailing: views::chart::trailing }),
 };
 pub static SHIPS_MIX: View = View { kind: "ships-produced", view: "mix", title: "Ships Produced", group: "Economy", label: "Mix", family: Family::Bars, reads: READS_SHIPS, options: MIX_SHIPS, choose: None, program: Program::BarsAt(mix_ships) };
 pub static SHIPS_TABLE: View = View { kind: "ships-produced", view: "table", title: "Ships Produced", group: "Economy", label: "Table", family: Family::Table, reads: READS_SHIPS, options: TABLE_SHIPS, choose: None, program: Program::Table(table_ships) };

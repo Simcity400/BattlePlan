@@ -83,6 +83,7 @@ pub struct BarsSpec {
     pub order: Option<Head>,
     pub foot: Option<Arc<str>>,
     pub balance: bool,
+    pub tracks: bool,
     pub drill: Option<widget_data::Drillable>,
     pub total: Option<widget_data::frame::Total>,
     pub legend: widget_data::legend_at::LegendAt,
@@ -537,6 +538,7 @@ impl BarsBuilder {
                 order: None,
                 foot: None,
                 balance: false,
+                tracks: false,
                 drill: None,
                 total: None,
                 legend: widget_data::legend_at::LegendAt::Top,
@@ -839,6 +841,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn tracks(&mut self) -> &mut Self {
+        self.spec.tracks = true;
+        self
+    }
+
     pub fn readout_header(&mut self, header: &str) -> &mut Self {
         self.spec.readout_header = Some(header.into());
         self
@@ -891,6 +898,11 @@ impl BarsBuilder {
 
     pub fn own_parts(&mut self, art: Vec<(Arc<str>, Art)>) -> &mut Self {
         self.spec.own_parts = true;
+        self.spec.part_art = art;
+        self
+    }
+
+    pub fn part_art(&mut self, art: Vec<(Arc<str>, Art)>) -> &mut Self {
         self.spec.part_art = art;
         self
     }
@@ -1059,6 +1071,7 @@ impl Codec for BarsSpec {
         w.opt(&self.order, |w, h| w.u8(tag_of(HEADS, h)));
         w.opt(&self.foot, |w, s| w.str(s));
         w.bool(self.balance);
+        w.bool(self.tracks);
         w.opt(&self.drill, |w, d| d.encode(w));
         w.opt(&self.total, |w, t| t.encode(w));
         self.legend.encode(w);
@@ -1107,6 +1120,7 @@ impl Codec for BarsSpec {
         let order = r.opt(|r| of_tag(HEADS, r.u8()?))?;
         let foot = r.opt(Reader::str)?;
         let balance = r.bool()?;
+        let tracks = r.bool()?;
         let drill = r.opt(widget_data::Drillable::decode)?;
         let total = r.opt(widget_data::frame::Total::decode)?;
         let legend = widget_data::legend_at::LegendAt::decode(r)?;
@@ -1142,6 +1156,7 @@ impl Codec for BarsSpec {
             order,
             foot,
             balance,
+            tracks,
             drill,
             total,
             legend,

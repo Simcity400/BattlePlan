@@ -76,13 +76,13 @@ fn labelled(base: Bind, measured: &Measured, o: &Options) -> Bind {
 fn race(o: &Options) -> Bind {
     let measured = measured(o);
     let base = if o.toggle(BY_TYPE.name) { Bind::race_with_parts(measured.column, Parts::Prefix(Arc::from(PART))) } else { Bind::race(measured.column) };
-    Bind { ranks: true, ..labelled(base, &measured, o) }
+    Bind { ranks: true, summed: true, ..labelled(base, &measured, o) }
 }
 
 fn mix(o: &Options) -> Bind {
     let measured = measured(o);
     let nothing = (!has_parts(o)).then(|| Arc::from(no_breakdown(measured.label)));
-    Bind { nothing, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
+    Bind { nothing, summed: true, ..crate::common::mixed(labelled(Bind::shares(measured.column, Parts::Prefix(Arc::from(PART))), &measured, o), o) }
 }
 
 pub static RACE: View = View {
@@ -136,7 +136,10 @@ fn table_look(options: &Options) -> TableLook {
 }
 
 fn army_table(options: &Options, state: &State, population: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(&table_look(options), options, state, population, hour)
+    let model = table(&table_look(options), options, state, population, hour)?;
+    let measured = measured(options);
+    let total = crate::table::column_total(state, measured.column, measured.format, measured.unit);
+    Valid::new(model.into_model().totalled(total)).map_err(|e| e.to_string())
 }
 
 pub static TABLE: View = View {
