@@ -209,9 +209,18 @@ impl PreparationPart {
         let vtables = crate::division_experience::Vtables::resolve(base);
         for (index, seed) in seeds.iter().enumerate() {
             let index = self.range.start + index;
+            let slot_hint =
+                store
+                    .experience
+                    .prefetch_slot(index, seed.division, &mut self.orders[0]);
             if supply_ready {
-                self.supply
-                    .push(store.daily_supply(base, index, seed, &mut self.supply_order));
+                self.supply.push(store.daily_supply_hint(
+                    vtables,
+                    index,
+                    seed,
+                    &mut self.supply_order,
+                    slot_hint,
+                ));
             }
             let selection = self.source_ready.then(|| {
                 self.sources.capture(
@@ -228,32 +237,38 @@ impl PreparationPart {
                 .pointer
                 .checked_add(engine_native_land::unit_history::OFFICER);
             let experience_quiet = observations.and_then(|observations| {
-                store.experience.prefetch_quiet(
+                store.experience.prefetch_quiet_hint(
                     index,
                     seed,
                     seed.pointer,
                     &observations.experience,
                     &mut self.orders[0],
+                    slot_hint,
                 )
             });
             let progression_quiet = observations.and_then(|observations| {
-                store.progression.prefetch_quiet(
+                store.progression.prefetch_quiet_hint(
                     index,
                     seed,
                     seed.pointer,
                     &observations.progression,
                     &mut self.orders[1],
+                    slot_hint,
                 )
             });
-            let officer_quiet = observations.zip(officer_receiver).and_then(|(observations, receiver)| {
-                store.officer.prefetch_quiet(
-                    index,
-                    seed,
-                    receiver,
-                    &observations.history,
-                    &mut self.orders[2],
-                )
-            });
+            let officer_quiet =
+                observations
+                    .zip(officer_receiver)
+                    .and_then(|(observations, receiver)| {
+                        store.officer.prefetch_quiet_hint(
+                            index,
+                            seed,
+                            receiver,
+                            &observations.history,
+                            &mut self.orders[2],
+                            slot_hint,
+                        )
+                    });
             let experience_certificate = match experience_quiet {
                 Some((certificate, _)) => Some(certificate),
                 None => changes.experience_range_sequence(seed.pointer),
@@ -272,12 +287,13 @@ impl PreparationPart {
             let career_quiet = experience_certificate
                 .and(observations)
                 .and_then(|observations| {
-                    store.career.prefetch_quiet(
+                    store.career.prefetch_quiet_hint(
                         index,
                         seed,
                         seed.pointer,
                         &observations.history,
                         &mut self.orders[3],
+                        slot_hint,
                     )
                 });
             let career_certificate = match career_quiet {
@@ -288,12 +304,13 @@ impl PreparationPart {
             let career_acquired = career_certificate.is_some();
             let experience = match experience_quiet {
                 Some((_, value)) => Some(Ok(value)),
-                None => store.experience.prefetch_value_with_vtables(
+                None => store.experience.prefetch_value_with_vtables_hint(
                     vtables,
                     index,
                     seed,
                     experience_certificate,
                     &mut self.orders[0],
+                    slot_hint,
                     || {
                         engine_native_memory::read::<i64>(
                             memory,
@@ -307,34 +324,43 @@ impl PreparationPart {
             };
             let progression = match progression_quiet {
                 Some((_, value)) => Some(Ok(value)),
-                None => store.progression.prefetch_value_with_vtables(
+                None => store.progression.prefetch_value_with_vtables_hint(
                     vtables,
                     index,
                     seed,
                     progression_certificate,
                     &mut self.orders[1],
+                    slot_hint,
                     || engine_native::carmy::pending_template(memory, base, seed.pointer),
                 ),
             };
             let officer = match officer_quiet {
                 Some((_, value)) => Some(Ok(value)),
-                None => store.officer.prefetch_value_with_vtables(
+                None => store.officer.prefetch_value_with_vtables_hint(
                     vtables,
                     index,
                     seed,
                     officer_certificate,
                     &mut self.orders[2],
-                    || engine_native_land::unit_history::officer_experience(memory, base, seed.pointer),
+                    slot_hint,
+                    || {
+                        engine_native_land::unit_history::officer_experience(
+                            memory,
+                            base,
+                            seed.pointer,
+                        )
+                    },
                 ),
             };
             let career = match career_quiet {
                 Some((_, value)) => Some(Ok(value)),
-                None => store.career.prefetch_value_with_vtables(
+                None => store.career.prefetch_value_with_vtables_hint(
                     vtables,
                     index,
                     seed,
                     career_certificate,
                     &mut self.orders[3],
+                    slot_hint,
                     || engine_native_land::unit_history::career_counter(memory, seed.pointer),
                 ),
             };

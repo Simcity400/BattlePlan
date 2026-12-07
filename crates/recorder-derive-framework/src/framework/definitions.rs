@@ -207,7 +207,7 @@ pub type Reader = fn(&Facts, &Identity, &[Definition]) -> Definitions;
 
 pub fn read(facts: &Facts, identity: &Identity, wanted: &[Definition]) -> Definitions {
     let opened = match Pack::open(Arc::clone(&facts.source), 0, facts.length) {
-        Ok(opened) => Arc::new(opened.keeping(0)),
+        Ok(opened) => Arc::new(opened.keeping(16)),
         Err(error) => return Definitions::absent(format!("the recording's game facts cannot be read: {error}")),
     };
     if let Some(why) = opened.binding_differs(identity) {

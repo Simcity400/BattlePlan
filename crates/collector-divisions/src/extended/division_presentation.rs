@@ -34,7 +34,7 @@ pub use naming::{NamingCarry, NamingPart};
 pub use status_work::StatusWork;
 
 pub const MAX_STATUS_PARTS: usize = collector_workers::acquisition::MAX_WORKERS;
-const STATUS_PART_ENTRIES: usize = 512;
+const STATUS_PART_ENTRIES: usize = 128;
 
 pub fn status_parts_for(divisions: usize, workers: usize) -> usize {
     divisions
@@ -221,6 +221,7 @@ impl StatusInputs {
     const F_OFFICER: u32 = 1 << 9;
     const F_CAREER: u32 = 1 << 10;
     const F_PANEL_SOURCE: u32 = 1 << 11;
+    const F_HAS_WITNESS: u32 = 1 << 12;
 
     fn keep_mask(prev: &Self, cur: &Self, same_bytes: bool) -> u64 {
         let diff_flags = prev.flags ^ cur.flags;
@@ -234,7 +235,10 @@ impl StatusInputs {
             || (cur.attack_stamp == 0 && prev.attack_stamp == 0 && same_bytes);
         let org_present_same =
             (prev.movement_organisation_state == 2) == (cur.movement_organisation_state == 2);
-        let mut mask = (1_u64 << 2) | (1_u64 << 10) | (1_u64 << 11) | (1_u64 << 16) | (1_u64 << 22);
+        let mut mask = (1_u64 << 2) | (1_u64 << 10) | (1_u64 << 11) | (1_u64 << 16);
+        if ((prev.flags | cur.flags) & Self::F_HAS_WITNESS) == 0 {
+            mask |= 1_u64 << 22;
+        }
         if prev.entrenchment == cur.entrenchment {
             mask |= 1 << 0;
         }
@@ -1248,6 +1252,10 @@ impl Captured {
     }
 
     pub fn join_combat_members(&mut self, combat: &mut collector_combat::combat_details::Captured) {
+        if combat.member_divisions().len() == 0 {
+            combat.join_members(|_| false);
+            return;
+        }
         let mut index = std::mem::take(&mut self.member_index);
         let mut keys = std::mem::take(&mut self.member_keys);
         let indexed = self.index_members(&mut index, &mut keys, combat);
@@ -1270,23 +1278,19 @@ impl Captured {
         const NONE: u32 = u32::MAX;
         index.clear();
         let [movement, status, ..] = self.outcomes();
+        let status_rows = &self.status.rows[..status.len()];
+        let movement_rows = &self.movement.rows[..movement.len()];
+        let status_sorted = status_rows.windows(2).all(|w| w[0].division < w[1].division);
+        let movement_sorted = movement_rows.windows(2).all(|w| w[0].division < w[1].division);
         if self.decode_pending
             || !matches!(status, Outcome::Rows { .. })
             || !matches!(movement, Outcome::Rows { .. })
             || !self.names_valid(status.len())
             || !self.paths_valid(movement.len())
-            || !unique(
-                keys,
-                self.status.rows[..status.len()]
-                    .iter()
-                    .map(|row| row.division),
-            )
-            || !unique(
-                keys,
-                self.movement.rows[..movement.len()]
-                    .iter()
-                    .map(|row| row.division),
-            )
+            || (!status_sorted
+                && !unique(keys, status_rows.iter().map(|row| row.division)))
+            || (!movement_sorted
+                && !unique(keys, movement_rows.iter().map(|row| row.division)))
         {
             return false;
         }
@@ -1297,16 +1301,31 @@ impl Captured {
         index.extend(members.map(|division| (division, NONE, NONE)));
         index.sort_unstable_by_key(|entry| entry.0);
         index.dedup_by_key(|entry| entry.0);
-        let mut place = |division: u64, at: usize, slot: fn(&mut (u64, u32, u32)) -> &mut u32| {
-            if let Ok(found) = index.binary_search_by_key(&division, |entry| entry.0) {
-                *slot(&mut index[found]) = at as u32;
+        if status_sorted {
+            for entry in index.iter_mut() {
+                if let Ok(at) = status_rows.binary_search_by_key(&entry.0, |row| row.division) {
+                    entry.1 = at as u32;
+                }
             }
-        };
-        for (at, row) in self.status.rows[..status.len()].iter().enumerate() {
-            place(row.division, at, |entry| &mut entry.1);
+        } else {
+            for (at, row) in status_rows.iter().enumerate() {
+                if let Ok(found) = index.binary_search_by_key(&row.division, |entry| entry.0) {
+                    index[found].1 = at as u32;
+                }
+            }
         }
-        for (at, row) in self.movement.rows[..movement.len()].iter().enumerate() {
-            place(row.division, at, |entry| &mut entry.2);
+        if movement_sorted {
+            for entry in index.iter_mut() {
+                if let Ok(at) = movement_rows.binary_search_by_key(&entry.0, |row| row.division) {
+                    entry.2 = at as u32;
+                }
+            }
+        } else {
+            for (at, row) in movement_rows.iter().enumerate() {
+                if let Ok(found) = index.binary_search_by_key(&row.division, |entry| entry.0) {
+                    index[found].2 = at as u32;
+                }
+            }
         }
         true
     }
@@ -2555,9 +2574,7 @@ impl Captured {
             &self.status.rows,
             |r| u128::from(r.division),
             |at, r, record| {
-                if self.attack.has_witness(r.division) {
-                    return None;
-                }
+                let has_witness = self.attack.has_witness(r.division);
                 let attack = self.attack.view_at(at, r.division);
                 let index = self.status_index_at(at, r.division);
                 let naming_held_stamp = self
@@ -2609,7 +2626,11 @@ impl Captured {
                 let officer = attack.officer();
                 let career = attack.career();
                 let panel_source = attack.panel_source();
-                let mut flags = 0_u32;
+                let mut flags = if has_witness {
+                    StatusInputs::F_HAS_WITNESS
+                } else {
+                    0_u32
+                };
                 let invalid_orders_reason = match r.invalid_orders_reason {
                     Some(v) => {
                         flags |= StatusInputs::F_INVALID_ORDERS_REASON;

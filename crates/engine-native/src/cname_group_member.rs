@@ -594,6 +594,8 @@ pub struct MemberBatch {
     bytes: [u8; 64 * INPUT_SPAN],
     rows: [usize; 64],
     complete: [bool; 64],
+    cached_name_buf: Vec<u8>,
+    cached_name_spans: [(usize, usize); 64],
 }
 
 impl Default for MemberBatch {
@@ -602,6 +604,8 @@ impl Default for MemberBatch {
             bytes: [0; 64 * INPUT_SPAN],
             rows: [usize::MAX; 64],
             complete: [false; 64],
+            cached_name_buf: Vec::new(),
+            cached_name_spans: [(0, 0); 64],
         }
     }
 }
@@ -616,6 +620,7 @@ impl MemberBatch {
         const LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
             engine_native_memory::memory::RecordLayout::new(&FIELDS, INPUT_SPAN).expect("valid member layout");
         self.rows.fill(usize::MAX);
+        self.cached_name_spans.fill((0, 0));
         let mut pointers = [0_usize; 64];
         let mut len = 0;
         for (index, &pointer) in selected.iter().enumerate() {
@@ -633,6 +638,90 @@ impl MemberBatch {
             &mut self.complete,
             engine_native_memory::batch_fallback::Batch::DivisionNaming,
         );
+    }
+
+    pub fn capture_with_cached_names(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        selected: &[usize],
+    ) {
+        self.capture(memory, selected);
+        let Some(expected) = engine_sites::at(base, VTABLE_RVA) else {
+            return;
+        };
+        let expected = expected as u64;
+        let mut pending = [(0_usize, 0_usize, 0_usize, 0_usize); 64];
+        let mut pending_len = 0usize;
+        let mut total_bytes = 0usize;
+        for (index, _) in selected.iter().enumerate() {
+            let row = self.rows[index];
+            if row == usize::MAX || !self.complete[row] {
+                continue;
+            }
+            let member = &self.bytes[row * INPUT_SPAN..][..INPUT_SPAN];
+            if u64::from_le_bytes(member[..8].try_into().unwrap()) != expected {
+                continue;
+            }
+            let header = &member[CACHED_NAME..CACHED_NAME + msvc_string::STRIDE];
+            let word = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+            let (len, capacity) = (word(msvc_string::LENGTH), word(msvc_string::CAPACITY));
+            if let (Ok(len), Ok(source)) = (usize::try_from(len), usize::try_from(word(0)))
+                && capacity > msvc_string::INLINE_CAPACITY
+                && len as u64 <= capacity
+                && len != 0
+                && len <= 256
+                && source != 0
+                && source.checked_add(len + 1).is_some()
+            {
+                pending[pending_len] = (index, source, total_bytes, len);
+                pending_len += 1;
+                total_bytes += len + 1;
+            }
+        }
+        if pending_len == 0 {
+            return;
+        }
+        if self.cached_name_buf.len() < total_bytes {
+            let add = total_bytes - self.cached_name_buf.len();
+            if engine_allocation::advisory(|| {
+                engine_allocation::reserve(&mut self.cached_name_buf, add)
+            })
+            .is_err()
+            {
+                return;
+            }
+            self.cached_name_buf.resize(total_bytes, 0);
+        }
+        const CHUNK: usize = 16;
+        for chunk in pending[..pending_len].chunks(CHUNK) {
+            let mut addrs = [chunk[0].1; CHUNK];
+            let mut slices: [&mut [u8]; CHUNK] = std::array::from_fn(|_| &mut [][..]);
+            let base_off = chunk[0].2;
+            let mut rest = &mut self.cached_name_buf[base_off..];
+            let mut offset = base_off;
+            for (i, &(_, source, buf_start, len)) in chunk.iter().enumerate() {
+                let (_, after_skip) = rest.split_at_mut(buf_start - offset);
+                let (dest, next_rest) = after_skip.split_at_mut(len + 1);
+                rest = next_rest;
+                offset = buf_start + len + 1;
+                addrs[i] = source;
+                slices[i] = dest;
+            }
+            if memory.copy_scattered(addrs, &mut slices) == CHUNK {
+                for &(index, _, buf_start, len) in chunk {
+                    if self.cached_name_buf[buf_start + len] == 0 {
+                        self.cached_name_spans[index] = (buf_start, len);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn prefetched_cached_name(&self, index: usize) -> Option<&[u8]> {
+        let (start, len) = self.cached_name_spans[index];
+        (len != 0).then(|| &self.cached_name_buf[start..start + len])
     }
 
     pub fn member(

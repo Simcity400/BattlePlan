@@ -299,6 +299,7 @@ pub fn capture(
                 fleet,
                 handle,
                 tasks,
+                ..
             } => {
                 out.fleets.demand(1)?;
                 out.tasks.demand(tasks.count)?;

@@ -405,9 +405,10 @@ impl replay::campaign::live::Pace for IdlePace {
 
     fn wait(&self, urgent: &AtomicBool) -> bool {
         if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
+            let _ = job_priority::worker(false);
             return true;
         }
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(2));
         true
     }
 }
@@ -416,6 +417,7 @@ impl FinalizingAhead {
     fn start(
         session: &Path,
         target: &Path,
+        cache: &Path,
         content: &GatheredContent,
         settling: Option<Arc<Settling>>,
         idle: Option<Arc<Event>>,
@@ -425,7 +427,12 @@ impl FinalizingAhead {
             .as_ref()
             .map(|settling| Arc::clone(&settling.stopped))
             .unwrap_or_default();
-        let (session, target, stopping) = (session.to_owned(), target.to_owned(), stop.clone());
+        let (session, target, cache, stopping) = (
+            session.to_owned(),
+            target.to_owned(),
+            cache.to_owned(),
+            stop.clone(),
+        );
         let (layers, language) = (content.layers.clone(), content.language.clone());
         let names = Arc::<Mutex<BTreeMap<String, String>>>::default();
         let (published, asked) = (Arc::clone(&names), Arc::new(AtomicBool::new(false)));
@@ -439,20 +446,7 @@ impl FinalizingAhead {
             .ok();
         let _ = idle;
         let pace = Arc::new(IdlePace { stop: Arc::clone(&stop), promoted: Arc::clone(&promoted) });
-        if let Some(packing) = &packing {
-            let gate_stop = Arc::clone(&stop);
-            let gate_promoted = Arc::clone(&promoted);
-            let gate_asked = Arc::clone(&asked);
-            packing.set_gate(move || {
-                if gate_stop.load(Ordering::Acquire)
-                    || gate_promoted.load(Ordering::Acquire)
-                    || gate_asked.load(Ordering::Acquire)
-                {
-                    return;
-                }
-                std::thread::yield_now();
-            });
-        }
+        let promoted_loop = Arc::clone(&promoted);
         let carried = replay_settings::exit::Carry::current();
         let thread = packing.clone().and_then(|packing| std::thread::Builder::new()
             .name("finalize ahead".into())
@@ -460,16 +454,28 @@ impl FinalizingAhead {
                 let _pass_progress = progress_io::passes(&session);
                 packing.run(|| {
                 packing.wait_for_game();
-                let localisation = content_reader_localisation::localisation::read(&layers, &language)
-                    .inspect_err(|error| {
-                        eprintln!("Countries are named by tag: the localisation could not be read: {error}");
+                let (loc_tx, loc_rx) = std::sync::mpsc::sync_channel(1);
+                let loc_thread = std::thread::Builder::new()
+                    .name("recorder localisation".into())
+                    .spawn(move || {
+                        let _ = job_priority::worker(true);
+                        let loc = content_reader_localisation::localisation::read_cached(&layers, &language, &cache)
+                            .inspect_err(|error| {
+                                eprintln!("Countries are named by tag: the localisation could not be read: {error}");
+                            })
+                            .ok();
+                        drop(layers);
+                        let _ = loc_tx.send(loc);
                     })
                     .ok();
-                drop(layers);
+                let mut localisation: Option<Localisation> = None;
+                let mut loc_ready = loc_thread.is_none();
                 let stopped = || stopping.load(Ordering::Acquire);
                 let mut live = replay_io::Live::default();
                 live.wait_for_facts(facts_packing);
                 live.paced(pace);
+                live.cycle_hours(24 * 90);
+                live.cadence(24, 16 << 20);
                 let mut writing = Duration::ZERO;
                 let mut failed = false;
                 let mut fail = |error: String| {
@@ -485,6 +491,21 @@ impl FinalizingAhead {
                         .is_none_or(|settling| settling.save.load(Ordering::Acquire))
                 };
                 while !stopped() {
+                    if promoted_loop.load(Ordering::Acquire) {
+                        let _ = job_priority::worker(false);
+                    }
+                    if !loc_ready {
+                        match loc_rx.try_recv() {
+                            Ok(loc) => {
+                                localisation = loc;
+                                loc_ready = true;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                loc_ready = true;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                        }
+                    }
                     packing.wait_for_game();
                     let before = thread_cpu();
                     let naming = replay_io::Naming {
@@ -516,8 +537,16 @@ impl FinalizingAhead {
                         eprintln!("Set-aside campaigns could not be looked at: {error}");
                     }
                     if !grew && !stopped() {
-                        std::thread::sleep(Duration::from_millis(100));
+                        std::thread::sleep(Duration::from_millis(25));
                     }
+                }
+                if !loc_ready {
+                    if let Ok(loc) = loc_rx.recv() {
+                        localisation = loc;
+                    }
+                }
+                if let Some(handle) = loc_thread {
+                    let _ = handle.join();
                 }
                 (live, localisation, writing)
             }) }))
@@ -1066,16 +1095,7 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
     fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
     options.output = options.output.canonicalize().map_err(|e| e.to_string())?;
     match command.as_str() {
-        "record" => {
-            // SAFETY: lowers only this recorder process's priority class during live capture.
-            unsafe {
-                use windows_sys::Win32::System::Threading::{
-                    BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
-                };
-                SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-            }
-            record(options)
-        }
+        "record" => record(options),
         "detach" => request_detach(&options.output),
         "refresh" => request_refresh(&options.output),
         "finalize" => {
@@ -2309,6 +2329,7 @@ pub(crate) fn capture(
     let ahead = FinalizingAhead::start(
         &directory,
         target,
+        cache,
         &content,
         settling.clone(),
         Some(Arc::clone(&idle)),

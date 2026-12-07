@@ -74,7 +74,7 @@ pub fn pending_reward_ordinal(
     Err("pending reward object is absent from its template")
 }
 
-const BATCH: usize = 16;
+const BATCH: usize = 64;
 const HEADER_LEN: usize = HISTORY_COUNT + 4;
 const RECORD_SIZE: usize = HEADER_LEN + 2;
 const PROJECT_FIELDS: [RecordField; 2] = [
@@ -121,6 +121,83 @@ const POOL_HEAD_FIELDS: [RecordField; 1] = [RecordField {
 const POOL_HEAD_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&POOL_HEAD_FIELDS, nproject_cproject_pool::PROJECTS + 16)
         .expect("valid project pool head layout");
+
+fn for_each_pool_in_countries<M: Memory>(
+    memory: &M,
+    base: usize,
+    game_state: usize,
+    selected: &[engine_native_memory::country_identity::Country],
+    mut visit: impl FnMut(
+        &ccountry::Reader<'_, M>,
+        engine_native_memory::country_identity::Country,
+        Array,
+    ) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let countries = ccountry::Reader::new(memory, base, game_state)?;
+    let pool_vtable = engine_sites::at(base, nproject_cproject_pool::VTABLE_RVA)
+        .ok_or("module address overflow")? as u64;
+    let mut statuses = [nproject_cprogram_status::BatchedStatus::EMPTY;
+        nproject_cprogram_status::BATCH];
+    let mut pool_ptrs = [0_usize; nproject_cprogram_status::BATCH];
+    let mut pool_slots = [0_usize; nproject_cprogram_status::BATCH];
+    let mut pool_bytes =
+        [0_u8; nproject_cprogram_status::BATCH * (nproject_cproject_pool::PROJECTS + 16)];
+    let head_len = nproject_cproject_pool::PROJECTS + 16;
+    for chunk in selected.chunks(nproject_cprogram_status::BATCH) {
+        let (ok_len, status_err) =
+            nproject_cprogram_status::read_batch(memory, base, &countries, chunk, &mut statuses);
+        let mut pool_count = 0_usize;
+        for (i, entry) in statuses[..ok_len].iter().enumerate() {
+            if let Some(block) = &entry.block
+                && let Ok(pool) = nproject_cprogram_status::pool_from_block(block)
+                && pool.checked_add(head_len).is_some()
+            {
+                pool_ptrs[pool_count] = pool;
+                pool_slots[pool_count] = i;
+                pool_count += 1;
+            }
+        }
+        let pools_copied = if pool_count > 0 {
+            memory.copy_records(
+                RecordSources::Pointers(&pool_ptrs[..pool_count]),
+                &POOL_HEAD_LAYOUT,
+                &mut pool_bytes[..pool_count * head_len],
+            )
+        } else {
+            0
+        };
+        let mut pool_index = [usize::MAX; nproject_cprogram_status::BATCH];
+        for k in 0..pools_copied {
+            pool_index[pool_slots[k]] = k;
+        }
+        for (i, entry) in statuses[..ok_len].iter().enumerate() {
+            let projects = if pool_index[i] != usize::MAX {
+                let k = pool_index[i];
+                let slice = &pool_bytes[k * head_len..(k + 1) * head_len];
+                if u64::from_le_bytes(slice[..8].try_into().unwrap()) != pool_vtable {
+                    return Err("project pool vtable mismatch");
+                }
+                Array::from_header(
+                    slice[nproject_cproject_pool::PROJECTS..head_len]
+                        .try_into()
+                        .unwrap(),
+                    POOL_STRIDE,
+                )
+                .ok_or("project pool array unreadable or invalid")?
+            } else {
+                nproject_cproject_pool::from_status(memory, base, entry.status)?
+            };
+            visit(&countries, entry.country, projects)?;
+        }
+        if let Some(err) = status_err {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
 
 fn for_each_pool<M: Memory>(
     memory: &M,
@@ -318,9 +395,51 @@ pub fn walk_partition(
         game_state,
         projects,
         Some(histories),
+        None,
         select,
         false,
     )
+}
+
+pub fn walk_partition_countries(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    selected: &[engine_native_memory::country_identity::Country],
+    projects: Buffer<'_, Row>,
+    histories: Buffer<'_, history::Row>,
+) -> PartitionReport {
+    walk_tables_report(
+        memory,
+        base,
+        game_state,
+        projects,
+        Some(histories),
+        Some(selected),
+        &mut |_| true,
+        false,
+    )
+}
+
+pub fn walk_with_history_countries(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+    selected: &[engine_native_memory::country_identity::Country],
+    projects: Buffer<'_, Row>,
+    histories: Buffer<'_, history::Row>,
+) -> (Outcome, Outcome) {
+    walk_tables_report(
+        memory,
+        base,
+        game_state,
+        projects,
+        Some(histories),
+        Some(selected),
+        &mut |_| true,
+        true,
+    )
+    .outcomes
 }
 
 fn walk_tables(
@@ -331,7 +450,17 @@ fn walk_tables(
     histories: Option<Buffer<'_, history::Row>>,
     select: &mut dyn FnMut(u32) -> bool,
 ) -> (Outcome, Outcome) {
-    walk_tables_report(memory, base, game_state, projects, histories, select, true).outcomes
+    walk_tables_report(
+        memory,
+        base,
+        game_state,
+        projects,
+        histories,
+        None,
+        select,
+        true,
+    )
+    .outcomes
 }
 
 fn walk_tables_report(
@@ -340,6 +469,7 @@ fn walk_tables_report(
     game_state: usize,
     mut projects: Buffer<'_, Row>,
     mut histories: Option<Buffer<'_, history::Row>>,
+    selected_countries: Option<&[engine_native_memory::country_identity::Country]>,
     select: &mut dyn FnMut(u32) -> bool,
     check_duplicates: bool,
 ) -> PartitionReport {
@@ -358,12 +488,11 @@ fn walk_tables_report(
     let result = (|| {
         let expected = engine_sites::at(base, VTABLE_RVA).ok_or("project vtable overflow")? as u64;
         let decoder = machine::Decoder::new(base)?;
-        for_each_pool(
-            memory,
-            base,
-            game_state,
-            select,
-            |countries, country, pool| {
+        let visit_pool =
+            |countries: &ccountry::Reader<'_, _>,
+             country: engine_native_memory::country_identity::Country,
+             pool: Array|
+             -> Result<(), &'static str> {
                 if project_error.is_none() {
                     projects.ensure(
                         project_len
@@ -530,8 +659,12 @@ fn walk_tables_report(
                     index += header_count as u32;
                 }
                 Ok(())
-            },
-        )
+            };
+        if let Some(selected) = selected_countries {
+            for_each_pool_in_countries(memory, base, game_state, selected, visit_pool)
+        } else {
+            for_each_pool(memory, base, game_state, select, visit_pool)
+        }
     })();
     if let Err(reason) = result {
         return PartitionReport {
@@ -542,24 +675,21 @@ fn walk_tables_report(
             census_error: Some(reason),
         };
     }
-    if project_error.is_none() {
+    if check_duplicates && project_error.is_none() {
         projects[..project_len].sort_unstable_by_key(|row| row.key());
-        if check_duplicates
-            && projects[..project_len]
-                .windows(2)
-                .any(|pair| pair[0].key() == pair[1].key())
+        if projects[..project_len]
+            .windows(2)
+            .any(|pair| pair[0].key() == pair[1].key())
         {
             project_error = Some("duplicate country-local project id");
         }
     }
-    if let Some(mut histories) = histories.filter(|_| history_error.is_none()) {
+    if let Some(mut histories) = histories.filter(|_| check_duplicates && history_error.is_none()) {
         histories[..history_len].sort_unstable_by_key(|row| (row.owner, row.project, row.ordinal));
-        if check_duplicates
-            && histories[..history_len].windows(2).any(|pair| {
-                (pair[0].owner, pair[0].project, pair[0].ordinal)
-                    == (pair[1].owner, pair[1].project, pair[1].ordinal)
-            })
-        {
+        if histories[..history_len].windows(2).any(|pair| {
+            (pair[0].owner, pair[0].project, pair[0].ordinal)
+                == (pair[1].owner, pair[1].project, pair[1].ordinal)
+        }) {
             history_error = Some("duplicate country-local project history row");
         }
     }

@@ -8,7 +8,25 @@ use engine_native_memory::{Memory, walk::Outcome};
 use engine_native_air::game_score_inputs as native;
 use replay_data::{format::GAME_SCORE_DISABLED_REASON, rows, rows::TableId, rows::tables};
 use replay_frame::frame::TableView;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Arc, RwLock,
+    atomic::{AtomicUsize, Ordering},
+};
+
+type FirstSitesEntry = Arc<(usize, native::AirRead, Vec<native::AirSite>)>;
+
+#[derive(Default)]
+struct FirstSitesCache {
+    base: usize,
+    token: u64,
+    by_slot: Vec<Option<FirstSitesEntry>>,
+}
+
+static FIRST_SITES_CACHE: RwLock<FirstSitesCache> = RwLock::new(FirstSitesCache {
+    base: 0,
+    token: 0,
+    by_slot: Vec::new(),
+});
 
 static SITES_HINT: AtomicUsize = AtomicUsize::new(0);
 static WINGS_HINT: AtomicUsize = AtomicUsize::new(0);
@@ -158,6 +176,10 @@ pub struct AirInputs {
     written_wings: usize,
     sites: Arena<native::AirSite>,
     wings: CaptureRows<native::WingRow>,
+    sites_cache_base: usize,
+    sites_cache_token: u64,
+    sites_cache: Vec<Option<FirstSitesEntry>>,
+    pending_sites_cache: Vec<(usize, FirstSitesEntry)>,
 }
 impl std::fmt::Debug for AirInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -185,6 +207,10 @@ impl AirInputs {
             written_wings: 0,
             sites: Arena::new(sites),
             wings: CaptureRows::new(wings),
+            sites_cache_base: 0,
+            sites_cache_token: 0,
+            sites_cache: Vec::new(),
+            pending_sites_cache: Vec::new(),
         }
     }
     pub fn for_wing_job(wings: usize) -> Self {
@@ -215,6 +241,7 @@ impl AirInputs {
         self.written_wings = 0;
         self.sites.reset();
         self.wings.reset();
+        self.pending_sites_cache.clear();
         self.wings.outcome = Outcome::Unavailable {
             reason: if enabled {
                 "game score air census not run"
@@ -230,26 +257,100 @@ impl AirInputs {
         let slot_index = slot as usize;
         self.required_countries = self.required_countries.max(slot_index.saturating_add(1));
         let start = self.sites.len;
-        let read = {
-            if let Err(error) = engine_native_memory::walk::Buffer::Growing(&mut self.countries)
-                .ensure(self.required_countries)
-            {
-                self.allocation_failure = Some(error);
-                self.wings.outcome = Outcome::Unavailable { reason: error };
-                return;
+        if let Err(error) = engine_native_memory::walk::Buffer::Growing(&mut self.countries)
+            .ensure(self.required_countries)
+        {
+            self.allocation_failure = Some(error);
+            self.wings.outcome = Outcome::Unavailable { reason: error };
+            return;
+        }
+        let quiet = entry.and_then(|_| collector_observers::raid_changes::sites_quiet());
+        if let (Some(entry_ptr), Some(token)) = (entry, quiet) {
+            if self.sites_cache_base != base || self.sites_cache_token != token {
+                self.sites_cache_base = base;
+                self.sites_cache_token = token;
+                self.sites_cache.clear();
+                self.pending_sites_cache.clear();
             }
-            native::read_first_sites_buffer(
-                memory,
-                base,
-                slot,
-                entry,
-                engine_native_memory::walk::Buffer::Growing(&mut self.sites.first).suffix(start),
-            )
-        };
+            if self.sites_cache.get(slot_index).and_then(Option::as_ref).is_none()
+                && let Ok(guard) = FIRST_SITES_CACHE.read()
+                && guard.base == base
+                && guard.token == token
+                && let Some(Some(cached)) = guard.by_slot.get(slot_index)
+            {
+                if self.sites_cache.len() <= slot_index {
+                    self.sites_cache.resize_with(slot_index + 1, || None);
+                }
+                self.sites_cache[slot_index] = Some(Arc::clone(cached));
+            }
+            if let Some(Some(cached)) = self.sites_cache.get(slot_index)
+                && cached.0 == entry_ptr
+            {
+                let mut buffer = engine_native_memory::walk::Buffer::Growing(&mut self.sites.first);
+                let mut out = buffer.suffix(start);
+                if out.ensure(cached.2.len()).is_ok() && cached.2.len() <= out.len() {
+                    out[..cached.2.len()].copy_from_slice(&cached.2);
+                    let read = cached.1;
+                    self.sites.required = self.sites.required.saturating_add(read.required);
+                    self.sites.len = self.sites.len.saturating_add(read.len);
+                    if let Some(destination) = self.countries.get_mut(slot_index) {
+                        *destination = AirCountry { read, start };
+                    }
+                    return;
+                }
+            }
+        }
+        let read = native::read_first_sites_buffer(
+            memory,
+            base,
+            slot,
+            entry,
+            engine_native_memory::walk::Buffer::Growing(&mut self.sites.first).suffix(start),
+        );
+        if let (Some(entry_ptr), Some(token)) = (entry, quiet)
+            && read.state == native::AirState::Present
+            && let Some(copied) = self.sites.first.get(start..start + read.len)
+            && collector_observers::raid_changes::sites_quiet() == Some(token)
+        {
+            if self.sites_cache_base != base || self.sites_cache_token != token {
+                self.sites_cache_base = base;
+                self.sites_cache_token = token;
+                self.sites_cache.clear();
+                self.pending_sites_cache.clear();
+            }
+            let item = Arc::new((entry_ptr, read, copied.to_vec()));
+            if self.sites_cache.len() <= slot_index {
+                self.sites_cache.resize_with(slot_index + 1, || None);
+            }
+            self.sites_cache[slot_index] = Some(Arc::clone(&item));
+            self.pending_sites_cache.push((slot_index, item));
+        }
         self.sites.required = self.sites.required.saturating_add(read.required);
         self.sites.len = self.sites.len.saturating_add(read.len);
         if let Some(destination) = self.countries.get_mut(slot_index) {
             *destination = AirCountry { read, start };
+        }
+    }
+    pub fn flush_sites_cache(&mut self) {
+        if self.pending_sites_cache.is_empty() {
+            return;
+        }
+        if collector_observers::raid_changes::sites_quiet() == Some(self.sites_cache_token)
+            && let Ok(mut guard) = FIRST_SITES_CACHE.write()
+        {
+            if guard.base != self.sites_cache_base || guard.token != self.sites_cache_token {
+                guard.base = self.sites_cache_base;
+                guard.token = self.sites_cache_token;
+                guard.by_slot.clear();
+            }
+            for (slot_index, item) in self.pending_sites_cache.drain(..) {
+                if guard.by_slot.len() <= slot_index {
+                    guard.by_slot.resize_with(slot_index + 1, || None);
+                }
+                guard.by_slot[slot_index] = Some(item);
+            }
+        } else {
+            self.pending_sites_cache.clear();
         }
     }
     pub fn wing(

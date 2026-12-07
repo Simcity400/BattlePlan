@@ -306,6 +306,21 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublicationReceipt {
+    revision: u64,
+    generation: u64,
+}
+
+impl PublicationReceipt {
+    pub fn publication(&self) -> u64 {
+        self.revision
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
 #[derive(Debug)]
 pub struct Prepared {
     row: EventFeedHistoryRow,
@@ -337,6 +352,13 @@ impl Prepared {
     }
     pub fn publication(&self) -> u64 {
         self.revision
+    }
+    pub fn into_parts(self) -> (EventFeedHistoryRow, PublicationReceipt) {
+        let receipt = PublicationReceipt {
+            revision: self.revision,
+            generation: self.row.generation,
+        };
+        (self.row, receipt)
     }
 }
 
@@ -1010,41 +1032,45 @@ impl Store {
                 graph_len = 0;
                 scope_end = self.scopes_used;
             }
-            let quiet = crate::country_input_changes::names_quiet();
-            let mut world = None;
-            for (output, node) in self.script_scopes[self.scopes_used..scope_end]
-                .iter_mut()
-                .zip(&self.scope_nodes[..graph_len])
-            {
-                let value = node.operands;
-                let country = if value.country as i32 > 0 {
-                    world
-                        .get_or_insert_with(|| native::provenance::World::new(memory, base).ok())
-                        .as_ref()
-                        .and_then(|world| world.country_and_object(value.country).ok())
-                } else {
-                    None
-                };
-                *output = EventFeedScope {
-                    country_attempted: true,
-                    country_id: country.map(|(identity, _)| identity.id),
-                    country_names: quiet
-                        .and(country)
-                        .and_then(|(_, object)| country_names(memory, object)),
-                    country: value.country,
-                    random: value.random,
-                    bindings: value.bindings,
-                    state: value.state,
-                    references: value.references,
-                    strategic_region: value.strategic_region,
-                    combat_context_unrecorded: value.combat_context_unrecorded,
-                    target_storage_unrecorded: value.target_storage_unrecorded,
-                    tooltip_storage_unrecorded: value.tooltip_storage_unrecorded,
-                };
-            }
-            if quiet.is_none() || crate::country_input_changes::names_quiet() != quiet {
-                for output in &mut self.script_scopes[self.scopes_used..scope_end] {
-                    output.country_names = None;
+            if graph_len != 0 {
+                let quiet = crate::country_input_changes::names_quiet();
+                let mut world = None;
+                for (output, node) in self.script_scopes[self.scopes_used..scope_end]
+                    .iter_mut()
+                    .zip(&self.scope_nodes[..graph_len])
+                {
+                    let value = node.operands;
+                    let country = if value.country as i32 > 0 {
+                        world
+                            .get_or_insert_with(|| {
+                                native::provenance::World::new(memory, base).ok()
+                            })
+                            .as_ref()
+                            .and_then(|world| world.country_and_object(value.country).ok())
+                    } else {
+                        None
+                    };
+                    *output = EventFeedScope {
+                        country_attempted: true,
+                        country_id: country.map(|(identity, _)| identity.id),
+                        country_names: quiet
+                            .and(country)
+                            .and_then(|(_, object)| country_names(memory, object)),
+                        country: value.country,
+                        random: value.random,
+                        bindings: value.bindings,
+                        state: value.state,
+                        references: value.references,
+                        strategic_region: value.strategic_region,
+                        combat_context_unrecorded: value.combat_context_unrecorded,
+                        target_storage_unrecorded: value.target_storage_unrecorded,
+                        tooltip_storage_unrecorded: value.tooltip_storage_unrecorded,
+                    };
+                }
+                if quiet.is_none() || crate::country_input_changes::names_quiet() != quiet {
+                    for output in &mut self.script_scopes[self.scopes_used..scope_end] {
+                        output.country_names = None;
+                    }
                 }
             }
             let word =

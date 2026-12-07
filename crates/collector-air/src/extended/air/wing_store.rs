@@ -64,6 +64,9 @@ pub struct WingStore {
     bytes: usize,
     forgotten: bool,
     fresh: Vec<WingEquipmentRow>,
+    last_quiet: Option<(u64, u64)>,
+    current_quiet: Option<(u64, u64)>,
+    all_quiet: bool,
 }
 
 impl WingStore {
@@ -89,10 +92,11 @@ impl WingStore {
         &self.current.rows
     }
 
-    fn begin(&mut self) {
+    fn begin(&mut self, quiet: Option<(u64, u64)>) {
         if std::mem::take(&mut self.forgotten) {
             self.current.clear();
             self.previous.clear();
+            self.last_quiet = None;
         }
         std::mem::swap(&mut self.current, &mut self.previous);
         self.current.clear();
@@ -100,22 +104,29 @@ impl WingStore {
         self.counts = Counts::default();
         self.wings = 0;
         self.fresh.clear();
+        self.current_quiet = quiet;
+        self.all_quiet = quiet.is_some() && quiet == self.last_quiet;
     }
 
     fn settle(&mut self) {
         let entries = &mut self.current.entries;
-        entries.sort_unstable_by_key(|entry| entry.certificate.wing);
-        let mut index = 0;
-        while index < entries.len() {
-            let wing = entries[index].certificate.wing;
-            let end = entries[index..]
-                .iter()
-                .position(|entry| entry.certificate.wing != wing)
-                .map_or(entries.len(), |offset| index + offset);
-            if end - index > 1 {
-                entries.drain(index..end);
-            } else {
-                index = end;
+        if !entries
+            .windows(2)
+            .all(|pair| pair[0].certificate.wing < pair[1].certificate.wing)
+        {
+            entries.sort_unstable_by_key(|entry| entry.certificate.wing);
+            let mut index = 0;
+            while index < entries.len() {
+                let wing = entries[index].certificate.wing;
+                let end = entries[index..]
+                    .iter()
+                    .position(|entry| entry.certificate.wing != wing)
+                    .map_or(entries.len(), |offset| index + offset);
+                if end - index > 1 {
+                    entries.drain(index..end);
+                } else {
+                    index = end;
+                }
             }
         }
         let live_rows = self
@@ -199,6 +210,9 @@ impl WingStore {
     pub fn conclude(&mut self, complete: bool) {
         if !complete {
             self.current.clear();
+            self.last_quiet = None;
+        } else {
+            self.last_quiet = self.current_quiet;
         }
         self.measure();
     }
@@ -224,7 +238,8 @@ pub struct WingReuse<'a> {
 
 impl<'a> WingReuse<'a> {
     pub fn begin(store: &'a mut WingStore, changes: &'a dyn Changes) -> Self {
-        store.begin();
+        let quiet = changes.quiet();
+        store.begin(quiet);
         Self { store, changes }
     }
 
@@ -234,6 +249,16 @@ impl<'a> WingReuse<'a> {
             .store
             .previous
             .find_by_wing(wing, &mut self.store.cursor);
+        if self.store.all_quiet
+            && let Some(entry) = found
+            && entry.certificate.id == id
+        {
+            return Plan {
+                certificate: Some(entry.certificate),
+                slot: entry.slot,
+                held: Some(entry.rows.clone()),
+            };
+        }
         let held_slot = found.map_or(usize::MAX, |entry| entry.slot);
         let (certificate, slot) = match self
             .changes
@@ -282,6 +307,11 @@ impl<'a> WingReuse<'a> {
     }
 
     pub fn settle(self) {
+        if self.store.current_quiet.is_some()
+            && self.changes.quiet() != self.store.current_quiet
+        {
+            self.store.current_quiet = None;
+        }
         self.store.settle();
     }
 }
