@@ -325,6 +325,14 @@ pub fn labelled(dataset: &'static str, mut columns: Vec<Column>, stored: &[u8], 
     Ok(columns)
 }
 
+pub type Finish = fn(&[Column], &mut [(RowKey, Vec<Cell>)]);
+
+const FINISHED: &[(&str, Finish)] = &[("wars.casualty-breakdown", native_wars::casualty_breakdown::finish_names)];
+
+pub fn finish_of(name: &str) -> Option<Finish> {
+    FINISHED.iter().find(|(dataset, _)| *dataset == name).map(|&(_, finish)| finish)
+}
+
 pub fn naming_of(name: &str) -> Option<&'static Naming> {
     NAMINGS.iter().find(|naming| naming.dataset == name)
 }

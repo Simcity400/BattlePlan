@@ -1309,6 +1309,9 @@ impl FormedRead {
             }
             rows_out.push((key, held));
         }
+        if let Some(finish) = crate::named::finish_of(name) {
+            finish(&columns, &mut rows_out);
+        }
         let mut table = Table::new(columns);
         for (key, held) in rows_out {
             table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
