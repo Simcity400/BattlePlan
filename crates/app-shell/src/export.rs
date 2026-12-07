@@ -235,7 +235,7 @@ pub fn presented<'f, 'g>(
                 icon: Some(crate::catalogue::icon(&placement.view).art()),
                 country,
                 views: crate::catalogue::switch(&placement.view, display_title),
-                measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None)),
+                measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)),
                 window: crate::catalogue::window_label(&placement.view, &placement.options, placement.time),
                 zoom: placement.zoom,
                 editing,

@@ -8,7 +8,6 @@ use dataset::{COMPOSITION, Facts, Identities, Identity, Names, Registration, Sta
 use native_production::construction;
 use native_production::repairs;
 use native_production::spending;
-use native_production::spending_views;
 use replay_data::rows::{
     ConstructionSpendRow, CountryAppearanceRow, CountryLinkRow, DockyardRepairRateRow, EquipmentDomain, LexicalTokenRow, OutputPurpose, ProductionCountryTotalRow, ProductionCoverageRow,
     ProductionTotalRow, Recorded, RocketProductionOutputRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow,
@@ -540,9 +539,9 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     assert!(got.iter().any(|k| k.ends_with("/t8/conversions")), "one that can keeps them: {got:?}");
     assert!(held(&all, &[]).is_empty(), "Count Conversions is open while any type shown can be converted");
     let rifle = got.iter().find(|k| k.ends_with("/t7")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
-    assert_eq!(held(&all, &[&rifle]), [("refits".to_owned(), spending_views::NO_CONVERSIONS.to_owned())], "drilled into a type that cannot be converted, Count Conversions is held with its reason");
+    assert_eq!(held(&all, &[&rifle]), [("refits".to_owned(), native_production::produced_view::NOTHING_CONVERTS.to_owned())], "drilled into a type that cannot be converted, Count Conversions is held with its reason");
     let only_land = project(view, &options(view, &[country("KRR"), ("scope", OptionValue::Choice(Arc::from("land")))]), &land[&2], &Beside::NONE, 2).unwrap();
-    assert_eq!(held(&only_land, &[]), [("refits".to_owned(), spending_views::NO_CONVERSIONS.to_owned())], "and so is a scope where nothing can be converted");
+    assert_eq!(held(&only_land, &[]), [("refits".to_owned(), native_production::produced_view::NOTHING_CONVERTS.to_owned())], "and so is a scope where nothing can be converted");
     for laid in [&FACTORY_RING, &FACTORY_MOSAIC] {
         let other = project(laid, &options(laid, &[country("KRR")]), &land[&2], &Beside::new(laid.beside(), &sides), 2).unwrap();
         assert_eq!(other.spec.0.whole, all.spec.0.whole, "{}: the same reading in another view", laid.id());
@@ -582,7 +581,7 @@ fn dockyard_spending_holds_new_ships_refits_and_repairs_inside_each_ship_type() 
     assert!(got.iter().any(|k| k.ends_with("/t9/refits")), "a type that can keeps them: {got:?}");
     assert!(held(&model, &[]).is_empty());
     let convoy = got.iter().find(|k| k.ends_with("/t12")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
-    assert_eq!(held(&model, &[&convoy]), [("refits".to_owned(), spending_views::NO_REFITS.to_owned())], "drilled into the convoy, Count Refits is held with its reason");
+    assert_eq!(held(&model, &[&convoy]), [("refits".to_owned(), native_production::produced_view::NOTHING_REFITS.to_owned())], "drilled into the convoy, Count Refits is held with its reason");
     let skiff = got.iter().find(|k| k.ends_with("/t9")).unwrap().replace('/', &widget_breakdown::PATH.to_string());
     assert!(held(&model, &[&skiff]).is_empty(), "drilled into a type that can be refit, it is open");
 }

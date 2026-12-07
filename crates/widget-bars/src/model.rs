@@ -83,6 +83,8 @@ pub struct BarsSpec {
     pub order: Option<Head>,
     pub foot: Option<Arc<str>>,
     pub balance: bool,
+    pub drill: Option<widget_core::Drillable>,
+    pub total: Option<widget_core::frame::Total>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -530,6 +532,8 @@ impl BarsBuilder {
                 order: None,
                 foot: None,
                 balance: false,
+                drill: None,
+                total: None,
             },
             table: Table::new(columns),
             error: None,
@@ -1024,6 +1028,8 @@ impl Codec for BarsSpec {
         w.opt(&self.order, |w, h| w.u8(tag_of(HEADS, h)));
         w.opt(&self.foot, |w, s| w.str(s));
         w.bool(self.balance);
+        w.opt(&self.drill, |w, d| d.encode(w));
+        w.opt(&self.total, |w, t| t.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1056,6 +1062,8 @@ impl Codec for BarsSpec {
         let order = r.opt(|r| of_tag(HEADS, r.u8()?))?;
         let foot = r.opt(Reader::str)?;
         let balance = r.bool()?;
+        let drill = r.opt(widget_core::Drillable::decode)?;
+        let total = r.opt(widget_core::frame::Total::decode)?;
         Ok(BarsSpec {
             form,
             axis,
@@ -1084,6 +1092,8 @@ impl Codec for BarsSpec {
             order,
             foot,
             balance,
+            drill,
+            total,
         })
     }
 }

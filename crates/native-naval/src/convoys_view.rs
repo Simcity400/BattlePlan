@@ -5,28 +5,26 @@ use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use dataset::rows::reason as make_reason;
 use views::common::COUNTRY;
 use views::series::{self, Labels, VARIES};
-use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
+use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
 use widget_core::model::series::flag;
 use widget_core::model::{Cell, LogDelta, Row, RowKey, Valid};
 use widget_core::{Bound, Fixed, Format, Reason, TextValue, Value};
 use widget_heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
+use crate::sea_regions::{PICKED_SEA_REGIONS, SEA_CHOICES, SEA_REGIONS, picked, sea_region_label};
 use crate::convoys::{
     COL_NAME, COL_REGION, CONVOYS, PERCENT_DECIMALS, TRAFFIC_UNKNOWN_REGION, UNSCALED, WORLD_TRAFFIC_UNKNOWN_KEY, partial_region_name, series_key, split_series_key,
-};
-
-pub const TOP_REGIONS: OptionSpec = OptionSpec {
-    name: "top",
-    label: "Most Active Regions Shown",
-    kind: OptionKind::Count { min: 1, max: 1_500, default: Some(7) },
 };
 
 pub const READS: &[ViewRead] = &[
     ViewRead { dataset: &CONVOYS, params: &[] },
     views::series::HOLDERS,
     ViewRead { dataset: &CONVOYS, params: &[] },
+    ViewRead { dataset: &SEA_REGIONS, params: &[] },
 ];
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, TOP_REGIONS];
+pub const LANE_ORDER: OptionSpec = views::lanes::order(&SEA_CHOICES);
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::chart::WINDOW, views::chart::LEGEND];
+const UNNAMED_REGION: u32 = 0;
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its convoy health";
 
 const NO_HOLDERS: &str = "This view reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
@@ -37,8 +35,6 @@ const REGION_NAME_ABSENT: &str = "This sea region is not in naval.convoys at the
 const REHELD: &str = "The chosen country changes slot at this hour, so the lanes are projected again";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const TRAFFIC_CHANGED: &str = "Traffic proof status changed at this hour, so the lanes are projected again";
-const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
-const REORDERED: &str = "Lane order changed at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
 
 fn reason(text: &str) -> Reason {
@@ -46,7 +42,7 @@ fn reason(text: &str) -> Reason {
 }
 
 fn efficiency_scale() -> Scale {
-    Scale::sequential(Format::RecordedPercent).fixed(Fixed::ZERO, Fixed::integer(100))
+    Scale::status(Format::RecordedPercent).fixed(Fixed::ZERO, Fixed::integer(100))
 }
 
 fn known_tile(v: i64) -> Tile {
@@ -189,17 +185,6 @@ impl Lane {
 
     fn active_at_end(&self) -> bool {
         self.runs.last().is_some_and(|(_, end, _)| end.is_none())
-    }
-
-    fn terminal_efficiency(&self) -> Option<Fixed> {
-        let (_, end, tile) = self.runs.last()?;
-        if end.is_some() {
-            return None;
-        }
-        match tile {
-            Tile::Level(value) => value.measured(),
-            _ => None,
-        }
     }
 
     fn latest_hour(&self, hour: i32) -> i32 {
@@ -368,34 +353,24 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     lanes.retain(|_, lane| !lane.runs.is_empty());
 
-    let mut ordered: Vec<u32> = lanes.keys().copied().collect();
-    ordered.sort_by(|a, b| {
-        let la = &lanes[a];
-        let lb = &lanes[b];
-        lb.active_at_end()
-            .cmp(&la.active_at_end())
-            .then_with(|| match (la.terminal_efficiency(), lb.terminal_efficiency()) {
-                (Some(ea), Some(eb)) => ea.cmp(&eb),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            })
-            .then_with(|| lb.latest_hour(hour).cmp(&la.latest_hour(hour)))
-            .then_with(|| a.cmp(b))
-    });
-    if let Some(top) = options.count(TOP_REGIONS.name) {
-        ordered.truncate(top as usize);
-    }
+    let picks: Vec<String> = picked(options).iter().map(u32::to_string).collect();
+    let defaults = lanes
+        .iter()
+        .filter(|(region, _)| **region != UNNAMED_REGION)
+        .map(|(region, lane)| views::lanes::Seen { key: region.to_string(), active: lane.active_at_end(), latest: lane.latest_hour(hour) })
+        .collect();
+    let ordered: Vec<u32> = views::lanes::arrange(&views::lanes::manual(options), &picks, defaults).iter().filter_map(|key| key.parse().ok()).collect();
 
     let (names, missing_name_why) = region_names(beside);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), efficiency_scale());
+    b.legend(views::chart::legend_at(options));
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {
         let key = region.to_string();
-        let label = names.get(&region).cloned().unwrap_or_else(|| partial_region_name(region, &missing_name_why));
+        let label = names.get(&region).cloned().or_else(|| sea_region_label(beside, region)).unwrap_or_else(|| partial_region_name(region, &missing_name_why));
         b.lane(&key, LaneHead::new(label));
         if let Some(lane) = lanes.get_mut(&region) {
             runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, region, end, tile)));
@@ -427,6 +402,8 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     let Some(viewer_slot) = tenancy.stints(country, hour, hour).first().and_then(|(slot, ..)| u32::try_from(*slot).ok()) else {
         return Err(REHELD.to_owned());
     };
+    let picks = picked(options);
+    let manual = !views::lanes::manual(options).is_empty();
     let through = slice.through.max(hour);
     let held = &model.spec.0;
     let spec = (held.end != through || (hour > base && held.gaps.last().is_some_and(|g| g.last == base))).then(|| {
@@ -468,19 +445,19 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 return Err(TRAFFIC_CHANGED.to_owned());
             }
             let lane = RowKey::new(region.to_string());
+            let now = held_tile(held);
             if model.lanes.position(&lane).is_none() {
-                return Err(NEW_LANE.to_owned());
+                if now.is_none() || !picks.is_empty() || region == UNNAMED_REGION {
+                    continue;
+                }
+                return views::lanes::in_place(model, project(options, slice, beside, hour)?, manual);
             }
-            let now = match held_tile(held) {
-                Some(tile) => tile,
-                None => return Err(TRAFFIC_CHANGED.to_owned()),
-            };
             let was = match open.get(&lane) {
                 Some(Open::Held(_, run)) => Some(&run.tile),
                 Some(Open::Added(i)) => runs.appended[*i].cells.first().map(|run| &run.tile),
                 None => None,
             };
-            if was == Some(&now) {
+            if was == now.as_ref() {
                 continue;
             }
             match open.remove(&lane) {
@@ -492,53 +469,14 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
                 }
                 None => {}
             }
-            open.insert(lane.clone(), Open::Added(runs.appended.len()));
-            runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile: now }]));
+            if let Some(tile) = now {
+                open.insert(lane.clone(), Open::Added(runs.appended.len()));
+                runs.appended.push(Row::new(Run::key(&lane, *at), vec![Run { lane, start: *at, end: None, tile }]));
+            }
         }
     }
     let delta = LanesDelta { hour: (hour != base).then_some(hour), spec, runs, ..LanesDelta::default() };
-    model.apply(&delta).map_err(|e| e.to_string())?;
-    let mut prev_rank: Option<(bool, Option<Fixed>, i32, u32)> = None;
-    let mut last_run: HashMap<&str, &Run> = HashMap::new();
-    for row in model.runs.rows() {
-        if let Some(run) = row.cells.first() {
-            last_run.insert(run.lane.as_str(), run);
-        }
-    }
-    for row in model.lanes.rows() {
-        let region_id = row.key.as_str().parse::<u32>().unwrap_or(u32::MAX);
-        let rank = match last_run.get(row.key.as_str()) {
-            Some(run) if run.end.is_none() => (
-                true,
-                match &run.tile {
-                    Tile::Level(v) => v.measured(),
-                    _ => None,
-                },
-                hour,
-                region_id,
-            ),
-            Some(run) => (false, None, run.end.unwrap_or(hour), region_id),
-            None => (false, None, i32::MIN, region_id),
-        };
-        if let Some((pa, pe, ph, pr)) = prev_rank {
-            let ordering = rank
-                .0
-                .cmp(&pa)
-                .then_with(|| match (pe, rank.1) {
-                    (Some(ea), Some(eb)) => ea.cmp(&eb),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                })
-                .then_with(|| rank.2.cmp(&ph))
-                .then_with(|| pr.cmp(&rank.3));
-            if ordering == std::cmp::Ordering::Greater {
-                return Err(REORDERED.to_owned());
-            }
-        }
-        prev_rank = Some(rank);
-    }
-    Ok(())
+    model.apply(&delta).map_err(|e| e.to_string())
 }
 
 pub static CONVOY_HEALTH: View = View {
@@ -551,7 +489,7 @@ pub static CONVOY_HEALTH: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE_PROMPT }),
-    program: Program::HeatLanes(Stepping { project, step, trailing: |_| None }),
+    program: Program::HeatLanes(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
 #[cfg(test)]
@@ -729,7 +667,11 @@ mod tests {
 
         let gains_72 = played.extend(&mut source, 72);
         let slice_72 = played.slice(72);
-        assert!(step(&options, &slice_72, &beside, &mut stepped, &gains_72, 72).is_err());
+        let before: Vec<String> = stepped.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
+        step(&options, &slice_72, &beside, &mut stepped, &gains_72, 72).unwrap();
+        let after: Vec<String> = stepped.lanes.rows().iter().map(|r| r.key.as_str().to_owned()).collect();
+        assert!(after.ends_with(&before), "while playing the lanes keep their places, a newly active region entering at the top: {before:?} then {after:?}");
+        assert_eq!(stepped.runs, project(&options, &slice_72, &beside, 72).unwrap().runs, "and the readings match a fresh projection");
 
         let has_missing_r11 = fresh_71.runs.rows().any(|row| {
             row.cells.first().is_some_and(|run| {

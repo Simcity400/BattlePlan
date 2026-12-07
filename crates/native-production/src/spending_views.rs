@@ -25,8 +25,6 @@ pub const SCOPE: OptionSpec = OptionSpec {
 };
 pub const COUNT_CONVERSIONS: OptionSpec = OptionSpec { name: "refits", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
 pub const COUNT_REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refits", kind: OptionKind::Toggle { default: true } };
-pub const NO_REFITS: &str = "No Refittable Equipment";
-pub const NO_CONVERSIONS: &str = "No Convertible Equipment";
 
 pub(crate) const FACTORY_CHOOSE: &str = "Choose a country to see its military factory spending.";
 pub(crate) const DOCKYARD_CHOOSE: &str = "Choose a country to see its dockyard spending.";
@@ -534,7 +532,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), if whole.measured().is_some() { whole_of(&parts, &first) } else { whole });
     out.parts = parts;
     out.details = details;
-    out.holds = vec![hold(&COUNT_CONVERSIONS, NO_CONVERSIONS, open)];
+    out.holds = vec![hold(&COUNT_CONVERSIONS, crate::produced_view::NOTHING_CONVERTS, open)];
     let basis = format!("{}:{scope}:{count}", options.country(COUNTRY.name).unwrap_or(""));
     breakdown::build(&FACTORY, &Setup { form, basis: &basis, hierarchy: scope }, options, out, hour)
 }
@@ -571,7 +569,7 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, &built));
     out.parts = parts;
     out.details = details;
-    out.holds = vec![hold(&COUNT_REFITS, NO_REFITS, open)];
+    out.holds = vec![hold(&COUNT_REFITS, crate::produced_view::NOTHING_REFITS, open)];
     let basis = format!("{tag}:{count}");
     breakdown::build(&DOCKYARD, &Setup { form, basis: &basis, hierarchy: "type" }, options, out, hour)
 }

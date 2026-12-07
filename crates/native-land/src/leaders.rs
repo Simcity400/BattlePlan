@@ -8,7 +8,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
-use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
+use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, Recorded, TableId, UnitLeaderRow, portrait_entry};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
@@ -42,7 +42,7 @@ pub const COLUMNS: [ColumnSpec; 14] = [PARENT, NAME, ART, RANK, COUNTRY, FLAG, T
 
 pub static LEADERS: Descriptor = Descriptor {
     name: "land.leaders",
-    version: 5,
+    version: 6,
     title: "Commanders by country",
     shape: Shape::Table,
     key: "A commander's row is keyed by its recorded leader reference; each trait it holds is a row keyed by that reference and the trait's place in its list, with the commander's key as its parent. One commander row for every army (or navy) leader of a country the recording names, that is not a captured army leader and whose visibility needs no scripted condition",
@@ -53,7 +53,7 @@ pub static LEADERS: Descriptor = Descriptor {
     missing: "Battle counts are not in this table: they run across loads, and land.leader-career carries them. A skill, name or rank the recording does not hold is not recorded with its reason, never zero; a commander whose visibility depends on a scripted condition, or whose country no slot holds, is withheld and counted as not placed; the hour is refused, naming why, while UnitLeaders is not complete or who holds each tag is not known",
 };
 
-const LEADER_FIELDS: [&str; 13] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visibility_choice", "template_visibility"];
+pub(crate) const LEADER_FIELDS: [&str; 12] = ["owner", "kind", "category", "captured", "character_id", "skill_valid", "skill_level", "components[0]", "components[1]", "components[2]", "components[3]", "visible_state"];
 const BATTLE_FIELDS: [&str; 3] = ["fought", "won", "lost"];
 const TRAIT_DATE_FIELDS: [&str; 4] = ["first_hour", "first_class", "gained_hour", "spelling"];
 
@@ -119,6 +119,24 @@ pub struct Leader {
     pub skill: Option<i64>,
     pub components: [i64; 4],
     pub scripted: bool,
+}
+
+pub(crate) fn read_leader(table: &In<'_>, fields: &[usize; 12], slot: u32) -> Leader {
+    let n = |at: usize| table.number(fields[at], slot).unwrap_or(0);
+    let shown_unconditionally = matches!(
+        table.opaque::<Recorded<Option<u8>>>(fields[11], slot),
+        Some(Ok(Recorded::Value(Some(UnitLeaderRow::NO_ROLE | UnitLeaderRow::EMPTY_VISIBLE))))
+    );
+    Leader {
+        owner: u32::try_from(n(0)).unwrap_or(0),
+        kind: u8::try_from(n(1)).unwrap_or(0),
+        category: i32::try_from(n(2)).unwrap_or(-1),
+        captured: n(3) != 0,
+        character: u32::try_from(n(4)).unwrap_or(0),
+        skill: (n(5) != 0).then(|| n(6)),
+        components: [n(7), n(8), n(9), n(10)],
+        scripted: !shown_unconditionally,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,7 +273,7 @@ pub struct Leaders {
     withheld: BTreeMap<u64, Standing>,
     skill_icons: [Option<Art>; 5],
     skills_written: bool,
-    fields: [usize; 13],
+    fields: [usize; 12],
     character: usize,
     token: usize,
     portraits: usize,
@@ -306,17 +324,7 @@ impl Leaders {
     }
 
     fn read(&self, table: &In<'_>, slot: u32) -> Leader {
-        let n = |at: usize| table.number(self.fields[at], slot).unwrap_or(0);
-        Leader {
-            owner: u32::try_from(n(0)).unwrap_or(0),
-            kind: u8::try_from(n(1)).unwrap_or(0),
-            category: i32::try_from(n(2)).unwrap_or(-1),
-            captured: n(3) != 0,
-            character: u32::try_from(n(4)).unwrap_or(0),
-            skill: (n(5) != 0).then(|| n(6)),
-            components: [n(7), n(8), n(9), n(10)],
-            scripted: n(11) != 0 || n(12) != 0,
-        }
+        read_leader(table, &self.fields, slot)
     }
 
     fn absorb_trait_dates(&mut self, dates: &In<'_>, dirty: &mut BTreeSet<u64>) {

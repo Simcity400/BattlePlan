@@ -32,3 +32,9 @@ Authenticate the embedded manager against its faction before trusting the theatr
 Walk the theatre's native stride and keep hidden tags sorted by canonical slot. Inspect every header during sizing, and check list contents when copying that row. Test fixtures cover inline and heap names including unreadable heap terminators, an empty theatre list, an empty set of regions or countries and a split commander reference whose id word alone is zero.
 
 [Faction theatre reader](../../crates/engine-land-inputs/src/cfaction_theater_manager.rs)
+
+## Name member upgrades as the faction screen does
+
+A member account records each upgrade's group by the group's `upgrade_type`, so a group is found by its key or, failing that, by the one group declaring that type. An upgrade's own `name` overrides its group's, and an upgrade without one shows the name of the group that lists it.
+
+[Faction upgrades](../../crates/content-reader-politics/src/faction_upgrades.rs)
