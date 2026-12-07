@@ -1043,6 +1043,11 @@ pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By"
 const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }];
 
 pub const TITLE: &str = "Casualties Breakdown";
+pub const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
+
+pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    (kind == BASE.kind && option == SPLIT_BY.name && choice == Some("war") && chosen(MEASURE.name).as_deref() == Some("dealt")).then_some(RECORDED_BY_ENEMY_ONLY)
+}
 pub const CASUALTIES: &str = "Casualties";
 pub const TAKEN_FROM: &str = "Taken From";
 pub const DEALT_TO: &str = "Dealt To";
