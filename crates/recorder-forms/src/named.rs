@@ -546,8 +546,7 @@ impl Columns {
 
 pub fn vacant(part: &str, hour: i32, identities: &Identities) -> bool {
     let Some((tag, rest)) = part.split_once('#').filter(|(tag, _)| !tag.is_empty()) else { return false };
-    let at = rest.split_once('@').and_then(|(_, last)| last.split_once('.').map_or(last, |(last, _)| last).parse::<i32>().ok()).unwrap_or(hour);
-    !identities.holds_country(tag, at)
+    !rest.contains('@') && !identities.holds_country(tag, hour)
 }
 
 pub fn named(part: &str, hour: i32, asked: i32, slots: bool, identities: &Identities, shared: Option<&dyn Shared>) -> Result<[Cell; 3], String> {
@@ -611,7 +610,7 @@ mod tests {
         identities.push("D06", 50, Identity::unknown("D06", "a dynamic country"));
         assert!(vacant("D06#370", 40, &identities), "the placeholder at the hour asked holds no country");
         assert!(!vacant("D06#370", 100, &identities), "the dynamic country the game made there is a country");
-        assert!(vacant("D06#370@40", 100, &identities), "a departed key is judged at its last hour");
+        assert!(!vacant("D06#370@40", 100, &identities), "a departed row keeps its recorded totals, whatever tag an older form gave it");
         assert!(!vacant("ZZA#3", 100, &identities) && !vacant("#3", 100, &identities) && !vacant("no country", 100, &identities), "anything else is left to naming");
     }
 }
