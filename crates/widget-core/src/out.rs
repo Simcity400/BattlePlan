@@ -238,6 +238,7 @@ pub struct Picture<T> {
     pub stacks: Vec<Stack>,
     pub layers: HashMap<Key, f32>,
     pub painted: Vec<Vec<(Key, f32)>>,
+    pub glide: Option<f32>,
     pub wants: Wants,
     pub hour: Option<i32>,
     pub members: HashSet<Key>,
@@ -273,6 +274,7 @@ impl<T> Default for Picture<T> {
             stacks: Vec::new(),
             layers: HashMap::new(),
             painted: Vec::new(),
+            glide: None,
             wants: Wants::default(),
             members: HashSet::new(),
             hour: None,
@@ -300,6 +302,7 @@ enum Declaration {
     Projection(Projection),
     Stack(Stack),
     Layered(Vec<(Key, f32)>),
+    Glide(f32),
     Art(Arc<str>, ArtSize),
     Wake(u32),
     Clock(i32),
@@ -326,6 +329,7 @@ impl<T> Picture<T> {
             Declaration::Projection(p) => self.projections.push(Projection { opacity: p.opacity * dim, ..p }),
             Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
             Declaration::Layered(rows) => self.painted.push(rows),
+            Declaration::Glide(seconds) => self.glide = Some(self.glide.map_or(seconds, |s| s.max(seconds))),
             Declaration::Art(handle, size) => {
                 if !self.wants.art.iter().any(|(held, at)| *held == handle && *at == size) {
                     self.wants.art.push((handle, size));
@@ -493,6 +497,7 @@ impl<T: Hash + Clone> Out<T> {
         p.stacks.clear();
         p.layers.clear();
         p.painted.clear();
+        p.glide = None;
         p.wants.art.clear();
         p.members.clear();
         p.wants.wake_ms = None;
@@ -667,6 +672,10 @@ impl<T: Hash + Clone> Out<T> {
         let slot = self.b.slot(slide.key, transform);
         self.b.set_slot(slot);
         slot
+    }
+
+    pub fn glide(&mut self, seconds: f32) {
+        self.record(Declaration::Glide(seconds));
     }
 
     pub fn members(&mut self, members: impl IntoIterator<Item = Key>) {

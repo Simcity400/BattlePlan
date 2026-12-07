@@ -80,7 +80,8 @@ pub struct Read {
 
 pub use dataset::rows::Population;
 
-pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories")];
+pub const HEADER_ROWS: &[(&str, &str)] = &[("categories", "Categories"), ("leader", "Commanders"), ("faction", "Factions")];
+pub const COUNTRY_FOLLOWING_ROWS: &[&str] = &["faction"];
 pub const LANE_ROWS: &str = "Regions";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -307,9 +308,13 @@ impl View {
     }
 
     pub fn header_rows(&self) -> Option<(&'static OptionSpec, &'static str)> {
-        let listed = self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_))).map(|(_, many)| (spec, *many)));
+        let listed = self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_) | OptionKind::Row(_))).map(|(_, many)| (spec, *many)));
         let regions = || (self.family == Family::HeatLanes).then(|| self.options.iter().find(|spec| spec.name == widget_heat::PICKS && matches!(spec.kind, OptionKind::Rows(_))).map(|spec| (spec, LANE_ROWS))).flatten();
         listed.or_else(regions)
+    }
+
+    pub fn header_replaces_country(&self) -> bool {
+        self.header_rows().is_some_and(|(spec, _)| COUNTRY_FOLLOWING_ROWS.contains(&spec.name))
     }
 
     pub fn ranked(&self) -> bool {

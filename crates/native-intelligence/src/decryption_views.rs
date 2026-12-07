@@ -128,8 +128,8 @@ fn note_of(status: &TextValue, amount: &Value, threshold: &Value, bonus_days: &V
         && let Some(days) = bonus_days.measured()
     {
         let n = days.trunc();
-        let word = if n == 1 { "day" } else { "days" };
-        if let Ok(text) = Text::new(format!("{n} bonus {word}")) {
+        let word = if n == 1 { "Day" } else { "Days" };
+        if let Ok(text) = Text::new(format!("{n} Bonus {word}")) {
             return Some(TextValue::Known(text));
         }
     }
