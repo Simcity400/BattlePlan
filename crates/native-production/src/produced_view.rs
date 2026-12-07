@@ -459,8 +459,8 @@ fn with_hover_facts(table: Table, r: &Read2<'_>, w: &Widget) -> Table {
             Column::new("other", other_unit).format(Format::Integer),
             Column::new("per-unit", AVERAGE_COST).format(Format::Number(NumberFormat::new(2))),
             Column::new("main", MAIN_DESIGN),
-            Column::new(SAID, SAID),
-            Column::new(BESIDE, BESIDE),
+            Column::new(SAID, "Readout"),
+            Column::new(BESIDE, "Readout Note"),
         ]);
     }
     let mut out = Table::new(columns);
