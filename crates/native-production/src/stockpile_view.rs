@@ -2,10 +2,10 @@ use dataset::State;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Format, Reason, TextValue, Value};
-use widget_table::{Kind, TableBuilder, TableModel, TipLine, Who};
-use widget_time_chart::TimeChartModel;
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Direction, Format, Reason, TextValue, Value};
+use widget_models::table::{Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_models::time_chart::TimeChartModel;
 
 use crate::organisations::filter_country_rows;
 use crate::stockpile::{ABSENT, BALANCE, NEED, PRODUCED, STOCKPILE, STORED};

@@ -5,10 +5,10 @@ use dataset::stream_replay::HistoryReplay;
 use views::common::COUNTRY;
 use views::series::Labels;
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Slice, Stepping, View};
-use widget_core::date::format_day;
-use widget_core::model::Valid;
-use widget_core::{Direction, Fixed, Format, Text, TextValue, Value};
-use widget_table::{TableBuilder, TableModel, Who};
+use widget_data::date::format_day;
+use widget_data::model::Valid;
+use widget_data::{Direction, Fixed, Format, Text, TextValue, Value};
+use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::active_research_view::FOLDERS_OPTION;
 use crate::history::{TECHNOLOGIES, lane_slot_index, run_tech_id, spot, Spot};
@@ -113,7 +113,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         if let Some(folder) = folders.get(&r.tech).and_then(|f| f.name.clone()) {
             named = named.sub(folder);
         }
-        if let Some(paint) = paint.filter(|p| !matches!(p, widget_core::model::Paint::Role(_))) {
+        if let Some(paint) = paint.filter(|p| !matches!(p, widget_data::model::Paint::Role(_))) {
             named = named.paint(paint);
         }
         let shown = match r.completed {

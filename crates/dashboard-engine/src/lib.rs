@@ -1,35 +1,13 @@
-pub mod cadence;
-pub mod core;
-pub mod facts;
-pub mod given;
+pub mod cadence {
+    pub use dashboard_live::cadence::*;
+}
+pub use dashboard_live::{core, facts, given, live, on_reader, reader_windows, retire, store, walked, windows};
 pub mod hosted;
-pub mod live;
-mod on_reader;
-mod reader_windows;
 pub mod page;
-pub mod retire;
-pub mod store;
-pub mod walked;
-mod windows;
 
 pub use cadence::{Cadence, Clock, STRIDES, cadence, on_grid, stride};
 pub use core::{Content, Decision, Delivered, Delivery, Engine, Exact, Found, Frame, Missing, PINNED_OUTSIDE, Pose, Posed, Reading, Request, SourceId, TimeBind, UNPOSED, Wanted};
-pub use hosted::{At, BuiltProgram, Detached, Hosted, Measure, Model, Presentation, Projection, Shown, Spawn, Steps, Work, model, projector};
+pub use hosted::{Detached, Hosted, Measure, Presentation, Shown, Spawn, Work, projector};
 pub use live::{Answer, Ask, Counts, Coverage, Generation, Live, OnReader, Question, Refusal, Reply, Standing, WindowAnswer, WindowAsk};
 pub use page::{ExactState, FrameStats, Handled, Input, ONE_SOURCE_TWO_HOURS, Outstanding, Page, PageFrame, Participant, Placement, Pool, Rejected, scope};
 pub use store::{Read, shift_for, window_at};
-
-#[cfg(test)]
-mod machine_tests;
-#[cfg(test)]
-mod review2_tests;
-#[cfg(test)]
-mod review3_tests;
-#[cfg(test)]
-mod review_tests;
-#[cfg(test)]
-mod stream_tests;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod windows_tests;

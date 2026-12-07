@@ -16,10 +16,10 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, View};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
-use widget_core::date::format_date_time;
-use widget_table::{FlagList, TableCell, TipFigure};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Bound, Fixed, Reason, Text, TextValue, Value};
+use widget_data::date::format_date_time;
+use widget_models::table::{FlagList, TableCell, TipFigure};
 
 
 fn known(text: &str) -> TextValue {

@@ -10,8 +10,8 @@ use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use replay_data::rows::{ConstructionProjectRow as P, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
     name: "production.construction-log",

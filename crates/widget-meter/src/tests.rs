@@ -569,6 +569,7 @@ fn one_meter_is_placed_and_drawn_inside_the_span_it_is_given() {
 }
 
 fn panel(size: (f32, f32)) -> Panel<Meters> {
+    widget_frame::install();
     let mut p = Panel::new(frame(), subject(), size);
     p.set_body(Body::Picture);
     p

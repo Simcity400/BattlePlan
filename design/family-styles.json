@@ -56,62 +56,96 @@
   "menuHoverBand": "lens-hover-glow",
   "chipInk": {
    "role": "text-primary",
-   "on": ["panel", "chipBand", "chipHoverBand"]
+   "on": [
+    "panel",
+    "chipBand",
+    "chipHoverBand"
+   ]
   },
   "chipHeldInk": {
    "role": "text-primary",
-   "on": ["chipHoverBand"]
+   "on": [
+    "chipHoverBand"
+   ]
   },
   "viewMenuInk": {
    "role": "text-primary",
-   "on": ["chipBand", "chipHoverBand"]
+   "on": [
+    "chipBand",
+    "chipHoverBand"
+   ]
   },
   "viewMenuRadius": "radius-round",
   "gripMark": "text-secondary",
   "menuMark": "text-secondary",
   "menuHoverMark": {
    "role": "text-primary",
-   "on": ["menuHoverBand"]
+   "on": [
+    "menuHoverBand"
+   ]
   },
   "chevronMark": {
    "role": "text-secondary",
-   "on": ["chipBand", "chipHoverBand"]
+   "on": [
+    "chipBand",
+    "chipHoverBand"
+   ]
   },
   "liveMark": {
    "role": "accent",
-   "on": ["chipBand"]
+   "on": [
+    "chipBand"
+   ]
   },
   "liveHoverMark": {
    "role": "accent-ink",
-   "on": ["chipHoverBand"]
+   "on": [
+    "chipHoverBand"
+   ]
   },
   "spinnerMark": {
    "role": "text-secondary",
-   "on": ["chipBand", "chipHoverBand"]
+   "on": [
+    "chipBand",
+    "chipHoverBand"
+   ]
   },
   "statePlate": "glass-panel-flat",
   "stateLabelInk": "text-secondary",
   "stateTitleInk": {
    "role": "text-primary",
-   "on": ["panel", "statePlate"]
+   "on": [
+    "panel",
+    "statePlate"
+   ]
   },
   "stateQuietTitleInk": {
    "role": "text-primary",
-   "on": ["panel", "statePlate"]
+   "on": [
+    "panel",
+    "statePlate"
+   ]
   },
   "stateDetailInk": {
    "role": "text-secondary",
-   "on": ["panel", "statePlate"]
+   "on": [
+    "panel",
+    "statePlate"
+   ]
   },
   "stateButtonBand": "fill-control",
   "stateButtonInk": {
    "role": "text-primary",
-   "on": ["stateButtonBand"]
+   "on": [
+    "stateButtonBand"
+   ]
   },
   "statePrimaryButtonBand": "accent",
   "statePrimaryButtonInk": {
    "role": "text-on-accent",
-   "on": ["statePrimaryButtonBand"]
+   "on": [
+    "statePrimaryButtonBand"
+   ]
   },
   "stateWarningBand": {
    "role": "warning",
@@ -119,7 +153,9 @@
   },
   "stateWarningMark": {
    "role": "warning",
-   "on": ["stateWarningBand"]
+   "on": [
+    "stateWarningBand"
+   ]
   },
   "stateFailureBand": {
    "role": "negative",
@@ -127,12 +163,16 @@
   },
   "stateFailureMark": {
    "role": "negative",
-   "on": ["stateFailureBand"]
+   "on": [
+    "stateFailureBand"
+   ]
   },
   "stateInfoBand": "fill-control-hover",
   "stateInfoMark": {
    "role": "text-secondary",
-   "on": ["stateInfoBand"]
+   "on": [
+    "stateInfoBand"
+   ]
   },
   "busyMark": "text-secondary",
   "artEdge": "glass-edge",
@@ -152,7 +192,9 @@
   "gripHeight": 30,
   "gripHoverMark": {
    "role": "text-primary",
-   "on": ["gripHoverBand"]
+   "on": [
+    "gripHoverBand"
+   ]
   },
   "timeFont": "type-data",
   "chipRadius": "radius-round",
@@ -179,7 +221,10 @@
   "pinnedDotStroke": 1.5,
   "timeMark": {
    "role": "text-secondary",
-   "on": ["chipBand", "chipHoverBand"]
+   "on": [
+    "chipBand",
+    "chipHoverBand"
+   ]
   },
   "livePulseInset": 5,
   "livePulseOpacity": 0.35,
@@ -195,7 +240,11 @@
   "fitSlack": 0.5,
   "crumbFont": "type-label",
   "crumbInk": "text-secondary",
-  "crumbQuietInk": "text-tertiary"
+  "crumbQuietInk": "text-tertiary",
+  "showIcon": true,
+  "showHeaderRule": true,
+  "showLivePulse": true,
+  "controlsOrder": "country-view-time"
  },
  "legend": {
   "rowHeight": 22,
@@ -322,14 +371,22 @@
   "rankFont": "type-micro",
   "rankInk": {
    "role": "text-tertiary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "groupFont": "type-label",
   "noteFont": "type-label",
   "missingFont": "type-label",
   "missingInk": {
    "role": "missing",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "primaryInk": {
    "role": "text-primary",
@@ -382,19 +439,35 @@
   "warningInk": "text-warning",
   "accentMark": {
    "role": "accent",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "positiveMark": {
    "role": "positive",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "negativeMark": {
    "role": "negative",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "measureMark": {
    "role": "data-measure",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "behindBarBand": {
    "role": "accent",
@@ -402,22 +475,37 @@
   },
   "tertiaryMark": {
    "role": "text-tertiary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "chevronMark": {
    "role": "text-secondary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "controlBand": "fill-control",
   "controlHoverBand": "fill-control-hover",
   "actionInk": {
    "role": "text-primary",
-   "on": ["controlBand", "controlHoverBand"]
+   "on": [
+    "controlBand",
+    "controlHoverBand"
+   ]
   },
   "figureSampleCount": 8,
   "trackGround": "bar-track",
   "axisRule": "axis",
-  "skeletonGround": "fill-control-hover"
+  "skeletonGround": "fill-control-hover",
+  "showBehindBars": true,
+  "showDividers": true,
+  "showHeadRule": true,
+  "showRankCues": true
  },
  "timeChart": {
   "yAxisWidth": 44,
@@ -475,10 +563,29 @@
   "dayAxisCount": 62,
   "monthAxisCount": 730,
   "quarterCount": 3,
-  "dayStepRatios": [1, 2, 3, 5, 7, 14],
-  "yearStepRatios": [1, 2, 5, 10, 20, 50],
-  "logStepRatios": [1, 2, 5],
-  "historyChunkCount": 16, "sparsePointCount": 256,
+  "dayStepRatios": [
+   1,
+   2,
+   3,
+   5,
+   7,
+   14
+  ],
+  "yearStepRatios": [
+   1,
+   2,
+   5,
+   10,
+   20,
+   50
+  ],
+  "logStepRatios": [
+   1,
+   2,
+   5
+  ],
+  "historyChunkCount": 16,
+  "sparsePointCount": 256,
   "wheelZoomRatio": 1.25,
   "minZoomCount": 24,
   "dimOpacity": 0.3,
@@ -513,12 +620,16 @@
   "dateChipPlate": "fill-control",
   "dateChipInk": {
    "role": "text-primary",
-   "on": ["dateChipPlate"]
+   "on": [
+    "dateChipPlate"
+   ]
   },
   "hoverChipPlate": "text-primary",
   "hoverChipInk": {
    "role": "mark-ring",
-   "on": ["hoverChipPlate"]
+   "on": [
+    "hoverChipPlate"
+   ]
   },
   "bandOpacity": 0.07,
   "bandAltOpacity": 0.035,
@@ -578,7 +689,10 @@
   "ruleStroke": 1,
   "ruleLabelGap": 4,
   "fillInkDark": "fill-ink-dark",
-  "fillInkLight": "fill-ink-light"
+  "fillInkLight": "fill-ink-light",
+  "showGrid": true,
+  "showEndDots": true,
+  "showEndLabels": true
  },
  "bars": {
   "padX": 12,
@@ -611,15 +725,27 @@
   "rankFont": "type-micro",
   "rankInk": {
    "role": "text-tertiary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "rankUpMark": {
    "role": "positive",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "rankDownMark": {
    "role": "negative",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "liftPlate": "glass-panel-flat",
   "liftShadow": "elevation-lifted-row",
@@ -687,11 +813,15 @@
   "headFont": "type-label-strong",
   "headInk": {
    "role": "text-tertiary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "sortedHeadInk": {
    "role": "text-primary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "headRule": "hairline-strong",
   "footHeight": 22,
@@ -716,7 +846,11 @@
   "swatchGap": 6,
   "positiveInk": {
    "role": "text-positive",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "pairedOutline": 1,
   "splitNarrowBelow": 520,
@@ -752,11 +886,19 @@
   "netGap": 10,
   "surplusMark": {
    "role": "state-good",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "shortageMark": {
    "role": "state-bad",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "artSize": 16,
   "netArtSize": 18,
@@ -766,33 +908,61 @@
   "selectedBand": "row-selected",
   "primaryInk": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "secondaryInk": {
    "role": "text-secondary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "negativeInk": {
    "role": "text-negative",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "missingInk": "missing",
   "measureMark": {
    "role": "data-measure",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "negativeMark": {
    "role": "negative",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "needMark": {
    "role": "negative",
-   "on": ["panel", "hoverBand", "selectedBand"],
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ],
    "opacity": "needFillOpacity"
   },
   "missingMark": {
    "role": "missing",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "trackGround": "bar-track",
   "rowRule": "hairline",
@@ -800,7 +970,11 @@
   "netBaseline": "axis",
   "pairedDivider": "axis",
   "infoHeight": 20,
-  "infoFont": "type-micro"
+  "infoFont": "type-micro",
+  "valuePlacement": "auto",
+  "showRankCues": true,
+  "showRowRules": true,
+  "showBaseline": true
  },
  "breakdown": {
   "wideMin": 460,
@@ -892,7 +1066,15 @@
   "tileNameMinCount": 5,
   "opensRatio": 0.6666666666666666,
   "closesRatio": 0.62,
-  "shadeRatios": [0, 0.5, 0.25, 0.7, 0.12, 0.38, 0.6],
+  "shadeRatios": [
+   0,
+   0.5,
+   0.25,
+   0.7,
+   0.12,
+   0.38,
+   0.6
+  ],
   "detailNoteRatio": 0.8,
   "detailRoomRatio": 0.5,
   "detailNameMin": 96,
@@ -909,15 +1091,24 @@
   "hoverBand": "row-hover",
   "primaryInk": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand"]
+   "on": [
+    "panel",
+    "hoverBand"
+   ]
   },
   "secondaryInk": {
    "role": "text-secondary",
-   "on": ["panel", "hoverBand"]
+   "on": [
+    "panel",
+    "hoverBand"
+   ]
   },
   "tertiaryInk": {
    "role": "text-tertiary",
-   "on": ["panel", "hoverBand"]
+   "on": [
+    "panel",
+    "hoverBand"
+   ]
   },
   "otherMark": "text-tertiary",
   "trackGround": "bar-track",
@@ -932,79 +1123,79 @@
   "fillInkLight": "fill-ink-light"
  },
  "heatMatrix": {
-   "wideMin": 460,
-   "mediumMin": 330,
-   "compressedMin": 230,
-   "nameWidth": 150,
-   "nameWidthMedium": 118,
-   "nameWidthCompressed": 92,
-   "nameWidthTiny": 62,
-   "cellMax": 48,
-   "rowHeight": 26,
-   "rowMin": 18,
-   "rowMinTiny": 16,
-   "cellGap": 1,
-   "cellRadius": "radius-mark",
-   "columnHeadHeight": 18,
-   "flagMinWidth": 10,
-   "legendHeight": 24,
-   "legendLines": 2,
-   "legendSideWidth": 132,
-   "legendRampRadius": 2,
-   "legendStepWidth": 14,
-   "pad": 8,
-   "flagW": 20,
-   "flagH": 13,
-   "flagGap": 6,
-   "flagRadius": 2,
-   "marginGap": 12,
-   "marginMaxWidth": 48,
-   "figureDigits": 3,
-   "ownDot": 4,
-   "removeSize": 16,
-   "hoverStroke": 1.5,
-   "cellTextPad": 4,
-   "cellTextMinWidth": 12,
-   "cellTextMinHeight": 10,
-   "cellFontMinHeight": 20,
-   "hoverMarkOpacity": 1,
-   "nameFont": "type-ui",
-   "headFont": "type-label",
-   "cellFont": "type-label-strong",
-   "cellCompactFont": "type-micro",
-   "marginFont": "type-data",
-   "hoverBand": "row-hover",
-   "selectedBand": "row-selected",
-   "nameInk": {
-     "role": "text-primary",
-     "on": [
-       "panel",
-       "hoverBand",
-       "selectedBand"
-     ]
-   },
-   "mutedInk": {
-     "role": "text-secondary",
-     "on": [
-       "panel",
-       "hoverBand",
-       "selectedBand"
-     ]
-   },
-   "fillInkDark": "fill-ink-dark",
-   "fillInkLight": "fill-ink-light",
-   "hoverMark": {
-     "role": "text-primary",
-     "on": [
-       "panel",
-       "hoverBand",
-       "selectedBand"
-     ],
-     "opacity": "hoverMarkOpacity"
-   },
-   "trackGround": "bar-track",
-   "ownMark": "text-tertiary",
-   "partialMark": "warning"
+  "wideMin": 460,
+  "mediumMin": 330,
+  "compressedMin": 230,
+  "nameWidth": 150,
+  "nameWidthMedium": 118,
+  "nameWidthCompressed": 92,
+  "nameWidthTiny": 62,
+  "cellMax": 48,
+  "rowHeight": 26,
+  "rowMin": 18,
+  "rowMinTiny": 16,
+  "cellGap": 1,
+  "cellRadius": "radius-mark",
+  "columnHeadHeight": 18,
+  "flagMinWidth": 10,
+  "legendHeight": 24,
+  "legendLines": 2,
+  "legendSideWidth": 132,
+  "legendRampRadius": 2,
+  "legendStepWidth": 14,
+  "pad": 8,
+  "flagW": 20,
+  "flagH": 13,
+  "flagGap": 6,
+  "flagRadius": 2,
+  "marginGap": 12,
+  "marginMaxWidth": 48,
+  "figureDigits": 3,
+  "ownDot": 4,
+  "removeSize": 16,
+  "hoverStroke": 1.5,
+  "cellTextPad": 4,
+  "cellTextMinWidth": 12,
+  "cellTextMinHeight": 10,
+  "cellFontMinHeight": 20,
+  "hoverMarkOpacity": 1,
+  "nameFont": "type-ui",
+  "headFont": "type-label",
+  "cellFont": "type-label-strong",
+  "cellCompactFont": "type-micro",
+  "marginFont": "type-data",
+  "hoverBand": "row-hover",
+  "selectedBand": "row-selected",
+  "nameInk": {
+   "role": "text-primary",
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
+  },
+  "mutedInk": {
+   "role": "text-secondary",
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
+  },
+  "fillInkDark": "fill-ink-dark",
+  "fillInkLight": "fill-ink-light",
+  "hoverMark": {
+   "role": "text-primary",
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ],
+   "opacity": "hoverMarkOpacity"
+  },
+  "trackGround": "bar-track",
+  "ownMark": "text-tertiary",
+  "partialMark": "warning"
  },
  "heatLanes": {
   "nameWidth": 150,
@@ -1058,12 +1249,16 @@
   "dateChipPlate": "fill-control",
   "dateChipInk": {
    "role": "text-primary",
-   "on": ["dateChipPlate"]
+   "on": [
+    "dateChipPlate"
+   ]
   },
   "hoverChipPlate": "text-primary",
   "hoverChipInk": {
    "role": "mark-ring",
-   "on": ["hoverChipPlate"]
+   "on": [
+    "hoverChipPlate"
+   ]
   },
   "dateChipRule": "grid",
   "crosshair": "crosshair",
@@ -1072,15 +1267,27 @@
   "selectedBand": "row-selected",
   "nameInk": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "mutedInk": {
    "role": "text-secondary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "hoverMark": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand", "selectedBand"],
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ],
    "opacity": "hoverMarkOpacity"
   },
   "trackGround": "bar-track",
@@ -1148,35 +1355,56 @@
   "endRule": "axis",
   "fill": {
    "role": "accent",
-   "on": ["panel", "hoverBand"]
+   "on": [
+    "panel",
+    "hoverBand"
+   ]
   },
   "nameInk": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand"]
+   "on": [
+    "panel",
+    "hoverBand"
+   ]
   },
   "subInk": {
    "role": "text-secondary",
-   "on": ["panel", "hoverBand"]
+   "on": [
+    "panel",
+    "hoverBand"
+   ]
   },
   "figureInk": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand"]
+   "on": [
+    "panel",
+    "hoverBand"
+   ]
   },
   "boundInk": {
    "role": "text-tertiary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "noteInk": {
    "role": "text-secondary",
-   "on": ["panel", "hoverBand"]
+   "on": [
+    "panel",
+    "hoverBand"
+   ]
   },
   "sectionInk": {
    "role": "text-primary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "captionInk": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "chevronInk": {
    "role": "text-tertiary",
@@ -1186,7 +1414,9 @@
   },
   "missingInk": {
    "role": "missing",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   }
  },
  "timeline": {
@@ -1239,7 +1469,15 @@
   "quartersBelowYearsCount": 3,
   "quarterMonthsCount": 3,
   "tickGap": 8,
-  "monthSteps": [1, 3, 6, 12, 24, 60, 120],
+  "monthSteps": [
+   1,
+   3,
+   6,
+   12,
+   24,
+   60,
+   120
+  ],
   "playheadWidth": 1,
   "dateChipHeight": 19,
   "dateChipPad": 7,
@@ -1261,47 +1499,77 @@
   "selectedBand": "row-selected",
   "nameInk": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "subInk": {
    "role": "text-secondary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "runLabelInk": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "outcomeInk": {
    "role": "text-primary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "headingInk": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "tickInk": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "yearInk": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "emptyInk": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "runFill": {
    "role": "data-measure",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "chevronMark": {
    "role": "text-tertiary",
-   "on": ["panel", "hoverBand", "selectedBand"]
+   "on": [
+    "panel",
+    "hoverBand",
+    "selectedBand"
+   ]
   },
   "playhead": {
    "role": "text-secondary",
-   "on": ["panel"]
+   "on": [
+    "panel"
+   ]
   },
   "groupDivider": "hairline-strong",
   "tickGrid": "grid",
@@ -1911,21 +2179,73 @@
   "buttonPressBand": "fill-press",
   "buttonInk": {
    "role": "text-primary",
-   "on": ["chrome+buttonBand", "chrome+buttonHoverBand", "chrome+buttonPressBand", "chrome", "chrome+overlayPlate+buttonBand", "chrome+overlayPlate+buttonHoverBand", "chrome+overlayPlate+buttonPressBand", "backdrop+buttonBand", "backdrop+buttonHoverBand", "backdrop+buttonPressBand", "backdrop+overlayPlate+buttonBand", "backdrop+overlayPlate+buttonHoverBand", "backdrop+overlayPlate+buttonPressBand", "backdrop+overlayGround+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate+buttonHoverBand", "backdrop+overlayGround+overlayPlate+buttonPressBand", "backdrop+overlayGround+overlayPlate+menuControlBand", "panel", "panel+buttonBand", "panel+buttonHoverBand", "panel+buttonPressBand"]
+   "on": [
+    "chrome+buttonBand",
+    "chrome+buttonHoverBand",
+    "chrome+buttonPressBand",
+    "chrome",
+    "chrome+overlayPlate+buttonBand",
+    "chrome+overlayPlate+buttonHoverBand",
+    "chrome+overlayPlate+buttonPressBand",
+    "backdrop+buttonBand",
+    "backdrop+buttonHoverBand",
+    "backdrop+buttonPressBand",
+    "backdrop+overlayPlate+buttonBand",
+    "backdrop+overlayPlate+buttonHoverBand",
+    "backdrop+overlayPlate+buttonPressBand",
+    "backdrop+overlayGround+overlayPlate+buttonBand",
+    "backdrop+overlayGround+overlayPlate+buttonHoverBand",
+    "backdrop+overlayGround+overlayPlate+buttonPressBand",
+    "backdrop+overlayGround+overlayPlate+menuControlBand",
+    "panel",
+    "panel+buttonBand",
+    "panel+buttonHoverBand",
+    "panel+buttonPressBand"
+   ]
   },
   "primaryBand": "accent",
   "primaryInk": {
    "role": "text-on-accent",
-   "on": ["chrome+primaryBand", "backdrop+primaryBand", "backdrop+overlayPlate+primaryBand", "backdrop+overlayGround+overlayPlate+primaryBand", "panel+primaryBand"]
+   "on": [
+    "chrome+primaryBand",
+    "backdrop+primaryBand",
+    "backdrop+overlayPlate+primaryBand",
+    "backdrop+overlayGround+overlayPlate+primaryBand",
+    "panel+primaryBand"
+   ]
   },
   "quietInk": {
    "role": "text-secondary",
-   "on": ["chrome", "chrome+buttonBand", "chrome+rowHoverBand", "chrome+rowSelectedBand", "chrome+overlayPlate", "chrome+overlayPlate+buttonBand", "backdrop", "backdrop+buttonBand", "backdrop+overlayPlate", "backdrop+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate", "backdrop+overlayGround+overlayPlate+buttonBand", "backdrop+overlayGround+overlayPlate+menuControlBand", "panel", "panel+buttonBand", "panel+buttonHoverBand"]
+   "on": [
+    "chrome",
+    "chrome+buttonBand",
+    "chrome+rowHoverBand",
+    "chrome+rowSelectedBand",
+    "chrome+overlayPlate",
+    "chrome+overlayPlate+buttonBand",
+    "backdrop",
+    "backdrop+buttonBand",
+    "backdrop+overlayPlate",
+    "backdrop+overlayPlate+buttonBand",
+    "backdrop+overlayGround+overlayPlate",
+    "backdrop+overlayGround+overlayPlate+buttonBand",
+    "backdrop+overlayGround+overlayPlate+menuControlBand",
+    "panel",
+    "panel+buttonBand",
+    "panel+buttonHoverBand"
+   ]
   },
-  "dangerBand": {"role": "negative", "opacity": "dangerOpacity"},
+  "dangerBand": {
+   "role": "negative",
+   "opacity": "dangerOpacity"
+  },
   "dangerInk": {
    "role": "text-primary",
-   "on": ["backdrop+overlayPlate+dangerBand", "backdrop+overlayGround+overlayPlate+dangerBand", "panel+dangerBand"]
+   "on": [
+    "backdrop+overlayPlate+dangerBand",
+    "backdrop+overlayGround+overlayPlate+dangerBand",
+    "panel+dangerBand"
+   ]
   },
   "controlLine": "hairline-strong",
   "menuControlLine": "menu-control-line",
@@ -1934,7 +2254,27 @@
   "rowSelectedBand": "row-selected",
   "rowInk": {
    "role": "text-primary",
-   "on": ["chrome+buttonPressBand", "chrome", "chrome+rowHoverBand", "chrome+rowSelectedBand", "chrome+placeholderBand", "chrome+overlayPlate", "chrome+overlayPlate+rowHoverBand", "chrome+overlayPlate+rowSelectedBand", "backdrop+placeholderBand", "backdrop+overlayPlate", "backdrop+overlayPlate+rowHoverBand", "backdrop+overlayPlate+rowSelectedBand", "backdrop+overlayGround+overlayPlate", "backdrop+overlayGround+overlayPlate+rowHoverBand", "backdrop+overlayGround+overlayPlate+rowSelectedBand", "panel", "panel+rowHoverBand", "panel+rowSelectedBand", "panel+placeholderBand"]
+   "on": [
+    "chrome+buttonPressBand",
+    "chrome",
+    "chrome+rowHoverBand",
+    "chrome+rowSelectedBand",
+    "chrome+placeholderBand",
+    "chrome+overlayPlate",
+    "chrome+overlayPlate+rowHoverBand",
+    "chrome+overlayPlate+rowSelectedBand",
+    "backdrop+placeholderBand",
+    "backdrop+overlayPlate",
+    "backdrop+overlayPlate+rowHoverBand",
+    "backdrop+overlayPlate+rowSelectedBand",
+    "backdrop+overlayGround+overlayPlate",
+    "backdrop+overlayGround+overlayPlate+rowHoverBand",
+    "backdrop+overlayGround+overlayPlate+rowSelectedBand",
+    "panel",
+    "panel+rowHoverBand",
+    "panel+rowSelectedBand",
+    "panel+placeholderBand"
+   ]
   },
   "tabTrackBand": "fill-control",
   "tabSelectedBand": "accent-soft",
@@ -1943,15 +2283,33 @@
   "rangeBand": "accent-soft",
   "tabInk": {
    "role": "text-secondary",
-   "on": ["chrome+tabTrackBand", "backdrop+tabTrackBand", "backdrop+overlayGround+overlayPlate+tabTrackBand", "backdrop+overlayGround+overlayPlate+menuControlBand", "panel+tabTrackBand"]
+   "on": [
+    "chrome+tabTrackBand",
+    "backdrop+tabTrackBand",
+    "backdrop+overlayGround+overlayPlate+tabTrackBand",
+    "backdrop+overlayGround+overlayPlate+menuControlBand",
+    "panel+tabTrackBand"
+   ]
   },
   "tabSelectedInk": {
    "role": "text-primary",
-   "on": ["chrome+tabTrackBand+tabSelectedBand", "backdrop+tabTrackBand+tabSelectedBand", "backdrop+overlayGround+overlayPlate+tabTrackBand+tabSelectedBand", "backdrop+overlayGround+overlayPlate+menuControlBand+menuSelectedBand", "panel+tabTrackBand+tabSelectedBand"]
+   "on": [
+    "chrome+tabTrackBand+tabSelectedBand",
+    "backdrop+tabTrackBand+tabSelectedBand",
+    "backdrop+overlayGround+overlayPlate+tabTrackBand+tabSelectedBand",
+    "backdrop+overlayGround+overlayPlate+menuControlBand+menuSelectedBand",
+    "panel+tabTrackBand+tabSelectedBand"
+   ]
   },
   "groupInk": {
    "role": "text-secondary",
-   "on": ["chrome", "backdrop", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate", "panel"]
+   "on": [
+    "chrome",
+    "backdrop",
+    "backdrop+overlayPlate",
+    "backdrop+overlayGround+overlayPlate",
+    "panel"
+   ]
   },
   "overlayPlate": "menu-plate",
   "overlayGround": "surface-canvas",
@@ -1960,47 +2318,108 @@
   "overlayHighlight": "panel-rim-top",
   "overlayInk": {
    "role": "text-primary",
-   "on": ["chrome", "chrome+placeholderBand", "backdrop", "backdrop+placeholderBand", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate", "panel", "panel+placeholderBand"]
+   "on": [
+    "chrome",
+    "chrome+placeholderBand",
+    "backdrop",
+    "backdrop+placeholderBand",
+    "backdrop+overlayPlate",
+    "backdrop+overlayGround+overlayPlate",
+    "panel",
+    "panel+placeholderBand"
+   ]
   },
   "overlayQuietInk": {
    "role": "text-secondary",
-   "on": ["backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate", "panel"]
+   "on": [
+    "backdrop+overlayPlate",
+    "backdrop+overlayGround+overlayPlate",
+    "panel"
+   ]
   },
   "positiveInk": {
    "role": "text-positive",
-   "on": ["backdrop+overlayGround+overlayPlate"]
+   "on": [
+    "backdrop+overlayGround+overlayPlate"
+   ]
   },
   "negativeInk": {
    "role": "text-negative",
-   "on": ["chrome", "backdrop+overlayGround+overlayPlate", "panel", "panel+errorBand"]
+   "on": [
+    "chrome",
+    "backdrop+overlayGround+overlayPlate",
+    "panel",
+    "panel+errorBand"
+   ]
   },
   "warningMark": {
    "role": "warning",
-   "on": ["chrome", "overlay", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate"]
+   "on": [
+    "chrome",
+    "overlay",
+    "backdrop+overlayPlate",
+    "backdrop+overlayGround+overlayPlate"
+   ]
   },
   "warningInk": {
    "role": "text-warning",
-   "on": ["overlay", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate"]
+   "on": [
+    "overlay",
+    "backdrop+overlayPlate",
+    "backdrop+overlayGround+overlayPlate"
+   ]
   },
-  "noticeBand": {"role": "warning", "opacity": "noticeOpacity"},
+  "noticeBand": {
+   "role": "warning",
+   "opacity": "noticeOpacity"
+  },
   "noticeInk": {
    "role": "text-primary",
-   "on": ["chrome+overlayGround+noticeBand", "chrome+overlayPlate+overlayGround+noticeBand", "backdrop+overlayGround+noticeBand", "backdrop+overlayGround+overlayPlate+noticeBand", "panel+overlayGround+noticeBand"]
+   "on": [
+    "chrome+overlayGround+noticeBand",
+    "chrome+overlayPlate+overlayGround+noticeBand",
+    "backdrop+overlayGround+noticeBand",
+    "backdrop+overlayGround+overlayPlate+noticeBand",
+    "panel+overlayGround+noticeBand"
+   ]
   },
-  "errorBand": {"role": "negative", "opacity": "noticeOpacity"},
+  "errorBand": {
+   "role": "negative",
+   "opacity": "noticeOpacity"
+  },
   "errorInk": {
    "role": "text-primary",
-   "on": ["chrome+overlayGround+errorBand", "chrome+overlayPlate+overlayGround+errorBand", "backdrop+overlayGround+errorBand", "backdrop+overlayPlate+overlayGround+errorBand", "backdrop+overlayGround+overlayPlate+errorBand", "backdrop+overlayPlate", "backdrop+overlayGround+overlayPlate", "panel", "panel+overlayGround+errorBand"]
+   "on": [
+    "chrome+overlayGround+errorBand",
+    "chrome+overlayPlate+overlayGround+errorBand",
+    "backdrop+overlayGround+errorBand",
+    "backdrop+overlayPlate+overlayGround+errorBand",
+    "backdrop+overlayGround+overlayPlate+errorBand",
+    "backdrop+overlayPlate",
+    "backdrop+overlayGround+overlayPlate",
+    "panel",
+    "panel+overlayGround+errorBand"
+   ]
   },
-  "scrimBand": {"role": "surface-canvas", "opacity": "scrimOpacity"},
+  "scrimBand": {
+   "role": "surface-canvas",
+   "opacity": "scrimOpacity"
+  },
   "guideLine": "accent",
   "focusLine": "focus-ring",
-  "dotBand": {"role": "text-primary", "opacity": "dotOpacity"},
+  "dotBand": {
+   "role": "text-primary",
+   "opacity": "dotOpacity"
+  },
   "editHoverLine": "hairline-strong",
   "placeholderBand": "accent-soft",
   "transportMark": {
    "role": "text-primary",
-   "on": ["chrome+buttonBand", "chrome+buttonHoverBand", "chrome+buttonPressBand"]
+   "on": [
+    "chrome+buttonBand",
+    "chrome+buttonHoverBand",
+    "chrome+buttonPressBand"
+   ]
   },
   "scrollTint": "hairline-strong",
   "popoverGap": 6,
@@ -2146,7 +2565,13 @@
   "catalogueAddedMs": 1200,
   "catalogueRevealMs": 1000,
   "catalogueRevealStroke": 2,
-  "catalogueMarkInk": {"role": "accent-ink", "on": ["backdrop+overlayGround+overlayPlate", "backdrop+overlayGround+overlayPlate+placeholderBand"]},
+  "catalogueMarkInk": {
+   "role": "accent-ink",
+   "on": [
+    "backdrop+overlayGround+overlayPlate",
+    "backdrop+overlayGround+overlayPlate+placeholderBand"
+   ]
+  },
   "headerFlagCompactWidth": 40,
   "headerDateMediumWidth": 156,
   "playRingWidth": 3,
@@ -2161,7 +2586,10 @@
   "speedUnitFont": "type-data",
   "timelineTrackHeight": 4,
   "timelineTrackOpacity": 0.12,
-  "timelineTrackBand": {"role": "text-primary", "opacity": "timelineTrackOpacity"},
+  "timelineTrackBand": {
+   "role": "text-primary",
+   "opacity": "timelineTrackOpacity"
+  },
   "timelineKnobSize": 14,
   "timelineKnobRestScaleRatio": 0.85,
   "timelineKnobActiveScaleRatio": 1.05,
@@ -2538,15 +2966,21 @@
   "lineYearFont": "type-shell-year",
   "shellInk": {
    "role": "text-primary",
-   "on": ["chrome"]
+   "on": [
+    "chrome"
+   ]
   },
   "shellQuietInk": {
    "role": "text-secondary",
-   "on": ["chrome"]
+   "on": [
+    "chrome"
+   ]
   },
   "shellFaintInk": {
    "role": "text-tertiary",
-   "on": ["chrome"]
+   "on": [
+    "chrome"
+   ]
   },
   "shellRule": "hairline",
   "shellTrack": "bar-track",
@@ -2626,6 +3060,11 @@
   "builderOutlineGap": 3,
   "builderMinimisedWidth": 240,
   "builderSectionGap": 14,
-  "builderRowHeight": 34
+  "builderRowHeight": 34,
+  "showSideBrandTile": true,
+  "showSideRule": true,
+  "showMenuSeparators": true,
+  "showTimelineStrip": true,
+  "tooltipAlign": "cursor"
  }
 }

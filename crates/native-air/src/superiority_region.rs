@@ -7,9 +7,9 @@ use game_model::air_superiority::{SuperiorityState, sides_lead_and_total, superi
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
+use widget_data::model::{Cell, Paint, Valid};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::region_wings::REGION_WINGS;
@@ -42,7 +42,7 @@ pub const OPTIONS: &[OptionSpec] = &[MODE, SIDES_OPTION, THEATRES_OPTION, PICKED
 
 pub(crate) fn strategic_name(beside: &Beside<'_>, region: u32) -> Option<TextValue> {
     match beside.of(&STRATEGIC_REGIONS) {
-        Some(Side::Read(state)) => state.table.position(&widget_core::model::RowKey::from(region.to_string().as_str())).and_then(|row| match state.table.cell(row, 0) {
+        Some(Side::Read(state)) => state.table.position(&widget_data::model::RowKey::from(region.to_string().as_str())).and_then(|row| match state.table.cell(row, 0) {
             Cell::Text(text) => Some(text.clone()),
             _ => None,
         }),
@@ -52,7 +52,7 @@ pub(crate) fn strategic_name(beside: &Beside<'_>, region: u32) -> Option<TextVal
 
 pub(crate) fn region_label(beside: &Beside<'_>, region: u32) -> TextValue {
     strategic_name(beside, region).unwrap_or_else(|| match Text::new(format!("Region {region}")) {
-        Ok(text) => TextValue::Partial { text, reason: reason("The recording's strategic regions do not name this region at this hour"), bound: widget_core::Bound::Partial },
+        Ok(text) => TextValue::Partial { text, reason: reason("The recording's strategic regions do not name this region at this hour"), bound: widget_data::Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason("The recording's strategic regions do not name this region at this hour")),
     })
 }
@@ -83,13 +83,13 @@ pub(crate) fn wings_text(beside: &Beside<'_>, region: u32) -> TextValue {
     if let Some(why) = &state.missing {
         return TextValue::NotRecorded(reason(why));
     }
-    let count = match state.table.position(&widget_core::model::RowKey::from(region.to_string().as_str())) {
+    let count = match state.table.position(&widget_data::model::RowKey::from(region.to_string().as_str())) {
         None => Value::Zero,
         Some(row) => value_cell(state.table.cell(row, 0)),
     };
     match count.measured() {
         Some(wings) => {
-            let printed = widget_core::fact::printed(&Value::known(wings), &Format::Integer).drawn;
+            let printed = widget_data::fact::printed(&Value::known(wings), &Format::Integer).drawn;
             known_text(&format!("{printed} air {}", if wings == Fixed::from(1) { "wing" } else { "wings" }))
         }
         None => TextValue::NotRecorded(count.reason().cloned().unwrap_or_else(|| reason(SCORE_MISSING))),

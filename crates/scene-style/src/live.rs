@@ -222,6 +222,11 @@ impl Family<'_> {
         whole(value, &at)
     }
 
+    pub(crate) fn flag(&self, key: &str) -> Result<bool, String> {
+        let (at, value) = self.at(key);
+        flag(value, &at)
+    }
+
     pub(crate) fn list<const N: usize>(&self, key: &str) -> Result<[f32; N], String> {
         let (at, value) = self.at(key);
         let items = value.as_array().filter(|items| items.len() == N).ok_or_else(|| format!("{at}: give a list of {N} numbers"))?;

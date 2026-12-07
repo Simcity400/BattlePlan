@@ -8,9 +8,9 @@ use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Text, TextValue, Value};
-use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Text, TextValue, Value};
+use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::operations_log::{
     ART, DATE, DURATION_DAYS, OPERATIONS_LOG, OPERATION, OUTCOME, OWNER, PHASE, PHASES, PREPARATION, START_HOUR, STATUS, STATUS_COMPLETED, STATUS_ENDED, STATUS_PREPARING, STATUS_RUNNING, TARGET,
@@ -78,7 +78,7 @@ fn status_of(cell: &Cell) -> Status {
 }
 
 fn dates(cells: &[Cell], when: i32) -> Vec<TipLine> {
-    let day = |label: &str, hour: i32| Text::new(widget_core::date::format_day(hour).as_str()).ok().map(|day| TipLine::text(Arc::from(label), TextValue::Known(day)));
+    let day = |label: &str, hour: i32| Text::new(widget_data::date::format_day(hour).as_str()).ok().map(|day| TipLine::text(Arc::from(label), TextValue::Known(day)));
     let mut lines = Vec::new();
     if let Cell::Int(start) = cells[START_HOUR]
         && let Ok(start) = i32::try_from(start)

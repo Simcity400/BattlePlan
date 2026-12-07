@@ -4,10 +4,10 @@ use game_model::wargoals::{GoalState, goal_state};
 use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_card::{CardBuilder, CardModel, StateMark};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Valid};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_models::card::{CardBuilder, CardModel, StateMark};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Valid};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::war_goals::{AT_WAR, AVAILABLE, COMPLETION, COST, EXPIRES, HELD, NAME, PAUSED, PLACE, PROGRESS, TARGET, TARGET_ART, WAR_GOALS};
 
@@ -84,7 +84,7 @@ fn text(cell: &Cell) -> Option<TextValue> {
 }
 
 fn known(words: &str) -> TextValue {
-    widget_card::named(words)
+    widget_models::card::named(words)
 }
 
 fn missing(why: &str) -> TextValue {
@@ -132,7 +132,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     }
     goals.sort_by_key(|(shown, ..)| *shown);
     let mut builder = CardBuilder::new(hour, "Justified", Format::Integer);
-    builder.strong_titles().meter_figure(widget_meter::Figure::OfMax);
+    builder.strong_titles().meter_figure(widget_models::meter::Figure::OfMax);
     if !goals.is_empty() {
         builder.section(HELD_SECTION, known("Held")).tally(known(&goals.len().to_string()));
     }
@@ -202,7 +202,7 @@ fn title(row: &[Cell], c: &Columns) -> TextValue {
     text(&row[c.name]).unwrap_or_else(|| missing(crate::war_goals::KIND_NOT_RECORDED))
 }
 
-fn decorate<'a>(mut item: widget_card::ItemMut<'a>, row: &[Cell], c: &Columns) -> widget_card::ItemMut<'a> {
+fn decorate<'a>(mut item: widget_models::card::ItemMut<'a>, row: &[Cell], c: &Columns) -> widget_models::card::ItemMut<'a> {
     if let Some(target) = text(&row[c.target]) {
         item = item.sub(target);
     }
@@ -234,8 +234,8 @@ mod tests {
     use std::sync::Arc;
 
     use views::{OptionValue, Side};
-    use widget_card::col;
-    use widget_core::model::RowKey;
+    use widget_models::card::col;
+    use widget_data::model::RowKey;
 
     use super::*;
     use crate::war_goals::tests::{EXPIRY, campaign};

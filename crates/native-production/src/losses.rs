@@ -14,8 +14,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape
 use replay_data::rows::{
     EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, ShipLossRow, TableId,
 };
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
+use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::design_costs::{self, DesignCosts, priced};
 use crate::organisations::{known_text, spell_token};

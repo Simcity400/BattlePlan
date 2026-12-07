@@ -3,9 +3,9 @@ use dataset::rows::reason;
 use dataset::{COMPOSITION, State};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Param, Population, Program, Read, View};
-use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Bound, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
-use widget_table::{Icon, Kind, TableBuilder, TableModel, Who};
+use widget_data::model::{Cell, Table, Valid};
+use widget_data::{Bound, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_models::table::{Icon, Kind, TableBuilder, TableModel, Who};
 
 use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 

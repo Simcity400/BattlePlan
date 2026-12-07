@@ -9,8 +9,8 @@ use game_model::production_detail::modifier_keys::OUT_OF_POWER_IMPACT_FACTOR;
 use game_model::resources::DECIMALS;
 use replay_data::rows::{ProductionModifierTree, TableId, TagHolderRow, field_of_key};
 use views::pairs::{FROM, TO};
-use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Value};
 
 use crate::resource_defs::{ResourceDefs, unresolved_resource};
 

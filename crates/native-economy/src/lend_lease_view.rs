@@ -1,9 +1,9 @@
 use dataset::State;
 use views::table::{Shown, TableLook, table};
 use views::{Beside, Family, Options, Population, Program, Read, View};
-use widget_core::Direction;
-use widget_core::model::Valid;
-use widget_table::TableModel;
+use widget_data::Direction;
+use widget_data::model::Valid;
+use widget_models::table::TableModel;
 
 use crate::lend_lease::LEND_LEASE;
 

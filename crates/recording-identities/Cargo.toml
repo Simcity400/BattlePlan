@@ -22,7 +22,7 @@ replay-frame.workspace = true
 replay-looks.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
-widget-core.workspace = true
+widget-data.workspace = true
 
 [lints]
 workspace = true

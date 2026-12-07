@@ -5,7 +5,7 @@ use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind;
 use replay_columnar::store::{Store, TableState, TableView, Value};
 use replay_data::rows::TableId;
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Source<'a> {

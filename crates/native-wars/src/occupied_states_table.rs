@@ -2,9 +2,9 @@ use dataset::State;
 use views::common::COUNTRIES;
 use views::table::{Shown, TableLook, tipped};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::{Table, Valid};
-use widget_core::{Direction, TextValue};
-use widget_table::TableModel;
+use widget_data::model::{Table, Valid};
+use widget_data::{Direction, TextValue};
+use widget_models::table::TableModel;
 
 use crate::occupied_states::OCCUPIED_STATES;
 

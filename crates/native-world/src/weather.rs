@@ -11,12 +11,12 @@ use replay_data::rows::TableId;
 use views::common::COUNTRY;
 use views::lanes::{self, Code, LanesLook, Swatch, Tiles};
 use views::{Beside, Choices, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
-use widget_heat::Ramp;
+use widget_models::heat::Ramp;
 
 use crate::territory_breakdown::TERRITORY_REGIONS;
-use widget_core::model::{Cell, Column, RowKey, Valid};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
-use widget_heat::LanesModel;
+use widget_data::model::{Cell, Column, RowKey, Valid};
+use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_models::heat::LanesModel;
 
 pub const CLEAR: i64 = 0;
 pub const ARCTIC_WATER: i64 = 1;
@@ -397,9 +397,9 @@ mod tests {
     use replay_data::rows::{TableId, WeatherRegionRow};
     use timeline::Span;
     use views::{Base, Beside, Family, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::{Cell, RowKey};
-    use widget_core::TextValue;
-    use widget_heat::Tile;
+    use widget_data::model::{Cell, RowKey};
+    use widget_data::TextValue;
+    use widget_models::heat::Tile;
 
     use super::*;
 
@@ -605,7 +605,7 @@ mod tests {
         let window = Window::new(Base::Series(Box::new(read)), 0, 7, Vec::new());
         assert!(window.extend(8, vec![(8, gain_at_8.clone())]));
         let slice = Slice { window, through: 8 };
-        let mut territory = widget_core::model::Table::new(vec![widget_core::model::Column::new(dataset::parts::VALUE, "States")]);
+        let mut territory = widget_data::model::Table::new(vec![widget_data::model::Column::new(dataset::parts::VALUE, "States")]);
         for (key, states) in [("world/ZQA#1/10", 3), ("world/ZQA#1/20", 5), ("world/ZQA#1/0", 9), ("world/ZQB#2/30", 7), ("world/ZQA#1", 17)] {
             territory.push(RowKey::from(key), vec![Cell::Value(Value::known(Fixed::from(states)))]).unwrap();
         }

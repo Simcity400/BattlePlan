@@ -1,7 +1,7 @@
 use views::Population;
-use widget_core::model::{Cell, Table};
-use widget_core::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
-use widget_table::{Figure, TipLine, Who};
+use widget_data::model::{Cell, Table};
+use widget_data::{Fixed, Format, NumberFormat, Reason, TextValue, Value};
+use widget_models::table::{Figure, TipLine, Who};
 
 pub const ABSENT: &str = "The dataset holds no value here at this hour.";
 

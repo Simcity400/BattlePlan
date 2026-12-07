@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dataset::Descriptor;
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use widget_core::model::Valid;
-use widget_core::{TextValue, Value};
-use widget_table::TableModel;
+use widget_data::model::Valid;
+use widget_data::{TextValue, Value};
+use widget_models::table::TableModel;
 
 use crate::options::Held;
 use crate::window::{Base, Gain, Slice};
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(country(&LOG, "country", &single, COUNTRY.name), Some(Filter::one(1, 2)));
     }
 
-    fn unprojected(_: &Options, _: &dataset::log_read::Page, _: &Beside<'_>, _: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
+    fn unprojected(_: &Options, _: &dataset::log_read::Page, _: &Beside<'_>, _: i32) -> Result<widget_data::model::Valid<widget_models::table::TableModel>, String> {
         Err("these tests ask only for the filter".to_owned())
     }
 

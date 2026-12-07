@@ -59,6 +59,7 @@ fn view() -> View {
 
 #[test]
 fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what_it_refuses() {
+    app_shell::install();
     let folder = Folder(std::env::temp_dir().join(format!("bp-export-map-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let path = folder.0.join("campaign.battleplan");

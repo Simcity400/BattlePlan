@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Se
 use dataset::rows::{Population, reason};
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column};
-use widget_core::{Fixed, Format, Reason, Text, TextValue, Value};
+use widget_data::model::{Cell, Column};
+use widget_data::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",

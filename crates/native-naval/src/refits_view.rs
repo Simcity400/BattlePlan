@@ -1,9 +1,9 @@
 use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
-use widget_core::model::Valid;
-use widget_core::{Direction, Format, NumberFormat};
-use widget_table::{TableBuilder, TableModel, TipLine};
+use widget_data::model::Valid;
+use widget_data::{Direction, Format, NumberFormat};
+use widget_models::table::{TableBuilder, TableModel, TipLine};
 
 use crate::refits::REFITS;
 use crate::yards_view::{SHIP_KEYS, absent, bar_figure, chosen, columns, number, plural, ship_tips, tree, value, who, withheld};

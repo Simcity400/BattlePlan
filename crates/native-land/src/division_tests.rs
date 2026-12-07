@@ -9,9 +9,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{OptionValue, Program, View};
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Fixed, TextValue, Value};
-use widget_table::TableModel;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Fixed, TextValue, Value};
+use widget_models::table::TableModel;
 
 pub(crate) const KRR: u32 = 100;
 pub(crate) const MNN: u32 = 101;
@@ -503,14 +503,14 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     assert_eq!(keys[1..], ["type", "held", "needed", "missing", "fill", "short"]);
     assert_eq!(model.len(), 6, "only the chosen country's rows");
     let missing = model.column("missing").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(missing).unwrap(), widget_core::Direction::Descending)), "the largest shortfall first");
+    assert_eq!(model.spec().sort, Some((u16::try_from(missing).unwrap(), widget_data::Direction::Descending)), "the largest shortfall first");
     let row = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7").unwrap();
     let who_col = model.column("type").unwrap();
-    assert!(matches!(model.rows().cell(row, who_col), widget_table::TableCell::Who(who) if who.art.as_ref().is_some_and(|art| &*art.handle == "equipment/1/sprite/GFX_KRR_zq_rifle_kit_medium")));
-    assert!(matches!(model.rows().cell(row, missing), widget_table::TableCell::Figure(f) if f.value == whole(-3_000) && f.alert), "a shortfall shows as a negative count, marked");
+    assert!(matches!(model.rows().cell(row, who_col), widget_models::table::TableCell::Who(who) if who.art.as_ref().is_some_and(|art| &*art.handle == "equipment/1/sprite/GFX_KRR_zq_rifle_kit_medium")));
+    assert!(matches!(model.rows().cell(row, missing), widget_models::table::TableCell::Figure(f) if f.value == whole(-3_000) && f.alert), "a shortfall shows as a negative count, marked");
     let design = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7/v1001").unwrap();
     assert_eq!(model.rows().info(design).parent.as_ref().map(RowKey::as_str), Some("s0/t7"));
-    let labels = |model: &widget_table::TableModel, key: &str| {
+    let labels = |model: &widget_models::table::TableModel, key: &str| {
         let at = (0..model.len()).find(|&r| model.rows().key(r).as_str() == key).unwrap();
         model.rows().info(at).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>()
     };
@@ -524,7 +524,7 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     assert_eq!(keys[1..], ["template", "divisions", "manpower", "strength", "fill", "short"]);
     assert_eq!(model.len(), 2);
     let fill = model.column("fill").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(fill).unwrap(), widget_core::Direction::Ascending)), "the emptiest template first");
+    assert_eq!(model.spec().sort, Some((u16::try_from(fill).unwrap(), widget_data::Direction::Ascending)), "the emptiest template first");
     assert_eq!((labels(&model, "s0/501"), labels(&model, "s0/500")), (vec!["Divisions not recorded".to_owned()], Vec::new()), "a template names its divisions whose equipment went unread");
 }
 
@@ -626,7 +626,7 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(text(cell(h1, "o9002/l3", "name")).as_deref(), Some("2nd Menn Line"), "a generated name the game keeps as its override shows while its template has no name group");
     assert!(matches!(cell(h1, "o9002/l3", "name"), Cell::Text(TextValue::Known(_))), "the kept generated name is the game's own text");
     let regenerated = crate::training::division_name(b"9th Zorr Foot", true, Ok(Some(b"ZZ_INF")), 1, true, 0, &Definitions::with_source(Arc::new(LandDefs)));
-    assert_eq!(regenerated, TextValue::Known(widget_core::Text::new("1st Zorr Foot").unwrap()), "a kept generated name is generated again while its template's name group resolves");
+    assert_eq!(regenerated, TextValue::Known(widget_data::Text::new("1st Zorr Foot").unwrap()), "a kept generated name is generated again while its template's name group resolves");
     let fallback = crate::training::division_name(b"", false, Ok(None), 1, true, 0, &Definitions::with_source(Arc::new(LandDefs)));
     assert!(matches!(fallback, TextValue::Partial { text, reason, .. } if text.as_str() == "Division 1 in training" && reason.as_str().contains("name group")));
     assert_eq!(value(cell(h1, "o9001/l1", "training")), &fixed(5_000_000), "training over its maximum, in points");
@@ -681,24 +681,24 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let endless = tips(0);
     let labels: Vec<&str> = endless.iter().map(|(l, _)| l.as_str()).collect();
     assert_eq!(labels, ["Parallel divisions in training", "Serial waves remaining", "Location", "Equipment priority", "Government in exile", "Closed"], "an order's hover reads its divisions, waves, location, priority, exile and closed state");
-    assert!(matches!(&endless[1].1, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
+    assert!(matches!(&endless[1].1, widget_models::table::TipFigure::Text(TextValue::Known(t)) if t.as_str() == "Continuous"), "a repeating order trains continuously: {:?}", endless[1].1);
     assert_eq!(tips(2).len(), 4, "an open order for no exile names neither");
-    assert!(matches!(&tips(2)[2], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Location" && t.as_str() == "Vorn Crossing"));
+    assert!(matches!(&tips(2)[2], (label, widget_models::table::TipFigure::Text(TextValue::Known(t))) if label == "Location" && t.as_str() == "Vorn Crossing"));
     let division = tips(3);
     assert_eq!(division.len(), 1, "a division's row carries no order details, only its equipment needs");
-    assert!(matches!(&division[0], (label, widget_table::TipFigure::Text(TextValue::Known(t))) if label == "Zeqq rifle kit" && t.as_str() == "100 / 200"), "held out of needed, by type: {division:?}");
+    assert!(matches!(&division[0], (label, widget_models::table::TipFigure::Text(TextValue::Known(t))) if label == "Zeqq rifle kit" && t.as_str() == "100 / 200"), "held out of needed, by type: {division:?}");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
     assert!(model.rows().info(0).open, "the first order is open");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("o9001"));
     let training = model.column("training").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_core::Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_data::Direction::Descending)));
     let equipment = model.column("equipment").unwrap();
-    assert!(matches!(model.rows().cell(3, equipment), widget_table::TableCell::Figure(f) if f.value == fixed(5_000_000)));
+    assert!(matches!(model.rows().cell(3, equipment), widget_models::table::TableCell::Figure(f) if f.value == fixed(5_000_000)));
     let manpower = model.column("manpower").unwrap();
-    assert!(matches!(model.rows().cell(3, manpower), widget_table::TableCell::Figure(f) if f.value == whole(500) && f.of == Some(whole(500))), "manpower shows what a division holds out of what it needs");
+    assert!(matches!(model.rows().cell(3, manpower), widget_models::table::TableCell::Figure(f) if f.value == whole(500) && f.of == Some(whole(500))), "manpower shows what a division holds out of what it needs");
     let priority = model.column("priority").unwrap();
-    assert!(matches!(model.rows().cell(2, priority), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "High queue"));
+    assert!(matches!(model.rows().cell(2, priority), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "High queue"));
 }
 
 #[test]

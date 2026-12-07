@@ -12,9 +12,9 @@ use native_politics::{focus, ideas, stability_markers, stability_view};
 use replay_data::rows::{CountryStabilityRow, Recorded, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Read, Side, Slice, View, Window, WindowSide};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, Text, TextValue, Value};
-use widget_time_chart::{Answer, Role};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, Text, TextValue, Value};
+use widget_models::time_chart::{Answer, Role};
 
 
 fn synthetic_campaign() -> Campaign {
@@ -206,7 +206,7 @@ fn marker_windows(read: i32, through: i32) -> Vec<WindowSide> {
     vec![history(runs(idea_runs)), history(runs(faction_runs))]
 }
 
-fn marked(model: &widget_time_chart::TimeChartModel) -> Vec<(i32, String, Option<String>)> {
+fn marked(model: &widget_models::time_chart::TimeChartModel) -> Vec<(i32, String, Option<String>)> {
     let words = |cell: &Cell| cell.text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     let mut out: Vec<(i32, String, Option<String>)> = model.markers.rows().map(|row| (i32::try_from(row.cells[0].int().unwrap()).unwrap(), words(&row.cells[1]).unwrap_or_default(), words(&row.cells[2]))).collect();
     out.sort();
@@ -322,7 +322,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     );
     assert!(matches!(
         model.answer(&RowKey::new(line(0, STABILITY_PART)), 4),
-        Some(Answer::Listed { value: widget_core::Value::NotRecorded(why), .. }) if why.as_str().contains("Stability")
+        Some(Answer::Listed { value: widget_data::Value::NotRecorded(why), .. }) if why.as_str().contains("Stability")
     ));
 
     let axis = &model.spec().axis;
@@ -357,7 +357,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
             .unwrap();
         (stepping.project)(&options, &slice_full, &beside, 10).unwrap()
     };
-    let lines = |model: &widget_time_chart::TimeChartModel| model.keys().map(|k| k.as_str().to_owned()).collect::<Vec<String>>();
+    let lines = |model: &widget_models::time_chart::TimeChartModel| model.keys().map(|k| k.as_str().to_owned()).collect::<Vec<String>>();
     assert_eq!(lines(&switched(true, false, "fixed")), [line(0, STABILITY_PART)], "War support switched off leaves stability alone");
     assert_eq!(lines(&switched(false, true, "fixed")), [line(0, WAR_SUPPORT_PART)], "Stability switched off leaves war support alone");
     let neither = switched(false, false, "fixed");
@@ -369,7 +369,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
 
     assert_eq!(chosen.choice(views::chart::PLAYBACK), views::chart::RECENT, "the old chart followed playback in a recent window");
     assert_eq!((stepping.trailing)(&chosen), Some(21 * 24), "of 21 days by default");
-    assert_eq!(model.spec().span, widget_time_chart::Span::Trailing { hours: 21 * 24 });
+    assert_eq!(model.spec().span, widget_models::time_chart::Span::Trailing { hours: 21 * 24 });
     let grown = view
         .options([
             ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
@@ -377,7 +377,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         ])
         .unwrap();
     assert_eq!((stepping.trailing)(&grown), None, "Grow to now reads every hour");
-    assert_eq!((stepping.project)(&grown, &slice_full, &beside, 10).unwrap().spec().span, widget_time_chart::Span::All);
+    assert_eq!((stepping.project)(&grown, &slice_full, &beside, 10).unwrap().spec().span, widget_models::time_chart::Span::All);
     let longer = view
         .options([
             ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),

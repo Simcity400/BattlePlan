@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Se
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_data::model::{Cell, Column};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
 pub static EXILES: Descriptor = Descriptor {
     name: "politics.exiles",

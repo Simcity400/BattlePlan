@@ -13,8 +13,8 @@ use native_players::apm::{
 };
 use native_players::eapm::{GRAPH, TABLE};
 use views::{Beside, Population, Program, Side};
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Bound, Fixed, Reason, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Bound, Fixed, Reason, TextValue, Value};
 
 const KRR: u64 = 5;
 const QRL: u64 = 6;
@@ -195,7 +195,7 @@ fn labels() -> Arc<State> {
     for (key, name, paint) in [("KRR#5", "Karran", 2), ("QRL#6", "Querel", 3)] {
         let tag = key.split_once('#').map_or(key, |(tag, _)| tag);
         let known = TextValue::from_option(Some(name), Reason::new("not recorded").unwrap());
-        let art = Cell::Art(widget_core::Art::new(format!("flag-chain/1/{tag}"), tag));
+        let art = Cell::Art(widget_data::Art::new(format!("flag-chain/1/{tag}"), tag));
         t.push(RowKey::from(key), vec![Cell::Text(known), Cell::Paint(Paint::Series(paint)), art, Cell::Text(TextValue::from_option(Some(tag), Reason::new("x").unwrap()))]).unwrap();
     }
     Arc::new(State::new(t))

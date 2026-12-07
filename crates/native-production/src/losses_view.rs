@@ -6,9 +6,9 @@ use dataset::rows::reason;
 use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
-use widget_breakdown::{BreakdownModel, Form, Who};
-use widget_core::model::{Cell, RowKey, Table, Valid};
-use widget_core::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_models::breakdown::{BreakdownModel, Form, Who};
+use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::losses::{IC, LOSSES, NO_COST, SOURCE};
 use crate::spending_views::{CATEGORY_NOT_RECORDED, categories_of, category_of};
@@ -77,7 +77,7 @@ struct Lost {
     ty: String,
     ty_name: String,
     branch: &'static str,
-    category: (usize, String, TextValue, Option<widget_core::Art>),
+    category: (usize, String, TextValue, Option<widget_data::Art>),
     design: Design,
 }
 
@@ -161,7 +161,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
     lost.retain(|l| wanted.is_none_or(|w| l.branch == w));
     let mut unpriced_units = Fixed::ZERO;
     type Types = BTreeMap<String, (String, Vec<(Design, Value)>)>;
-    type CatsOf = BTreeMap<(usize, String), (TextValue, Option<widget_core::Art>, Types)>;
+    type CatsOf = BTreeMap<(usize, String), (TextValue, Option<widget_data::Art>, Types)>;
     let mut tree: BTreeMap<(usize, String), (String, CatsOf)> = BTreeMap::new();
     let factory_order = |f: &str| match f {
         MILITARY => 0,
@@ -255,7 +255,7 @@ pub fn losses(form: Form, options: &Options, state: &State, hour: i32) -> Result
     let whole = if unpriced_units.is_zero() {
         priced
     } else {
-        let units = widget_core::fact::printed(&Value::known(unpriced_units), &Format::Integer).drawn;
+        let units = widget_data::fact::printed(&Value::known(unpriced_units), &Format::Integer).drawn;
         match priced.measured() {
             Some(f) => Value::partial(f, reason(&unpriced(&units)), Bound::AtLeast),
             None => priced,

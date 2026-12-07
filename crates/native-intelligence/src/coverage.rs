@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, In, Input
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, Value};
 
 pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";

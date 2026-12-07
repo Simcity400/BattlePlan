@@ -15,8 +15,8 @@ use game_model::battle_link::{
     merge_spans, parse_spans,
 };
 use replay_data::rows::{LandBattleEndRow, TableId, TagHolderRow};
-use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_core::{Text, TextValue};
+use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
+use widget_data::{Text, TextValue};
 
 pub const COL_KEY: usize = 0;
 pub const COL_COMBAT: usize = 1;

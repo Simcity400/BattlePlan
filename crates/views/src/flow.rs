@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use dataset::rows::reason;
 use dataset::{Descriptor, State};
-use widget_core::model::{Paint, Valid};
-use widget_core::{Format, TextValue, Value};
-use widget_flow::{FlowBuilder, FlowModel, Side, Who};
+use widget_data::model::{Paint, Valid};
+use widget_data::{Format, TextValue, Value};
+use widget_models::flow::{FlowBuilder, FlowModel, Side, Who};
 
 use crate::common::{COUNTRIES, FOLLOW};
 use crate::pairs;
@@ -116,7 +116,7 @@ pub fn chosen_flow(look: &FlowLook, chosen: &Chosen, state: &State, beside: &Bes
             if chosen.follows(&labels, end) {
                 node = node.held();
             }
-            if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
+            if let Some(tag) = labels.tag(end).and_then(|t| widget_data::Text::new(t).ok()) {
                 node.country(TextValue::Known(tag));
             }
         }

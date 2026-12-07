@@ -8,8 +8,8 @@ use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use game_model::calendar::{month_index, month_last_hour};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::losses_months::{AIR_COL, GROUND_COL, NAVY_COL};
 

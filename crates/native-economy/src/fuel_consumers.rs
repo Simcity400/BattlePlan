@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, Input, Seed
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
+use widget_data::model::{Cell, Column, Paint, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 
 pub const DECIMALS: u8 = 5;
 pub const HOURS_A_DAY: i128 = 24;

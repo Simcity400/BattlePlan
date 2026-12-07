@@ -6,11 +6,11 @@ use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Choices, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Darkness, Paint, RowKey, Valid};
-use widget_core::value::Reason;
-use widget_core::{Art, Text, TextValue};
-use widget_timeline::{Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Darkness, Paint, RowKey, Valid};
+use widget_data::value::Reason;
+use widget_data::{Art, Text, TextValue};
+use widget_models::timeline::{Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 pub const ALL_CATEGORIES: &str = "All Categories";
 
