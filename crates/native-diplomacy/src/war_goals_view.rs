@@ -4,7 +4,7 @@ use game_model::wargoals::{GoalState, goal_state};
 use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_card::{ArtShape, CardBuilder, CardModel, StateMark};
+use widget_card::{CardBuilder, CardModel, StateMark};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, Valid};
 use widget_core::{Fixed, Format, TextValue, Value};
@@ -132,7 +132,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     }
     goals.sort_by_key(|(shown, ..)| *shown);
     let mut builder = CardBuilder::new(hour, "Justified", Format::Integer);
-    builder.strong_titles().art_shape(ArtShape::Square).meter_figure(widget_meter::Figure::OfMax);
+    builder.strong_titles().meter_figure(widget_meter::Figure::OfMax);
     if !goals.is_empty() {
         builder.section(HELD_SECTION, known("Held")).tally(known(&goals.len().to_string()));
     }

@@ -146,7 +146,7 @@ pub fn art_size(shape: ArtShape, cx: &Ctx<'_>) -> (f32, f32) {
 }
 
 impl Geo {
-    fn of(spec: &CardSpec, body: Rect, has: (bool, bool), figures: (f32, f32), measured: Measured, cx: &Ctx<'_>) -> Self {
+    fn of(spec: &CardSpec, body: Rect, has: (bool, bool), drawn: (bool, bool), figures: (f32, f32), measured: Measured, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.card;
         let size = Size::of(body, cx);
         let x0 = (body.x0 + st.pad_x).min(body.x1);
@@ -157,8 +157,8 @@ impl Geo {
             Some(ArtShape::Portrait) => st.item_tall_height,
             _ => st.item_height,
         };
-        let flag = spec.flag;
-        let art = spec.art.filter(|_| size > Size::Tiny).map(|shape| art_size(shape, cx));
+        let flag = spec.flag && drawn.0;
+        let art = spec.art.filter(|_| drawn.1 && size > Size::Tiny).map(|shape| art_size(shape, cx));
         let lead = (if flag { st.item_flag_w + st.gap } else { 0.0 }) + art.map_or(0.0, |(w, _)| w + st.gap);
         let mut room = (total - lead - st.title_min).max(0.0);
         let mut take = |on: bool, desired: f32| {
@@ -697,7 +697,7 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
         if item_look.tiled() {
             let (wide, h) = if geo.size == Size::Tiny || item_look == ItemLook::Mark { (st.mark_width, st.mark_height) } else { (column, st.tile_height) };
             let n = match tile {
-                Some((n, _)) if n < per && (geo.x0 + (n as f32 + 1.0) * wide) <= geo.x1 + cx.hairline() => n,
+                Some((n, _)) if (item_look == ItemLook::Mark || n < per) && (geo.x0 + (n as f32 + 1.0) * wide) <= geo.x1 + cx.hairline() => n,
                 _ => {
                     close(&mut tile, &mut y);
                     0
@@ -735,7 +735,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let has_item = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && !matches!(t.cell(i, c), Cell::Empty)));
     let has_figure = has_item(cols.figure);
     let measured = measure_columns(model, &cols, has_figure, cx);
-    let base_geo = Geo::of(&model.spec.0, body, (has_figure, has_item(cols.meter)), (st.meter_figure, st.item_meter_figure), measured, cx);
+    let base_geo = Geo::of(&model.spec.0, body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx);
     let (tops, end) = slots(model, &cols, state, &base_geo, head_top + head.height, cx);
     let extent = end + st.pad_bottom;
     let viewport = body.height().max(0.0);
