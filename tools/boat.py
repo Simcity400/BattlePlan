@@ -1,4 +1,4 @@
-"""Run a BattlePlan lane's native Linux Cargo jobs on the shared Boat pool."""
+"""Run a BattlePlan lane's Windows Cargo jobs and headless captures on the shared Boat pool."""
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +28,7 @@ from cache_warmer import hold_lock, write_json
 TOOLS = Path(__file__).resolve().parent
 
 SNAPSHOT = "battleplan-f2e8855af6"
-POOL_NAME = "battleplan-linux-lane"
+POOL_NAME = "battleplan-lane"
 REMOTE = "/home/user/hoi4"
 RUN_SH = b'#!/usr/bin/env bash\nset -eu\nexport CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup\nexport PATH="$CARGO_HOME/bin:$PATH"\nexec python3 /home/user/hoi4/remote.py "$@"'
 LEASE_SECONDS = 900
@@ -517,6 +517,92 @@ def deliver(vmid, job, outdir):
     return artifacts
 
 
+def test_environment(base, worktree, folder, program, binaries):
+    """The environment `cargo test` gives a test program, with this machine's paths."""
+    package = program["package"]
+    core, _, pre = package["version"].split("+", 1)[0].partition("-")
+    major, minor, patch = core.split(".")
+    env = {**base, **dict(package["env"])}
+    env.update({
+        "CARGO_MANIFEST_DIR": str(worktree / Path(package["manifest"]).parent),
+        "CARGO_MANIFEST_PATH": str(worktree / package["manifest"]),
+        "CARGO_PKG_NAME": package["name"],
+        "CARGO_PKG_VERSION": package["version"],
+        "CARGO_PKG_VERSION_MAJOR": major,
+        "CARGO_PKG_VERSION_MINOR": minor,
+        "CARGO_PKG_VERSION_PATCH": patch,
+        "CARGO_PKG_VERSION_PRE": pre,
+        "CARGO_PKG_AUTHORS": ":".join(package.get("authors") or []),
+        **{f"CARGO_PKG_{key.upper()}": package.get(key) or "" for key in ("description", "homepage", "repository", "license", "license_file", "rust_version", "readme")},
+    })
+    if {"test", "bench"} & set(program["kind"]):
+        env["CARGO_TARGET_TMPDIR"] = str(folder / "tmp")
+        for binary in binaries:
+            if binary["package"] == package["name"]:
+                env["CARGO_BIN_EXE_" + binary["name"]] = str(folder / binary["executable"])
+    path = next((key for key in base if key.upper() == "PATH"), "PATH")
+    env[path] = os.pathsep.join(filter(None, [str(folder), base.get(path)]))
+    return env
+
+
+KIND_ORDER = {"bin": 1, "test": 2, "bench": 3, "example": 4}
+PASSED = re.compile(r"^test result: ok\. (\d+) passed;")
+
+
+def run_program(executable, args, cwd, env):
+    """Stream the test harness output and count tests it reports passing."""
+    passed = 0
+    with subprocess.Popen([str(executable), *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NO_CONSOLE) as process:
+        try:
+            for raw in process.stdout:
+                sys.stdout.buffer.write(raw)
+                sys.stdout.buffer.flush()
+                if match := PASSED.match(raw.decode("utf-8", errors="replace")):
+                    passed += int(match[1])
+            return process.wait(), passed
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def run_tests(worktree, folder, delivered, filters, fail_fast):
+    """Run the returned Windows programs with Cargo's package directories and environment."""
+    programs = sorted(delivered["tests"], key=lambda p: (
+        p["package"]["name"], min(KIND_ORDER.get(kind, 0) for kind in p["kind"]), p["target"]))
+    (folder / "tmp").mkdir(exist_ok=True)
+    crates = ci.crates_from_manifests(worktree)
+    packages = {program["package"]["name"] for program in programs}
+    binaries = delivered.get("binaries", [])
+    for item in [*programs, *binaries]:
+        name = item["executable"]
+        if Path(name).name != name or Path(name).suffix.lower() != ".exe" or not (folder / name).is_file():
+            raise Failure(f"Missing or invalid downloaded test executable: {name}")
+    if "shader-pipeline" in ci.test_reach(crates, packages):
+        log = folder / "dxc.log"
+        if ci.stage_shader_compiler([], log, root=worktree):
+            raise Failure(log.read_text(errors="replace"))
+        for name in ci.SHADER_COMPILER:
+            shutil.copy2(ci.nextest_deps_dir([], root=worktree) / name, folder / name)
+    status = passed = 0
+    for program in programs:
+        package = program["package"]
+        cwd = worktree / crates[package["name"]].folder
+        if (worktree / package["manifest"]).resolve() != (cwd / "Cargo.toml").resolve():
+            raise Failure(f"Unexpected package manifest: {package['manifest']}")
+        env = test_environment(dict(os.environ), worktree, folder, program, binaries)
+        code, count = run_program(folder / program["executable"], filters, cwd, env)
+        passed += count
+        if code:
+            status = code
+            if fail_fast:
+                break
+    if not status and not passed:
+        say("The named test did not run.")
+        return 1
+    return status
+
+
 class Refused(Failure):
     pass
 
@@ -550,13 +636,9 @@ def arguments(argv, root):
     crates = ci.crates_from_manifests(root)
     if crates is None:
         raise Refused("cannot read the workspace manifests")
-    platform = ci.load_pipeline((root / "tools/ci.toml").read_text(encoding="utf-8")).platforms["linux"]
-    supported = ci.platform_crates(crates, platform)
     for name in args.package:
         if name not in crates:
             raise Refused(f"{name}: unknown workspace package")
-        if name not in supported:
-            raise Refused(f"{name}: outside the CI Linux package set; use local Windows Cargo")
     if args.mode == "build" and not (args.release or args.profile and args.profile not in {"dev", "test"}):
         raise Refused("use --release or an optimized --profile to build a binary to run")
     if args.mode == "test":
@@ -566,8 +648,17 @@ def arguments(argv, root):
         ):
             raise Refused("give a test name with -p <crate> -- <name> [--exact]; CI runs suites")
         tail = filters
-    elif extra or (tail and args.mode != "clippy"):
-        raise Refused("unsupported Cargo arguments: " + " ".join(extra or tail))
+    else:
+        if extra or (tail and args.mode != "clippy"):
+            raise Refused("unsupported Cargo arguments: " + " ".join(extra or tail))
+        cargo = []
+        args_iter = iter(argv[:split])
+        for arg in args_iter:
+            if arg == "--out":
+                next(args_iter)
+            elif not arg.startswith("--out="):
+                cargo.append(arg)
+        return args.mode, [*cargo, *argv[split:]], args.out
     cargo = [args.mode]
     for key, value in vars(args).items():
         if key in {"mode", "script", "out", "size"} or not value:
@@ -649,8 +740,10 @@ def check_start():
 def run(argv):
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
     mode, cargo, out = arguments(argv, root)
+    if mode == "test" and os.name != "nt":
+        raise Refused("Boat compiles Windows tests; run this helper from Windows to execute them")
     common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    state = Path(os.environ.get("BOAT_STATE_DIR") or common / "boat-linux").resolve()
+    state = Path(os.environ.get("BOAT_STATE_DIR") or common / "boat").resolve()
     for folder in protected_folders():
         if root.is_relative_to(folder) or folder.is_relative_to(root):
             raise Refused(f"The worktree overlaps a protected data folder: {folder}")
@@ -699,6 +792,14 @@ def run(argv):
                 if cargo_exit == 0 and out:
                     out.mkdir(parents=True, exist_ok=True)
                     deliver(vmid, outcome(vmid, job), out)
+                if cargo_exit == 0 and mode == "test":
+                    result = outcome(vmid, job)
+                    if not result.get("tests"):
+                        raise Failure("The selected crate produced no Windows test executables")
+                    with tempfile.TemporaryDirectory() as folder:
+                        deliver(vmid, result, Path(folder))
+                        cargo_exit = run_tests(root, Path(folder), result, cargo[cargo.index("--") + 1:],
+                                               "--no-fail-fast" not in cargo)
                 status = cargo_exit
                 return status
             finally:

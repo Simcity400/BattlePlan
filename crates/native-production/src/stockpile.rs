@@ -22,7 +22,7 @@ pub const STORED: ColumnSpec = ColumnSpec::new("stored", CellKind::Value, "Total
     .label("Stored")
     .decimals(5);
 pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Daily units produced by military production lines for this equipment type (sum of speed_raw * 100,000 / cost_raw, five decimals)")
-    .label("Produced / Day")
+    .label("Output Per Day At Line Speed")
     .decimals(5);
 pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "Daily equipment need from LogisticsEquipment (available_raw or stock_raw.max(0) minus balance_raw, five decimals)")
     .label("Need / Day")
