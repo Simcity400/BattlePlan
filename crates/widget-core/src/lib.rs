@@ -11,6 +11,7 @@ pub mod format;
 pub mod frame;
 pub mod icons;
 pub mod legend_at;
+pub mod legend_toggle;
 pub mod list;
 pub mod missing;
 pub mod model;

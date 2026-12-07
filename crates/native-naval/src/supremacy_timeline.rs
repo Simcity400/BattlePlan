@@ -19,7 +19,7 @@ use crate::supremacy::{COL_NAME, COL_REGION, SUPREMACY, partial_region_name, ser
 use crate::supremacy_shares::CHOOSE_PROMPT;
 
 pub const LANE_ORDER: views::OptionSpec = views::lanes::order(&SEA_CHOICES);
-pub const OPTIONS: &[views::OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::chart::WINDOW, views::chart::LEGEND];
+pub const OPTIONS: &[views::OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, LANE_ORDER, views::lanes::hidden(&SEA_CHOICES), views::chart::WINDOW, views::chart::LEGEND];
 const FRIENDLY_CONTROL: &str = "Friendly Control";
 const CONTESTED_CONTROL: &str = "Contested Control";
 const ENEMY_CONTROL: &str = "Enemy Control";
@@ -342,7 +342,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let (names, missing_name_why) = region_names(beside);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), control_scale());
-    b.legend(views::chart::legend_at(options));
+    b.legend(views::chart::legend_at(options)).hidden(&views::lanes::hidden_ids(options));
     b.category(Category::on_ramp(CAT_FRIENDLY, FRIENDLY_CONTROL, Ramp::Diverging, Fixed::integer(1)).shortened(FRIENDLY))
         .category(Category::on_ramp(CAT_CONTESTED, CONTESTED_CONTROL, Ramp::Diverging, Fixed::from_i64(5, 1).unwrap_or(Fixed::ZERO)).shortened(CONTESTED))
         .category(Category::on_ramp(CAT_ENEMY, ENEMY_CONTROL, Ramp::Diverging, Fixed::ZERO).shortened(ENEMY));

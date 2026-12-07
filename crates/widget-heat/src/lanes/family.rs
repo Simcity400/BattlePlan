@@ -95,6 +95,10 @@ impl Family for HeatLanes {
                     intents.push(Intent::Rows { option: PICKS, keys: arcs(keys) });
                 }
                 ListEvent::Activate(LaneTarget::Add) => intents.push(Intent::Control(FrameControl::Measure)),
+                ListEvent::Activate(LaneTarget::Legend(id)) => {
+                    let ids: Vec<Arc<str>> = model.spec.0.categories.iter().map(|c| c.key.clone()).collect();
+                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
+                }
                 ListEvent::Activate(LaneTarget::Run(_, start) | LaneTarget::Hole(_, start)) => intents.push(Intent::Seek { hour: start }),
                 ListEvent::Activate(_) => {}
             }
@@ -120,6 +124,9 @@ impl Family for HeatLanes {
     }
 
     fn pointed(model: &LanesModel, state: &LanesState, layout: &LanesLayout) -> Option<LaneTarget> {
+        if state.drag.as_ref().is_some_and(|d| d.moved) {
+            return None;
+        }
         state.list.pointed(&layout.rows(model))
     }
 
@@ -184,7 +191,7 @@ fn value_at(model: &LanesModel, runs: &[&Run], hour: i32, label: &str) -> TipVal
 }
 
 fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>, hour: i32, x: f32) -> Tooltip {
-    let label = model.spec.0.scale.unit.as_deref().unwrap_or(VALUE);
+    let label = VALUE;
     let rows: Vec<TipRow> = layout
         .visible
         .iter()
@@ -206,7 +213,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         let rect = layout.lane_rect(model, key)?;
         return Some(Tooltip::new(format!("{} {}", marks::REMOVE, facts::lane_name(model, i).drawn), None, Vec::new(), rect));
     }
-    if matches!(target, LaneTarget::Add) {
+    if matches!(target, LaneTarget::Add | LaneTarget::Legend(_)) {
         return None;
     }
     if let (Some((hour, x)), LaneTarget::Run(..) | LaneTarget::Hole(..) | LaneTarget::Lane(_)) = (layout.hover, target) {
@@ -215,7 +222,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
     let i = layout.rows(model).position(target)?;
     let lane = target.lane()?;
     let name = facts::lane_name(model, i);
-    let label = model.spec.0.scale.unit.as_deref().unwrap_or(VALUE);
+    let label = VALUE;
     let runs: Vec<&Run> = layout.index.runs(model, lane).collect();
     let mut rows = match target {
         LaneTarget::Run(_, start) => {
@@ -232,7 +239,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
             }
         }
         LaneTarget::Lane(_) | LaneTarget::Readout(_) => vec![TipRow::new(label, value_at(model, &runs, model.hour, label))],
-        LaneTarget::Remove(_) | LaneTarget::Add => return None,
+        LaneTarget::Remove(_) | LaneTarget::Add | LaneTarget::Legend(_) => return None,
     };
     if let Some(TextValue::Pending(reason)) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
