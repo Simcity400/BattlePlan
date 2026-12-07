@@ -5,9 +5,9 @@ use dataset::rows::reason;
 use game_model::war_overview::{self, Candidate};
 use views::common::COUNTRY;
 use views::{Beside, Choices, OptionKind, OptionSpec, Options, Read, Side, Unset};
-use widget_core::date::format_day;
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Art, Bound, Fixed, TextValue, Value};
+use widget_data::date::format_day;
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Art, Bound, Fixed, TextValue, Value};
 
 use crate::contributions::{ACTIVE, AS_OF, ATTACKS, CONTRIBUTIONS, MEASURE_COLUMNS, OUTSIDE, PARTICIPANTS, SIDE, SLOT, WAR};
 use crate::war_history::{DEFENDER, INSTIGATOR, KIND, LABEL, VIEWPOINT, WAR_LABELS, WAR_ROW};
@@ -27,6 +27,18 @@ pub static WAR_CHOICES: Choices = Choices {
 pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
 
 pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }];
+
+#[inline(never)]
+pub fn war_options() -> &'static [OptionSpec] {
+    static ONLY: [OptionSpec; 1] = [WAR_OPTION];
+    &ONLY
+}
+
+#[inline(never)]
+pub fn reads() -> &'static [Read] {
+    static ALL: [Read; 2] = [Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }];
+    &ALL
+}
 
 pub const NO_WAR: &str = "The viewpoint is not at war at this hour.";
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";

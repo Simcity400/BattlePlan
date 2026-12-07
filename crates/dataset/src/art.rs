@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::Art;
+use widget_data::Art;
 
 pub const FLAG_PREFIX: &str = "flag-chain/1/";
 pub const EQUIPMENT_SPRITE_PREFIX: &str = "equipment/1/sprite/";
@@ -142,7 +142,7 @@ pub fn unknown(placeholder: &str, short: &str, why: &str) -> Art {
 }
 
 pub fn missing_reason(handle: &str) -> Option<&str> {
-    stand_in(handle).1.strip_prefix(widget_core::art::MISSING_PREFIX)
+    stand_in(handle).1.strip_prefix(widget_data::art::MISSING_PREFIX)
 }
 
 pub fn stand_in(handle: &str) -> (Option<&str>, &str) {

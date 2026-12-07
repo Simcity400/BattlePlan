@@ -4,8 +4,8 @@ use dataset::definitions::Definitions;
 use dataset::testing::{Campaign, recording, snapshot};
 use replay_data::rows::{ProductionLicenseRecordRow, ProductionLineModifiersRow, ProductionLineRow, TableId};
 use timeline::Span;
-use widget_core::model::Cell;
-use widget_core::{Bound, Fixed, Value};
+use widget_data::model::Cell;
+use widget_data::{Bound, Fixed, Value};
 
 use super::trade::{FactoryDefines, production_modifiers};
 use super::*;
@@ -118,7 +118,7 @@ fn licences_name_each_licensed_design_with_its_payments_and_the_production_its_l
 fn licensed_production_flows_from_licensor_to_licensee_striped_by_design_with_untied_lines_named_on_the_licensee() {
     use crate::licences_view::LICENCES_VIEW;
     use views::{Beside, OptionValue, Program, Side};
-    use widget_flow::col as flow_col;
+    use widget_models::flow::col as flow_col;
     let campaign = campaign();
     let states = states(&campaign, &DATASET);
     let countries = crate::trade_aid_tests::baked_countries(&campaign);
@@ -127,18 +127,18 @@ fn licensed_production_flows_from_licensor_to_licensee_striped_by_design_with_un
     let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
     let beside = Beside::new(LICENCES_VIEW.beside(), &sides);
     let project = |measure: &str| program(&LICENCES_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))]).unwrap(), h0, &h0.population, &beside, 0).unwrap();
-    let edge = |model: &widget_flow::FlowModel, from: &str, to: &str, col: &str| {
-        let r = model.edges.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from}->{to}"));
+    let edge = |model: &widget_models::flow::FlowModel, from: &str, to: &str, col: &str| {
+        let r = model.edges.position(&widget_models::flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from}->{to}"));
         model.edges.cell(r, model.edges.column(col).unwrap()).value().cloned().unwrap()
     };
     let production = project("production");
     assert_eq!(production.spec.0.unit.as_deref(), Some("IC Per Day"), "Licensed Production is the default measure, a rate");
-    assert_eq!(production.spec.0.tint, widget_flow::Tint::Sender, "a band takes its licensor's colour");
+    assert_eq!(production.spec.0.tint, widget_models::flow::Tint::Sender, "a band takes its licensor's colour");
     assert_eq!(edge(&production, "l:0", "r:1", flow_col::AMOUNT), Value::known(Fixed::from(20_i64)));
     assert_eq!(edge(&production, "l:0", "r:1", &flow_col::part("1001")), Value::known(Fixed::from(20_i64)), "each design is a stripe of its band");
-    let design = production.parts.position(&widget_core::model::RowKey::from("1001")).unwrap();
+    let design = production.parts.position(&widget_data::model::RowKey::from("1001")).unwrap();
     assert!(production.parts.cell(design, production.parts.column(flow_col::PART_ART).unwrap()).art().is_some(), "each design carries its art");
-    let licensee = production.nodes.position(&widget_core::model::RowKey::from("r:1")).unwrap();
+    let licensee = production.nodes.position(&widget_data::model::RowKey::from("r:1")).unwrap();
     assert_eq!(production.nodes.cell(licensee, production.nodes.column(flow_col::WHY).unwrap()), &known(NO_LICENCE), "production tied to no licence is named on its licensee, never given a licensor");
     assert_eq!(production.nodes.cell(licensee, production.nodes.column(flow_col::TOTAL).unwrap()), &ic(2_200_000), "the licensee's total holds it beside what flows to it");
 

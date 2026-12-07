@@ -2,9 +2,9 @@ use dataset::State;
 use views::breakdown::{self, DECIMALS, LABELS_ON_BAR, LABELS_ON_RING, Look, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, View};
-use widget_breakdown::{BreakdownModel, Form};
-use widget_core::model::Valid;
-use widget_core::Value;
+use widget_models::breakdown::{BreakdownModel, Form};
+use widget_data::model::Valid;
+use widget_data::Value;
 
 use crate::power_spending::{LAST, POWER_SPENDING};
 
@@ -27,9 +27,9 @@ const LAST_PAID: &str = "Last Paid";
 
 fn last_paid(state: &State, key: &str) -> Option<String> {
     let t = &state.table;
-    let row = t.position(&widget_core::model::RowKey::from(key))?;
+    let row = t.position(&widget_data::model::RowKey::from(key))?;
     let hour = t.column(LAST.key).and_then(|c| t.cell(row, c).value()).and_then(Value::measured).and_then(|f| i32::try_from(f.trunc()).ok())?;
-    Some(format!("{LAST_PAID} {}", widget_core::date::format_day(hour)))
+    Some(format!("{LAST_PAID} {}", widget_data::date::format_day(hour)))
 }
 
 pub fn political(form: Form, options: &Options, state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {

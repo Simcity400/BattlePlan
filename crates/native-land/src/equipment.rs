@@ -7,8 +7,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, DivisionEquipmentCountRow, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::template::{self, count, items, partial, share};
 

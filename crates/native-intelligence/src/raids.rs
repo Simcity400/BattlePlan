@@ -9,7 +9,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use game_model::raids::{launched, succeeded};
 use replay_data::rows::TableId;
 use views::series::part_key;
-use widget_core::model::{CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
 pub const ABSENT: &str = "The country has no raid counted in this branch of the recording";
 pub const SINCE_BREAK: &str = "Raids in hours the recording did not read are not counted, so this is the least the country raided";

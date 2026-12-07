@@ -1,16 +1,15 @@
-mod facts;
 mod family;
 mod layout;
 mod marks;
-mod model;
 pub mod row;
+
+pub(crate) use widget_models::meter::{facts, model};
 
 #[cfg(test)]
 mod tests;
 
-pub use facts::{Cols, Facts, Heading, Printed, Reached, Tick, compose, heading, name_of};
 pub use family::{Meters, tooltip};
 pub use layout::{MeterLayout, MeterState, MeterTarget, Placed};
 pub use marks::list_key;
 pub use row::ChipSpot;
-pub use model::{BuildError, Figure, HeadingMut, Height, Media, MeterBuilder, MeterDelta, MeterModel, MeterMut, MeterSpec, Who, col};
+pub use widget_models::meter::{BuildError, Cols, Facts, Figure, Heading, HeadingMut, Height, Media, MeterBuilder, MeterDelta, MeterModel, MeterMut, MeterSpec, Printed, Reached, Tick, Who, col, compose, heading, name_of};

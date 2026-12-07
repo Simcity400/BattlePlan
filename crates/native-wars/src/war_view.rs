@@ -4,7 +4,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use game_model::war_overview::{self, Blob, Pair, Relation, Score, World, pair};
 use replay_data::rows::TableId;
-use widget_core::model::{CodecError, Reader as WireReader, Writer};
+use widget_data::model::{CodecError, Reader as WireReader, Writer};
 
 use crate::casualty_totals::{number_of, one_record};
 

@@ -7,10 +7,10 @@ use game_model::civil_wars::{Listing, episode_id, group_episodes, side_order, si
 use views::common::COUNTRIES;
 use views::series::{HOLDERS, Holding, Labels};
 use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_core::model::{Darkness, Paint, Valid};
-use widget_core::value::Reason;
-use widget_core::{Text, TextValue};
-use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+use widget_data::model::{Darkness, Paint, Valid};
+use widget_data::value::Reason;
+use widget_data::{Text, TextValue};
+use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::civil_wars::{CIVIL_WARS, civil_war_a, civil_war_b};
 
@@ -316,9 +316,9 @@ mod tests {
     use dataset::stream::Decoder;
     use dataset::stream_out::HistoryOut;
     use views::{Beside, Gain, OptionValue, Side, Slice, Window};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Art, Text, TextValue};
-    use widget_timeline::{Kind, L, kind_of, run_key};
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Art, Text, TextValue};
+    use widget_models::timeline::{Kind, L, kind_of, run_key};
 
     use super::*;
     use crate::civil_wars::civil_war_key;
@@ -392,14 +392,14 @@ mod tests {
         assert!(model.runs.row(&run_key("cw:1:1", "war")).is_some());
         let missing_side = model.lanes.position(&RowKey::from("cw:4:4:s:9")).expect("side 9 lane");
         assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 9")));
-        let tag = |m: &TimelineModel, lane: &str, id: &str| m.runs.row(&run_key(lane, id)).map(|r| r.cells[widget_timeline::RUNS.len()].clone());
-        assert_eq!(model.runs.columns().get(widget_timeline::RUNS.len()).map(|c| &*c.label), Some(TAG), "a side's tag is a hover fact of its run");
+        let tag = |m: &TimelineModel, lane: &str, id: &str| m.runs.row(&run_key(lane, id)).map(|r| r.cells[widget_models::timeline::RUNS.len()].clone());
+        assert_eq!(model.runs.columns().get(widget_models::timeline::RUNS.len()).map(|c| &*c.label), Some(TAG), "a side's tag is a hover fact of its run");
         assert_eq!(tag(&model, "cw:1:1:s:1", "s:1"), Some(known("KQA")));
         assert!(matches!(tag(&model, "cw:4:4:s:9", "s:9"), Some(Cell::Text(TextValue::NotRecorded(_)))), "a side no one country held has no tag, never a guessed one");
 
         let mut moved = (*Arc::new(dataset::testing::holders_of(&countries, 0))).clone();
         let mut table = Table::new(moved.table.columns().to_vec());
-        let n = |v: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::from(v)));
+        let n = |v: i64| Cell::Value(widget_data::Value::known(widget_data::Fixed::from(v)));
         for row in moved.table.rows() {
             let mut cells = row.cells.clone();
             if row.key.as_str() == "KQA#1@0" {

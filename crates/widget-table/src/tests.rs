@@ -1274,7 +1274,7 @@ fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_chang
     let plain = TableState::default();
     assert_eq!(texts_in(&plain, who.index()), ["Italy"], "a country column names its country by default");
     assert!(texts_in(&plain, side.index()).is_empty(), "a flag column shows the flag alone by default");
-    let menu = Menu::of(&m, &plain);
+    let menu = crate::menu_of(&m, &plain);
     assert_eq!(menu.columns.iter().map(|c| (c.key.to_string(), c.names)).collect::<Vec<_>>(), [("country".to_owned(), Some(true)), ("side".to_owned(), Some(false)), ("n".to_owned(), None)], "names are offered for the country column and flag columns only");
     let swapped = TableState { choices: std::sync::Arc::new(Choices::default().named_as(&m.columns()[who.index()].key, false).named_as(&m.columns()[side.index()].key, true)), ..TableState::default() };
     assert!(texts_in(&swapped, who.index()).is_empty(), "flag only");
@@ -1282,12 +1282,12 @@ fn names_beside_a_flag_follow_the_columns_choice_and_the_spoken_name_never_chang
     let d = draw(&kit, &m, None, &swapped, body(900.0, 300.0));
     let p = d.layout.placed(&RowKey::from("ITA")).unwrap();
     assert_eq!(cell_of(p, who.index()).printed, "Italy", "a flag shown alone still speaks its country");
-    let first = Menu::of(&m, &plain);
+    let first = crate::menu_of(&m, &plain);
     let moved = first.moved("n", -1);
     assert_eq!(moved.order.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["country", "n", "side"]);
-    let back = Menu::of(&m, &TableState { choices: std::sync::Arc::new(moved), ..TableState::default() }).moved("n", 1);
+    let back = crate::menu_of(&m, &TableState { choices: std::sync::Arc::new(moved), ..TableState::default() }).moved("n", 1);
     assert!(back.order.is_empty(), "moving a column back to the view's order stores no order");
-    assert!(!Menu::of(&m, &TableState { choices: std::sync::Arc::new(back), ..TableState::default() }).order_changed);
+    assert!(!crate::menu_of(&m, &TableState { choices: std::sync::Arc::new(back), ..TableState::default() }).order_changed);
     assert_eq!(first.placed("n", 0).order.iter().map(|k| k.to_string()).collect::<Vec<_>>(), ["country", "n", "side"], "a column dragged to the top stays below the columns that are always shown");
 }
 
@@ -1301,13 +1301,13 @@ fn an_optional_column_starts_hidden_and_shows_when_switched_on() {
     t.row("ITA").who(who, Who::named("Italy")).value(total, known(30)).value(air, known(4));
     let m = t.build().unwrap().into_model();
     let plain = TableState::default();
-    let menu = Menu::of(&m, &plain);
+    let menu = crate::menu_of(&m, &plain);
     assert_eq!(menu.columns.iter().map(|c| (c.key.to_string(), c.shown, c.locked)).collect::<Vec<_>>(), [("country".to_owned(), true, true), ("total".to_owned(), true, false), ("air".to_owned(), false, false)], "the recording's optional column is listed, off");
     let shown = |state: &TableState| draw(&kit, &m, None, state, body(900.0, 300.0)).layout.fit.cols.iter().map(|c| c.column).collect::<Vec<_>>();
     assert_eq!(shown(&plain), [who.index(), total.index()]);
     let on = TableState { choices: std::sync::Arc::new(menu.shown(&m.columns()[air.index()].key, true)), ..TableState::default() };
     assert_eq!(shown(&on), [who.index(), total.index(), air.index()], "switched on, it is drawn");
-    let off = Menu::of(&m, &on).shown(&m.columns()[air.index()].key, false);
+    let off = crate::menu_of(&m, &on).shown(&m.columns()[air.index()].key, false);
     assert!(off.columns.is_empty(), "switched back off, nothing is stored");
 }
 
@@ -1860,6 +1860,7 @@ fn counts_dates_depth_and_signed_magnitudes_are_whole() {
 
 fn table_panel() -> widget_core::Panel<TableFamily> {
     let subject = widget_core::body::Subject { subject: "rows".into(), things: "rows".into(), loading_label: None, pinned: false };
+    widget_frame::install();
     let mut p = widget_core::Panel::new(widget_core::FrameContent::default(), subject, (700.0, 400.0));
     p.set_body(widget_core::Body::Picture);
     p
@@ -2490,6 +2491,7 @@ fn oracles(kit: &Kit, steps: &[widget_core::testing::Step<TableModel>]) -> Resul
     use widget_core::testing::Poke;
     let first = steps.first().map_or((0.0, 0.0), |s| s.size);
     let subject = widget_core::body::Subject { subject: "countries".into(), things: "rows".into(), loading_label: None, pinned: false };
+    widget_frame::install();
     let mut p = widget_core::Panel::<TableFamily>::new(widget_core::FrameContent::default(), subject, first);
     p.set_body(widget_core::Body::Picture);
     for (k, step) in steps.iter().enumerate() {

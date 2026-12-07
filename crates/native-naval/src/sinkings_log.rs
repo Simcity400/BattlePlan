@@ -11,8 +11,8 @@ use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::{NO_BATTLE_FOR_SINKING, NavalCombatRef, OCCURRENCE_KEY_MISSING};
 use replay_data::rows::{SunkShipEntry, TableId};
-use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
-use widget_core::{Bound, Text, TextValue};
+use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::{Bound, Text, TextValue};
 
 pub const COL_DATE: usize = 0;
 pub const COL_SHIP: usize = 1;

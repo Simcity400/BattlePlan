@@ -9,9 +9,9 @@ use replay_data::rows::{CountryLinkRow, CountryResourceRow, LexicalTokenRow, Res
 use timeline::Span;
 use views::series::part_key;
 use views::{Beside, OptionValue, Program, Side, View};
-use widget_bars::col as bars_col;
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Fixed, TextValue, Value};
+use widget_models::bars::col as bars_col;
+use widget_data::model::{Cell, RowKey};
+use widget_data::{Fixed, TextValue, Value};
 
 use crate::tests::{HANDOVER, KRR, MNN, PQQ, UNLINKED, at, cell, facts, holders, known, links, says, tag_names, value};
 
@@ -86,14 +86,14 @@ pub(crate) fn country(view: &'static View, tag: Option<&str>) -> views::Options 
     view.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap()
 }
 
-pub(crate) fn line_value(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> Value {
+pub(crate) fn line_value(model: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32) -> Value {
     match model.answer(&RowKey::from(key), hour) {
-        Some(widget_time_chart::Answer::At { value, .. } | widget_time_chart::Answer::Listed { value, .. }) => value,
+        Some(widget_models::time_chart::Answer::At { value, .. } | widget_models::time_chart::Answer::Listed { value, .. }) => value,
         other => panic!("{key} has no reading at {hour}: {other:?}"),
     }
 }
 
-pub(crate) fn line_name(model: &widget_time_chart::TimeChartModel, key: &str) -> Option<String> {
+pub(crate) fn line_name(model: &widget_models::time_chart::TimeChartModel, key: &str) -> Option<String> {
     model.name(&RowKey::from(key)).and_then(TextValue::text).map(|t| t.as_str().to_owned())
 }
 
@@ -173,7 +173,7 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
     assert_eq!(cell(h0, "MNN#1", INDUSTRY_SENT), &Cell::Value(Value::known(Fixed::ZERO)), "on a war roster without a history: a recorded zero");
     for key in [INDUSTRY_RECEIVED, INDUSTRY_SENT, FUEL_RECEIVED, FUEL_SENT] {
         let format = &h0.table.columns()[h0.table.column(key).unwrap()].format;
-        assert_eq!(format, &widget_core::Format::Number(widget_core::NumberFormat::new(2).fixed()), "{key}: one precision down the column, 8,000.00 beside 2,419.71");
+        assert_eq!(format, &widget_data::Format::Number(widget_data::NumberFormat::new(2).fixed()), "{key}: one precision down the column, 8,000.00 beside 2,419.71");
     }
     assert_eq!(h0.population.unplaced, 3, "the unlinked history, the unlinked roster entry and the unheld slot 7");
     assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 lend-lease histories name a country with no identity")));
@@ -203,13 +203,13 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     let Program::Bars(bind) = BALANCE_VIEW.program else { panic!("lend-lease-balance is a bound bars view") };
     BALANCE_VIEW.hosted().unwrap();
     let h0 = at(&states, 0);
-    let project = |options: &views::Options| widget_bars::project_population(&bind(options), &h0.table, &widget_bars::Population::default(), 0).unwrap();
-    let side = |model: &widget_bars::BarsModel, key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap(), model.rows.column(col).unwrap()).clone();
+    let project = |options: &views::Options| widget_models::bars::project_population(&bind(options), &h0.table, &widget_models::bars::Population::default(), 0).unwrap();
+    let side = |model: &widget_models::bars::BarsModel, key: &str, col: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap(), model.rows.column(col).unwrap()).clone();
 
     let industry = project(&BALANCE_VIEW.options(Vec::new()).unwrap());
-    assert_eq!(industry.spec.0.form, widget_bars::Form::Paired);
+    assert_eq!(industry.spec.0.form, widget_models::bars::Form::Paired);
     let spec = &industry.spec.0;
-    assert_eq!((spec.ratio, spec.order, spec.name_header.as_deref()), (Some((widget_bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), Some(widget_bars::Head::Left), Some("Country")), "received against sent has no better side, so its ratio is not coloured");
+    assert_eq!((spec.ratio, spec.order, spec.name_header.as_deref()), (Some((widget_models::bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), Some(widget_models::bars::Head::Left), Some("Country")), "received against sent has no better side, so its ratio is not coloured");
     assert_eq!((spec.foot.as_deref(), spec.unit.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
     assert_eq!(side(&industry, "KRR#0", bars_col::RIGHT), value(600_000, 5), "industry is the default measure, sent on the right");
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");

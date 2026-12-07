@@ -5,9 +5,9 @@ use dataset::rows::reason;
 use views::breakdown::{self, IC_DECIMALS, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
-use widget_breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, PATH, Who};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{OptionHold, TextValue, Value};
+use widget_models::breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, PATH, Who};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{OptionHold, TextValue, Value};
 
 use crate::construction::CONSTRUCTION;
 use crate::construction_log::{self as log, LOG};
@@ -149,17 +149,17 @@ pub(crate) struct Cat {
     order: usize,
     key: String,
     name: TextValue,
-    art: Option<widget_core::Art>,
+    art: Option<widget_data::Art>,
     why: Option<String>,
 }
 
 impl Cat {
-    pub(crate) fn parts(&self) -> (usize, String, TextValue, Option<widget_core::Art>) {
+    pub(crate) fn parts(&self) -> (usize, String, TextValue, Option<widget_data::Art>) {
         (self.order, self.key.clone(), self.name.clone(), self.art.clone())
     }
 
     pub(crate) fn unknown(why: Option<String>) -> Cat {
-        Cat { order: usize::MAX, key: UNKNOWN_CATEGORY.to_owned(), name: TextValue::Known(widget_core::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None, why: Some(why.unwrap_or_else(|| NO_CATEGORY.to_owned())) }
+        Cat { order: usize::MAX, key: UNKNOWN_CATEGORY.to_owned(), name: TextValue::Known(widget_data::Text::new(CATEGORY_NOT_RECORDED).expect("a label")), art: None, why: Some(why.unwrap_or_else(|| NO_CATEGORY.to_owned())) }
     }
 }
 
@@ -359,13 +359,13 @@ fn line_rows(beside: &Beside<'_>, owner: &str) -> Vec<LineRow> {
         .filter_map(|(i, _)| {
             let design = text(i, name)?;
             let efficiency = match value(i, eff).measured() {
-                Some(f) => widget_core::Fixed::new(f.units(), f.scale().saturating_add(2)).map_or_else(|_| value(i, eff), Value::known),
+                Some(f) => widget_data::Fixed::new(f.units(), f.scale().saturating_add(2)).map_or_else(|_| value(i, eff), Value::known),
                 None => value(i, eff),
             };
             Some(LineRow {
                 design: design.clone(),
                 ty: text(i, ty).unwrap_or_default(),
-                cells: vec![t.cell(i, name).text().cloned().map_or(DetailCell::Text(TextValue::Known(widget_core::Text::new(design).expect("a name"))), DetailCell::Text), DetailCell::Of(value(i, active), value(i, requested)), DetailCell::Efficiency(efficiency), DetailCell::Figure(value(i, out))],
+                cells: vec![t.cell(i, name).text().cloned().map_or(DetailCell::Text(TextValue::Known(widget_data::Text::new(design).expect("a name"))), DetailCell::Text), DetailCell::Of(value(i, active), value(i, requested)), DetailCell::Efficiency(efficiency), DetailCell::Figure(value(i, out))],
             })
         })
         .collect()
@@ -397,9 +397,9 @@ fn converted_from() -> Detail {
 }
 
 fn arrow(from: &TextValue, to: &TextValue) -> TextValue {
-    let f = from.text().map_or(widget_breakdown::NOT_RECORDED, |t| t.as_str());
-    let t = to.text().map_or(widget_breakdown::NOT_RECORDED, |t| t.as_str());
-    widget_core::Text::new(format!("{f} \u{2192} {t}")).map_or_else(|_| to.clone(), TextValue::Known)
+    let f = from.text().map_or(widget_models::breakdown::NOT_RECORDED, |t| t.as_str());
+    let t = to.text().map_or(widget_models::breakdown::NOT_RECORDED, |t| t.as_str());
+    widget_data::Text::new(format!("{f} \u{2192} {t}")).map_or_else(|_| to.clone(), TextValue::Known)
 }
 
 fn missing_why(t: &TextValue) -> Option<String> {
@@ -457,7 +457,7 @@ fn refit_moves(beside: &Beside<'_>, owner: &str) -> Moves {
             Some(TextValue::Known(k)) => TextValue::Known(k),
             _ => {
                 let sources: Vec<String> = (0..t.len()).filter(|&s| text(s, parent).as_ref().and_then(TextValue::text).is_some_and(|p| p.as_str() == line_key)).filter_map(|s| text(s, from).and_then(|v| v.text().map(|x| x.as_str().to_owned()))).collect();
-                if sources.is_empty() { TextValue::NotRecorded(reason("No ship on this refit line was read, so its source design is not recorded.")) } else { TextValue::Known(widget_core::Text::new(sources.join(", ")).expect("a design list")) }
+                if sources.is_empty() { TextValue::NotRecorded(reason("No ship on this refit line was read, so its source design is not recorded.")) } else { TextValue::Known(widget_data::Text::new(sources.join(", ")).expect("a design list")) }
             }
         };
         let to_name = text(i, to).unwrap_or_else(|| TextValue::NotRecorded(reason("The design refitted to was not named.")));
@@ -593,7 +593,7 @@ fn project_text(cell: &Cell) -> TextValue {
 
 fn project_figure(cell: &Cell) -> Value {
     match cell {
-        Cell::Int(n) => widget_core::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(NOT_A_PROJECT_CELL)), Value::known),
+        Cell::Int(n) => widget_data::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(NOT_A_PROJECT_CELL)), Value::known),
         Cell::Value(value) => value.clone(),
         Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
         _ => Value::NotRecorded(reason(NOT_A_PROJECT_CELL)),
@@ -636,7 +636,7 @@ fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>,
                     DetailCell::Text(project_text(&cells[log::LEVELS])),
                     DetailCell::Figure(project_figure(&cells[log::FACTORIES])),
                     DetailCell::Text(status),
-                    DetailCell::Text(TextValue::Known(widget_core::Text::new(widget_core::date::format_day(started)).expect("a date"))),
+                    DetailCell::Text(TextValue::Known(widget_data::Text::new(widget_data::date::format_day(started)).expect("a date"))),
                 ],
             }
         })

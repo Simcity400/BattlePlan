@@ -9,9 +9,9 @@ use replay_data::rows::{TableId, TerritoryTotalRow};
 use views::breakdown::{self, LABELS_ON_BAR, Look, Part, Setup};
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionSpec, Options, Param, Program, Read, Side, View};
-use widget_breakdown::{BreakdownModel, Form, Who};
-use widget_core::model::{Cell, Column, Valid};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_models::breakdown::{BreakdownModel, Form, Who};
+use widget_data::model::{Cell, Column, Valid};
+use widget_data::{Fixed, Format, TextValue, Value};
 
 use crate::territory::{ALL_TOTAL_COLUMNS, MEASURE, MEASURE_PARAM, MeasureInfo, RULE, RULE_PARAM, info};
 use crate::territory_breakdown::TERRITORY_REGIONS;

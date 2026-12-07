@@ -4,16 +4,16 @@ use std::sync::Arc;
 use dataset::Descriptor;
 use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
-use widget_core::model::series::flag;
-use widget_core::model::{LogDelta, Row, RowKey, Valid};
-use widget_core::{Bound, Fixed, Format, Value};
-use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
+use widget_data::model::series::flag;
+use widget_data::model::{LogDelta, Row, RowKey, Valid};
+use widget_data::{Bound, Fixed, Format, Value};
+use widget_models::heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
 use crate::series::{self, Holding, Labels, Tenancy, VARIES};
 use crate::window::{Base, Gain, Slice};
 use crate::Beside;
 
-pub use widget_heat::{HeatLanes, ORDER, PICKS};
+pub use widget_models::heat::{ORDER, PICKS};
 
 const PER_MILLE_DECIMALS: u8 = 3;
 
@@ -21,7 +21,7 @@ const PER_MILLE_DECIMALS: u8 = 3;
 pub enum Swatch {
     Plain,
     Series(u8),
-    Ramp(widget_heat::Ramp, u16),
+    Ramp(widget_models::heat::Ramp, u16),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +35,7 @@ pub struct Code {
 fn category(code: &Code) -> Category {
     match code.swatch {
         Swatch::Plain => Category::new(code.key, code.label, None),
-        Swatch::Series(slot) => Category::new(code.key, code.label, Some(widget_core::model::Paint::Series(slot))),
+        Swatch::Series(slot) => Category::new(code.key, code.label, Some(widget_data::model::Paint::Series(slot))),
         Swatch::Ramp(ramp, per_mille) => Category::on_ramp(code.key, code.label, ramp, Fixed::from_i64(i64::from(per_mille), PER_MILLE_DECIMALS).unwrap_or(Fixed::ZERO)),
     }
 }
@@ -60,7 +60,7 @@ const RECOVERED: &str = "The recording's coverage changes at this hour, so the l
 const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
 const BACKWARD: &str = "The lanes are stepped only forward";
 
-fn reason(text: &str) -> widget_core::Reason {
+fn reason(text: &str) -> widget_data::Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
@@ -183,7 +183,7 @@ fn scale(look: &LanesLook) -> Scale {
     }
 }
 
-pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_core::legend_at::LegendAt, hidden: &[Arc<str>]) -> Result<Valid<LanesModel>, String> {
+pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, only: Option<&[u64]>, legend: widget_data::legend_at::LegendAt, hidden: &[Arc<str>]) -> Result<Valid<LanesModel>, String> {
     let read = read_of(slice)?;
     let shift = read.shift;
     let origin = series::origin(read);
@@ -266,7 +266,7 @@ const UNHELD: &str = "No single country held this slot at these hours, so these 
 const REHELD: &str = "A slot changes holder at this hour, so the lanes are projected again";
 
 #[expect(clippy::too_many_arguments, reason = "one lanes picture: its look, names, holders, window read, keys, gains, gaps and hours")]
-fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, keys: &BTreeSet<u64>, gains: &[(i32, Gain)], bands: &[(i32, Option<i32>, widget_time_chart::Darkness, Arc<str>)], first: i32, hour: i32, through: i32) -> Result<Valid<LanesModel>, String> {
+fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, keys: &BTreeSet<u64>, gains: &[(i32, Gain)], bands: &[(i32, Option<i32>, widget_models::time_chart::Darkness, Arc<str>)], first: i32, hour: i32, through: i32) -> Result<Valid<LanesModel>, String> {
     let shift = read.shift;
     let mut segs: BTreeMap<String, (u64, Vec<(u64, i32, i32)>)> = BTreeMap::new();
     for &key in keys {
@@ -337,7 +337,7 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
                 let (name, _, art) = names.country_who(country);
                 (name, art)
             }
-            None => (widget_core::TextValue::NotRecorded(reason(UNHELD)), None),
+            None => (widget_data::TextValue::NotRecorded(reason(UNHELD)), None),
         };
         let head = LaneHead::new(name);
         b.lane(&id, match art {
@@ -440,11 +440,11 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
 }
 
 pub const fn order(choices: &'static crate::Choices) -> crate::OptionSpec {
-    crate::OptionSpec { name: widget_heat::ORDER, label: "Lane Order", kind: crate::OptionKind::Rows(choices) }
+    crate::OptionSpec { name: widget_models::heat::ORDER, label: "Lane Order", kind: crate::OptionKind::Rows(choices) }
 }
 
 pub fn manual(options: &crate::Options) -> Vec<String> {
-    options.rows(widget_heat::ORDER).iter().map(|key| key.strip_prefix('#').unwrap_or(key).to_owned()).collect()
+    options.rows(widget_models::heat::ORDER).iter().map(|key| key.strip_prefix('#').unwrap_or(key).to_owned()).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -485,7 +485,7 @@ pub fn in_place(model: &mut Valid<LanesModel>, mut fresh: Valid<LanesModel>, man
         order.splice(0..0, newcomers);
     }
     let moves = order.into_iter().enumerate().map(|(i, k)| (k, u32::try_from(i).unwrap_or(u32::MAX))).collect();
-    fresh.apply(&LanesDelta { lanes: widget_core::model::TableDelta { moves, ..widget_core::model::TableDelta::default() }, ..LanesDelta::default() }).map_err(|e| e.to_string())?;
+    fresh.apply(&LanesDelta { lanes: widget_data::model::TableDelta { moves, ..widget_data::model::TableDelta::default() }, ..LanesDelta::default() }).map_err(|e| e.to_string())?;
     *model = fresh;
     Ok(())
 }
@@ -597,14 +597,14 @@ pub fn put_scores(b: &mut LanesBuilder, scores: Vec<(i32, String, Option<i32>, (
 }
 
 enum OpenScore {
-    Held(RowKey, widget_heat::Score),
+    Held(RowKey, widget_models::heat::Score),
     Added(usize),
 }
 
 pub struct ScoreSteps {
     open: HashMap<RowKey, (OpenScore, Pair)>,
-    appended: Vec<Option<Row<widget_heat::Score>>>,
-    closed: Vec<(RowKey, u32, widget_heat::Score)>,
+    appended: Vec<Option<Row<widget_models::heat::Score>>>,
+    closed: Vec<(RowKey, u32, widget_models::heat::Score)>,
 }
 
 impl ScoreSteps {
@@ -664,18 +664,18 @@ impl ScoreSteps {
                     self.open.insert(lane.clone(), (OpenScore::Held(key, score), pair));
                     return;
                 }
-                self.closed.push((key, 0, widget_heat::Score { end: Some(at - 1), ..score }));
+                self.closed.push((key, 0, widget_models::heat::Score { end: Some(at - 1), ..score }));
             }
             None => {}
         }
         if let Some((friendly, enemy)) = now {
             self.open.insert(lane.clone(), (OpenScore::Added(self.appended.len()), pair));
-            let score = widget_heat::Score { lane: lane.clone(), start: at, end: None, friendly, enemy };
-            self.appended.push(Some(Row::new(widget_heat::Run::key(lane, at), vec![score])));
+            let score = widget_models::heat::Score { lane: lane.clone(), start: at, end: None, friendly, enemy };
+            self.appended.push(Some(Row::new(widget_models::heat::Run::key(lane, at), vec![score])));
         }
     }
 
-    pub fn delta(self) -> LogDelta<widget_heat::Score> {
+    pub fn delta(self) -> LogDelta<widget_models::heat::Score> {
         LogDelta { cells: self.closed, appended: self.appended.into_iter().flatten().collect(), ..LogDelta::default() }
     }
 }
@@ -693,7 +693,7 @@ pub fn not_found(label: &str) -> String {
     format!("This recording has no {label}.")
 }
 
-pub fn region_into(region: u32, name: &widget_core::TextValue, title: &str) -> widget_core::drill::Into {
+pub fn region_into(region: u32, name: &widget_data::TextValue, title: &str) -> widget_data::drill::Into {
     let name = name.text().map_or_else(|| format!("Region {region}"), |t| t.as_str().to_owned());
-    widget_core::drill::Into { ids: vec![Arc::from(region.to_string())], title: Arc::from(format!("{name} {title}")), name: Arc::from(name) }
+    widget_data::drill::Into { ids: vec![Arc::from(region.to_string())], title: Arc::from(format!("{name} {title}")), name: Arc::from(name) }
 }

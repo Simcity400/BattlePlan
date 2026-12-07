@@ -7,9 +7,9 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::flow::{Chosen, FlowLook, Flows, Heads, Pair, Part, Period, Unlinked, between};
 use views::series::LABELS;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::model::{Cell, Valid};
-use widget_core::{Format, TextValue, Value};
-use widget_flow::{FlowModel, Tint};
+use widget_data::model::{Cell, Valid};
+use widget_data::{Format, TextValue, Value};
+use widget_models::flow::{FlowModel, Tint};
 
 use crate::licences::{COL_ART, COL_DESIGN, COL_LICENCES, COL_PAID, COL_PAID_IC, COL_PRODUCTION, COL_UNLINKED, LICENCE_TOTALS, LICENCES, UNREAD, amount_format};
 
@@ -52,7 +52,7 @@ fn design(state: &State, row: usize, key: &str) -> Part {
     Part { key: key.to_owned(), label, paint: None, art }
 }
 
-fn grouped(state: &State, value: impl Fn(usize, &widget_core::model::RowKey) -> Value, format: Format, label: &str, unlinked: bool) -> Result<Flows, String> {
+fn grouped(state: &State, value: impl Fn(usize, &widget_data::model::RowKey) -> Value, format: Format, label: &str, unlinked: bool) -> Result<Flows, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -105,7 +105,7 @@ fn rates(state: &State, measure: &str) -> Result<(Flows, &'static str), String> 
         COUNT => (column(COL_LICENCES)?, Format::Integer, "Licences", LICENCES_UNIT, false),
         _ => (column(COL_PRODUCTION)?, amount_format(), "Licensed Production", IC_PER_DAY, true),
     };
-    let value = |row: usize, _: &widget_core::model::RowKey| t.cell(row, c).value().cloned().unwrap_or(Value::Zero);
+    let value = |row: usize, _: &widget_data::model::RowKey| t.cell(row, c).value().cloned().unwrap_or(Value::Zero);
     Ok((grouped(state, value, format, label, unlinked)?, unit))
 }
 

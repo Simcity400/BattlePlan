@@ -10,9 +10,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, Read, Side, View};
-use widget_breakdown::{BreakdownModel, Form, child_key};
-use widget_core::model::{Paint, RowKey, Valid};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::breakdown::{BreakdownModel, Form, child_key};
+use widget_data::model::{Paint, RowKey, Valid};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const FIGHTER: u64 = 1002;
@@ -99,7 +99,7 @@ fn project(view: &'static View, pairs: &[(&str, OptionValue)], state: &State, be
 fn row_value<'m>(model: &'m BreakdownModel, key: &str) -> &'m Value {
     let rows = &model.rows;
     let at = rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("row {key:?} missing"));
-    rows.cell(at, rows.column(widget_breakdown::col::VALUE).unwrap()).value().unwrap()
+    rows.cell(at, rows.column(widget_models::breakdown::col::VALUE).unwrap()).value().unwrap()
 }
 
 fn ic(units: i64) -> Value {
@@ -122,9 +122,9 @@ fn military_factory_spending_puts_conversions_inside_each_equipment_type_and_cou
     let ty = child_key(&category, "t8");
     assert_eq!(row_value(&model, &child_key(&child_key(&ty, "new"), "v1002")), &ic(300_000));
     assert_eq!(row_value(&model, &child_key(&child_key(&ty, "conversions"), "v1002")), &ic(100_000), "the recording's Converted purpose is a Conversion inside its type");
-    let named = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_breakdown::col::NAME).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
+    let named = |key: &str| model.rows.position(&RowKey::from(key)).and_then(|i| model.rows.cell(i, model.rows.column(widget_models::breakdown::col::NAME).unwrap()).text()).and_then(|t| t.text()).map(|t| t.as_str().to_owned());
     assert_eq!(named(&child_key(&ty, "conversions")).as_deref(), Some(CONVERSIONS));
-    assert!(model.spec.0.details.iter().any(|(k, d)| k.as_str() == child_key(&ty, "conversions") && matches!(d, widget_breakdown::Detail::Table(t) if &*t.title == CONVERTED_FROM)), "without the conversion lines read, Conversions say Converted From is not recorded");
+    assert!(model.spec.0.details.iter().any(|(k, d)| k.as_str() == child_key(&ty, "conversions") && matches!(d, widget_models::breakdown::Detail::Table(t) if &*t.title == CONVERTED_FROM)), "without the conversion lines read, Conversions say Converted From is not recorded");
     assert_eq!(model.spec.0.whole, ic(400_000));
     let without = [krr[0].clone(), krr[1].clone(), ("refits", OptionValue::Toggle(false))];
     let counted = project(&FACTORY_PARTS, &without, &air[&2], &Beside::NONE, 2).unwrap();
@@ -133,13 +133,13 @@ fn military_factory_spending_puts_conversions_inside_each_equipment_type_and_cou
     let _ = (Form::Parts, Read { dataset: &spending::SPENDING, params: &[] }, Bound::Partial, repairs::REPAIRS.name);
 
     use native_production::conversions::{COLUMNS, CONVERSIONS as LINES};
-    let mut table = widget_core::model::Table::new(COLUMNS.iter().map(|c| widget_core::model::Column::new(c.key, c.label)).collect());
-    let text = |t: &str| widget_core::model::Cell::Text(TextValue::Known(Text::new(t).unwrap()));
-    let mut cells = vec![widget_core::model::Cell::Empty; COLUMNS.len()];
+    let mut table = widget_data::model::Table::new(COLUMNS.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
+    let text = |t: &str| widget_data::model::Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+    let mut cells = vec![widget_data::model::Cell::Empty; COLUMNS.len()];
     let at = |key: &str| COLUMNS.iter().position(|c| c.key == key).unwrap();
     cells[at("from")] = text("Old Fighter");
     cells[at("to")] = text("New Fighter");
-    cells[at("ic")] = widget_core::model::Cell::Value(ic(60_000));
+    cells[at("ic")] = widget_data::model::Cell::Value(ic(60_000));
     table.push(RowKey::from("KRR#0/t8/v1002/l5/v900"), cells).unwrap();
     let conversions = State { table, missing: None, population: dataset::rows::Population::default() };
     let sides = [Side::Without(Arc::from("not read")), Side::Without(Arc::from("not read")), Side::Read(Arc::new(conversions))];
@@ -149,6 +149,6 @@ fn military_factory_spending_puts_conversions_inside_each_equipment_type_and_cou
     let lined = program(&options, &air[&2], &Population::default(), &Beside::new(FACTORY_PARTS.beside(), &sides), 2).unwrap();
     let line = child_key(&child_key(&ty, "conversions"), "v1002/l5/v900");
     assert_eq!(row_value(&lined, &line), &ic(60_000), "with the conversion lines read, Conversions drill into each line from and to");
-    let name = lined.rows.cell(lined.rows.position(&RowKey::from(line.as_str())).unwrap(), lined.rows.column(widget_breakdown::col::NAME).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned());
+    let name = lined.rows.cell(lined.rows.position(&RowKey::from(line.as_str())).unwrap(), lined.rows.column(widget_models::breakdown::col::NAME).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned());
     assert_eq!(name.as_deref(), Some("Old Fighter \u{2192} New Fighter"));
 }

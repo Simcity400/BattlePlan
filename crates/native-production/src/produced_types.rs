@@ -10,8 +10,8 @@ use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::rows::reason;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{ProducedValueRow, ProductionTypeTotalRow, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::organisations::{known_text, spell_token, stirred};
 use crate::produced::{REFITS, UNIT_SCALE};

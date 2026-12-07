@@ -491,14 +491,16 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         out.group(Key::of(("tc", "g", "markers")), stamps.markers, |out| markers(l, lane, &slots.icons, cx, out));
         out.b.set_clip(ClipId::WIDGET);
     }
-    for ((e, slot), leader) in l.labels.iter().zip(&slots.labels).zip(&slots.leaders) {
-        out.group(Key::of(("tc", "g", "who", e.key.as_str())), e.who, |out| {
-            who(e, *slot, cx, out);
-            if let Some(leader) = leader {
-                lead(e, *leader, cx, out);
-            }
-        });
-        out.group(Key::of(("tc", "g", "label", e.key.as_str())), e.stamp, |out| label(e, *slot, cx, out));
+    if cx.styles.time_chart.show_end_labels {
+        for ((e, slot), leader) in l.labels.iter().zip(&slots.labels).zip(&slots.leaders) {
+            out.group(Key::of(("tc", "g", "who", e.key.as_str())), e.who, |out| {
+                who(e, *slot, cx, out);
+                if let Some(leader) = leader {
+                    lead(e, *leader, cx, out);
+                }
+            });
+            out.group(Key::of(("tc", "g", "label", e.key.as_str())), e.stamp, |out| label(e, *slot, cx, out));
+        }
     }
     if let Some((rect, entries, placed)) = &l.legend {
         let note = if l.form == Form::Lines || l.unit.is_some() { None } else { model.spec().unit.as_deref() };
@@ -562,9 +564,11 @@ fn ticks(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget
         let v = l.scale.y(d.to_f64() as f32);
         let key = tick_key(d);
         let zero = d.units == 0 && l.axis.lo < 0.0;
-        let ink = cx.ink(if zero { st.baseline } else { st.grid });
-        let width = if zero { cx.stroke(scene_style::StrokeRole::Axis) } else { cx.hairline() };
-        out.b.line(key.child("grid"), (Point::new(plot.x0, v), Point::new(plot.x1, v)), width, ink);
+        if st.show_grid || zero {
+            let ink = cx.ink(if zero { st.baseline } else { st.grid });
+            let width = if zero { cx.stroke(scene_style::StrokeRole::Axis) } else { cx.hairline() };
+            out.b.line(key.child("grid"), (Point::new(plot.x0, v), Point::new(plot.x1, v)), width, ink);
+        }
         out.b.text(key.child("label"), Point::new((l.y_label_right - label.width).round(), v), &centred(label), cx.ink(st.tick_ink));
     }
 }
@@ -786,6 +790,9 @@ fn heads(l: &ChartLayout, slots: &Slots, out: &mut Out<ChartTarget>) {
 
 fn dots(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
+    if !st.show_end_dots {
+        return;
+    }
     let mut dots = slots.dots.iter();
     for line in &l.lines {
         if line.head.is_none() {

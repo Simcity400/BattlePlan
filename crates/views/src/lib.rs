@@ -23,8 +23,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use dataset::{Descriptor, Instance, ParamError, State};
-use widget_bars::{BarsModel, Bind};
-use widget_core::model::Valid;
+use widget_models::bars::{BarsModel, Bind};
+use widget_data::model::Valid;
 
 pub use dataset;
 pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
@@ -180,16 +180,16 @@ impl<M> Copy for Stepping<M> {}
 pub enum Program {
     Bars(fn(&Options) -> Bind),
     BarsAt(PerHour<BarsModel>),
-    Table(PerHour<widget_table::TableModel>),
-    Meter(PerHour<widget_meter::MeterModel>),
-    Breakdown(PerHour<widget_breakdown::BreakdownModel>),
-    Card(PerHour<widget_card::CardModel>),
-    Flow(PerHour<widget_flow::FlowModel>),
-    HeatMatrix(PerHour<widget_heat::MatrixModel>),
-    TimeChart(Stepping<widget_time_chart::TimeChartModel>),
-    Timeline(Stepping<widget_timeline::TimelineModel>),
-    HistoryTable(Stepping<widget_table::TableModel>),
-    HeatLanes(Stepping<widget_heat::LanesModel>),
+    Table(PerHour<widget_models::table::TableModel>),
+    Meter(PerHour<widget_models::meter::MeterModel>),
+    Breakdown(PerHour<widget_models::breakdown::BreakdownModel>),
+    Card(PerHour<widget_models::card::CardModel>),
+    Flow(PerHour<widget_models::flow::FlowModel>),
+    HeatMatrix(PerHour<widget_models::heat::MatrixModel>),
+    TimeChart(Stepping<widget_models::time_chart::TimeChartModel>),
+    Timeline(Stepping<widget_models::timeline::TimelineModel>),
+    HistoryTable(Stepping<widget_models::table::TableModel>),
+    HeatLanes(Stepping<widget_models::heat::LanesModel>),
     Log(log::LogProgram),
     Stamped(Stamped),
 }
@@ -197,12 +197,12 @@ pub enum Program {
 #[derive(Clone, Copy)]
 pub enum Stamped {
     Bars(PerHour<BarsModel>),
-    Table(PerHour<widget_table::TableModel>),
-    Meter(PerHour<widget_meter::MeterModel>),
-    Breakdown(PerHour<widget_breakdown::BreakdownModel>),
-    Card(PerHour<widget_card::CardModel>),
-    Flow(PerHour<widget_flow::FlowModel>),
-    HeatMatrix(PerHour<widget_heat::MatrixModel>),
+    Table(PerHour<widget_models::table::TableModel>),
+    Meter(PerHour<widget_models::meter::MeterModel>),
+    Breakdown(PerHour<widget_models::breakdown::BreakdownModel>),
+    Card(PerHour<widget_models::card::CardModel>),
+    Flow(PerHour<widget_models::flow::FlowModel>),
+    HeatMatrix(PerHour<widget_models::heat::MatrixModel>),
     Log(log::LogProgram),
 }
 
@@ -310,7 +310,7 @@ impl View {
 
     pub fn header_rows(&self) -> Option<(&'static OptionSpec, &'static str)> {
         let listed = self.options.iter().find_map(|spec| HEADER_ROWS.iter().find(|(name, _)| *name == spec.name && matches!(spec.kind, OptionKind::Rows(_) | OptionKind::Row(_))).map(|(_, many)| (spec, *many)));
-        let regions = || (self.family == Family::HeatLanes).then(|| self.options.iter().find(|spec| spec.name == widget_heat::PICKS && matches!(spec.kind, OptionKind::Rows(_))).map(|spec| (spec, LANE_ROWS))).flatten();
+        let regions = || (self.family == Family::HeatLanes).then(|| self.options.iter().find(|spec| spec.name == widget_models::heat::PICKS && matches!(spec.kind, OptionKind::Rows(_))).map(|spec| (spec, LANE_ROWS))).flatten();
         listed.or_else(regions)
     }
 
@@ -337,12 +337,12 @@ impl View {
         open.then_some(choose)
     }
 
-    pub fn prompt(&self, options: &Options) -> Option<widget_core::body::Choice> {
+    pub fn prompt(&self, options: &Options) -> Option<widget_data::body::Choice> {
         let choose = self.unbound(options)?;
         let choices = self.options.iter().find(|spec| spec.name == choose.option).and_then(|spec| spec.kind.choices());
         Some(match choices {
-            Some(choices) => widget_core::body::Choice::Row { prompt: choose.prompt.to_owned(), action: choices.choose },
-            None => widget_core::body::Choice::Country { prompt: Some(choose.prompt.to_owned()) },
+            Some(choices) => widget_data::body::Choice::Row { prompt: choose.prompt.to_owned(), action: choices.choose },
+            None => widget_data::body::Choice::Country { prompt: Some(choose.prompt.to_owned()) },
         })
     }
 

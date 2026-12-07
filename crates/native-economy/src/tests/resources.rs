@@ -5,9 +5,9 @@ use dataset::{Names, Registration, art};
 use replay_data::rows::{CountryResourceRow, LexicalTokenRow, ResourceDefinitionRow, TableId};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side};
-use widget_bars::{Form, col as bars_col};
-use widget_core::model::Cell;
-use widget_core::{Fixed, Value};
+use widget_models::bars::{Form, col as bars_col};
+use widget_data::model::Cell;
+use widget_data::{Fixed, Value};
 
 use super::*;
 use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PRODUCTION, COL_PROJECTS, DATASET, RESOURCES};

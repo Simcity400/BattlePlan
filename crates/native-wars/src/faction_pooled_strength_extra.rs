@@ -2,9 +2,9 @@ use dataset::rows::reason;
 use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Followed, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::{AxisChoice, BarsBuilder, BarsModel, Readout, Who};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Format, NumberFormat, Text, TextValue, Value};
+use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Readout, Who};
+use widget_data::model::{Cell, Paint, Valid};
+use widget_data::{Format, NumberFormat, Text, TextValue, Value};
 
 use crate::faction_goals_table::FACTION_OPTION;
 use crate::faction_pooled_strength::{NO_COUNTRY, exact_resource_readout, no_pool, pick_faction, status_refusal};
@@ -181,9 +181,9 @@ mod tests {
     };
     use timeline::Span;
     use views::{Beside, OptionValue, Side};
-    use widget_bars::col;
-    use widget_core::model::RowKey;
-    use widget_core::{Fixed, TextValue, Value};
+    use widget_models::bars::col;
+    use widget_data::model::RowKey;
+    use widget_data::{Fixed, TextValue, Value};
 
     use super::*;
     use crate::faction_pools::RESEARCH_LOCKED;

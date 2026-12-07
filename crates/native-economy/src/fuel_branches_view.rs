@@ -3,10 +3,10 @@ use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, LABELS, Lines, Look, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
-use widget_core::model::{Paint, Valid};
-use widget_core::{Format, NumberFormat, TextValue, Value};
-use widget_time_chart::TimeChartModel;
+use widget_models::bars::{BarsBuilder, BarsModel, Who};
+use widget_data::model::{Paint, Valid};
+use widget_data::{Format, NumberFormat, TextValue, Value};
+use widget_models::time_chart::TimeChartModel;
 
 use crate::fuel_branches::{ABSENT, FUEL_BRANCHES, SHARE};
 use crate::fuel_consumers::{FUEL_CONSUMERS, RECEIVED, REQUESTED, consumer_key};
@@ -57,7 +57,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
         shown += 1;
     }
     b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
-    widget_bars::linked(b.build().map_err(|e| e.to_string())?, DETAIL, |_| true).map_err(|e| e.to_string())
+    widget_models::bars::linked(b.build().map_err(|e| e.to_string())?, DETAIL, |_| true).map_err(|e| e.to_string())
 }
 
 pub static BARS_VIEW: View = View {
@@ -80,7 +80,7 @@ fn look() -> Look {
 const PARTS: Parts = Parts::lines(Names::Labels(&FUEL_CONSUMERS));
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    widget_time_chart::linked(series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)?, DETAIL, options.country(COUNTRY.name)).map_err(|e| e.to_string())
+    widget_models::time_chart::linked(series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)?, DETAIL, options.country(COUNTRY.name)).map_err(|e| e.to_string())
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {

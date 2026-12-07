@@ -1,9 +1,9 @@
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::model::{Paint, Valid};
-use widget_core::{ColourRole, Format};
-use widget_time_chart::{Form, TimeChartModel};
+use widget_data::model::{Paint, Valid};
+use widget_data::{ColourRole, Format};
+use widget_models::time_chart::{Form, TimeChartModel};
 
 use crate::supply::{ABSENT, IN_SUPPLY_PART, NO_SUPPLY_PART, STRAINED_PART, SUPPLY};
 

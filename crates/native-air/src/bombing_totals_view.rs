@@ -1,9 +1,9 @@
 use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::BarsModel;
-use widget_core::model::Valid;
-use widget_core::{Format, NumberFormat};
+use widget_models::bars::BarsModel;
+use widget_data::model::Valid;
+use widget_data::{Format, NumberFormat};
 
 use crate::bombing_totals::{ABSENT, BOMBING_TOTALS, DEALT_COL, TAKEN_COL};
 use crate::paired_bars::{self, PairedSpec};

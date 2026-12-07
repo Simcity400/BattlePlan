@@ -6,8 +6,8 @@ use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use game_model::calendar::{month_first_hour, month_index, month_last_hour};
-use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 use crate::months::{Amount, CLAIMED, Counting, FIRST_FREE, INPUTS, KEPT_CLAIMED, MONTHS, SCOPE, Scope, Tally};
 

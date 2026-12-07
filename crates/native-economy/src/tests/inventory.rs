@@ -3,9 +3,9 @@ use dataset::art;
 use replay_data::rows::{CountryMarketRow, MarketPriceLevel, TableId};
 use timeline::Span;
 use views::{Beside, Program};
-use widget_core::Direction;
-use widget_core::model::{Cell, RowKey};
-use widget_table::TableCell;
+use widget_data::Direction;
+use widget_data::model::{Cell, RowKey};
+use widget_models::table::TableCell;
 
 use super::*;
 use crate::inventory::{DATASET, NO_LEVEL};
@@ -54,7 +54,7 @@ fn market_inventory_lists_each_sellers_items_with_design_names_icons_and_price_l
     assert!(says(cell(h0, "100:1002", "level"), "Price level 7 is not one this app knows"));
 
     assert!(says(cell(h0, "100:1005", "level"), NO_LEVEL));
-    assert_eq!(cell(h0, "100:1006", "amount"), &Cell::Value(widget_core::Value::Zero), "a listing of nothing is zero, not missing");
+    assert_eq!(cell(h0, "100:1006", "amount"), &Cell::Value(widget_data::Value::Zero), "a listing of nothing is zero, not missing");
     assert_eq!(cell(h0, "100:1006", "level"), &known("Low"));
 
     assert_eq!(cell(h0, "101:1004", "amount"), &value(100_000, 5));

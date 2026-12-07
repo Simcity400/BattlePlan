@@ -10,8 +10,8 @@ use dataset::{Identities, Identity};
 use replay_data::rows::{Recorded, TagHolderRow};
 use replay_looks::Look;
 use scene_marks::Color;
-use widget_core::model::Paint;
-use widget_core::{Art, TextValue};
+use widget_data::model::Paint;
+use widget_data::{Art, TextValue};
 
 mod looks;
 mod scripted;

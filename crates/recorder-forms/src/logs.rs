@@ -9,7 +9,7 @@ use recording::{AMENDED_CELLS, At, Choices, Generation, Line, Reader as LineRead
 use recording_format::{Cell as FileCell, ColumnKind, FormId, Hour, Key, RecordingFile, RunId, TableId};
 use recording_writer::FormTables;
 use dataset::keyed::{Keyed, NameKey};
-use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::save;
 

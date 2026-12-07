@@ -9,8 +9,8 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use game_model::leader_career::{GAIN_GAINED, LAND_SKILL_ICONS, NAVY_SKILL_ICONS, fold_trait_date, portrait_category};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, Recorded, TableId, UnitLeaderRow, portrait_entry};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Art, Fixed, Format, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Art, Fixed, Format, TextValue, Value};
 
 pub const ARMY: u8 = game_model::leader_career::KIND_ARMY;
 pub const NAVY: u8 = game_model::leader_career::KIND_NAVY;
@@ -198,7 +198,7 @@ pub fn person(names: &Names, character: Option<Person<'_>>) -> TextValue {
     match character {
         None => TextValue::NotRecorded(reason(NO_CHARACTER)),
         Some(Person { name, .. }) if !name.is_empty() => match std::str::from_utf8(name) {
-            Ok(text) => widget_core::Text::new(text.trim()).map_or_else(|_| TextValue::NotRecorded(reason("The character's stored name is blank")), TextValue::Known),
+            Ok(text) => widget_data::Text::new(text.trim()).map_or_else(|_| TextValue::NotRecorded(reason("The character's stored name is blank")), TextValue::Known),
             Err(_) => TextValue::NotRecorded(reason("The character's stored name is not text")),
         },
         Some(Person { token: [], .. }) => TextValue::NotRecorded(reason(AUTHORED_NAME)),

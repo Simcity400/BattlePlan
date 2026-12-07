@@ -8,8 +8,8 @@ use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use views::pairs::{FROM, TO};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::lend_lease_balance::slot_of;
 use crate::trade::{CivilianSpeed, Output, civilian_output};

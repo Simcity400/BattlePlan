@@ -88,6 +88,7 @@ impl Bench {
 
 #[test]
 fn two_overlapping_windows_hit_test_in_the_order_they_draw_and_raising_one_changes_both() {
+    app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.5);
     let a = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 5);
     let b = bench.open("B", Area::new(200.0, 180.0, 40.0, 20.0), 5);
@@ -112,6 +113,7 @@ fn two_overlapping_windows_hit_test_in_the_order_they_draw_and_raising_one_chang
 
 #[test]
 fn a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testing() {
+    app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 40.0, 640.0, 400.0), 1.0);
     let a = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 3);
     bench.details.step(DetailsEvent::Drag { id: a, dx: 500.0, dy: 0.0 });
@@ -127,6 +129,7 @@ fn a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testi
 
 #[test]
 fn a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published() {
+    app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 0.0, 1280.0, 800.0), 1.0);
     let a = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 40);
     bench.sync();
@@ -144,6 +147,7 @@ fn a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published() {
 
 #[test]
 fn the_host_retains_no_colour_target_and_reports_what_each_window_costs() {
+    app_shell::install();
     for (size, ppp) in [([1280u32, 800u32], 1.0f32), ([3840, 2160], 2.0)] {
         let viewport = Area::new(0.0, 40.0, size[0] as f32 / ppp, size[1] as f32 / ppp - 40.0);
         let mut bench = Bench::new(viewport, ppp);
@@ -188,6 +192,7 @@ fn find(update: &TreeUpdate, label: &str) -> Option<(NodeId, egui::accesskit::Ro
 
 #[test]
 fn a_window_is_a_dialog_whose_close_button_activates_only_from_the_stamp_the_reader_saw() {
+    app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 0.0, 800.0, 600.0), 1.0);
     let a = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 3);
     bench.sync();
@@ -209,6 +214,7 @@ fn a_window_is_a_dialog_whose_close_button_activates_only_from_the_stamp_the_rea
 
 #[test]
 fn the_folded_list_endpoint_is_registered_under_the_name_the_flow_family_opens() {
+    app_shell::install();
     assert_eq!(app_shell::details::flow::OTHERS, widget_flow::OTHERS);
     assert!(app_shell::details::spec(widget_flow::OTHERS).is_some_and(|spec| spec.facts));
     assert!(app_shell::details::spec("event").is_none(), "an unbuilt body keeps its named refusal");

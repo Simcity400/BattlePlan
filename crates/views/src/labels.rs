@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::{Descriptor, State};
-use widget_core::model::{Cell, Paint, RowKey, Table};
-use widget_core::{Art, TextValue, Value};
+use widget_data::model::{Cell, Paint, RowKey, Table};
+use widget_data::{Art, TextValue, Value};
 
 use crate::{Beside, Side};
 
@@ -13,7 +13,7 @@ pub(crate) const NO_HISTORY: &str = "This chart reads world.countries, which nam
 pub(crate) const NO_NAME: &str = "The recording holds no name for this series.";
 const UNREASONED: &str = "The recording gives no reason.";
 
-fn reason(text: &str) -> widget_core::Reason {
+fn reason(text: &str) -> widget_data::Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 

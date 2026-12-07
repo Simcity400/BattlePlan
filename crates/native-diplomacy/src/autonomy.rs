@@ -5,8 +5,8 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, Input, Se
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::model::{Cell, Column, RowKey};
+use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_SUBJECT_SLOT: &str = "subject.slot";
 pub const COL_OVERLORD_SLOT: &str = "overlord.slot";
@@ -442,8 +442,8 @@ mod tests {
     use dataset::testing::{holder, snapshot};
     use dataset::{Facts, Names};
     use replay_data::rows::{AutonomyRow, CountryLinkRow, SubjectRow, TableId, TagNameRow};
-    use widget_core::model::{Cell, RowKey};
-    use widget_core::{Fixed, Text, TextValue, Value};
+    use widget_data::model::{Cell, RowKey};
+    use widget_data::{Fixed, Text, TextValue, Value};
 
     fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
         let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key:?}"));
@@ -524,7 +524,7 @@ mod tests {
         assert!(matches!(cell(&states[0], "9001>9004", COL_TIER), Cell::Text(TextValue::NotApplicable(r)) if r.as_str() == NO_AUTONOMY_ROW));
 
         assert_eq!(cell(&states[1], "9001>9004", COL_PROGRESS), &Cell::Value(Value::Zero), "no room between the bounds and a score below them is an empty bar, as the game reads it");
-        assert_eq!(cell(&states[1], "9001>9004", COL_TIER), &Cell::Text(TextValue::Known(widget_core::Text::new("syn_tier_unlisted").unwrap())), "a tier the localisation has no entry for is its id, as the game shows it");
+        assert_eq!(cell(&states[1], "9001>9004", COL_TIER), &Cell::Text(TextValue::Known(widget_data::Text::new("syn_tier_unlisted").unwrap())), "a tier the localisation has no entry for is its id, as the game shows it");
 
         assert!(states[2].table.position(&RowKey::from("9001>9003")).is_none(), "subject expires at end_hour=2 with no Subjects edit");
 

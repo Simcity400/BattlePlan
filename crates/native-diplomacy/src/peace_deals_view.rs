@@ -4,9 +4,9 @@ use dataset::rows::reason;
 use views::common::COUNTRIES;
 use views::log::LogProgram;
 use views::{Beside, Family, Options, Program, Read, View};
-use widget_core::TextValue;
-use widget_core::model::{Cell, Valid};
-use widget_table::{TableBuilder, TableModel, Who};
+use widget_data::TextValue;
+use widget_data::model::{Cell, Valid};
+use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::peace_log::{self, PEACE_LOG};
 

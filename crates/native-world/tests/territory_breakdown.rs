@@ -9,9 +9,9 @@ use native_world::territory_breakdown;
 use replay_data::rows::{Recorded, TableId, TagNameRow, TerritoryRegionTotalRow, TerritoryTotalRow};
 use timeline::Span;
 use views::{Beside, Side, Options, Population, Program};
-use widget_breakdown::{child_key, col};
-use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_models::breakdown::{child_key, col};
+use widget_data::model::{Cell, Paint, RowKey};
+use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 const KAA: u32 = 100;
 const KBB: u32 = 101;
@@ -236,10 +236,10 @@ fn territory_regions_splits_world_by_country_and_strategic_region_reconciles_unr
 }
 
 fn parts_state(rows: &[(Option<&str>, Option<&str>, &str, i64)]) -> State {
-    let columns = dataset::parts::columns(dataset::ColumnSpec::new(dataset::parts::VALUE, dataset::CellKind::Value, "test")).iter().map(|c| widget_core::model::Column::new(c.key, c.label)).collect();
-    let mut table = widget_core::model::Table::new(columns);
+    let columns = dataset::parts::columns(dataset::ColumnSpec::new(dataset::parts::VALUE, dataset::CellKind::Value, "test")).iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect();
+    let mut table = widget_data::model::Table::new(columns);
     for &(parent, part, name, value) in rows {
-        let row = dataset::parts::Row { owner: "world", parent, part, name: TextValue::Known(widget_core::Text::new(name).unwrap()), paint: None, art: None, value: Value::known(Fixed::integer(i128::from(value))), composition: None };
+        let row = dataset::parts::Row { owner: "world", parent, part, name: TextValue::Known(widget_data::Text::new(name).unwrap()), paint: None, art: None, value: Value::known(Fixed::integer(i128::from(value))), composition: None };
         table.push(row.key(), row.cells()).unwrap();
     }
     State { table, missing: None, population: Population::default() }

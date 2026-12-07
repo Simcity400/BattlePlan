@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use dataset::State;
 use dataset::stream::Reading as Stored;
-use widget_core::model::Valid;
-use widget_core::model::series::flag;
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue, Value};
+use widget_data::model::Valid;
+use widget_data::model::series::flag;
+use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+use widget_data::{Fixed, Reason, TextValue, Value};
 
 use crate::{OptionValue, Program, VIEWS, View, ViewError};
 
@@ -49,10 +49,10 @@ fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
     assert!(matches!(race.options([("colour".to_owned(), OptionValue::Toggle(true))]), Err(ViewError::Option(_))));
 }
 
-const RENAMED: [(&str, &str); 4] = [("military", "Foundry \u{b7} Works"), ("naval", widget_core::missing::DASH), ("civilian", "Mill"), ("all", "Factories")];
+const RENAMED: [(&str, &str); 4] = [("military", "Foundry \u{b7} Works"), ("naval", widget_data::missing::DASH), ("civilian", "Mill"), ("all", "Factories")];
 
-fn part_labels(model: &widget_bars::BarsModel) -> Vec<String> {
-    model.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::PART)).map(|c| c.label.to_string()).collect()
+fn part_labels(model: &widget_models::bars::BarsModel) -> Vec<String> {
+    model.rows.columns().iter().filter(|c| c.key.starts_with(widget_models::bars::col::PART)).map(|c| c.label.to_string()).collect()
 }
 
 fn factories() -> State {
@@ -110,12 +110,12 @@ fn a_bars_view_is_its_dataset_bound_by_options_with_no_per_hour_code() {
     let race = find("factories", "race").unwrap();
     let Program::Bars(program) = race.program else { panic!("race is a plain binding") };
     let options = race.options([("top".to_owned(), OptionValue::Count(Some(2))), ("mode".to_owned(), OptionValue::Choice(Arc::from("built")))]).unwrap();
-    let model = widget_bars::project(&program(&options), &factories().table, 5).unwrap();
+    let model = widget_models::bars::project(&program(&options), &factories().table, 5).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["BBB", "CCC"]);
-    let value = model.rows.column(widget_bars::col::VALUE).unwrap();
+    let value = model.rows.column(widget_models::bars::col::VALUE).unwrap();
     assert_eq!(model.rows.cell(0, value).value().and_then(Value::measured), Some(Fixed::integer(121)));
-    let action = model.rows.column(widget_bars::col::ACTION).unwrap();
+    let action = model.rows.column(widget_models::bars::col::ACTION).unwrap();
     assert_eq!(model.rows.cell(0, action).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::factories::DETAIL), "a country's bar opens its factory parts");
 }
 
@@ -129,7 +129,7 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     let model = program(&ccc, &factories(), &crate::Population::default(), &crate::Beside::NONE, 7).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["civilian", "naval", "military"]);
-    let name = model.rows.column(widget_bars::col::NAME).unwrap();
+    let name = model.rows.column(widget_models::bars::col::NAME).unwrap();
     let names: Vec<&Cell> = (0..model.rows.len()).map(|r| model.rows.cell(r, name)).collect();
     assert!(matches!(names[0], Cell::Text(TextValue::Known(t)) if t.as_str() == "Mill"), "a renamed group is named by the recording: {:?}", names[0]);
     assert!(matches!(names[1], Cell::Text(TextValue::NotRecorded(_))), "a group label the recording does not hold is not recorded, never a word: {:?}", names[1]);
@@ -138,32 +138,32 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     assert!(program(&gone, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().contains("ZZZ"));
 }
 
-fn bound(kind: &str, view: &str, options: Vec<(String, OptionValue)>, state: &State) -> widget_core::model::Valid<widget_bars::BarsModel> {
+fn bound(kind: &str, view: &str, options: Vec<(String, OptionValue)>, state: &State) -> widget_data::model::Valid<widget_models::bars::BarsModel> {
     let view = find(kind, view).unwrap();
     let Program::Bars(program) = view.program else { panic!("a plain binding") };
-    widget_bars::project(&program(&view.options(options).unwrap()), &state.table, 5).unwrap()
+    widget_models::bars::project(&program(&view.options(options).unwrap()), &state.table, 5).unwrap()
 }
 
-fn cell_of<'a>(model: &'a widget_bars::BarsModel, row: &str, column: &str) -> &'a Value {
+fn cell_of<'a>(model: &'a widget_models::bars::BarsModel, row: &str, column: &str) -> &'a Value {
     let r = model.rows.position(&RowKey::from(row)).unwrap();
     model.rows.cell(r, model.rows.column(column).unwrap()).value().unwrap()
 }
 
-fn parts_of(model: &widget_bars::BarsModel) -> Vec<String> {
-    model.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::PART)).map(|c| c.key.to_string()).collect()
+fn parts_of(model: &widget_models::bars::BarsModel) -> Vec<String> {
+    model.rows.columns().iter().filter(|c| c.key.starts_with(widget_models::bars::col::PART)).map(|c| c.key.to_string()).collect()
 }
 
 #[test]
 fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
     let split = bound("factories", "race", vec![("split".to_owned(), OptionValue::Toggle(true))], &factories());
-    assert_eq!(split.spec.0.form, widget_bars::Form::Race, "split bars are a race with parts, not a percentage chart");
-    assert_eq!(cell_of(&split, "BBB", widget_bars::col::VALUE).measured(), Some(Fixed::integer(122)), "the bar is the country's factory count");
-    let rank = split.rows.column(widget_bars::col::RANK).unwrap();
+    assert_eq!(split.spec.0.form, widget_models::bars::Form::Race, "split bars are a race with parts, not a percentage chart");
+    assert_eq!(cell_of(&split, "BBB", widget_models::bars::col::VALUE).measured(), Some(Fixed::integer(122)), "the bar is the country's factory count");
+    let rank = split.rows.column(widget_models::bars::col::RANK).unwrap();
     let ranks: Vec<_> = (0..split.rows.len()).map(|i| split.rows.cell(i, rank).int()).collect();
     assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
     let parts = parts_of(&split);
     assert_eq!(parts.len(), 4);
-    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill", "Received"], "split bars name each part by the recorded label, with the factories received as a part of their own");
+    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_data::missing::DASH, "Mill", "Received"], "split bars name each part by the recorded label, with the factories received as a part of their own");
     assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(31)), "each part is sized by its own amount: a type less what it received");
     assert_eq!(cell_of(&split, "BBB", &parts[3]).measured(), Some(Fixed::integer(3)), "the Received part is every type's received factories");
 }
@@ -172,21 +172,21 @@ fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
 fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
     let types = |types: &str, more: Vec<(String, OptionValue)>| [vec![("types".to_owned(), OptionValue::Choice(Arc::from(types)))], more].concat();
     let race = bound("factories", "race", types("military+civilian", vec![("mode".to_owned(), OptionValue::Choice(Arc::from("built")))]), &factories());
-    assert_eq!(cell_of(&race, "BBB", widget_bars::col::VALUE).measured(), Some(Fixed::integer(31 + 91)), "the bar is military and civilian built, not every type");
+    assert_eq!(cell_of(&race, "BBB", widget_models::bars::col::VALUE).measured(), Some(Fixed::integer(31 + 91)), "the bar is military and civilian built, not every type");
     let keys: Vec<&str> = race.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["BBB", "CCC", "AAA"]);
     let split = bound("factories", "race", types("naval+civilian", vec![("split".to_owned(), OptionValue::Toggle(true))]), &factories());
     let parts = parts_of(&split);
     assert_eq!(parts, ["part:naval.own-available", "part:civilian.own-available", "part:naval+civilian.received"], "split bars split into the chosen types only, and what those types received");
     assert_eq!(parts.iter().map(|part| cell_of(&split, "AAA", part).measured()).collect::<Vec<_>>(), [Some(Fixed::integer(22)), Some(Fixed::integer(30)), Some(Fixed::integer(2))]);
-    assert_eq!(cell_of(&split, "AAA", widget_bars::col::VALUE).measured(), Some(Fixed::integer(54)));
+    assert_eq!(cell_of(&split, "AAA", widget_models::bars::col::VALUE).measured(), Some(Fixed::integer(54)));
     let top_bar = bound("factories", "race", types("military", vec![("split".to_owned(), OptionValue::Toggle(true)), ("mode".to_owned(), OptionValue::Choice(Arc::from("top-bar")))]), &factories());
     assert_eq!(parts_of(&top_bar), ["part:military.own-top-bar", "part:military.received"], "the top bar splits the same way");
     let mix = bound("factories", "mix", types("naval", Vec::new()), &factories());
     assert_eq!(parts_of(&mix).len(), 2);
-    assert_eq!(cell_of(&mix, "CCC", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(42)), "the mix's whole is the chosen type's count");
+    assert_eq!(cell_of(&mix, "CCC", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(42)), "the mix's whole is the chosen type's count");
     let every = bound("factories", "mix", Vec::new(), &factories());
-    assert_eq!((parts_of(&every).len(), cell_of(&every, "CCC", widget_bars::col::WHOLE).measured()), (4, Some(Fixed::integer(82))), "all types stay the default");
+    assert_eq!((parts_of(&every).len(), cell_of(&every, "CCC", widget_models::bars::col::WHOLE).measured()), (4, Some(Fixed::integer(82))), "all types stay the default");
     assert!(every.spec.0.hatched.is_empty(), "only built factories have damaged parts");
     let built = |view: &str, more: Vec<(String, OptionValue)>| bound("factories", view, types("military+civilian", [vec![("mode".to_owned(), OptionValue::Choice(Arc::from("built")))], more].concat()), &factories());
     assert_eq!(parts_of(&race), ["part:military+civilian.intact", "part:military+civilian.damaged"], "built bars split into undamaged and damaged factories");
@@ -195,7 +195,7 @@ fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
     let split = built("race", vec![("split".to_owned(), OptionValue::Toggle(true))]);
     assert_eq!(parts_of(&split), ["part:military.intact", "part:military.damaged", "part:civilian.intact", "part:civilian.damaged"], "each chosen type splits into its undamaged and damaged factories");
     assert_eq!(split.spec.0.hatched.len(), 2);
-    let colour = |model: &widget_bars::BarsModel, part: &str| model.rows.columns().iter().find(|c| *c.key == *part).and_then(|c| c.paint);
+    let colour = |model: &widget_models::bars::BarsModel, part: &str| model.rows.columns().iter().find(|c| *c.key == *part).and_then(|c| c.paint);
     assert_eq!(colour(&split, "part:civilian.damaged"), colour(&split, "part:civilian.intact"), "a type's damaged factories are hatched in the type's own colour");
     assert_eq!(colour(&split, "part:civilian.intact"), Some(Paint::Series(1)), "and the types keep the colours they have without damage");
     let mix = built("mix", Vec::new());
@@ -212,17 +212,17 @@ fn one_negative_factory_count_withholds_only_that_countrys_breakdown() {
     state.table.set(bbb, naval, Cell::Value(Value::known(Fixed::integer(-2))));
     let mix = bound("factories", "mix", Vec::new(), &state);
     let parts = parts_of(&mix);
-    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill", "Received"], "the mix names each part by the recorded label");
+    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_data::missing::DASH, "Mill", "Received"], "the mix names each part by the recorded label");
     assert_eq!(cell_of(&mix, "AAA", &parts[1]).measured(), Some(Fixed::integer(22)), "other countries keep their breakdown");
     assert_eq!(cell_of(&mix, "CCC", &parts[0]).measured(), Some(Fixed::integer(21)));
-    assert_eq!(cell_of(&mix, "BBB", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(122)), "the country's own total stays as recorded");
+    assert_eq!(cell_of(&mix, "BBB", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(122)), "the country's own total stays as recorded");
     for p in &parts {
         let v = cell_of(&mix, "BBB", p);
         assert!(v.is_absent() && v.measured().is_none(), "{p}: {v:?}");
     }
     let split = bound("factories", "race", vec![("split".to_owned(), OptionValue::Toggle(true))], &state);
     let parts = parts_of(&split);
-    assert_eq!(cell_of(&split, "BBB", widget_bars::col::VALUE).measured(), Some(Fixed::integer(122)));
+    assert_eq!(cell_of(&split, "BBB", widget_models::bars::col::VALUE).measured(), Some(Fixed::integer(122)));
     assert!(parts.iter().all(|p| cell_of(&split, "BBB", p).measured().is_none()), "the split race withholds the same breakdown");
 }
 
@@ -280,7 +280,7 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["country", "battalions", "part:infantry", "part:armour"]);
     let (total, armour) = (model.column("battalions").unwrap(), model.column("part:armour").unwrap());
-    assert_eq!(model.spec().sort, Some((u16::try_from(total).unwrap(), widget_core::Direction::Descending)), "sorted by the total, and sortable by any column");
+    assert_eq!(model.spec().sort, Some((u16::try_from(total).unwrap(), widget_data::Direction::Descending)), "sorted by the total, and sortable by any column");
     assert!(model.look(total).bars && model.look(armour).bars, "every figure column offers the thin share bar, which the table draws under the sorted column");
     let row = |tag: &str| model.rows().position(&RowKey::from(tag)).unwrap();
     assert_eq!(model.rows().cell(row("BBB"), total).value().and_then(Value::measured), Some(Fixed::integer(33)));
@@ -324,7 +324,7 @@ impl dataset::chart_read::Source for Hours {
 #[test]
 fn a_gone_row_has_no_line_from_that_hour_and_a_missing_one_with_the_absence_text_stays_missing() {
     use dataset::stream::Reading as Stored;
-    use widget_time_chart::Answer;
+    use widget_models::time_chart::Answer;
     const ABSENT: &str = "no row for this country at this hour";
     let mut out = dataset::stream_out::SeriesOut::new(ABSENT);
     let hours: Vec<(i32, Vec<u8>)> = (0..48)
@@ -359,7 +359,7 @@ fn a_gone_row_has_no_line_from_that_hour_and_a_missing_one_with_the_absence_text
     let chunk = timeline::Span::new(0, 47).unwrap();
     let levels = dataset::level::build(chunk, &hours).unwrap();
     let mut source = Hours { chunks: vec![chunk], hours, levels };
-    let look = crate::series::Look { measure: "made-up count", format: widget_core::Format::default(), decimals: 0, step: true, absent: ABSENT };
+    let look = crate::series::Look { measure: "made-up count", format: widget_data::Format::default(), decimals: 0, step: true, absent: ABSENT };
     let chart = |source: &mut Hours, last: i32| {
         let read = dataset::chart_read::read(source, None, 0, last, 4).unwrap();
         let gains: Vec<(i32, crate::window::Gain)> = read.gains.iter().map(|g| (0, crate::window::Gain::Series(g.clone()))).collect();
@@ -474,10 +474,10 @@ fn an_extend_finishes_and_the_window_reads_from_inside_a_gains_closure() {
 }
 
 fn score_look() -> crate::series::Look {
-    crate::series::Look { measure: "Score", format: widget_core::Format::Integer, decimals: 0, step: true, absent: NO_ROW }
+    crate::series::Look { measure: "Score", format: widget_data::Format::Integer, decimals: 0, step: true, absent: NO_ROW }
 }
 
-fn stepped_and_projected(source: &mut Hours, first: i32, from: i32, to: i32, shift: u32) -> (Valid<widget_time_chart::TimeChartModel>, Valid<widget_time_chart::TimeChartModel>) {
+fn stepped_and_projected(source: &mut Hours, first: i32, from: i32, to: i32, shift: u32) -> (Valid<widget_models::time_chart::TimeChartModel>, Valid<widget_models::time_chart::TimeChartModel>) {
     let look = score_look();
     let mut played = Played::open(source, first, from, shift);
     let mut stepped = crate::series::chart(&look, &crate::series::Lines::default(), &played.slice(from), from).unwrap();
@@ -487,24 +487,24 @@ fn stepped_and_projected(source: &mut Hours, first: i32, from: i32, to: i32, shi
     (stepped, projected)
 }
 
-fn gaps_of(model: &widget_time_chart::TimeChartModel) -> Vec<(i32, Option<i32>, String)> {
+fn gaps_of(model: &widget_models::time_chart::TimeChartModel) -> Vec<(i32, Option<i32>, String)> {
     model.gap_spans().into_iter().map(|g| (g.first, g.last, g.reason)).collect()
 }
 
-fn partly_held(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> bool {
-    matches!(model.answer(&RowKey::new(key), hour), Some(widget_time_chart::Answer::Held { partly: true, .. }))
+fn partly_held(model: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32) -> bool {
+    matches!(model.answer(&RowKey::new(key), hour), Some(widget_models::time_chart::Answer::Held { partly: true, .. }))
 }
 
-fn score_at(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> Option<Option<Fixed>> {
+fn score_at(model: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32) -> Option<Option<Fixed>> {
     match model.answer(&RowKey::new(key), hour)? {
-        widget_time_chart::Answer::At { value, .. } => Some(value.measured()),
+        widget_models::time_chart::Answer::At { value, .. } => Some(value.measured()),
         _ => Some(None),
     }
 }
 
-fn held_flags(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> u8 {
+fn held_flags(model: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32) -> u8 {
     match model.answer(&RowKey::new(key), hour) {
-        Some(widget_time_chart::Answer::Held { sum, .. }) => sum.flags,
+        Some(widget_models::time_chart::Answer::Held { sum, .. }) => sum.flags,
         other => panic!("{key} at {hour} is not held: {other:?}"),
     }
 }
@@ -519,11 +519,11 @@ fn a_lower_country_id_appearing_during_play_has_the_same_colour_and_order_after_
         }
     });
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
-    let legend = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
+    let legend = |m: &widget_models::time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
     assert_eq!(legend(&stepped), [("10".to_owned(), Paint::Series(10)), ("20".to_owned(), Paint::Series(0))], "lines are in key order and each colour is its key's");
     assert_eq!(legend(&projected), legend(&stepped), "projecting the same slice gives each country the colour and place stepping gave it");
     assert_eq!(*stepped, *projected, "the stepped model is the projected one");
-    assert_eq!(projected.spec().interpolation, widget_time_chart::Interpolation::Linear, "a lines chart draws plain lines even when its look holds its readings as steps");
+    assert_eq!(projected.spec().interpolation, widget_models::time_chart::Interpolation::Linear, "a lines chart draws plain lines even when its look holds its readings as steps");
 }
 
 #[test]
@@ -750,7 +750,7 @@ fn the_score_view_hands_the_chart_its_stored_extremes() {
     let model = crate::series::chart(&look, &crate::series::Lines::default(), &played.slice(40), 40).unwrap();
     let want = (Fixed::new(10_000, 5).unwrap(), Fixed::new(102_400_001, 5).unwrap());
     let exact = match model.answer(&RowKey::new("7"), 0) {
-        Some(widget_time_chart::Answer::Held { exact, .. }) => exact,
+        Some(widget_models::time_chart::Answer::Held { exact, .. }) => exact,
         other => panic!("hour 0 is held: {other:?}"),
     };
     assert_eq!(exact, Some(want), "a held bucket carries the stored integers at the column's scale");
@@ -770,7 +770,7 @@ fn a_dark_hour_reads_not_known_for_every_line_in_projection_and_stepping() {
             }
         }
     });
-    let unknown = |m: &widget_time_chart::TimeChartModel, key: &str, hour: i32| is_unknown(m.answer(&RowKey::new(key), hour));
+    let unknown = |m: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32| is_unknown(m.answer(&RowKey::new(key), hour));
     for shift in [0, 4] {
         let (stepped, projected) = stepped_and_projected(&mut source, 0, 33, 45, shift);
         assert_eq!(*stepped, *projected, "shift {shift}");
@@ -815,7 +815,7 @@ fn a_varied_dark_bucket_names_no_single_reason_at_every_level_and_when_combined(
 #[test]
 fn a_gap_then_a_blindness_with_the_same_text_are_two_bands() {
     use dataset::stream::Dark;
-    use widget_time_chart::Darkness;
+    use widget_models::time_chart::Darkness;
     const WHY: &str = "the score input was unavailable";
     let mut source = series_hours(0, 111, |hour, out| match hour {
         40..=42 | 64..=79 => out.dark(Dark::Gap(Arc::from(WHY))),
@@ -825,7 +825,7 @@ fn a_gap_then_a_blindness_with_the_same_text_are_two_bands() {
             out.set(7, Stored::Value(3));
         }
     });
-    let kinds = |model: &widget_time_chart::TimeChartModel| model.gap_spans().into_iter().map(|g| (g.first, g.last, g.kind)).collect::<Vec<_>>();
+    let kinds = |model: &widget_models::time_chart::TimeChartModel| model.gap_spans().into_iter().map(|g| (g.first, g.last, g.kind)).collect::<Vec<_>>();
     for shift in [0, 4] {
         let (stepped, projected) = stepped_and_projected(&mut source, 0, 41, 55, shift);
         let want = vec![(40, Some(42), Darkness::Gap), (43, Some(49), Darkness::Blind)];
@@ -841,12 +841,12 @@ fn a_gap_then_a_blindness_with_the_same_text_are_two_bands() {
     assert_eq!(held.gap_at(85).map(|(_, _, kind, _)| kind), Some(Darkness::Blind), "the model says which kind explains an hour");
 }
 
-fn is_absent(v: Option<widget_time_chart::Answer>) -> bool {
-    matches!(v, Some(widget_time_chart::Answer::Absent { .. }))
+fn is_absent(v: Option<widget_models::time_chart::Answer>) -> bool {
+    matches!(v, Some(widget_models::time_chart::Answer::Absent { .. }))
 }
 
-fn is_unknown(v: Option<widget_time_chart::Answer>) -> bool {
-    matches!(v, Some(widget_time_chart::Answer::Dark { .. }))
+fn is_unknown(v: Option<widget_models::time_chart::Answer>) -> bool {
+    matches!(v, Some(widget_models::time_chart::Answer::Dark { .. }))
 }
 
 #[test]
@@ -915,9 +915,9 @@ fn reopening_after_two_first_appearances_in_one_bucket_preserves_country_colours
     crate::series::step(&look, &crate::series::Lines::default(), &played.slice(2_100), &mut stepped, &gains, 2_100).unwrap();
     let reopened = Played::open(&mut source, 0, 2_100, 4);
     let fresh = crate::series::chart(&look, &crate::series::Lines::default(), &reopened.slice(2_100), 2_100).unwrap();
-    let legend = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
+    let legend = |m: &widget_models::time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
     assert_eq!(legend(&fresh), legend(&stepped), "a fresh read of the same hour gives each country the colour and place playback gave it");
-    let lines = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>();
+    let lines = |m: &widget_models::time_chart::TimeChartModel| m.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>();
     assert_eq!(lines(&stepped), ["1", "10", "20"], "two new keys above the old maximum take key order in the lines that layout, the hour tooltip and the keyboard follow");
     assert_eq!(lines(&fresh), lines(&stepped), "and a fresh read has the same order");
 }
@@ -954,11 +954,11 @@ fn a_history_resumed_inside_a_blindness_draws_one_band_of_its_kind() {
     for (how, m) in [("stepped", &model), ("projected", &projected)] {
         let gaps: Vec<(i32, Option<i32>)> = m.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
         assert_eq!(gaps, [(240, Some(270))], "{how}: a blindness crossing the seed at 256 is one band");
-        assert!(m.spec.0.gaps.iter().all(|g| g.kind == widget_core::model::Darkness::Blind), "{how}: of its kind: {:?}", m.spec.0.gaps);
+        assert!(m.spec.0.gaps.iter().all(|g| g.kind == widget_data::model::Darkness::Blind), "{how}: of its kind: {:?}", m.spec.0.gaps);
     }
 }
 
-fn slots_of(model: &widget_time_chart::TimeChartModel) -> Vec<(String, Paint)> {
+fn slots_of(model: &widget_models::time_chart::TimeChartModel) -> Vec<(String, Paint)> {
     model.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), model.paint(&r.key))).collect()
 }
 
@@ -987,7 +987,7 @@ fn line_colours_are_distinct_for_the_lines_present_and_a_function_of_their_keys(
         }
     });
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
-    let looks = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), (m.paint(&r.key), m.stroke(&r.key)))).collect::<std::collections::BTreeMap<_, _>>();
+    let looks = |m: &widget_models::time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), (m.paint(&r.key), m.stroke(&r.key)))).collect::<std::collections::BTreeMap<_, _>>();
     assert_eq!(looks(&stepped), looks(&projected), "a step gives the colours and strokes a projection gives");
     let drawn: std::collections::HashSet<(Paint, u8)> = looks(&projected).into_values().collect();
     assert_eq!(drawn.len(), 25, "twenty-five lines past the palette's twenty colours are each told apart by colour and stroke: {:?}", looks(&projected));
@@ -1052,7 +1052,7 @@ fn a_run_held_before_the_window_stepped_across_a_seed_is_one_run() {
 #[test]
 fn relighting_without_a_country_dates_its_absence_to_the_first_lit_listing() {
     use dataset::stream::Dark;
-    use widget_time_chart::Answer;
+    use widget_models::time_chart::Answer;
     let mut source = series_hours(0, 31, |hour, out| {
         if (10..=11).contains(&hour) {
             out.dark(Dark::Blind(Arc::from("the score input was not read")));
@@ -1225,7 +1225,7 @@ fn a_timeline_from_a_seed_draws_the_lanes_and_runs_of_one_read_from_earlier() {
         let window = crate::window::Window::new(crate::window::Base::History { from: 256 }, 256, 257, gains);
         let model = crate::history::timeline(&look, &crate::Beside::NONE, &crate::window::Slice { window, through: 257 }, 257).unwrap();
         let lanes: Vec<String> = model.lanes.rows().iter().map(|row| row.key.as_str().to_owned()).collect();
-        let runs: Vec<widget_core::model::Row> = model.runs.rows().cloned().collect();
+        let runs: Vec<widget_data::model::Row> = model.runs.rows().cloned().collect();
         (lanes, runs)
     };
     let window = crate::window::Window::new(crate::window::Base::History { from: 256 }, 256, 257, gains.clone());
@@ -1240,7 +1240,7 @@ fn a_timeline_from_a_seed_draws_the_lanes_and_runs_of_one_read_from_earlier() {
 
 #[test]
 fn absence_at_the_hourly_edge_cannot_predate_a_value_in_the_closed_bucket() {
-    use widget_time_chart::Answer;
+    use widget_models::time_chart::Answer;
     let mut source = series_hours(0, 20, |hour, out| {
         out.lit();
         out.set(5, Stored::Value(1));
@@ -1265,9 +1265,9 @@ fn labels(rows: &[(&str, Option<&str>, u8)]) -> Arc<State> {
         let tag = key.split_once('#').map_or(*key, |(tag, _)| tag);
         let name = match name {
             Some(name) => TextValue::from_option(Some(*name), Reason::new("no name").unwrap()),
-            None => TextValue::Partial { text: widget_core::Text::new(tag).unwrap(), reason: Reason::new("The recording holds no identity for this country").unwrap(), bound: widget_core::Bound::Partial },
+            None => TextValue::Partial { text: widget_data::Text::new(tag).unwrap(), reason: Reason::new("The recording holds no identity for this country").unwrap(), bound: widget_data::Bound::Partial },
         };
-        let art = Cell::Art(widget_core::Art::new(format!("flag-chain/1/{tag}"), tag));
+        let art = Cell::Art(widget_data::Art::new(format!("flag-chain/1/{tag}"), tag));
         t.push(RowKey::from(*key), vec![Cell::Text(name), Cell::Paint(Paint::Series(*paint)), art, Cell::Text(TextValue::from_option(Some(tag), Reason::new("no tag").unwrap()))]).unwrap();
     }
     Arc::new(State::new(t))
@@ -1296,7 +1296,7 @@ fn unnamed_holder(rows: &[(&str, u32, i32, Option<i32>)]) -> Arc<State> {
     for row in state.table.rows() {
         let mut cells = row.cells.clone();
         let tag = row.key.as_str().split('#').next().unwrap().to_owned();
-        cells[name] = Cell::Text(TextValue::Partial { text: widget_core::Text::new(tag.as_str()).unwrap(), reason: Reason::new("The recording holds no identity for this country").unwrap(), bound: widget_core::Bound::Partial });
+        cells[name] = Cell::Text(TextValue::Partial { text: widget_data::Text::new(tag.as_str()).unwrap(), reason: Reason::new("The recording holds no identity for this country").unwrap(), bound: widget_data::Bound::Partial });
         cells[paint] = Cell::Paint(Paint::Series(6));
         table.push(row.key.clone(), cells).unwrap();
     }
@@ -1313,7 +1313,7 @@ fn three_countries() -> Hours {
     })
 }
 
-fn names(model: &widget_time_chart::TimeChartModel) -> Vec<(String, Option<String>)> {
+fn names(model: &widget_models::time_chart::TimeChartModel) -> Vec<(String, Option<String>)> {
     model.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), model.name(&r.key).and_then(TextValue::text).map(|t| t.as_str().to_owned()))).collect()
 }
 
@@ -1379,7 +1379,7 @@ fn the_top_lines_hold_no_zero_while_nothing_is_below_zero_and_no_slot_that_no_co
     });
     let played = Played::open(&mut source, 0, 10, 0);
     let side = || crate::Side::Read(holders_state(&[("AAA", 3, 0, None, "Alpha", 1), ("BBB", 5, 0, None, "Beta", 2), ("CCC", 9, 0, None, "Gamma", 3)]));
-    let keys = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>();
+    let keys = |m: &widget_models::time_chart::TimeChartModel| m.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>();
     let top = |n: u32| vec![("top".to_owned(), OptionValue::Count(Some(n)))];
     let chart = |given| crate::series::chart(&score_look(), &lines_with(side(), given), &played.slice(10), 10).unwrap();
     assert_eq!(keys(&chart(top(1))), ["CCC"], "slot 11 holds no country, so it takes no place in the top and draws no line");
@@ -1395,7 +1395,7 @@ fn the_top_lines_follow_the_playhead_and_a_change_of_membership_projects_again()
     let mut played = Played::open(&mut source, 0, 10, 0);
     let side = || crate::Side::Read(holders_state(&[("AAA", 3, 0, None, "Alpha", 1), ("BBB", 5, 0, None, "Beta", 2), ("CCC", 9, 0, None, "Gamma", 3)]));
     let top = |n: u32| vec![("top".to_owned(), OptionValue::Count(Some(n)))];
-    let keys = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>();
+    let keys = |m: &widget_models::time_chart::TimeChartModel| m.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>();
     let lines = lines_with(side(), top(2));
     let mut model = crate::series::chart(&score_look(), &lines, &played.slice(10), 10).unwrap();
     assert_eq!(keys(&model), ["AAA", "BBB"], "the two highest at hour 10");
@@ -1415,9 +1415,9 @@ fn the_top_lines_follow_the_playhead_and_a_change_of_membership_projects_again()
 
 const SPENDING: crate::breakdown::Look = crate::breakdown::Look::country("Spending", "Used", "Choose a country to see its spending", "The recording holds no spending for").unit("IC");
 
-fn spending_ring(o: &crate::Options, s: &State, _: &crate::Population, _: &crate::Beside<'_>, h: i32) -> Result<widget_core::model::Valid<widget_breakdown::BreakdownModel>, String> {
+fn spending_ring(o: &crate::Options, s: &State, _: &crate::Population, _: &crate::Beside<'_>, h: i32) -> Result<widget_data::model::Valid<widget_models::breakdown::BreakdownModel>, String> {
     let parts = crate::breakdown::read(&SPENDING, o, s)?;
-    crate::breakdown::build(&SPENDING, &crate::breakdown::Setup { form: widget_breakdown::Form::Ring, basis: "", hierarchy: "" }, o, parts, h)
+    crate::breakdown::build(&SPENDING, &crate::breakdown::Setup { form: widget_models::breakdown::Form::Ring, basis: "", hierarchy: "" }, o, parts, h)
 }
 
 static RING_VIEW: View = View {
@@ -1469,13 +1469,13 @@ fn a_breakdown_shows_the_chosen_countrys_parts_and_children_and_names_a_split_no
     assert_eq!((model.spec.0.whole.clone(), model.spec.0.title.as_ref(), model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), (Value::known(Fixed::from(10)), "Spending", "Used", Some("IC")), "the whole is the owner's own row");
     assert!(model.spec.0.labels, "labels on by default");
     let land = t.position(&RowKey::from("land")).expect("the land part");
-    let note = t.cell(land, t.column(widget_breakdown::col::NOTE).unwrap());
+    let note = t.cell(land, t.column(widget_models::breakdown::col::NOTE).unwrap());
     assert!(matches!(note, Cell::Text(text) if text.text().is_some_and(|t| t.as_str().contains("not recorded"))), "a part whose split is not recorded says so: {note:?}");
     let beta = program(&with(Some("BBB")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(matches!(beta.spec.0.whole, Value::NotRecorded(_)) && beta.rows.is_empty(), "a whole not recorded stays missing, never zero");
     let gamma = program(&with(Some("CCC")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     let unsplit = gamma.rows.position(&RowKey::from("~unsplit")).expect("a known whole with no parts holds one part that is not recorded");
-    assert!(matches!(gamma.rows.cell(unsplit, gamma.rows.column(widget_breakdown::col::VALUE).unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == "Gamma's split was not read"));
+    assert!(matches!(gamma.rows.cell(unsplit, gamma.rows.column(widget_models::breakdown::col::VALUE).unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == "Gamma's split was not read"));
     let off = program(&RING_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA")))), ("labels".to_owned(), OptionValue::Toggle(false))]).unwrap(), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(!off.spec.0.labels);
 }
@@ -1485,7 +1485,7 @@ fn breakdown_keeps_every_level_titles_and_world_parts() {
     use crate::Options;
     use crate::breakdown::{Look, Setup, build, read};
     use dataset::parts::{Row, columns};
-    use widget_breakdown::{Form, child_key, col};
+    use widget_models::breakdown::{Form, child_key, col};
 
     let specs = columns(dataset::ColumnSpec::new(dataset::parts::VALUE, dataset::CellKind::Value, "used"));
     let name = |n: &str| TextValue::from_option(Some(n), Reason::new("no name").unwrap());
@@ -1537,13 +1537,13 @@ fn breakdown_keeps_every_level_titles_and_world_parts() {
     assert!(matches!(&missing_whole.spec.0.whole, Value::NotRecorded(why) if why.as_str() == "No whole-world row at this hour"), "world breakdown without a whole row keeps the missing reason");
 }
 
-static BY_SOURCE: crate::series::Parts = crate::series::Parts { names: crate::series::Names::Labels(&dataset::countries::COUNTRIES), form: widget_time_chart::Form::Stacked, area: true, drawn: &[] };
-static SHARE_WITH_CEILING: crate::series::Parts = crate::series::Parts { form: widget_time_chart::Form::Share, area: false, drawn: &[(5, widget_time_chart::Role::Primary), (9, widget_time_chart::Role::Ceiling)], ..BY_SOURCE };
+static BY_SOURCE: crate::series::Parts = crate::series::Parts { names: crate::series::Names::Labels(&dataset::countries::COUNTRIES), form: widget_models::time_chart::Form::Stacked, area: true, drawn: &[] };
+static SHARE_WITH_CEILING: crate::series::Parts = crate::series::Parts { form: widget_models::time_chart::Form::Share, area: false, drawn: &[(5, widget_models::time_chart::Role::Primary), (9, widget_models::time_chart::Role::Ceiling)], ..BY_SOURCE };
 
 #[test]
 fn a_countrys_parts_are_drawn_in_the_parts_form_named_by_a_labels_table_and_a_part_with_a_role_projects_again() {
     use crate::series::{Lines, chart, part_key, step};
-    use widget_time_chart::{Form, Role};
+    use widget_models::time_chart::{Form, Role};
     let mut source = series_hours(0, 20, |hour, out| {
         out.lit();
         out.set(part_key(3, 5), Stored::Value(10));
@@ -1591,8 +1591,8 @@ static REGIONS: dataset::Descriptor = dataset::Descriptor {
     missing: "none",
 };
 
-fn share_scale() -> widget_heat::Scale {
-    widget_heat::Scale::sequential(widget_core::Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100))
+fn share_scale() -> widget_models::heat::Scale {
+    widget_models::heat::Scale::sequential(widget_data::Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100))
 }
 
 const SHARE_LANES: crate::lanes::LanesLook = crate::lanes::LanesLook { tiles: crate::lanes::Tiles::Level(share_scale), decimals: 0, names: &REGIONS };
@@ -1625,21 +1625,21 @@ fn regions() -> Hours {
     })
 }
 
-fn runs_of(model: &widget_heat::LanesModel) -> Vec<(String, i32, Option<i32>, widget_heat::Tile)> {
+fn runs_of(model: &widget_models::heat::LanesModel) -> Vec<(String, i32, Option<i32>, widget_models::heat::Tile)> {
     model.runs.rows().filter_map(|r| r.cells.first()).map(|run| (run.lane.as_str().to_owned(), run.start, run.end, run.tile.clone())).collect()
 }
 
 #[test]
 fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_they_project() {
     use crate::lanes::{lanes, step};
-    use widget_heat::Tile;
+    use widget_models::heat::Tile;
     let mut source = regions();
     let mut played = Played::open(&mut source, 0, 70, 4);
     let reads = [crate::Read { dataset: &REGIONS, params: &[] }];
     let sides = [crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 1), ("#12", Some("Saltmere"), 2)]))];
     let beside = crate::Beside::new(&reads, &sides);
     let level = |v: i64| Tile::Level(Value::known(Fixed::from(v)));
-    let model = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
+    let model = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
     let heads: Vec<(String, Option<String>)> = model.lanes.rows().iter().map(|r| (r.key.as_str().to_owned(), match &r.cells[0] {
         Cell::Text(t) => t.text().map(|t| t.as_str().to_owned()),
         _ => None,
@@ -1657,20 +1657,20 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
     assert!(matches!(&twelve[1], (16, Some(31), Tile::Level(Value::Partial { value, reason, .. })) if *value == Fixed::from(50) && reason.as_str().contains("not recorded at its start") && reason.as_str().contains("Control of this region was not recorded")), "a bucket holding missing hours and then a value is drawn as mixed, never as the value alone: {twelve:?}");
     assert_eq!(twelve[2..], [(32, Some(47), level(50)), (64, None, level(50))]);
     assert_eq!(lane(&runs, "13"), [(64, None, level(10))], "a key with no row before the gap has no run there");
-    let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
+    let mut stepped = lanes(&SHARE_LANES, &beside, &played.slice(70), 70, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
     let gains = played.extend(&mut source, 90);
     step(&SHARE_LANES, &played.slice(90), &mut stepped, &gains, 90, None).unwrap();
-    let projected = lanes(&SHARE_LANES, &beside, &played.slice(90), 90, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
+    let projected = lanes(&SHARE_LANES, &beside, &played.slice(90), 90, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
     assert_eq!(*stepped, *projected, "stepping the lanes forward equals projecting them");
     let mut dark = Played::open(&mut source, 0, 55, 4);
-    let mut inside = lanes(&SHARE_LANES, &beside, &dark.slice(55), 55, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
+    let mut inside = lanes(&SHARE_LANES, &beside, &dark.slice(55), 55, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
     let gains = dark.extend(&mut source, 60);
     step(&SHARE_LANES, &dark.slice(60), &mut inside, &gains, 60, None).unwrap();
-    assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
+    assert_eq!(*inside, *lanes(&SHARE_LANES, &beside, &dark.slice(60), 60, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap(), "inside a gap a step carries the gap forward, still unfilled");
     let gains = dark.extend(&mut source, 70);
     assert!(step(&SHARE_LANES, &dark.slice(70), &mut inside, &gains, 70, None).is_err_and(|why| why.contains("projected again")), "the end of a gap is projected, not stepped");
     assert_eq!(lane(&runs_of(&projected), "11")[2..], [(64, Some(79), level(70)), (80, None, level(90))]);
-    let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
+    let weather = lanes(&WEATHER_LANES, &beside, &played.slice(90), 90, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
     let weather = runs_of(&weather);
     assert_eq!(lane(&weather, "11")[0], (0, Some(31), Tile::Category(Arc::from("storm"))), "a code is its category");
     assert!(matches!(&lane(&weather, "11")[1].2, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("code 70")), "a code the lanes do not name is missing with the code, never another category");
@@ -1679,7 +1679,7 @@ fn heat_lanes_tile_each_key_from_its_buckets_show_a_gap_as_a_gap_and_step_as_the
 #[test]
 fn a_lanes_bucket_holding_a_value_and_hours_not_recorded_is_drawn_as_mixed_and_its_gap_is_kept_at_hourly_zoom() {
     use crate::lanes::lanes;
-    use widget_heat::Tile;
+    use widget_models::heat::Tile;
     const UNREAD: &str = "The share of this region was not read";
     let mut source = series_hours(0, 47, |hour, out| {
         out.lit();
@@ -1694,12 +1694,12 @@ fn a_lanes_bucket_holding_a_value_and_hours_not_recorded_is_drawn_as_mixed_and_i
     let beside = crate::Beside::new(&reads, &sides);
     let level = |v: i64| Tile::Level(Value::known(Fixed::from(v)));
     let hourly = Played::open(&mut source, 0, 40, 0);
-    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &hourly.slice(40), 40, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap());
+    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &hourly.slice(40), 40, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap());
     assert_eq!(runs[0], ("11".to_owned(), 0, Some(5), level(75)), "{runs:?}");
     assert!(matches!(&runs[1], (_, 6, Some(15), Tile::Level(Value::NotRecorded(why))) if why.as_str() == UNREAD), "at hourly zoom the unread hours are their own missing run: {runs:?}");
     assert_eq!(runs[2], ("11".to_owned(), 16, None, level(40)));
     let coarse = Played::open(&mut source, 0, 40, 4);
-    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &coarse.slice(40), 40, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap());
+    let runs = runs_of(&lanes(&SHARE_LANES, &beside, &coarse.slice(40), 40, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap());
     let first = &runs[0];
     assert_eq!((first.1, first.2), (0, Some(15)), "{runs:?}");
     match &first.3 {
@@ -1719,7 +1719,7 @@ pub(crate) fn holders_state(rows: &[(&str, u32, i32, Option<i32>, &str, u8)]) ->
         let cells = vec![
             Cell::Text(TextValue::from_option(Some(name), Reason::new("no name").unwrap())),
             Cell::Paint(Paint::Series(paint)),
-            Cell::Art(widget_core::Art::new(format!("flag-chain/1/{tag}"), tag)),
+            Cell::Art(widget_data::Art::new(format!("flag-chain/1/{tag}"), tag)),
             Cell::Text(TextValue::from_option(Some(tag), Reason::new("no tag").unwrap())),
             n(i64::from(slot)),
             n(i64::from(first)),
@@ -1733,7 +1733,7 @@ pub(crate) fn holders_state(rows: &[(&str, u32, i32, Option<i32>, &str, u8)]) ->
 #[test]
 fn heat_lanes_over_countries_give_each_country_its_own_hours_of_a_slot() {
     use crate::lanes::{LanesLook, Tiles, lanes};
-    use widget_heat::Tile;
+    use widget_models::heat::Tile;
     const COUNTRY_LANES: LanesLook = LanesLook { tiles: Tiles::Level(share_scale), decimals: 0, names: &dataset::holders::HOLDERS };
     let mut source = series_hours(0, 47, |hour, out| {
         out.lit();
@@ -1745,7 +1745,7 @@ fn heat_lanes_over_countries_give_each_country_its_own_hours_of_a_slot() {
     let sides = [crate::Side::Read(holders)];
     let beside = crate::Beside::new(&reads, &sides);
     let played = Played::open(&mut source, 0, 40, 0);
-    let model = lanes(&COUNTRY_LANES, &beside, &played.slice(40), 40, None, widget_core::legend_at::LegendAt::Top, &[]).unwrap();
+    let model = lanes(&COUNTRY_LANES, &beside, &played.slice(40), 40, None, widget_data::legend_at::LegendAt::Top, &[]).unwrap();
     let heads: Vec<(String, Option<String>)> = model.lanes.rows().iter().map(|r| (r.key.as_str().to_owned(), r.cells[0].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))).collect();
     assert_eq!(heads, [("KQB".to_owned(), Some("Bexmark".to_owned())), ("KQA".to_owned(), Some("Zedland".to_owned())), ("KQC".to_owned(), Some("Corvane".to_owned()))], "one lane per country, named as itself");
     let runs = runs_of(&model);
@@ -1771,19 +1771,19 @@ const ROUTES: crate::flow::FlowLook = crate::flow::FlowLook {
     names: &dataset::countries::COUNTRIES,
     heads: crate::flow::Heads { left: "Exporter", right: "Importer", out: "Exported", into: "Imported" },
     unread: "The recording holds no figure for this route",
-    tint: widget_flow::Tint::Own,
+    tint: widget_models::flow::Tint::Own,
     drill: None,
     legend: true,
 };
 
-fn routes(state: &State, beside: &crate::Beside<'_>) -> Result<widget_core::model::Valid<widget_flow::FlowModel>, String> {
+fn routes(state: &State, beside: &crate::Beside<'_>) -> Result<widget_data::model::Valid<widget_models::flow::FlowModel>, String> {
     let flows = crate::flow::rates(state, "shipped", Some("part:"), ROUTES.unread)?;
     crate::flow::project(&ROUTES, &crate::flow::Chosen::default(), flows, beside, 9, "Tonnes")
 }
 
 #[test]
 fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_never_draws_a_negative_or_missing_figure() {
-    use widget_flow::col;
+    use widget_models::flow::col;
     let reads = [crate::series::LABELS];
     let sides = [crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 1), ("BBB#5", Some("Beta"), 2)]))];
     let model = routes(&pairs_state(), &crate::Beside::new(&reads, &sides)).unwrap();
@@ -1791,7 +1791,7 @@ fn a_pairs_table_flows_from_each_from_end_to_each_to_end_with_its_parts_and_neve
     assert_eq!(nodes, [("l:3".to_owned(), Some("Alpha".to_owned())), ("l:5".to_owned(), Some("Beta".to_owned())), ("r:5".to_owned(), Some("Beta".to_owned())), ("r:9".to_owned(), None)], "each from end on the left and each to end on the right, named by the labels; an owner row draws nothing");
     let edge = |from: &str, to: &str, column: &str| {
         let e = &model.edges;
-        let at = e.position(&widget_flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from} to {to}"));
+        let at = e.position(&widget_models::flow::edge_key(from, to)).unwrap_or_else(|| panic!("no edge {from} to {to}"));
         e.cell(at, e.column(column).unwrap()).value().cloned().unwrap()
     };
     assert_eq!((edge("l:3", "r:5", col::AMOUNT), edge("l:3", "r:5", &col::part("part:grain"))), (Value::known(Fixed::from(12)), Value::known(Fixed::from(10))), "the pair's value and its parts");
@@ -1864,7 +1864,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
 
     let mut countries_table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     let known = |s: &str| Cell::Text(TextValue::from_option(Some(s), Reason::new("no name").unwrap()));
-    countries_table.push(RowKey::from("KAA#3"), vec![known("Kandor"), Cell::Paint(Paint::Series(4)), Cell::Art(widget_core::Art::new("flag-chain/1/KAA", "KAA")), known("KAA")]).unwrap();
+    countries_table.push(RowKey::from("KAA#3"), vec![known("Kandor"), Cell::Paint(Paint::Series(4)), Cell::Art(widget_data::Art::new("flag-chain/1/KAA", "KAA")), known("KAA")]).unwrap();
     let role_paint = dataset::Identity::unknown("KBB", "no identity").paint;
     countries_table.push(RowKey::from("KBB#5"), vec![known("Brell"), Cell::Paint(role_paint), Cell::Empty, known("KBB")]).unwrap();
     let countries = Arc::new(State::new(countries_table));
@@ -1920,7 +1920,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
 
     let mix_look = MixLook {
         measure: "Stockpile",
-        format: widget_core::Format::Integer,
+        format: widget_data::Format::Integer,
         form: MixForm::Shares,
         names: Names::Columns(&COMPOSITE_SERIES),
         absent: "No stock of this good at this hour.",
@@ -1928,9 +1928,9 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     };
     let opts = crate::Options::of(OPTIONS, Vec::new()).unwrap();
     let model = mix(&mix_look, &opts, &comp_labeled, &beside, 10).unwrap();
-    let whole_col = model.rows.column(widget_bars::col::WHOLE).unwrap();
-    let p0_col = model.rows.column(&format!("{}0", widget_bars::col::PART)).unwrap();
-    let p1_col = model.rows.column(&format!("{}1", widget_bars::col::PART)).unwrap();
+    let whole_col = model.rows.column(widget_models::bars::col::WHOLE).unwrap();
+    let p0_col = model.rows.column(&format!("{}0", widget_models::bars::col::PART)).unwrap();
+    let p1_col = model.rows.column(&format!("{}1", widget_models::bars::col::PART)).unwrap();
     let kaa = model.rows.position(&RowKey::from("KAA#3")).unwrap();
     let kbb = model.rows.position(&RowKey::from("KBB#5")).unwrap();
     assert_eq!(model.rows.cell(kaa, whole_col).value(), Some(&Value::known(Fixed::integer(40))));
@@ -1949,29 +1949,29 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     let two_beside = crate::Beside::new(&two_reads, &two_sides);
     let stacked_look = MixLook {
         measure: "Units",
-        format: widget_core::Format::Integer,
+        format: widget_data::Format::Integer,
         form: MixForm::Stacked,
         names: Names::Labels(&REGIONS),
         absent: "No units in this region.",
         parts: &[],
     };
     let stacked = mix(&stacked_look, &opts, &slot0_state, &two_beside, 10).unwrap();
-    assert_eq!(stacked.spec.0.form, widget_bars::Form::Stacked);
+    assert_eq!(stacked.spec.0.form, widget_models::bars::Form::Stacked);
     assert_eq!(stacked.rows.len(), 1);
     assert!(stacked.rows.position(&RowKey::from("KZZ#0")).is_some(), "slot 0 in a 1-column composite series is still recovered via KEY");
-    assert_eq!(&*stacked.rows.columns()[stacked.rows.column(&format!("{}11", widget_bars::col::PART)).unwrap()].label, "Northern Reach");
+    assert_eq!(&*stacked.rows.columns()[stacked.rows.column(&format!("{}11", widget_models::bars::col::PART)).unwrap()].label, "Northern Reach");
 
     let quiet_countries = labels(&[("KZZ#0", Some("Zedland"), 1), ("KYY#4", Some("Yonder"), 2)]);
     let quiet_sides = [crate::Side::Read(quiet_countries), crate::Side::Read(labels(&[("#11", Some("Northern Reach"), 2)]))];
     let quiet_beside = crate::Beside::new(&two_reads, &quiet_sides);
     let following = |tag: &str| crate::Options::of(OPTIONS, [("follow".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
-    let pinned = |model: &widget_bars::BarsModel, tag: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(tag)).expect("the followed country is pinned"), model.rows.column(column).unwrap()).clone();
+    let pinned = |model: &widget_models::bars::BarsModel, tag: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(tag)).expect("the followed country is pinned"), model.rows.column(column).unwrap()).clone();
     let quiet = mix(&stacked_look, &following("KYY"), &slot0_state, &quiet_beside, 10).unwrap();
-    assert_eq!(pinned(&quiet, "KYY", widget_bars::col::NAME), Cell::Text(TextValue::from_option(Some("Yonder"), Reason::new("no name").unwrap())), "a followed country with no reading is named as its ranked rows are, never by its tag");
-    assert!(matches!(pinned(&quiet, "KYY", widget_bars::col::ART), Cell::Art(art) if art.handle.contains("KYY")), "and keeps its flag");
-    assert!(matches!(pinned(&quiet, "KYY", widget_bars::col::WHOLE).value(), Some(Value::NotRecorded(_))), "its reading is not recorded");
+    assert_eq!(pinned(&quiet, "KYY", widget_models::bars::col::NAME), Cell::Text(TextValue::from_option(Some("Yonder"), Reason::new("no name").unwrap())), "a followed country with no reading is named as its ranked rows are, never by its tag");
+    assert!(matches!(pinned(&quiet, "KYY", widget_models::bars::col::ART), Cell::Art(art) if art.handle.contains("KYY")), "and keeps its flag");
+    assert!(matches!(pinned(&quiet, "KYY", widget_models::bars::col::WHOLE).value(), Some(Value::NotRecorded(_))), "its reading is not recorded");
     let unheld = mix(&stacked_look, &following("KXX"), &slot0_state, &quiet_beside, 10).unwrap();
-    assert!(matches!(pinned(&unheld, "KXX", widget_bars::col::NAME), Cell::Text(TextValue::NotRecorded(_))), "a tag no country holds has no recorded name");
+    assert!(matches!(pinned(&unheld, "KXX", widget_models::bars::col::NAME), Cell::Text(TextValue::NotRecorded(_))), "a tag no country holds has no recorded name");
 
     static READS_ONE: &[crate::Read] = &[crate::Read { dataset: &COMPOSITE_SERIES, params: &[] }, LABELS];
     static READS_TWO: &[crate::Read] = &[crate::Read { dataset: &COMPOSITE_SERIES, params: &[] }, LABELS, crate::Read { dataset: &REGIONS, params: &[] }];
@@ -1985,7 +1985,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
         family: crate::Family::Bars,
         reads: READS_ONE,
         options: OPTIONS,
-        program: Program::Bars(|_| widget_bars::Bind::race("grain")),
+        program: Program::Bars(|_| widget_models::bars::Bind::race("grain")),
         choose: None,
     };
     let bars_series_two_beside = View { reads: READS_TWO, ..bars_series_ok };
@@ -1997,7 +1997,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
 
 #[test]
 fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hour_events_and_adds_a_figure() {
-    use widget_timeline::{L, R, Shape, lane_of, pick, run_key};
+    use widget_models::timeline::{L, R, Shape, lane_of, pick, run_key};
     let mut out = dataset::stream_out::HistoryOut::new();
     let mut decoder = dataset::stream::Decoder::default();
     let gains: Vec<(i32, crate::window::Gain)> = (0..=15)
@@ -2034,8 +2034,8 @@ fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hou
     let mut lane_table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     let known = |s: &str| Cell::Text(TextValue::from_option(Some(s), Reason::new("no name").unwrap()));
     let role_paint = dataset::Identity::unknown("KBB", "no identity").paint;
-    lane_table.push(RowKey::from("KAA#10"), vec![known("Kandor"), Cell::Paint(Paint::Series(1)), Cell::Art(widget_core::Art::new("flag-chain/1/KAA", "KAA")), known("KAA")]).unwrap();
-    lane_table.push(RowKey::from("KBB#11"), vec![known("Brell"), Cell::Paint(role_paint), Cell::Art(widget_core::Art::new("flag-chain/1/KBB", "KBB")), known("KBB")]).unwrap();
+    lane_table.push(RowKey::from("KAA#10"), vec![known("Kandor"), Cell::Paint(Paint::Series(1)), Cell::Art(widget_data::Art::new("flag-chain/1/KAA", "KAA")), known("KAA")]).unwrap();
+    lane_table.push(RowKey::from("KBB#11"), vec![known("Brell"), Cell::Paint(role_paint), Cell::Art(widget_data::Art::new("flag-chain/1/KBB", "KBB")), known("KBB")]).unwrap();
     lane_table.push(RowKey::from("KCC#12"), vec![known("Covet"), Cell::Paint(Paint::Series(3)), Cell::Empty, known("KCC")]).unwrap();
 
     let run_labels = labels(&[("#100", Some("Vassal Pact"), 4), ("#101", Some("Border Flash"), 5)]);
@@ -2062,7 +2062,7 @@ fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hou
     assert_eq!(model.lanes.cell(l10, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Kandor"));
     assert_eq!(model.lanes.cell(l10, L::Swatch.at()), &Cell::Paint(Paint::Series(1)));
     assert_eq!(model.lanes.cell(l10, L::Flag.at()).art().map(|a| a.handle.as_ref()), Some("flag-chain/1/KAA"));
-    assert!(widget_timeline::opens_of(&model.lanes.rows()[l10]).is_some(), "parent lane opens");
+    assert!(widget_models::timeline::opens_of(&model.lanes.rows()[l10]).is_some(), "parent lane opens");
     assert_eq!(model.lanes.cell(l11, L::Parent.at()), &Cell::Key(RowKey::from("lane10")));
     assert_eq!(model.lanes.cell(l11, L::Swatch.at()), &Cell::Empty, "Paint::Role is never passed as lane swatch");
     assert!(matches!(model.lanes.cell(l13, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")), "missing lane label is NotRecorded with reason, never an id");
@@ -2071,20 +2071,20 @@ fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hou
     let r101 = model.runs.row(&run_key("lane12", "101@5#2")).expect("event run 101");
     let r102 = model.runs.row(&run_key("lane13", "102@8#3")).expect("unlabeled run 102");
     assert_eq!(lane_of(r100), Some(&RowKey::from("lane11")));
-    assert_eq!(pick(widget_timeline::SHAPES, &r100.cells[R::Shape.at()]), Some(Shape::Bar));
+    assert_eq!(pick(widget_models::timeline::SHAPES, &r100.cells[R::Shape.at()]), Some(Shape::Bar));
     assert_eq!(r100.cells[R::Paint.at()], Cell::Paint(Paint::Series(7)), "run kind sets paint");
     assert_eq!(r100.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Vassal Pact (64%)"), "figure appears in the run's label");
-    assert_eq!(pick(widget_timeline::SHAPES, &r101.cells[R::Shape.at()]), Some(Shape::Event), "a one-hour run is drawn as an event");
+    assert_eq!(pick(widget_models::timeline::SHAPES, &r101.cells[R::Shape.at()]), Some(Shape::Event), "a one-hour run is drawn as an event");
     assert_eq!(r101.cells[R::Label.at()].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Border Flash"));
     assert!(matches!(&r102.cells[R::Label.at()], Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("test.regions holds no name")), "missing run label is NotRecorded with reason, never an id");
 
     let flat_look = crate::history::Look::of(&dataset::countries::COUNTRIES, &REGIONS, |run| run.key);
     let mut stepped = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window: Arc::clone(&window), through: 5 }, 5).unwrap();
     let r101_open = stepped.runs.row(&run_key("lane12", "101@5#2")).unwrap();
-    assert_eq!(pick(widget_timeline::SHAPES, &r101_open.cells[R::Shape.at()]), Some(Shape::Bar), "while open at hour 5, it is still a bar");
+    assert_eq!(pick(widget_models::timeline::SHAPES, &r101_open.cells[R::Shape.at()]), Some(Shape::Bar), "while open at hour 5, it is still a bar");
     crate::history::step(&flat_look, &beside, &mut stepped, &gains, 6).unwrap();
     let r101_closed = stepped.runs.row(&run_key("lane12", "101@5#2")).unwrap();
-    assert_eq!(pick(widget_timeline::SHAPES, &r101_closed.cells[R::Shape.at()]), Some(Shape::Event), "when it closes after one hour at step 6, it becomes an event");
+    assert_eq!(pick(widget_models::timeline::SHAPES, &r101_closed.cells[R::Shape.at()]), Some(Shape::Event), "when it closes after one hour at step 6, it becomes an event");
     let projected6 = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window, through: 6 }, 6).unwrap();
     assert_eq!(*stepped, *projected6, "stepped timeline with labels and 1-hour event equals freshly projected timeline");
 }
@@ -2093,7 +2093,7 @@ const BELOW: &str = "Some of these losses have no recorded country, so this is t
 
 #[test]
 fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_break_or_an_exact_value() {
-    use widget_time_chart::Answer;
+    use widget_models::time_chart::Answer;
     let mut source = series_hours(0, 63, |hour, out| {
         out.lit();
         match hour {
@@ -2120,11 +2120,11 @@ fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_bre
         }
         for hour in [33, 40] {
             match projected.answer(&alpha, hour) {
-                Some(Answer::At { value: value @ Value::Partial { bound: widget_core::Bound::AtLeast, .. }, .. }) => {
+                Some(Answer::At { value: value @ Value::Partial { bound: widget_data::Bound::AtLeast, .. }, .. }) => {
                     assert_eq!(value.measured(), Some(Fixed::from(18)), "shift {shift} hour {hour}: the bound's figure");
-                    let printed = widget_core::fact::printed(&value, &widget_core::Format::Integer);
+                    let printed = widget_data::fact::printed(&value, &widget_data::Format::Integer);
                     assert_eq!(printed.spoken, "18", "shift {shift} hour {hour}: the spoken text is the plain figure");
-                    assert!(matches!(widget_core::tooltip::TipValue::of(&printed), widget_core::tooltip::TipValue::Partial { ref reason, .. } if reason.as_str() == BELOW), "shift {shift} hour {hour}: the tooltip keeps the bound and its reason typed");
+                    assert!(matches!(widget_data::tooltip::TipValue::of(&printed), widget_data::tooltip::TipValue::Partial { ref reason, .. } if reason.as_str() == BELOW), "shift {shift} hour {hour}: the tooltip keeps the bound and its reason typed");
                 }
                 other => panic!("shift {shift} hour {hour}: a lower bound is read as at least, never exact nor missing: {other:?}"),
             }
@@ -2150,7 +2150,7 @@ fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_bre
 #[test]
 fn a_view_declares_its_axis_as_fixed_bounds_from_zero_or_fitted_and_a_step_keeps_it() {
     use crate::series::{Axis, chart_with, step};
-    let look = crate::series::Look { measure: "Made-up share", format: widget_core::Format::RecordedPercent, decimals: 3, step: true, absent: NO_ROW };
+    let look = crate::series::Look { measure: "Made-up share", format: widget_data::Format::RecordedPercent, decimals: 3, step: true, absent: NO_ROW };
     let mut source = series_hours(0, 40, |hour, out| {
         out.lit();
         out.set(3, Stored::Value(40_000 + i64::from(hour) * 100));
@@ -2165,7 +2165,7 @@ fn a_view_declares_its_axis_as_fixed_bounds_from_zero_or_fitted_and_a_step_keeps
     assert_eq!(bounds(Axis::Fixed { min: -100_000, max: 100_000 }, &played, 20), (Some(-100.0), Some(100.0), None), "a signed fixed axis");
     assert_eq!(bounds(Axis::FromZero, &played, 20), (Some(0.0), None, None), "from zero fixes only the bottom");
     assert_eq!(bounds(Axis::Fitted, &played, 20), (None, None, None), "fitted is today's rule");
-    assert_eq!(crate::series::chart(&look, &lines, &played.slice(20), 20).unwrap().spec().axis, widget_time_chart::AxisRule::default(), "a view that declares nothing is fitted");
+    assert_eq!(crate::series::chart(&look, &lines, &played.slice(20), 20).unwrap().spec().axis, widget_models::time_chart::AxisRule::default(), "a view that declares nothing is fitted");
     assert!(chart_with(&look, Axis::Fixed { min: 5, max: 5 }, &lines, &played.slice(20), 20).is_err_and(|why| why.contains("fixed axis")), "an empty fixed axis is refused by name");
     let axis = Axis::Fixed { min: 0, max: 100_000 };
     let mut stepped = chart_with(&look, axis, &lines, &played.slice(20), 20).unwrap();
@@ -2186,13 +2186,13 @@ static POWER: dataset::Descriptor = dataset::Descriptor {
     params: &[],
     missing: "none",
 };
-static WITH_CEILING: crate::series::Parts = crate::series::Parts { drawn: &[(0, widget_time_chart::Role::Primary), (1, widget_time_chart::Role::Ceiling)], ..crate::series::Parts::lines(crate::series::Names::Columns(&POWER)) };
-static WITH_COMPARISON: crate::series::Parts = crate::series::Parts { drawn: &[(0, widget_time_chart::Role::Primary), (1, widget_time_chart::Role::Comparison)], ..crate::series::Parts::lines(crate::series::Names::Columns(&POWER)) };
+static WITH_CEILING: crate::series::Parts = crate::series::Parts { drawn: &[(0, widget_models::time_chart::Role::Primary), (1, widget_models::time_chart::Role::Ceiling)], ..crate::series::Parts::lines(crate::series::Names::Columns(&POWER)) };
+static WITH_COMPARISON: crate::series::Parts = crate::series::Parts { drawn: &[(0, widget_models::time_chart::Role::Primary), (1, widget_models::time_chart::Role::Comparison)], ..crate::series::Parts::lines(crate::series::Names::Columns(&POWER)) };
 
 #[test]
 fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_decides_each_parts_stroke() {
     use crate::series::{EACH_OPTIONS, Lines, chart, part_key, step};
-    use widget_time_chart::Role;
+    use widget_models::time_chart::Role;
     let mut source = series_hours(0, 30, |hour, out| {
         out.lit();
         let alpha = if hour < 15 { 3 } else { 7 };
@@ -2215,7 +2215,7 @@ fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_de
         given.extend(country.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))));
         crate::Options::of(EACH_OPTIONS, given).unwrap()
     };
-    let looks = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| (k.as_str().to_owned(), m.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), m.role(k), m.paint(k))).collect::<Vec<_>>();
+    let looks = |m: &widget_models::time_chart::TimeChartModel| m.keys().map(|k| (k.as_str().to_owned(), m.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), m.role(k), m.paint(k))).collect::<Vec<_>>();
     let mut played = Played::open(&mut source, 0, 20, 0);
     let several = Lines::each(&options(&["AAA", "BBB"], Some("CCC")), &beside, &WITH_CEILING);
     let mut model = chart(&score_look(), &several, &played.slice(20), 20).unwrap();
@@ -2237,8 +2237,8 @@ fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_de
     let mut before = chart(&score_look(), &several, &early.slice(10), 10).unwrap();
     let gains = early.extend(&mut source, 20);
     assert!(step(&score_look(), &several, &early.slice(20), &mut before, &gains, 20).is_err_and(|why| why.contains("projected again")), "a holder change inside the stepped hours projects again");
-    let power = |m: &widget_time_chart::TimeChartModel, hour: i32| match m.answer(&RowKey::from("AAA~part0"), hour) {
-        Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+    let power = |m: &widget_models::time_chart::TimeChartModel, hour: i32| match m.answer(&RowKey::from("AAA~part0"), hour) {
+        Some(widget_models::time_chart::Answer::At { value, .. }) => value.measured(),
         other => panic!("Alpha's power at {hour}: {other:?}"),
     };
     assert_eq!((power(&projected, 10), power(&projected, 20)), (Some(Fixed::from(20)), Some(Fixed::from(30))), "a country's part follows it from slot to slot");
@@ -2250,7 +2250,7 @@ fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_de
     );
     let one = chart(&score_look(), &Lines::each(&options(&["CCC"], Some("BBB")), &beside, &WITH_CEILING), &played.slice(30), 30).unwrap();
     assert_eq!(one.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>(), ["part0"], "one chosen country is its parts, ahead of the header's");
-    let roles = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| m.role(k)).collect::<Vec<_>>();
+    let roles = |m: &widget_models::time_chart::TimeChartModel| m.keys().map(|k| m.role(k)).collect::<Vec<_>>();
     let lone = chart(&score_look(), &Lines::each(&options(&[], Some("AAA")), &beside, &WITH_COMPARISON), &played.slice(30), 30).unwrap();
     assert_eq!(roles(&lone), [Role::Primary, Role::Primary], "one country's parts differ by colour, so a comparison part is drawn as a value");
     let pair = chart(&score_look(), &Lines::each(&options(&["AAA", "BBB"], None), &beside, &WITH_COMPARISON), &played.slice(30), 30).unwrap();
@@ -2270,7 +2270,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         Column::new("support", "Support Companies"),
         Column::new("divisions", "Divisions"),
         Column::new("manpower", "Fielded Manpower"),
-        Column::new("strength", "Strength").format(widget_core::Format::Number(widget_core::NumberFormat::new(2))),
+        Column::new("strength", "Strength").format(widget_data::Format::Number(widget_data::NumberFormat::new(2))),
         Column::new("equipment", "Equipment Value"),
         Column::new("part:infantry", "Infantry"),
         Column::new("part:armour", "Armour"),
@@ -2293,31 +2293,31 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         ("equipment", "KAA#3", Fixed::integer(700)),
     ] {
         let opts = race_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))]).unwrap();
-        let model = widget_bars::project(&race_bind(&opts), &army_state.table, 5).unwrap();
+        let model = widget_models::bars::project(&race_bind(&opts), &army_state.table, 5).unwrap();
         assert_eq!(model.rows.rows()[0].key.as_str(), first_key, "{measure} ranks highest first");
-        assert_eq!(cell_of(&model, first_key, widget_bars::col::VALUE).measured(), Some(expected), "{measure} value");
+        assert_eq!(cell_of(&model, first_key, widget_models::bars::col::VALUE).measured(), Some(expected), "{measure} value");
     }
     let stacked_opts = race_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("byType".to_owned(), OptionValue::Toggle(true))]).unwrap();
-    let stacked = widget_bars::project(&race_bind(&stacked_opts), &army_state.table, 5).unwrap();
+    let stacked = widget_models::bars::project(&race_bind(&stacked_opts), &army_state.table, 5).unwrap();
     assert_eq!(parts_of(&stacked).len(), 2, "byType splits battalion race bars by unit group");
-    let action_col = stacked.rows.column(widget_bars::col::ACTION).unwrap();
+    let action_col = stacked.rows.column(widget_models::bars::col::ACTION).unwrap();
     assert_eq!(stacked.rows.cell(0, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
 
     let mix_view = find("army-size", "mix").unwrap();
     let Program::Bars(mix_bind) = mix_view.program else { panic!("army-size/mix is Bars") };
     let mix_opts = mix_view.options(Vec::new()).unwrap();
-    let mix_model = widget_bars::project(&mix_bind(&mix_opts), &army_state.table, 5).unwrap();
-    assert_eq!(cell_of(&mix_model, "KAA#3", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(40)), "the mix follows the chosen measure, line battalions by default");
+    let mix_model = widget_models::bars::project(&mix_bind(&mix_opts), &army_state.table, 5).unwrap();
+    assert_eq!(cell_of(&mix_model, "KAA#3", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(40)), "the mix follows the chosen measure, line battalions by default");
     assert_eq!(mix_model.rows.rows()[0].key.as_str(), "KAA#3", "rows run by their total");
-    let counted = widget_bars::project(&mix_bind(&mix_view.options([("showAs".to_owned(), OptionValue::Choice(Arc::from("count"))), ("barLabels".to_owned(), OptionValue::Toggle(false))]).unwrap()), &army_state.table, 5).unwrap();
+    let counted = widget_models::bars::project(&mix_bind(&mix_view.options([("showAs".to_owned(), OptionValue::Choice(Arc::from("count"))), ("barLabels".to_owned(), OptionValue::Toggle(false))]).unwrap()), &army_state.table, 5).unwrap();
     assert!(!mix_model.spec.0.counts && mix_model.spec.0.segment_labels, "a new mix shows shares with labels on its bars");
     assert!(counted.spec.0.counts && !counted.spec.0.segment_labels, "Show As Count and Labels On Bars reach the bars");
-    let manpower = widget_bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
+    let manpower = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
     assert_eq!((manpower.rows.len(), manpower.spec.0.empty.as_deref()), (0, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())), "a measure without parts says so by name instead of drawing grey bars");
     assert_eq!(crate::unoffered(mix_view, "manpower"), Some(crate::NO_PARTS));
-    let support_mix = widget_bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
-    assert_eq!(cell_of(&support_mix, "KAA#3", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");
-    let mix_action_col = mix_model.rows.column(widget_bars::col::ACTION).unwrap();
+    let support_mix = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
+    assert_eq!(cell_of(&support_mix, "KAA#3", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");
+    let mix_action_col = mix_model.rows.column(widget_models::bars::col::ACTION).unwrap();
     assert_eq!(mix_model.rows.cell(0, mix_action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
 
     let army_lines = find("army-size", "lines").unwrap();
@@ -2339,7 +2339,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let m_str = (army_step.project)(&host_opts, &played.slice(10), &beside, 10).unwrap();
     assert_eq!(m_str.spec().measure.as_ref(), "Strength");
     match m_str.answer(&RowKey::from("KAA"), 10) {
-        Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::new(1_250_000, 5).unwrap())),
+        Some(widget_models::time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::new(1_250_000, 5).unwrap())),
         other => panic!("unexpected strength answer: {other:?}"),
     }
     let split_strength = army_lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("strength"))), ("split".to_owned(), OptionValue::Toggle(true)), ("endLabels".to_owned(), OptionValue::Toggle(false))]).unwrap();
@@ -2378,19 +2378,19 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     assert!((army_step.step)(&split_opts, &parted.slice(12), &army_beside, &mut stepped, &gains, 12).is_err_and(|why| why.contains("projected again")), "a part a drawn country takes up projects the chart again");
     let model = (army_step.project)(&split_opts, &parted.slice(12), &army_beside, 12).unwrap();
     assert!(model.spec().split && model.spec().measure.as_ref() == "Line Battalions" && !model.spec().end_labels, "{:?}", model.spec());
-    let parts_of = |model: &widget_time_chart::TimeChartModel, tag: &str| {
+    let parts_of = |model: &widget_models::time_chart::TimeChartModel, tag: &str| {
         model.parts_of(&RowKey::from(tag)).map(|k| (model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), model.paint(k), model.role(k))).collect::<Vec<_>>()
     };
     assert_eq!(
         parts_of(&model, "KAA"),
-        [(Some("Armour".to_owned()), Paint::Series(0), widget_time_chart::Role::Part), (Some("Infantry".to_owned()), Paint::Series(1), widget_time_chart::Role::Part), (None, Paint::Series(2), widget_time_chart::Role::Part)],
+        [(Some("Armour".to_owned()), Paint::Series(0), widget_models::time_chart::Role::Part), (Some("Infantry".to_owned()), Paint::Series(1), widget_models::time_chart::Role::Part), (None, Paint::Series(2), widget_models::time_chart::Role::Part)],
         "a country's unit groups follow its line, largest across the chart first and coloured in that order, named from land.army's part columns"
     );
     assert!(matches!(model.name(&RowKey::new(format!("KAA~part{cavalry}"))), Some(TextValue::NotRecorded(why)) if why.as_str().contains("land.army")), "a part land.army does not name at the hour is not recorded, saying where its name was looked for");
     assert_eq!(parts_of(&model, "KBB").into_iter().map(|(name, paint, _)| (name, paint)).collect::<Vec<_>>(), [(Some("Armour".to_owned()), Paint::Series(0)), (Some("Infantry".to_owned()), Paint::Series(1))], "one part has one colour in every country");
     let part_at = |tag: &str, part: u32, hour: i32| model.answer(&RowKey::new(format!("{tag}~part{part}")), hour);
-    assert!(matches!(part_at("KAA", armour, 12), Some(widget_time_chart::Answer::Absent { .. })), "a group the country no longer fields is absent");
-    assert!(matches!(part_at("KBB", armour, 11), Some(widget_time_chart::Answer::Listed { value: Value::NotRecorded(why), .. }) if why.as_str().contains("not recorded")), "a part not recorded says why: {:?}", part_at("KBB", armour, 11));
+    assert!(matches!(part_at("KAA", armour, 12), Some(widget_models::time_chart::Answer::Absent { .. })), "a group the country no longer fields is absent");
+    assert!(matches!(part_at("KBB", armour, 11), Some(widget_models::time_chart::Answer::Listed { value: Value::NotRecorded(why), .. }) if why.as_str().contains("not recorded")), "a part not recorded says why: {:?}", part_at("KBB", armour, 11));
     let chosen = army_lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KBB")]))]).unwrap();
     let only = (army_step.project)(&chosen, &parted.slice(12), &army_beside, 12).unwrap();
     assert!(!only.spec().split);
@@ -2415,7 +2415,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         let model = (fac_step.project)(&opts, &fplayed.slice(10), &beside, 10).unwrap();
         assert_eq!(model.spec().measure.as_ref(), label);
         match model.answer(&RowKey::from("KAA"), 10) {
-            Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected))),
+            Some(widget_models::time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected))),
             other => panic!("unexpected factory {mode} answer: {other:?}"),
         }
     }
@@ -2423,7 +2423,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         let opts = fac_lines.options([("mode".to_owned(), OptionValue::Choice(Arc::from(mode))), ("types".to_owned(), OptionValue::Choice(Arc::from(types)))]).unwrap();
         let model = (fac_step.project)(&opts, &fplayed.slice(10), &beside, 10).unwrap();
         match model.answer(&RowKey::from("KAA"), 10) {
-            Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected)), "{types} {mode}: the line is the chosen types' own count"),
+            Some(widget_models::time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected)), "{types} {mode}: the line is the chosen types' own count"),
             other => panic!("unexpected factory {types} {mode} answer: {other:?}"),
         }
     }
@@ -2435,14 +2435,14 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         .map(|k| {
             let name = model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()).unwrap_or_default();
             let value = match model.answer(k, 10) {
-                Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+                Some(widget_models::time_chart::Answer::At { value, .. }) => value.measured(),
                 _ => None,
             };
             (name, value)
         })
         .collect();
     assert_eq!(parts, [("Military".to_owned(), Some(Fixed::integer(7))), ("Naval".to_owned(), Some(Fixed::integer(2))), ("Civilian".to_owned(), Some(Fixed::integer(4)))], "the country's parts follow its line, which keeps its tag");
-    assert!(model.keys().all(|k| k.as_str() == "KAA" || model.role(k) == widget_time_chart::Role::Part));
+    assert!(model.keys().all(|k| k.as_str() == "KAA" || model.role(k) == widget_models::time_chart::Role::Part));
 }
 
 #[test]
@@ -2465,7 +2465,7 @@ fn a_lines_view_hands_its_chart_options_to_the_chart_and_reads_its_live_window_f
     let defaults = army_lines.options(Vec::new()).unwrap();
     assert_eq!((army_step.trailing)(&defaults), None, "a new line chart grows from the campaign start");
     let spec = spec_of(&defaults);
-    assert_eq!(spec.span, widget_time_chart::Span::All);
+    assert_eq!(spec.span, widget_models::time_chart::Span::All);
     assert!(spec.end_labels && !spec.log && spec.axis.min.is_none() && spec.axis.max.is_none(), "{spec:?}");
     assert_eq!(spec.unit.as_deref(), Some("Manpower"), "the unit sits at the plot's top left");
 
@@ -2495,7 +2495,7 @@ fn a_lines_view_hands_its_chart_options_to_the_chart_and_reads_its_live_window_f
 fn a_binary_scaled_chart_and_state_read_values_above_the_i64_decimal_limit_exactly_at_hourly_and_coarse_zoom() {
     use crate::series::{Axis, HOLDERS, Lines, Look, chart_scaled, state, step_scaled};
     use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
-    use widget_core::Scale;
+    use widget_data::Scale;
 
     let scale = Scale::Binary(15);
     let lo_raw = 50_000 * 32_768 + 1;
@@ -2538,35 +2538,35 @@ fn a_binary_scaled_chart_and_state_read_values_above_the_i64_decimal_limit_exact
     let reads = [HOLDERS];
     let sides = [crate::Side::Read(holders)];
     let beside = crate::Beside::new(&reads, &sides);
-    let look = Look { measure: "Fuel", format: widget_core::Format::Integer, decimals: 15, step: false, absent: NO_ROW };
+    let look = Look { measure: "Fuel", format: widget_data::Format::Integer, decimals: 15, step: false, absent: NO_ROW };
     let lines = Lines::of(&crate::Options::defaults(crate::series::OPTIONS), &beside);
 
     let hourly = Played::open(&mut src, 0, 31, 0);
     let mut model = chart_scaled(&look, scale, Axis::FromZero, &lines, &hourly.slice(31), 31).unwrap();
     match model.answer(&RowKey::from("KAA"), 0) {
-        Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(lo)),
+        Some(widget_models::time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(lo)),
         other => panic!("unexpected hourly answer at 0: {other:?}"),
     }
     match model.answer(&RowKey::from("KAA"), 20) {
-        Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(hi)),
+        Some(widget_models::time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(hi)),
         other => panic!("unexpected hourly answer at 20: {other:?}"),
     }
     let mut stepped = hourly;
     let gains = stepped.extend(&mut src, 35);
     step_scaled(&look, scale, &lines, &stepped.slice(35), &mut model, &gains, 35).unwrap();
     match model.answer(&RowKey::from("KAA"), 35) {
-        Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(later)),
+        Some(widget_models::time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(later)),
         other => panic!("unexpected stepped answer at 35: {other:?}"),
     }
 
     let coarse = Played::open(&mut src, 0, 35, 4);
     let coarse_model = chart_scaled(&look, scale, Axis::FromZero, &lines, &coarse.slice(35), 35).unwrap();
     match coarse_model.answer(&RowKey::from("KAA"), 0) {
-        Some(widget_time_chart::Answer::Held { exact: Some((e_lo, e_hi)), .. }) => {
+        Some(widget_models::time_chart::Answer::Held { exact: Some((e_lo, e_hi)), .. }) => {
             assert_eq!((e_lo, e_hi), (lo, hi));
             let fmt = &coarse_model.spec().format;
-            assert_eq!(widget_core::format_value(&Value::known(e_lo), fmt, &widget_core::FormatOptions::default()).unwrap().exact, "50,000.000030517578125");
-            assert_eq!(widget_core::format_value(&Value::known(e_hi), fmt, &widget_core::FormatOptions::default()).unwrap().exact, "250,000.999969482421875");
+            assert_eq!(widget_data::format_value(&Value::known(e_lo), fmt, &widget_data::FormatOptions::default()).unwrap().exact, "50,000.000030517578125");
+            assert_eq!(widget_data::format_value(&Value::known(e_hi), fmt, &widget_data::FormatOptions::default()).unwrap().exact, "250,000.999969482421875");
         }
         other => panic!("unexpected coarse answer at 0: {other:?}"),
     }
@@ -2577,9 +2577,9 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
     use dataset::log::{Birth, Entry, Occurrence};
     use dataset::log_read::{Ask, Cost, Page, Row as LogRow};
     use dataset::{Cadence, Descriptor, Shape};
-    use widget_core::model::{Cell, Paint, RowKey};
-    use widget_core::{Format, TextValue};
-    use widget_time_chart::Role;
+    use widget_data::model::{Cell, Paint, RowKey};
+    use widget_data::{Format, TextValue};
+    use widget_models::time_chart::Role;
 
     static LOG_DESC: Descriptor = Descriptor {
         name: "test.markers",
@@ -2646,7 +2646,7 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
         bounded: false,
         rows: vec![LogRow {
             position: 0,
-            occurrence: Occurrence::of(10, Birth { id: 1, index: Vec::new(), cells: vec![Cell::Text(TextValue::Known(widget_core::value::Text::new("First event").unwrap()))], children: Vec::new() }),
+            occurrence: Occurrence::of(10, Birth { id: 1, index: Vec::new(), cells: vec![Cell::Text(TextValue::Known(widget_data::value::Text::new("First event").unwrap()))], children: Vec::new() }),
         }],
         gaps: Vec::new(),
         light: None,
@@ -2688,7 +2688,7 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
                 entries: vec![Entry::Born(Birth {
                     id: 2,
                     index: Vec::new(),
-                    cells: vec![Cell::Text(TextValue::Known(widget_core::value::Text::new("Second event").unwrap()))],
+                    cells: vec![Cell::Text(TextValue::Known(widget_data::value::Text::new("Second event").unwrap()))],
                     children: Vec::new(),
                 })],
             },
@@ -2745,7 +2745,7 @@ fn an_option_shown_by_another_reads_its_default_while_hidden_and_a_view_refuses_
     assert!(matches!(Options::of(&SCHEMA, [("split".to_owned(), choice("on"))]), Err(crate::OptionError::Invalid { option: "split", .. })), "a hidden option still refuses a value of another kind");
 
     static FIXED: &[crate::Read] = &[crate::Read { dataset: &dataset::catalogue::ARMY, params: &[] }];
-    static KEPT: View = View { kind: "test", view: "shown", title: "Shown", group: "Test", label: "Shown", family: crate::Family::Bars, reads: FIXED, options: &SCHEMA, program: Program::Bars(|_| widget_bars::Bind::race("men")), choose: None };
+    static KEPT: View = View { kind: "test", view: "shown", title: "Shown", group: "Test", label: "Shown", family: crate::Family::Bars, reads: FIXED, options: &SCHEMA, program: Program::Bars(|_| widget_models::bars::Bind::race("men")), choose: None };
     assert_eq!(KEPT.hosted(), Ok(()));
     static LATE: [OptionSpec; 2] = [SPLIT, KIND];
     static OFFERED: [OptionSpec; 2] = [KIND, OptionSpec { name: "split", label: "Split", kind: OptionKind::Toggle { default: false }.shown_when(When::equal("kind", "tankers")) }];
@@ -2758,8 +2758,8 @@ fn an_option_shown_by_another_reads_its_default_while_hidden_and_a_view_refuses_
 #[test]
 fn named_facts_give_each_line_one_fact_per_slot_its_parts_name_and_a_step_equals_a_projection() {
     use crate::series::{Look, Named, part_key};
-    static COLLABORATION: Named = Named { from: 1 << 20, label: "Country collaboration", format: widget_core::Format::Percent2, decimals: 5 };
-    const LOOK: Look = Look { measure: "Average Resistance", format: widget_core::Format::Percent2, decimals: 5, step: true, absent: NO_ROW };
+    static COLLABORATION: Named = Named { from: 1 << 20, label: "Country collaboration", format: widget_data::Format::Percent2, decimals: 5 };
+    const LOOK: Look = Look { measure: "Average Resistance", format: widget_data::Format::Percent2, decimals: 5, step: true, absent: NO_ROW };
     let source_of = |last: i32| {
         series_hours(0, last, |hour, out| {
             out.lit();
@@ -2777,7 +2777,7 @@ fn named_facts_give_each_line_one_fact_per_slot_its_parts_name_and_a_step_equals
     let beside = crate::Beside::new(&reads, &sides);
     let options = crate::Options::of(crate::series::OPTIONS, Vec::new()).unwrap();
     let lines = || crate::series::Lines::part(&options, &beside, 0).with_named_facts(&COLLABORATION);
-    let facts = |model: &widget_time_chart::TimeChartModel, line: &str, hour: i32| model.fact_at(line, hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
+    let facts = |model: &widget_models::time_chart::TimeChartModel, line: &str, hour: i32| model.fact_at(line, hour).into_iter().map(|(spec, value)| (spec.label.to_string(), value)).collect::<Vec<_>>();
     let share = |units: i128| Value::known(Fixed::new(units, 5).unwrap());
 
     let mut source = source_of(12);

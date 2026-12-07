@@ -106,6 +106,7 @@ impl Bench {
 
 #[test]
 fn a_land_battle_row_opens_a_window_that_finds_its_battle_and_plays_it_as_the_lead_attacker() {
+    app_shell::install();
     let row_subject = format!("{}@100.0", KEY.encode());
     assert_eq!(battle::parse(&row_subject), Some((KEY.encode().as_str(), OccurrenceId { born: 100, id: 0 })), "the subject a land-battles row carries is the one the window parses");
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
@@ -123,6 +124,7 @@ fn a_land_battle_row_opens_a_window_that_finds_its_battle_and_plays_it_as_the_le
 
 #[test]
 fn a_battle_whose_attacker_country_is_not_recorded_says_data_missing_and_asks_for_no_window() {
+    app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
     let id = bench.open(None);
     let held = bench.battles.get(id).unwrap();
@@ -138,6 +140,7 @@ fn a_battle_whose_attacker_country_is_not_recorded_says_data_missing_and_asks_fo
 
 #[test]
 fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_campaign() {
+    app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
     let first = bench.open(Some("ATT"));
     let second_subject = battle::subject(&KEY.encode(), OccurrenceId { born: 100, id: 0 });
@@ -167,6 +170,7 @@ fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_c
 
 #[test]
 fn opening_a_battle_while_the_campaign_plays_pauses_it_and_only_the_last_close_resumes() {
+    app_shell::install();
     let mut details = Details::default();
     details.step(DetailsEvent::Shown(Some(shown())));
     details.step(DetailsEvent::Viewport(Area::new(0.0, 0.0, 1280.0, 800.0)));
@@ -186,6 +190,7 @@ fn opening_a_battle_while_the_campaign_plays_pauses_it_and_only_the_last_close_r
 
 #[test]
 fn a_battle_window_hit_tests_its_controls_and_publishes_them_to_a_screen_reader() {
+    app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
     let id = bench.open(Some("ATT"));
     bench.sync();
@@ -215,6 +220,7 @@ fn a_battle_window_hit_tests_its_controls_and_publishes_them_to_a_screen_reader(
 
 #[test]
 fn a_battle_window_retains_no_colour_target_of_its_own_until_the_game_window_draws_and_reports_its_cost() {
+    app_shell::install();
     for (size, ppp) in [([1280u32, 800u32], 1.0f32), ([3840, 2160], 2.0)] {
         let viewport = Area::new(0.0, 40.0, size[0] as f32 / ppp, size[1] as f32 / ppp - 40.0);
         let mut bench = Bench::new(viewport, ppp);

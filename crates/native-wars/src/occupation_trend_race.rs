@@ -6,9 +6,9 @@ use dataset::rows::reason;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{LABELS, PART};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_bars::{Bind, BarsModel};
-use widget_core::model::{Cell, Column, RowKey, Table, Valid};
-use widget_core::{Format, NumberFormat, Percent, Value};
+use widget_models::bars::{Bind, BarsModel};
+use widget_data::model::{Cell, Column, RowKey, Table, Valid};
+use widget_data::{Format, NumberFormat, Percent, Value};
 
 use crate::occupation_trend::MEASURE;
 use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
@@ -80,12 +80,12 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         facts: vec![Arc::from(HELD_STATES)],
         ..views::common::countries(measure, options)
     };
-    let pop = widget_bars::Population {
+    let pop = widget_models::bars::Population {
         refused: population.refused.clone(),
         unplaced: population.unplaced,
         breakdown: population.breakdown.clone(),
     };
-    widget_bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
+    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, &pop, hour).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {
@@ -110,9 +110,9 @@ mod tests {
     use dataset::stream::Dark;
     use views::series::{label_state, part_key, state as series_state};
     use views::{Beside, OptionValue, Side};
-    use widget_bars::col;
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Art, Fixed, Text, TextValue, Value};
+    use widget_models::bars::col;
+    use widget_data::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_data::{Art, Fixed, Text, TextValue, Value};
 
     use super::*;
     use crate::occupiers::{COMPLIED, UNRECORDED};

@@ -13,9 +13,9 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::{Base, Beside, Gain, OptionValue, Side, Slice, Window};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
-use widget_core::{Text, TextValue};
-use widget_timeline::{Kind, L, R, TimelineModel, kind_of, run_key};
+use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::{Text, TextValue};
+use widget_models::timeline::{Kind, L, R, TimelineModel, kind_of, run_key};
 
 use crate::war_history::{self, HISTORY, LABELS, PARTICIPANTS, WAR_LABELS};
 use crate::war_histories::{COUNTRIES, GANTT};
@@ -366,8 +366,8 @@ fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_colou
     }
     assert!(wars.lanes.position(&RowKey::from("war:55.0")).is_none(), "a war fought across a gap is one lane");
     assert_eq!(lane_text(&wars, "war:10.0", L::Name).as_deref(), Some("Y00-zq_red_adj claim on Vale Eleven"), "a war is shown by its name");
-    let opens = |key: &str| widget_timeline::opens_of(&wars.lanes.rows()[wars.lanes.position(&RowKey::from(key)).unwrap()]);
-    assert_eq!((opens("war:10.0"), opens("war:30.0")), (Some(widget_timeline::Opens::Open), Some(widget_timeline::Opens::Closed)), "the war being fought opens; ended wars wait closed");
+    let opens = |key: &str| widget_models::timeline::opens_of(&wars.lanes.rows()[wars.lanes.position(&RowKey::from(key)).unwrap()]);
+    assert_eq!((opens("war:10.0"), opens("war:30.0")), (Some(widget_models::timeline::Opens::Open), Some(widget_models::timeline::Opens::Closed)), "the war being fought opens; ended wars wait closed");
     assert_eq!(crate::war_histories::opened(&[false, false]), [true, true], "with no war being fought, every war opens rather than leaving closed rows");
     assert_eq!(crate::war_histories::opened(&[true, false, true]), [true, false, true]);
     assert!(lane_text(&wars, "war:10.0", L::Sub).is_some_and(|text| text.ends_with("\u{2013} Ongoing")), "the war fought across the gap is ongoing: {:?}", lane_text(&wars, "war:10.0", L::Sub));

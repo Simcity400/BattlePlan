@@ -3,22 +3,13 @@ use std::sync::{Arc, OnceLock};
 
 use scene_marks::{Fades, Patch, Point, Rect};
 use dataset::{Instance, Shape};
-use views::{Options, Program, Scope, Side, Stamped, View, ViewError, WindowSide};
-use widget_bars::Bars;
+use views::{Options, Scope, Side, View, ViewError, WindowSide};
 use widget_core::body::{Action, Retry};
 use widget_core::{Body, Button, Ctx, Family, Intent, Mods, Nav, Panel};
-use widget_breakdown::Breakdown;
-use widget_card::Card;
-use widget_flow::Flow;
-use widget_heat::{HeatLanes, HeatMatrix};
-use widget_meter::Meters;
-use widget_table::TableFamily;
-use widget_time_chart::{ChartState, TimeChart, Zoom};
-use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
 use crate::core::{Content, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Reading, Request, SourceId, TimeBind, Wanted};
-use crate::hosted::{At as PerHour, BuiltProgram, Hosted, Sided, Spawn, Steps, Widget, WindowSided};
+use crate::hosted::{Hosted, Sided, Spawn, WindowSided};
 use crate::live::{At, Question, Refusal, Reply};
 use crate::store::Read;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
@@ -158,35 +149,7 @@ pub struct Page {
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
-    match placement.view.program {
-        Program::Bars(_) | Program::BarsAt(_) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
-        Program::Table(program) => Widget::boxed(PerHour::<TableFamily>(program), placement, source),
-        Program::Meter(program) => Widget::boxed(PerHour::<Meters>(program), placement, source),
-        Program::Breakdown(program) => Widget::boxed(PerHour::<Breakdown>(program), placement, source),
-        Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source),
-        Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source),
-        Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source),
-        Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart> { stepping: program, zoom: chart_zoom, hover: |model, state| state.wanted(model), exact: |state, hour, read| Some(state.read(hour, read)) }, placement, source),
-        Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
-        Program::HistoryTable(program) => Widget::boxed(Steps::<TableFamily>::new(program), placement, source),
-        Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
-        Program::Log(program) => Widget::boxed(crate::hosted::Logs::new(program), placement, source),
-        Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
-        Program::Stamped(Stamped::Table(program)) => Widget::boxed(crate::hosted::Stamped::<TableFamily>(program), placement, source),
-        Program::Stamped(Stamped::Meter(program)) => Widget::boxed(crate::hosted::Stamped::<Meters>(program), placement, source),
-        Program::Stamped(Stamped::Breakdown(program)) => Widget::boxed(crate::hosted::Stamped::<Breakdown>(program), placement, source),
-        Program::Stamped(Stamped::Card(program)) => Widget::boxed(crate::hosted::Stamped::<Card>(program), placement, source),
-        Program::Stamped(Stamped::Flow(program)) => Widget::boxed(crate::hosted::Stamped::<Flow>(program), placement, source),
-        Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(crate::hosted::Stamped::<HeatMatrix>(program), placement, source),
-        Program::Stamped(Stamped::Log(program)) => Widget::boxed(crate::hosted::Logs::stamped(program), placement, source),
-    }
-}
-
-fn chart_zoom(state: &ChartState) -> Option<(i32, i32)> {
-    match state.zoom {
-        Some(Zoom::Window(a, z)) => Some((a, z)),
-        Some(Zoom::Whole) | None => None,
-    }
+    crate::hosted::make_host(placement, source)
 }
 
 pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) -> Option<Scope> {
@@ -297,7 +260,7 @@ fn window_side(decision: &Decision) -> Option<WindowSided> {
     }
 }
 
-pub(crate) fn now() -> u64 {
+pub fn now() -> u64 {
     platform::meter::precise_thread_ns()
 }
 
@@ -534,10 +497,6 @@ impl Page {
     pub fn panel_of<F: Family + 'static>(&self, widget: usize) -> Option<&Panel<F>> {
         let panel: &dyn Any = self.widgets[widget].panel();
         panel.downcast_ref()
-    }
-
-    pub fn panel(&self, widget: usize) -> &Panel<Bars> {
-        self.panel_of(widget).unwrap_or_else(|| panic!("widget {widget} ({}) is not a bars widget; read it through Page::hosted", self.widgets[widget].placement().view.id()))
     }
 
     pub fn lookahead(&self, widget: usize) -> Option<i32> {

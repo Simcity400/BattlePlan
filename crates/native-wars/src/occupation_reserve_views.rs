@@ -6,9 +6,9 @@ use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, 
 use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 
 const BREAKDOWN_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::FROM, views::chart::TO];
-use widget_core::Format;
-use widget_core::model::{Table, Valid};
-use widget_time_chart::{Form, TimeChartModel};
+use widget_data::Format;
+use widget_data::model::{Table, Valid};
+use widget_models::time_chart::{Form, TimeChartModel};
 
 use crate::occupation_reserve::{ABSENT, NEGATIVE, OCCUPATION_RESERVE, TOTAL};
 
@@ -25,10 +25,10 @@ fn held_slots(state: &dataset::State) -> std::collections::BTreeSet<u64> {
     table.rows().iter().filter_map(|row| row.cells[key].int()).map(|raw| series::split(raw as u64).0).collect()
 }
 
-fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_bars::BarsModel>, String> {
+fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_models::bars::BarsModel>, String> {
     let model = mix(&MAIN_LOOK, options, &sources_only(state), beside, hour)?;
     let held = held_slots(state);
-    widget_bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(|refusal| refusal.to_string())
+    widget_models::bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(|refusal| refusal.to_string())
 }
 
 pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
@@ -113,9 +113,9 @@ mod tests {
     use timeline::Span;
     use views::series::{label_state, part_key, state as series_state};
     use views::{Beside, OptionValue, Side};
-    use widget_bars::col;
-    use widget_core::model::{Cell, RowKey};
-    use widget_core::{Fixed, TextValue, Value};
+    use widget_models::bars::col;
+    use widget_data::model::{Cell, RowKey};
+    use widget_data::{Fixed, TextValue, Value};
 
     use super::*;
     use crate::occupation_reserve::{DATASET, NEGATIVE, TOTAL, UNLINKED_SOURCE};
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(m10.rows.cell(1, whole_col).value(), Some(&Value::known(Fixed::from(500))));
         let action = m10.rows.column(col::ACTION).unwrap();
         for row in 0..2 {
-            assert_eq!(m10.rows.cell(row, action).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()), Some(DETAIL), "every holder bar opens its reserve");
+            assert_eq!(m10.rows.cell(row, action).text().and_then(widget_data::TextValue::text).map(|t| t.as_str()), Some(DETAIL), "every holder bar opens its reserve");
         }
 
         let m22 = main_at_hour(22).unwrap();

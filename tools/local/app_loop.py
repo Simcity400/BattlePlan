@@ -6,7 +6,9 @@ changes. A save to the design files only restyles the running app; a save under 
 import ctypes as c
 import importlib.util
 import os
+import queue
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -17,16 +19,54 @@ from pathlib import Path
 import machine
 
 ROOT = Path(__file__).resolve().parents[2]
-EXE = "battleplan.exe" if os.name == "nt" else "battleplan"
+EXE = "battleplan-dev.exe" if os.name == "nt" else "battleplan-dev"
+DEV_DYLIBS = (
+    "dev_dylib_base",
+    "dev_dylib_engine",
+    "dev_dylib_viewer",
+    "dev_dylib_catalogue",
+    "dev_dylib_runtime",
+)
 DESIGN = ("design/tokens.json", "design/family-styles.json")
 BUILD_FILES = ("Cargo.toml", "Cargo.lock", ".cargo/config.toml")
 EDITOR_LEFTOVERS = ("~", ".swp", ".swx", ".tmp", ".bak", ".orig", ".rej", ".part", ".snap.new", ".pending-snap")
-QUIET = 0.3
+QUIET = 0.05
 STOP_SECONDS = 10
 
 
-def build_command():
-    return [sys.executable, str(ROOT / "tools" / "cargo.py"), "--local", "build", "--release", "-p", "app-shell", "--bin", "battleplan"]
+def cargo_args(offline=False):
+    return [
+        "build",
+        *(["--offline"] if offline else []),
+        "--profile",
+        "dev-app",
+        "-p",
+        "app-dev",
+        "--features",
+        "link",
+        "--bin",
+        "battleplan-dev",
+    ]
+
+
+def build_command(offline=False):
+    return [
+        sys.executable,
+        str(ROOT / "tools" / "cargo.py"),
+        "--local",
+        *cargo_args(offline=offline),
+    ]
+
+
+def load_cargo_scheduler():
+    """Load tools/cargo.py in-process so rebuilds skip Python startup and git discovery while keeping the local slot lock."""
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import build_state
+    import cargo as cargo_tool
+
+    return cargo_tool, build_state.git_directory("--git-common-dir") / "cargo-slots"
 
 
 def decide(changed):
@@ -73,39 +113,132 @@ def saved_at(after, paths):
     return max((after[path][0] / 1e9 for path in paths if path in after), default=time.time())
 
 
-class Watcher:
-    """Waits for a change under the folders it was given: a change notification on Windows, a poll elsewhere."""
+def saved_at_paths(root, paths):
+    """When the newest of `paths` under `root` was saved, by statting only those paths."""
+    newest = None
+    for rel in paths:
+        try:
+            mtime = os.stat(root / rel).st_mtime_ns / 1e9
+        except OSError:
+            continue
+        newest = mtime if newest is None or mtime > newest else newest
+    return time.time() if newest is None else newest
 
-    def __init__(self, folders):
+
+class Watcher:
+    """Watches repository folders and returns changed repository-relative paths without rescanning the tree on Windows."""
+
+    def __init__(self, folders, root=ROOT):
+        self.root = Path(root)
         self.handles = []
+        self.events = queue.Queue()
+        self.closed = False
+        self.overflow = False
         if os.name != "nt":
             return
         self.k = c.WinDLL("kernel32", use_last_error=True)
-        self.k.FindFirstChangeNotificationW.argtypes = [w.LPCWSTR, w.BOOL, w.DWORD]
-        self.k.FindFirstChangeNotificationW.restype = w.HANDLE
-        self.k.FindNextChangeNotification.argtypes = self.k.FindCloseChangeNotification.argtypes = [w.HANDLE]
-        self.k.WaitForMultipleObjects.argtypes = [w.DWORD, c.POINTER(w.HANDLE), w.BOOL, w.DWORD]
+        self.k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
+        self.k.CreateFileW.restype = w.HANDLE
+        self.k.ReadDirectoryChangesW.argtypes = [
+            w.HANDLE, c.c_void_p, w.DWORD, w.BOOL, w.DWORD, c.POINTER(w.DWORD), c.c_void_p, c.c_void_p,
+        ]
+        self.k.ReadDirectoryChangesW.restype = w.BOOL
+        self.k.CancelIoEx.argtypes = [w.HANDLE, c.c_void_p]
+        self.k.CancelIoEx.restype = w.BOOL
+        self.k.CloseHandle.argtypes = [w.HANDLE]
+        self.k.CloseHandle.restype = w.BOOL
+        flags = 0x1 | 0x2 | 0x8 | 0x10
         for folder, subtree in folders:
-            handle = self.k.FindFirstChangeNotificationW(str(folder), subtree, 0x1 | 0x2 | 0x8 | 0x10)
+            folder = Path(folder)
+            handle = self.k.CreateFileW(str(folder), 0x0001, 0x1 | 0x2 | 0x4, None, 3, 0x02000000, None)
             if handle in (None, w.HANDLE(-1).value):
                 self.close()
                 raise OSError(f"cannot watch {folder}: {c.WinError(c.get_last_error())}")
             self.handles.append(handle)
+            prefix = "" if folder.resolve() == self.root.resolve() else folder.relative_to(self.root).as_posix() + "/"
+            threading.Thread(target=self._watch, args=(handle, prefix, subtree, flags), daemon=True).start()
 
-    def wait(self, seconds):
-        """True when something changed within `seconds` (always after the wait where there are no notifications)."""
+    def _watch(self, handle, prefix, subtree, flags):
+        buf = c.create_string_buffer(65536)
+        returned = w.DWORD(0)
+        while not self.closed:
+            ok = self.k.ReadDirectoryChangesW(handle, buf, len(buf), subtree, flags, c.byref(returned), None, None)
+            if not ok or self.closed:
+                return
+            size = returned.value
+            if size == 0:
+                self.overflow = True
+                self.events.put(None)
+                continue
+            raw = buf.raw[:size]
+            offset = 0
+            while offset < size:
+                next_offset, _action, name_len = struct.unpack_from("<III", raw, offset)
+                name = raw[offset + 12 : offset + 12 + name_len].decode("utf-16-le", "replace").replace("\\", "/")
+                rel = prefix + name
+                if decide([rel]) is not None:
+                    self.events.put(rel)
+                if next_offset == 0:
+                    break
+                offset += next_offset
+
+    def take(self, seconds, quiet):
+        """Wait up to `seconds` for a relevant change, drain the `quiet` burst, and return sorted changed paths (or None on overflow/non-Windows)."""
         if not self.handles:
             time.sleep(seconds)
-            return True
-        found = self.k.WaitForMultipleObjects(len(self.handles), (w.HANDLE * len(self.handles))(*self.handles), False, int(seconds * 1000))
-        if found < len(self.handles):
-            self.k.FindNextChangeNotification(self.handles[found])
-            return True
-        return False
+            return None
+        try:
+            first = self.events.get(timeout=seconds)
+        except queue.Empty:
+            return []
+        found = set()
+        if first is None:
+            self.overflow = True
+        else:
+            found.add(first)
+        deadline = time.monotonic() + quiet
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            try:
+                item = self.events.get(timeout=left)
+            except queue.Empty:
+                break
+            if item is None:
+                self.overflow = True
+            else:
+                found.add(item)
+            deadline = time.monotonic() + quiet
+        if self.overflow:
+            self.overflow = False
+            return None
+        return sorted(found)
+
+    def drain(self):
+        """Non-blocking drain of relevant paths changed since the last check (None on overflow/non-Windows)."""
+        if not self.handles:
+            return None
+        found = set()
+        while True:
+            try:
+                item = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if item is None:
+                self.overflow = True
+            else:
+                found.add(item)
+        if self.overflow:
+            self.overflow = False
+            return None
+        return sorted(found)
 
     def close(self):
+        self.closed = True
         for handle in self.handles:
-            self.k.FindCloseChangeNotification(handle)
+            self.k.CancelIoEx(handle, None)
+            self.k.CloseHandle(handle)
         self.handles = []
 
 
@@ -129,6 +262,45 @@ def stage_compiler(folder):
             raise RuntimeError(f"the shader compiler did not install: {folder / 'shader-compiler.log'}")
 
 
+def rust_sysroot_libs():
+    """Directory holding Rust's shared std library (std-*.dll on Windows, libstd-*.so on Linux)."""
+    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    host = subprocess.check_output(["rustc", "-vV"], text=True)
+    triple = next(line.split(":", 1)[1].strip() for line in host.splitlines() if line.startswith("host:"))
+    return sysroot / "lib" / "rustlib" / triple / "lib"
+
+
+def sync_file(source, destination):
+    """Copy `source` to `destination` only when its mtime or size changed."""
+    src_stat = source.stat()
+    try:
+        dst_stat = destination.stat()
+        if (dst_stat.st_mtime_ns, dst_stat.st_size) == (src_stat.st_mtime_ns, src_stat.st_size):
+            return
+    except OSError:
+        pass
+    shutil.copy2(source, destination)
+
+
+def stage_dev_libs(exe, folder, sysroot_libs):
+    """Copy the dev dylibs and Rust's shared std library beside the copied binary, skipping unchanged files."""
+    deps = exe.parent / "deps"
+    if os.name == "nt":
+        for stem in DEV_DYLIBS:
+            lib = deps / f"{stem}.dll"
+            if lib.is_file():
+                sync_file(lib, folder / lib.name)
+        for std_dll in sysroot_libs.glob("std-*.dll"):
+            sync_file(std_dll, folder / std_dll.name)
+    else:
+        for stem in DEV_DYLIBS:
+            lib = deps / f"lib{stem}.so"
+            if lib.is_file():
+                sync_file(lib, folder / lib.name)
+        for std_so in sysroot_libs.glob("libstd-*.so"):
+            sync_file(std_so, folder / std_so.name)
+
+
 class App:
     """The running copy of the app. Two copies take turns, so a new build is copied while the old one still runs and the
     app is down only between stopping one and starting the next."""
@@ -140,6 +312,7 @@ class App:
         self.copied = None
         self.saved = None
         self.closed = False
+        self.sysroot_libs = rust_sysroot_libs()
 
     def running(self):
         return self.process is not None and self.process.poll() is None
@@ -154,12 +327,19 @@ class App:
         folder.mkdir(parents=True, exist_ok=True)
         stat = exe.stat()
         shutil.copy2(exe, folder / EXE)
+        stage_dev_libs(exe, folder, self.sysroot_libs)
         if not all((folder / name).is_file() for name in ("dxcompiler.dll", "dxil.dll")) and sys.platform == "win32":
             stage_compiler(folder)
         started = time.monotonic()
         self.stop()
         command = [str(folder / EXE), *arguments]
-        options = {"cwd": folder, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
+        env = os.environ.copy()
+        if sys.platform == "win32":
+            env.setdefault("WGPU_BACKEND", "vulkan")
+        else:
+            existing = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = f"{folder}:{existing}" if existing else str(folder)
+        options = {"cwd": folder, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "env": env}
         if os.name == "nt":
             self.job = machine.OwnedJob()
             self.job.configure(affinity=0, priority=0x20, kill_on_close=True)
@@ -194,33 +374,49 @@ class App:
         self.process.wait(STOP_SECONDS)
 
 
-def build():
+def build(scheduler=None, offline=False):
     started = time.monotonic()
-    code = subprocess.call(build_command(), cwd=ROOT)
+    if scheduler is not None:
+        cargo_tool, slot_root = scheduler
+        prev_cwd = os.getcwd()
+        os.chdir(ROOT)
+        try:
+            with cargo_tool.admission(slot_root, lambda: False) as slot:
+                code = cargo_tool.run_local(cargo_args(offline=offline), slot)
+        finally:
+            os.chdir(prev_cwd)
+    else:
+        code = subprocess.call(build_command(offline=offline), cwd=ROOT)
     return code == 0, time.monotonic() - started
 
 
 def run(folder, arguments, first):
     """Builds and runs the app from `folder` until its window is closed or the loop is interrupted. `arguments` go to every
     launch and `first` only to the first."""
-    exe = ROOT / "target" / "release" / EXE
+    exe = ROOT / "target" / "dev-app" / EXE
     watcher = Watcher([(ROOT / "crates", True), (ROOT / "design", False), (ROOT, False), (ROOT / ".cargo", False)])
+    scheduler = load_cargo_scheduler()
     app = App(folder)
-    before = sources()
+    before = None if watcher.handles else sources()
     say(f"building the app; then it runs with live styles from {ROOT / 'design'}")
     pending = True
+    offline = False
     try:
         while not app.closed:
             if pending:
                 pending = False
-                ok, seconds = build()
+                ok, seconds = build(scheduler=scheduler, offline=offline)
                 while True:
-                    after = sources()
-                    late, before = changed(before, after), after
+                    late = watcher.drain()
+                    if late is None:
+                        after = sources()
+                        late = changed(before or after, after)
+                        before = after
                     if decide(late) != "rebuild":
                         break
                     say(f"{', '.join(late)} changed during the build: building again")
-                    ok, more = build()
+                    late_offline = not any(path in BUILD_FILES for path in late)
+                    ok, more = build(scheduler=scheduler, offline=late_offline)
                     seconds += more
                 if not ok:
                     say(f"build failed after {seconds:.1f} s; the app keeps running")
@@ -229,17 +425,22 @@ def run(folder, arguments, first):
                 else:
                     say(f"built in {seconds:.1f} s")
                     app.launch(exe, [*arguments, *(first if app.turn is None else [])])
-            if not watcher.wait(1.0):
-                continue
-            while watcher.wait(QUIET):
-                pass
-            after = sources()
-            diff, before = changed(before, after), after
+            diff = watcher.take(1.0, QUIET)
+            if diff is None:
+                after = sources()
+                diff = changed(before or after, after)
+                before = after
+                saved = saved_at(after, diff)
+            else:
+                if not diff:
+                    continue
+                saved = saved_at_paths(ROOT, diff)
             verdict = decide(diff)
             if verdict == "restyle":
                 say(f"{', '.join(diff)} saved: the running app restyles itself")
             elif verdict == "rebuild":
-                app.saved = saved_at(after, diff)
+                app.saved = saved
+                offline = not any(path in BUILD_FILES for path in diff)
                 say(f"{', '.join(diff[:4])}{' …' if len(diff) > 4 else ''} saved: rebuilding")
                 pending = True
     except KeyboardInterrupt:
