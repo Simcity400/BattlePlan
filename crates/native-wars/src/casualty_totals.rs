@@ -34,7 +34,6 @@ pub const DEALT: ColumnSpec = ColumnSpec::new(
 
 pub const UNKNOWN: ColumnSpec = ColumnSpec::new("unknown", CellKind::Value, "Personnel casualties the country took with no recorded attacker").label("Casualties From Unknown Attackers").unit("Casualties");
 
-pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "Casualties dealt and taken together").label("Casualties Dealt And Taken").unit("Casualties");
 
 pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
     "last-hour",
@@ -45,11 +44,11 @@ pub const LAST_HOUR: ColumnSpec = ColumnSpec::new(
 
 pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     name: "wars.casualty-totals",
-    version: 2,
+    version: 3,
     title: "Casualties by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot while holding a slot at the hour, or TAG#slot@last for a departed identity last witnessed at hour last); one row for every witnessed country identity holding a casualty total",
-    columns: &[NAME, PAINT, ART, TAG, TAKEN, DEALT, UNKNOWN, TOTAL, LAST_HOUR],
+    columns: &[NAME, PAINT, ART, TAG, TAKEN, DEALT, UNKNOWN, LAST_HOUR],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -544,13 +543,9 @@ impl Totals {
     }
 }
 
-pub fn total(raw: &Raw) -> Option<i128> {
-    Some(i128::from(raw.dealt?) + i128::from(raw.taken?))
-}
-
 pub fn table_columns() -> Vec<Column> {
     let mut columns: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
-    columns.extend([TAKEN, DEALT, UNKNOWN, TOTAL, LAST_HOUR].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
+    columns.extend([TAKEN, DEALT, UNKNOWN, LAST_HOUR].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     columns
 }
 
@@ -684,7 +679,6 @@ impl CasualtyTotals {
         cells.push(casualties(sum.taken, partial, NOT_SUMMED));
         cells.push(casualties(sum.dealt, partial, NOT_SUMMED));
         cells.push(unknown_cell(self.unknown.get(&id)));
-        cells.push(casualties(sum.dealt.zip(sum.taken).and_then(|(dealt, taken)| dealt.checked_add(taken)), partial, NOT_SUMMED));
         cells.push(last_hour);
         let row_id = rec.row_id();
         self.emitted.insert(id, row_id);

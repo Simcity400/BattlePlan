@@ -415,7 +415,7 @@ def profile_of(binary):
 def cargo_command(scenario, profile):
     target = scenario["target"]
     selected = ["--lib"] if target["kind"] == "lib" else ["--test", target["name"]]
-    return ["cargo", "test", "-p", scenario["package"], "--profile", profile, *selected, "--no-run", "--message-format=json"]
+    return [sys.executable, str(ROOT / "tools/cargo.py"), "--local", "test", "-p", scenario["package"], "--profile", profile, *selected, "--no-run", "--message-format=json"]
 
 
 def test_executable(scenario, messages):

@@ -31,6 +31,13 @@ pub fn fallback_part(token: &[u8]) -> u32 {
     FALLBACK_PART_BIT | (part_of(token) & !FALLBACK_PART_BIT)
 }
 
+pub fn party_part(definitions: &Definitions, token: &str) -> u32 {
+    match definitions.ideology(token) {
+        Ok(Some(def)) => ordered_part(def.order).unwrap_or_else(|| fallback_part(token.as_bytes())),
+        Ok(None) | Err(_) => fallback_part(token.as_bytes()),
+    }
+}
+
 pub const ABSENT: &str = "PoliticalParties holds no row for this country and party at this hour";
 const POPULARITY_NOT_RECORDED: &str = "Party popularity was not recorded at this hour";
 const TOKEN_NOT_RECORDED: &str = "Political party token was not recorded at this hour";
@@ -134,10 +141,7 @@ impl Parties {
     }
 
     fn part_for(&self, token: &str) -> u32 {
-        match self.definitions.ideology(token) {
-            Ok(Some(def)) => ordered_part(def.order).unwrap_or_else(|| fallback_part(token.as_bytes())),
-            Ok(None) | Err(_) => fallback_part(token.as_bytes()),
-        }
+        party_part(&self.definitions, token)
     }
 
     fn resolve_slot(&self, holders: &Holders, slot: u32) -> BTreeMap<u32, (Reading, Option<String>)> {
