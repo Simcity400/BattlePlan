@@ -334,6 +334,7 @@ pub struct SpecialProjectInfo {
 pub struct FactionGoalDetails {
     pub name: Result<String, String>,
     pub description: Result<Option<String>, String>,
+    pub description_scripted: bool,
     pub term: Option<String>,
     pub term_name: Option<String>,
 }
