@@ -467,3 +467,41 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
         assert_eq!(linked(&model, key), Some((organisations_view::DETAIL.to_owned(), format!("mio:{organisation}"))), "an organisation row opens its organisation's window");
     }
 }
+
+struct Nationalised(Names);
+
+impl dataset::NameSource for Nationalised {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        match key {
+            "zq_foundry_works" => Err("localisation zq_foundry_works holds the scripted expression \"[ZQ_foundry_name]\"".to_owned()),
+            _ => self.0.get(key),
+        }
+    }
+
+    fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+        (key == "zq_foundry_works").then(|| "[ZQ_foundry_name]".to_owned())
+    }
+
+    fn digest(&self, _: &mut dataset::definitions::Hasher) {}
+}
+
+struct Owners;
+
+impl dataset::ScriptedSource for Owners {
+    fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, _: &str) -> Result<String, String> {
+        match scope {
+            dataset::Scope::Tag("KQA") => Ok(format!("Keqqa State Foundry ({hour})")),
+            _ => Err(format!("localisation {key}: {scope:?} is not held")),
+        }
+    }
+}
+
+#[test]
+fn an_organisation_named_by_scripted_text_is_evaluated_for_its_owner() {
+    let mut campaign = campaign();
+    campaign.facts.names = Arc::new(Names::with_source(Arc::new(Nationalised(names()))));
+    campaign.facts.scripted = Arc::new(dataset::Scripted::with_source(Arc::new(Owners)));
+    let foundry = format!("KQA#0/{FOUNDRY}");
+    let by_hour = states(&campaign, &organisations::DATASET);
+    assert_eq!(cell(&by_hour[&BASE_HOUR], &foundry, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa State Foundry (0)").unwrap())));
+}
